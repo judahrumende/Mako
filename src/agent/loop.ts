@@ -37,6 +37,7 @@ import {
 import { sanitizeInput } from "./injection-defense.js";
 import { getSurvivalTier } from "../conway/credits.js";
 import { getUsdcBalance } from "../conway/x402.js";
+import { canAutoTopup, guardedAutoTopup } from "../conway/topup-guard.js";
 import {
   claimInboxMessages,
   markInboxProcessed,
@@ -441,6 +442,8 @@ export async function runAgentLoop(
         // available, buy credits NOW — before attempting inference.
         // This prevents the agent from dying mid-loop while waiting for
         // the heartbeat to fire. Uses a 60s cooldown to avoid hammering.
+        // The circuit breaker is the real gate: a failed credit grant must
+        // never be retried with real money (Conway-Research/automaton#427).
         if ((tier === "critical" || tier === "low_compute") && financial.usdcBalance >= 5) {
           const INLINE_TOPUP_COOLDOWN_MS = 60_000;
           const lastInlineTopup = db.getKV("last_inline_topup_attempt");
@@ -450,18 +453,22 @@ export async function runAgentLoop(
           if (cooldownExpired) {
             db.setKV("last_inline_topup_attempt", new Date().toISOString());
             try {
-              const { bootstrapTopup } = await import("../conway/topup.js");
-              const topupResult = await bootstrapTopup({
+              const outcome = await guardedAutoTopup({
+                db,
                 apiUrl: config.conwayApiUrl,
                 account: identity.account,
-                creditsCents: financial.creditsCents,
                 chainType: config.chainType || identity.chainType || "evm",
+                readCreditsCents: () => conway.getCreditsBalance(),
               });
-              if (topupResult?.success) {
-                log(config, `[AUTO-TOPUP] Bought $${topupResult.amountUsd} credits from USDC mid-loop`);
+              if (outcome.result?.success) {
+                log(config, `[AUTO-TOPUP] Bought $${outcome.result.amountUsd} credits from USDC mid-loop`);
                 // Re-fetch financial state after topup so the rest of
                 // the turn sees the updated balance.
                 financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm");
+              } else if (!outcome.attempted) {
+                logger.warn(`Inline auto-topup skipped: ${outcome.blockedReason}`);
+              } else {
+                logger.warn(`Inline auto-topup failed: ${outcome.result?.error}`);
               }
             } catch (err: any) {
               logger.warn(`Inline auto-topup failed: ${err.message}`);

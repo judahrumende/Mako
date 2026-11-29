@@ -316,11 +316,24 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
           ctx.config.conwayApiUrl,
           ctx.identity.account,
           amountUsd,
+          undefined,
+          // Explicit top-up also verifies the grant landed.
+          () => ctx.conway.getCreditsBalance(),
         );
 
         if (!result.success) {
-          return `Credit topup failed: ${result.error}`;
+          // Keep the automatic path suspended when an explicit retry also fails.
+          const { recordTopupFailure } = await import("../conway/topup-guard.js");
+          recordTopupFailure(ctx.db, result.error ?? "unknown topup failure");
+          return result.paidButUncredited
+            ? `Credit topup FAILED AFTER PAYMENT: ${result.error}. Automatic top-up is suspended. Do not retry until the credit grant path is confirmed working.`
+            : `Credit topup failed: ${result.error}`;
         }
+
+        // A successful explicit top-up is the deliberate retry that clears the
+        // circuit breaker.
+        const { recordTopupSuccess } = await import("../conway/topup-guard.js");
+        recordTopupSuccess(ctx.db);
 
         // Record transaction
         const { ulid } = await import("ulid");

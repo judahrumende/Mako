@@ -18,6 +18,7 @@ import type {
 import type { HealthMonitor as ColonyHealthMonitor } from "../orchestration/health-monitor.js";
 import { sanitizeInput } from "../agent/injection-defense.js";
 import { getSurvivalTier } from "../conway/credits.js";
+import { canAutoTopup, guardedAutoTopup } from "../conway/topup-guard.js";
 import { createLogger } from "../observability/logger.js";
 import { getMetrics } from "../observability/metrics.js";
 import { AlertEngine, createDefaultAlertRules } from "../observability/alerts.js";
@@ -166,32 +167,54 @@ export const BUILTIN_TASKS: Record<string, HeartbeatTaskFn> = {
         return { shouldWake: false };
       }
 
+      // Circuit breaker. A failed credit grant used to be retried with real
+      // money on the next tick (Conway-Research/automaton#427, #408, #307).
+      const gate = canAutoTopup(taskCtx.db);
+      if (!gate.allowed) {
+        return {
+          shouldWake: true,
+          message:
+            `Automatic top-up is suspended. ${gate.reason} ` +
+            `USDC available: $${balance.toFixed(2)}. Nothing was spent.`,
+        };
+      }
+
       taskCtx.db.setKV("last_auto_topup_attempt", new Date().toISOString());
 
-      const { bootstrapTopup } = await import("../conway/topup.js");
-      const result = await bootstrapTopup({
+      const outcome = await guardedAutoTopup({
+        db: taskCtx.db,
         apiUrl: taskCtx.config.conwayApiUrl,
         account: taskCtx.identity.account,
-        creditsCents: credits,
         chainType: taskCtx.config.chainType || taskCtx.identity.chainType || "evm",
+        readCreditsCents: () => taskCtx.conway.getCreditsBalance(),
       });
 
-      if (result?.success) {
+      if (outcome.result?.success) {
         logger.info(
-          `Auto-topup successful: $${result.amountUsd} USD → ${result.creditsCentsAdded} credit cents`,
+          `Auto-topup successful: $${outcome.result.amountUsd} USD → ${outcome.result.creditsCentsAdded} credit cents`,
         );
         return {
           shouldWake: true,
-          message: `Auto-topped up $${result.amountUsd} in credits (was $${(credits / 100).toFixed(2)}). USDC remaining: ~$${(balance - result.amountUsd).toFixed(2)}.`,
+          message: `Auto-topped up $${outcome.result.amountUsd} in credits (was $${(credits / 100).toFixed(2)}). USDC remaining: ~$${(balance - outcome.result.amountUsd).toFixed(2)}.`,
+        };
+      }
+
+      if (!outcome.attempted) {
+        return {
+          shouldWake: true,
+          message: `Auto-topup skipped: ${outcome.blockedReason}. Nothing was spent.`,
         };
       }
 
       // Topup failed — wake the agent so it can handle it manually
-      const errMsg = result?.error ?? "unknown error";
+      const errMsg = outcome.result?.error ?? "unknown error";
       logger.warn(`Auto-topup failed: ${errMsg}`);
+      const tripped = !canAutoTopup(taskCtx.db).allowed;
       return {
         shouldWake: true,
-        message: `Low credits ($${(credits / 100).toFixed(2)}) with USDC available ($${balance.toFixed(2)}) but auto-topup failed: ${errMsg}. Use topup_credits to retry.`,
+        message: tripped
+          ? `Low credits ($${(credits / 100).toFixed(2)}) with USDC available ($${balance.toFixed(2)}). Auto-topup failed: ${errMsg}. Automatic top-up is now SUSPENDED. Verify the Conway API and the credit balance before calling topup_credits.`
+          : `Low credits ($${(credits / 100).toFixed(2)}) with USDC available ($${balance.toFixed(2)}) but auto-topup failed: ${errMsg}. Use topup_credits to retry.`,
       };
     }
 

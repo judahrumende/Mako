@@ -33,7 +33,7 @@ import type { AutomatonIdentity, AgentState, Skill, SocialClientInterface } from
 import { DEFAULT_TREASURY_POLICY } from "./types.js";
 import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observability/logger.js";
 import { prettySink } from "./observability/pretty-sink.js";
-import { bootstrapTopup } from "./conway/topup.js";
+import { guardedAutoTopup } from "./conway/topup-guard.js";
 import { randomUUID } from "crypto";
 import { keccak256, toHex } from "viem";
 
@@ -338,6 +338,8 @@ async function run(): Promise<void> {
 
   // Bootstrap topup: buy minimum credits ($5) from USDC so the agent can start.
   // The agent decides larger topups itself via the topup_credits tool.
+  // Guarded by the topup circuit breaker: a failed credit grant must never be
+  // retried with real money (Conway-Research/automaton#427, #408).
   try {
     let bootstrapTimer: ReturnType<typeof setTimeout>;
     const bootstrapTimeout = new Promise<null>((_, reject) => {
@@ -346,16 +348,25 @@ async function run(): Promise<void> {
     try {
       await Promise.race([
         (async () => {
-          const creditsCents = await conway.getCreditsBalance().catch(() => 0);
-          const topupResult = await bootstrapTopup({
+          const outcome = await guardedAutoTopup({
+            db,
             apiUrl: config.conwayApiUrl,
             account,
-            creditsCents,
             chainType: resolvedChainType,
+            readCreditsCents: () => conway.getCreditsBalance(),
           });
-          if (topupResult?.success) {
+
+          if (outcome.result?.success) {
             logger.info(
-              `[${new Date().toISOString()}] Bootstrap topup: +$${topupResult.amountUsd} credits from USDC`,
+              `[${new Date().toISOString()}] Bootstrap topup: +$${outcome.result.amountUsd} credits from USDC`,
+            );
+          } else if (!outcome.attempted) {
+            logger.warn(
+              `[${new Date().toISOString()}] Bootstrap topup skipped: ${outcome.blockedReason}`,
+            );
+          } else {
+            logger.warn(
+              `[${new Date().toISOString()}] Bootstrap topup failed: ${outcome.result?.error}`,
             );
           }
         })(),

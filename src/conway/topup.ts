@@ -28,7 +28,21 @@ export interface TopupResult {
   amountUsd: number;
   creditsCentsAdded?: number;
   error?: string;
+  /**
+   * USDC left the wallet and the credit balance never moved. This is the
+   * failure reported in Conway-Research/automaton#427 and #408. Callers must
+   * treat it as a hard failure and let the circuit breaker trip.
+   */
+  paidButUncredited?: boolean;
+  /** Nothing was signed and no money moved. */
+  skipped?: boolean;
 }
+
+/**
+ * Read the current credit balance. Injected by callers so a payment is never
+ * signed while the credit-grant path is unreachable.
+ */
+export type CreditsReader = () => Promise<number>;
 
 /**
  * Execute a credit topup via x402 payment.
@@ -41,9 +55,29 @@ export async function topupCredits(
   account: PrivateKeyAccount,
   amountUsd: number,
   recipientAddress?: Address,
+  readCreditsCents?: CreditsReader,
 ): Promise<TopupResult> {
   const address = recipientAddress || account.address;
   const url = `${apiUrl}/pay/${amountUsd}/${address}`;
+
+  // ── Preflight ────────────────────────────────────────────────
+  // Auth gate before payment gate. If the credit balance cannot be read, the
+  // grant path is not healthy, so do not sign an authorization. Issue #427 was
+  // caused by paying first and discovering the 500 afterwards.
+  let creditsBefore: number | undefined;
+  if (readCreditsCents) {
+    try {
+      creditsBefore = await readCreditsCents();
+    } catch (err: any) {
+      logger.warn(`Credit topup skipped: balance unreadable (${err?.message ?? err})`);
+      return {
+        success: false,
+        amountUsd,
+        skipped: true,
+        error: `credit balance unreadable, refusing to pay: ${err?.message ?? String(err)}`,
+      };
+    }
+  }
 
   logger.info(`Attempting credit topup: $${amountUsd} USD for ${address}`);
 
@@ -61,6 +95,38 @@ export async function topupCredits(
   const creditsCentsAdded = typeof result.response === "object"
     ? result.response?.credits_cents ?? result.response?.amount_cents ?? amountUsd * 100
     : amountUsd * 100;
+
+  // ── Post-check ───────────────────────────────────────────────
+  // The payment settled. Did the credits actually arrive? A 200 from the
+  // payment endpoint is not proof of a grant.
+  if (readCreditsCents && creditsBefore !== undefined) {
+    const expectedCents = amountUsd * 100;
+    let creditsAfter: number | undefined;
+    try {
+      creditsAfter = await readCreditsCents();
+    } catch (err: any) {
+      logger.error(`Credit topup unverifiable: balance unreadable after payment (${err?.message ?? err})`);
+      return {
+        success: false,
+        amountUsd,
+        paidButUncredited: true,
+        error: `paid $${amountUsd} but the credit balance could not be read afterwards: ${err?.message ?? String(err)}`,
+      };
+    }
+
+    const deltaCents = creditsAfter - creditsBefore;
+    if (deltaCents < expectedCents * 0.9) {
+      logger.error(
+        `Credit topup paid but not credited: paid $${amountUsd}, balance moved ${creditsBefore} -> ${creditsAfter} cents`,
+      );
+      return {
+        success: false,
+        amountUsd,
+        paidButUncredited: true,
+        error: `paid $${amountUsd} but credits did not arrive (balance moved ${deltaCents} of ${expectedCents} cents)`,
+      };
+    }
+  }
 
   logger.info(`Credit topup successful: $${amountUsd} USD → ${creditsCentsAdded} credits cents`);
 
@@ -151,8 +217,16 @@ export async function bootstrapTopup(params: {
   creditsCents: number;
   creditThresholdCents?: number;
   chainType?: ChainType;
+  readCreditsCents?: CreditsReader;
 }): Promise<TopupResult | null> {
-  const { apiUrl, account, creditsCents, creditThresholdCents = 500, chainType } = params;
+  const {
+    apiUrl,
+    account,
+    creditsCents,
+    creditThresholdCents = 500,
+    chainType,
+    readCreditsCents,
+  } = params;
 
   // Solana wallets cannot use x402 for topup (EVM-only payment protocol)
   if (chainType === "solana") {
@@ -188,5 +262,5 @@ export async function bootstrapTopup(params: {
     `Bootstrap topup: credits=$${(creditsCents / 100).toFixed(2)}, USDC=$${usdcBalance.toFixed(2)}, buying $${minTier}`,
   );
 
-  return topupCredits(apiUrl, account, minTier);
+  return topupCredits(apiUrl, account, minTier, undefined, readCreditsCents);
 }
