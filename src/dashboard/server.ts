@@ -18,11 +18,13 @@ import { openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
 import { dispatchDashboardWork, observeDispatcher } from "../supervisor.js";
 import { completeMailSignIn } from "../sales-mail.js";
 import { salesService, salesTick, salesDecisions } from "./sales-service.js";
+import { connectorService } from "./connector-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
 import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchChiefMessage, workspaceOwnerDecisions } from "./chief-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const assets = new Map([
+  ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
   ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
   ["/agents", { file: "agent.html", type: "text/html; charset=utf-8" }],
   ["/run", { file: "run.html", type: "text/html; charset=utf-8" }],
@@ -206,6 +208,17 @@ async function handleRequest(
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "")) return sendJson(response, 403, { error: "Local access only." });
     try { return sendJson(response, 200, salesDecisions()); }
     catch { return sendJson(response, 503, { error: "Could not check sales decisions." }); }
+  }
+  if (pathname === "/api/connectors" && (request.method === "GET" || request.method === "POST")) {
+    if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||
+        (request.method === "POST" && !sameLocalOrigin(request))) return sendJson(response, 403, { error: "Open your workspace on this computer." });
+    try {
+      return sendJson(response, 200, await connectorService(request.method === "POST" ? await readJsonBody(request, 4096) : undefined));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, request.method === "GET" ? 503 : 400, { error: /^(Choose|Enter|Confirm|Wait)/.test(message)
+        ? message : "Could not confirm the shared connection. Review its saved state." });
+    }
   }
   if (pathname === "/api/sales" && (request.method === "GET" || request.method === "POST")) {
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||

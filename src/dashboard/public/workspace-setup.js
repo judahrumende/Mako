@@ -1,6 +1,7 @@
 import { setupNotice } from "./fix-guide.js";
-import { agentPath, aud, el, get, jobPath, link } from "./workspace-ui.js";
+import { agentPath, aud, button, el, get, jobPath, link } from "./workspace-ui.js";
 import { amountCents, chiefMission, investmentForecast, recommendedFunds } from "./chief-forecast.js";
+import { braveConnectionPanel, braveStatusLabel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
 const form = $("agent-form");
@@ -34,7 +35,8 @@ const tasks = {
 };
 const nextLabels = { task: "Use this job", proposal: "Use this plan", instructions: "Use these instructions", investment: "Continue with this amount",
   name: chief ? "Continue" : "Continue to connection", bank: "Save and continue",
-  spending: "Save and continue", connection: "Review setup", review: chief ? "Create Chief of Staff" : "Create agent" };
+  spending: "Save and continue", connection: chief ? "Continue to shared tools" : "Review setup",
+  "optional-connections": "Skip for now", review: chief ? "Create Chief of Staff" : "Create agent" };
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0 });
 let current;
 let selectedTask = "prices";
@@ -50,6 +52,8 @@ let legacyConnection = false;
 let planOnly = false;
 let chatGptConnection = { connected: false };
 let openAiConnection = { connected: false };
+let sharedToolsRead = 0;
+let braveConnection;
 const missionIdeas = [
   {
     label: "Catalog comparison", allowance: 0, quote: 0,
@@ -183,12 +187,39 @@ function saveDraft() {
 }
 
 function flow() {
-  if (chief) return ["name", "investment", "bank", "spending", "connection", "review"];
+  if (chief) return ["name", "investment", "bank", "spending", "connection", "optional-connections", "review"];
   if (proposalId) return ["proposal", "name", "connection", "review"];
   return ["task", ...(selectedTask === "custom" ? ["instructions"] : []), "name", "connection", "review"];
 }
 
+async function loadOptionalConnections() {
+  const panel = $("setup-optional-connections");
+  const request = ++sharedToolsRead;
+  const update = connection => {
+    if (request !== sharedToolsRead) return;
+    braveConnection = connection;
+    if (current === "optional-connections") {
+      next.textContent = returnToReview ? "Save and return to review" : connection.state === "connected" ? "Review setup" : "Skip for now";
+    }
+  };
+  panel.replaceChildren(el("p", "ws-meta", "Checking shared connections…"));
+  try {
+    const connections = await get("/api/connectors");
+    if (request !== sharedToolsRead) return;
+    panel.replaceChildren(braveConnectionPanel(connections.brave, update));
+    update(connections.brave);
+  } catch {
+    if (request !== sharedToolsRead) return;
+    braveConnection = undefined;
+    panel.replaceChildren(el("p", "ws-meta", "Shared connection status unavailable."),
+      button("Try again", loadOptionalConnections));
+  }
+}
+
 function selectStep(step, focus = true) {
+  if (current === "optional-connections") {
+    for (const input of form.querySelectorAll("[data-connector-secret]")) input.value = "";
+  }
   current = step;
   for (const [key, page] of steps) page.hidden = key !== step;
   const path = flow();
@@ -200,6 +231,7 @@ function selectStep(step, focus = true) {
   $("setup-progress").value = completed;
   back.hidden = position === 0 && !returnToReview;
   next.textContent = returnToReview ? "Save and return to review" : nextLabels[step];
+  if (step === "optional-connections") void loadOptionalConnections();
   if (step === "investment") {
     refreshForecast();
     if (!loadingForecast) {
@@ -223,6 +255,8 @@ function selectStep(step, focus = true) {
     $("review-task").textContent = chief ? "Chief of Staff" : proposalId ? "Suggested plan"
       : tasks[selectedTask].label;
     if (chief) {
+      $("review-optional-connections").hidden = false;
+      $("review-optional-status").textContent = braveConnection ? `Brave Search · ${braveStatusLabel(braveConnection.state)}` : "Optional shared tools";
       const { seedCents, reserveCents, reinvestPercent, minimumReturnPercent } = savedFinance.budget;
       instructions.value = chiefMission(seedCents, reserveCents, reinvestPercent, minimumReturnPercent);
     }
@@ -342,6 +376,7 @@ function validateKey(showEmpty = false) {
 }
 
 function checkFields(step) {
+  if (step === "optional-connections") return true;
   if (step === "connection" && !legacyConnection) {
     if (!planOnly && !openAiConnection.connected) {
       $("openai-connection-status").textContent = "Check and save your OpenAI API key before continuing.";
@@ -751,6 +786,10 @@ $("show-key").addEventListener("click", event => {
   event.currentTarget.textContent = show ? "Hide key" : "Show key";
   event.currentTarget.setAttribute("aria-pressed", String(show));
 });
+$("review-edit-connectors").addEventListener("click", () => {
+  returnToReview = true;
+  selectStep("optional-connections");
+});
 $("chatgpt-sign-in").addEventListener("click", async () => {
   saveDraft();
   const button = $("chatgpt-sign-in");
@@ -784,7 +823,10 @@ $("openai-save-key").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
-addEventListener("pagehide", () => { key.value = ""; $("openai-key").value = ""; });
+addEventListener("pagehide", () => {
+  key.value = ""; $("openai-key").value = "";
+  for (const input of form.querySelectorAll("[data-connector-secret]")) input.value = "";
+});
 addEventListener("pageshow", event => {
   if (event.persisted && current === "review" && legacyConnection && !key.value && !uncertainId) {
     returnToReview = true;

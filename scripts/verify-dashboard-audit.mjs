@@ -233,7 +233,8 @@ try {
   await page.getByRole("button", { name: "Show key", exact: true }).click();
   assert.equal(await page.locator("#openrouter-key").getAttribute("type"), "text");
   await page.getByRole("button", { name: "Hide key", exact: true }).click();
-  await page.getByRole("button", { name: "Review setup" }).click();
+  await page.getByRole("button", { name: "Continue to shared tools" }).click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   assert.equal(await page.getByRole("button", { name: "Edit instructions", exact: true }).isVisible(), false);
   await page.getByRole("button", { name: "Edit investment", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "chief-investment");

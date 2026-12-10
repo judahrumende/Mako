@@ -3,6 +3,7 @@ import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
 import { confirmedRunning } from "./workspace-activity.js";
 import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderJobDraft } from "./job-export.js";
+import { braveConnectionDetails, braveConnectionPath } from "./workspace-connectors.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
@@ -384,16 +385,19 @@ export async function mountAgents(root) {
         content = [empty(work ? "Agent-wide connection settings. No connector usage records are linked to this work." : "Agent-wide connection settings."),
           ...(detail?.credentials ?? []).map(item => el("div", "agents-task-row",
           ph("plug"), providerLabel(item.provider), meta(item.configured ? "Configured" : "Not configured")))];
-        if (selected.id === "chief-of-staff") {
-          if (connections) {
-            for (const [name, connected] of connections) {
+        if (connections) {
+          content.push(key(el("div", "ws-stack-small", ...braveConnectionDetails(connections.brave, connectionError),
+            link("Manage shared Brave Search", braveConnectionPath, "agents-task-row")), "brave-connection"));
+          if (selected.id === "chief-of-staff") {
+            for (const [name, connected] of [["Business tools", connections.business.configured], ["Gmail", connections.gmail.configured]]) {
               content.push(link(el("span", "agents-truncate", ph("plug"), ` ${name}`),
                 "/work?view=sales#sales-connections", "agents-task-row"));
               content.at(-1).append(meta(connected ? "Configured" : "Not configured"));
             }
-          } else content.push(empty(connectionError ? "Business connection status unavailable." : "Checking business connections…"));
-          if (connectionError && connections) content.push(empty("Last confirmed connection records. Current status unavailable."));
-        }
+          }
+        } else content.push(empty(connectionError ? "Shared connection status unavailable." : "Checking shared connections…"),
+          link("Manage shared Brave Search", braveConnectionPath, "agents-task-row"));
+        if (connectionError && connections) content.push(empty("Last confirmed connection records. Current status unavailable."));
         content.push(detailLink("Manage inference connections", "?tab=settings"));
         if (!detail || detailStale) content.push(empty(detail ? "Last confirmed inference connection records. Current status unconfirmed." : "Inference connection status unavailable."));
         break;
@@ -565,12 +569,10 @@ export async function mountAgents(root) {
     return request.promise;
   }
   async function refreshConnections() {
-    if (selected?.id !== "chief-of-staff" || connectionsRequest) return;
-    connectionsRequest = get("/api/sales");
+    if (!selected || connectionsRequest) return;
+    connectionsRequest = get("/api/connectors");
     try {
-      const data = await connectionsRequest;
-      connections = [["Business tools", data.business.connected],
-        ["Brave Search", data.search.configured], ["Gmail", data.gmail.connected]];
+      connections = await connectionsRequest;
       connectionError = false;
     } catch { connectionError = true; }
     finally {

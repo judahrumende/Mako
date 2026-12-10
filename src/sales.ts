@@ -6,7 +6,7 @@ import { fleetDirectory, agentDirectory } from "./fleet-paths.js";
 import { loadAgent, canRunUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
-import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
+import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, searchBraveForSales } from "./integrations/brave-search.js";
 import type { ReportOrder } from "./orders.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
@@ -756,7 +756,6 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
   }).immediate());
 }
 
-type SearchSettings = { key: string; market: string; enabled: boolean };
 function demandTest(db: Database.Database) {
   return demandStore(db).current();
 }
@@ -912,13 +911,8 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
   }).immediate());
 }
 
-function searchSettings(): SearchSettings | undefined {
-  const value = privateRead("sales-search.json");
-  return value ? JSON.parse(value) : undefined;
-}
-
 export function salesSearchStatus() {
-  const settings = searchSettings();
+  const settings = braveSearchStatus();
   const business = businessSalesStatus();
   const test = withSales(demandTest);
   if (business.connected) return {
@@ -927,26 +921,44 @@ export function salesSearchStatus() {
     last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
   };
   return {
-    configured: !!settings?.key, enabled: settings?.enabled ?? false, market: settings?.market ?? "Australia",
+    configured: settings.configured, enabled: settings.enabled, market: settings.market,
     demandTest: test,
     last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
   };
 }
 
 export function saveSalesSearch(input: { key: unknown; market: unknown; enabled: unknown }) {
-  const prior = searchSettings();
-  const key = typeof input.key === "string" && input.key.trim() ? salesText(input.key, "Brave Search API key", 512) : prior?.key;
-  if (!key || !/^[\x21-\x7e]+$/.test(key)) throw new Error("Enter a Brave Search API key.");
   const market = salesText(input.market, "market or region", 80);
   if (!/^[\p{L}\p{N} .,'-]+$/u.test(market) || typeof input.enabled !== "boolean") throw new Error("Choose a valid market and discovery setting.");
-  privateWrite("sales-search.json", JSON.stringify({ key, market, enabled: input.enabled }));
+  saveBraveDiscoverySettings({ key: input.key, market, enabled: input.enabled });
   return salesSearchStatus();
 }
 
+export function sharedBraveConnection() {
+  const connection = braveSearchStatus();
+  const selectedForSales = !businessSalesStatus().connected;
+  const day = new Date().toISOString().slice(0, 10);
+  const daily = withSales(db => {
+    const demand = demandTest(db);
+    return {
+      claimed: !!db.prepare("SELECT 1 FROM sales_search_runs WHERE day=?").get(day),
+      eligible: Boolean(demand && !demand.blocker),
+    };
+  });
+  return {
+    ...connection,
+    permissions: { salesDiscovery: connection.enabled && selectedForSales, ordinaryResearch: false },
+    salesDiscovery: {
+      selected: selectedForSales, dailyLimit: 1, claimedToday: daily.claimed ? 1 : 0,
+      available: connection.configured && connection.enabled && selectedForSales && daily.eligible && !daily.claimed ? 1 : 0,
+    },
+    providerQuota: null,
+  };
+}
+
 export async function discoverSalesLeads(lease: SalesLease) {
-  const settings = searchSettings();
   const business = businessSalesStatus();
-  const selected = business.connected ? business : settings;
+  const selected = business.connected ? business : braveSearchSettings();
   if (!selected?.enabled) return { added: 0, skipped: true };
   const day = new Date().toISOString().slice(0, 10);
   const claimed = withSales(db => db.transaction(() => {
@@ -968,22 +980,7 @@ export async function discoverSalesLeads(lease: SalesLease) {
       inbound: "supplier price list comparison alternatives inventory data quality",
     };
     const query = `${test.market} ${queries[test.channel]}`;
-    let results: unknown[];
-    if (business.connected) {
-      results = await searchBusiness(lease, query);
-    } else {
-      const params = new URLSearchParams({ q: query, count: "8", safesearch: "strict", text_decorations: "false" });
-      const response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
-        headers: { "X-Subscription-Token": settings!.key, Accept: "application/json" },
-        redirect: "error", signal: AbortSignal.timeout(15_000),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`Search returned HTTP ${response.status}.`);
-      }
-      const data = await response.json();
-      results = Array.isArray(data.web?.results) ? data.web.results.slice(0, 8) : [];
-    }
+    const results = business.connected ? await searchBusiness(lease, query) : await searchBraveForSales(lease, query);
     for (const result of results) {
       if (!result || typeof result !== "object" || !("url" in result)) continue;
       try {

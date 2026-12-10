@@ -11,7 +11,7 @@ import {
   salesDemandHistory, salesDemandAttribution, salesOutcomes, recordSalesOutcome,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection,
   auditVersion, auditOfferVersions,
-  salesSummary, salesOrderHistory,
+  salesSummary, salesOrderHistory, sharedBraveConnection,
 } from "../sales.js";
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail } from "../sales-mail.js";
 import { connectBusinessMcp } from "../integrations/business-mcp.js";
@@ -137,7 +137,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
     return {
-      leads, summary: salesSummary(), offset, search: salesSearchStatus(), mailbox, gmail, business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
+      leads, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail, business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(),
       cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",

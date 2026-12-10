@@ -1,4 +1,5 @@
 import { aud, badge, button, el, get, link, localTime, primary, quiet } from "./workspace-ui.js";
+import { braveConnectionPanel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
 const stylesheet = el("link");
@@ -143,15 +144,15 @@ function connectionPanels(state) {
           field("I checked the provider's usage records.", "approved", { type: "checkbox" }),
         ], values => post({ action: "acknowledge-business-cost", approved: values.has("approved") }))) : null) : null);
   const search = state.search;
+  const brave = braveConnectionPanel(state.brave);
+  brave.id = "brave-connection";
   const searchSection = el("details", "ws-panel",
     el("summary", "", "Business discovery · ", search.enabled && !business.connected ? "Enabled" : "Not enabled"),
     el("p", "ws-meta", "Find public company websites with one Brave Search request per UTC day. Search results are potential leads, not consent or confirmed sales. Brave billing is separate; set a usage limit in your account."),
-    el("p", "", external("Create a Brave Search API key", "https://brave.com/search/api/")),
     form("Save discovery settings", [
-      field("Brave Search API key", "key", { type: "password", required: !search.configured, max: 512 }),
       field("Target market or region", "market", { value: search.market, max: 80 }),
       field("Enable automatic daily discovery", "enabled", { type: "checkbox", checked: search.enabled, required: false }),
-    ], values => post({ action: "save-search", key: values.get("key"), market: values.get("market"), enabled: values.has("enabled") })),
+    ], values => post({ action: "save-search", market: values.get("market"), enabled: values.has("enabled") })),
     search.last ? el("p", "ws-meta", `${search.last.day} · ${search.last.message} ${search.last.found} new sources.`) : null,
       search.enabled && demand && !demand.blocker ? action("Research market now", { action: "discover" }, primary) : null);
   const mail = el("details", "ws-panel",
@@ -168,14 +169,15 @@ function connectionPanels(state) {
       location.assign(result.url);
     }),
     state.gmail.connected ? action("Check replies now", { action: "check-replies" }) : null);
-  if (!search.configured) searchSection.open = true;
+  searchSection.open = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]")?.open ?? !state.brave.configured;
+  searchSection.dataset.braveDiscovery = "";
   if (!state.gmail.connected && search.configured) mail.open = true;
   const legacy = el("details", "ws-panel ws-stack-small",
     el("summary", "", "Existing Brave and Gmail connections"),
-    el("p", "ws-meta", "For workspaces already using these providers. New workspaces only need the MCP connection above."),
-    business.connected ? null : searchSection, mail);
+    el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
+    brave, business.connected ? null : searchSection, mail);
   legacy.id = "legacy-sales-connections";
-  legacy.open = legacyOpen ?? (!business.connected && (search.configured || state.gmail.connected));
+  legacy.open = legacyOpen ?? (location.hash === "#brave-connection" || state.brave.configured || state.gmail.connected);
   $("sales-connections").replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
   $("sales-connections").className = "ws-stack-small";
 }
@@ -656,7 +658,10 @@ $("sales-reload").addEventListener("click", () => perform($("sales-reload"), asy
 addEventListener("pagehide", () => {
   for (const input of document.querySelectorAll("#sales-page input[type=password]")) input.value = "";
 });
-load().then(() => { $("sales-status").textContent = ""; }).catch(error => {
+load().then(() => {
+  $("sales-status").textContent = "";
+  if (location.hash === "#brave-connection") $("brave-connection")?.scrollIntoView({ block: "start" });
+}).catch(error => {
   $("sales-status").textContent = error.message;
   $("sales-page").setAttribute("aria-busy", "false");
 });

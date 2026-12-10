@@ -57,8 +57,12 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
     const headers = new Headers(init?.headers);
     if (url.hostname === "api.search.brave.com") {
-      searches++;
       expect(headers.get("X-Subscription-Token")).toBe("fixture-search-key");
+      if (url.searchParams.get("q") === "Public search connection check") {
+        expect(url.searchParams.get("count")).toBe("1");
+        return Response.json({ type: "search", web: { results: [] } });
+      }
+      searches++;
       expect(url.searchParams.get("q")).toContain("Australia wholesale distributors");
       return Response.json({ web: { results: [{ title: "Example distributor", url: "https://example.net/distribution",
         description: "Wholesale distribution and procurement services." }] } });
@@ -139,6 +143,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("No prospects yet.", { exact: false }).waitFor();
     await page.getByText("Existing Brave and Gmail connections", { exact: true }).click();
     await page.getByLabel("Brave Search API key").fill("fixture-search-key");
+    await page.getByLabel("I approve one connection-check request, which may be billed by Brave.").check();
+    await page.getByRole("button", { name: "Check and save Brave Search" }).click();
+    await page.getByRole("button", { name: "Reconnect Brave Search" }).waitFor();
     await page.getByLabel("Enable automatic daily discovery").check();
     await page.getByRole("button", { name: "Save discovery settings" }).click();
     await page.getByText("Business discovery · Enabled", { exact: true }).waitFor();

@@ -175,6 +175,11 @@
 
         <p><a class="ws-link" data-setup-practice href="/work?view=sample&amp;from=setup">Try a practice job</a></p>
       </section>
+      <section class="setup-page" data-step="optional-connections" hidden>
+        <h2 tabindex="-1">Connect shared tools</h2>
+        <p>Set up a connection once for your fleet, or skip and manage it later in Connectors. Saved connections stay available even if you exit setup.</p>
+        <div id="setup-optional-connections" class="ws-stack-small"></div>
+      </section>
       <section class="setup-page" data-step="review" hidden>
         <h2 tabindex="-1">Review your agent</h2>
         <div class="ws-review-row"><strong id="review-name"></strong><button type="button" class="button button-quiet" id="review-edit-name">Edit name</button></div>
@@ -191,6 +196,7 @@
           <div class="ws-review-row"><p id="review-spending"></p><button type="button" class="button button-quiet" id="review-edit-spending">Edit spending</button></div>
         </div>
         <div class="ws-review-row"><p id="review-connection">ChatGPT connected</p><button type="button" class="button button-quiet" id="review-edit-key">Edit connection</button></div>
+        <div class="ws-review-row" id="review-optional-connections" hidden><p id="review-optional-status">Optional shared tools</p><button type="button" class="button button-quiet" id="review-edit-connectors">Manage shared tools</button></div>
         <p id="review-start">Creating the agent saves its setup and queues its first job to start automatically. Purchases and external actions still require your approval.</p>
         <details id="setup-id-options">
           <summary>Workspace ID</summary>

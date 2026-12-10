@@ -157,7 +157,8 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     await page.getByText("GPT-6 Luna access checked.").waitFor();
     await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
     await page.getByText("Connected as fixture@example.com · gpt-6.2-sol").waitFor();
-    await page.getByRole("button", { name: "Review setup" }).click();
+    await page.getByRole("button", { name: "Continue to shared tools" }).click();
+    await page.getByRole("button", { name: "Skip for now" }).click();
     await page.getByRole("button", { name: "Create Chief of Staff" }).click();
     await page.getByRole("heading", { name: "What can I help with?", exact: true, level: 1 }).waitFor();
     const directory = path.join(home, "agents/chief-of-staff");
