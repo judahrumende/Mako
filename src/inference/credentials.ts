@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { withFleetLock, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, fleetDirectory, loadAgent, readProviderCredential, stateFile, type ProviderId } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { createOpenRouter, OPENROUTER_MODEL } from "./openrouter.js";
+import { createOpenRouter, InferenceStop, OPENROUTER_MODEL } from "./openrouter.js";
 import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { chatGptStatus } from "./chatgpt-session.js";
 import { openAiStatus } from "./openai-session.js";
@@ -117,12 +117,14 @@ function withKeyLock<T>(key: string, action: () => Promise<T>) {
   return withFleetLock(path.join(fleetDirectory(), "provider-keys"), `provider-key-${credentialFingerprint(key)}`, action);
 }
 
-export async function assignProviderKey(id: string, key: string): Promise<void> {
-  const saved = await withKeyLock(key, async () => {
-    checkKeyAssignment(id, key, true);
-    return true;
-  });
-  if (!saved) throw new Error("This provider key is being checked by another agent.");
+export function withProviderKeyAssignment<T>(id: string, key: string, action: (assign: () => void) => Promise<T>): Promise<T | undefined> {
+  return withKeyLock(key, () => action(() => {
+    try {
+      checkKeyAssignment(id, key, true);
+    } catch {
+      throw new InferenceStop("auth", "Provider key could not be assigned to this agent.");
+    }
+  }));
 }
 
 export async function replaceCredential(id: string, provider: ProviderId, candidate: string, transport = fetch) {

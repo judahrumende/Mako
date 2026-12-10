@@ -11,7 +11,7 @@ import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { requireChiefModel, type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
 import { runLocalAutomaton } from "./local-loop.js";
-import { assignProviderKey } from "../inference/credentials.js";
+import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../supervisor.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
@@ -31,12 +31,21 @@ function hasVerifiedArtifact(workspace: string, artifact: string | undefined, wr
   }
 }
 
-async function assignKey(id: string, key: string): Promise<void> {
+type OpenRouterProvider = ReturnType<typeof providerOptions>;
+
+async function withOpenRouterAdmission(id: string, config: ReturnType<typeof loadAgent>, directory: string,
+  run: (provider: () => OpenRouterProvider) => Promise<WorkResult>): Promise<WorkResult> {
+  let provider: OpenRouterProvider;
   try {
-    await assignProviderKey(id, key);
-  } catch {
-    throw new InferenceStop("auth", "Provider key could not be assigned to this agent.");
+    provider = providerOptions(config, directory);
+  } catch (error) {
+    return run(() => { throw error; });
   }
+  if (!provider.verifyCap || !provider.apiKey) return run(() => provider);
+  return await withProviderKeyAssignment(id, provider.apiKey, assign => run(() => {
+    assign();
+    return provider;
+  })) ?? { state: "busy", error: "Provider key is in use. No new job started." };
 }
 
 type DashboardRun = { requestId: string; prompt: string } & (
@@ -54,9 +63,14 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
     const config = loadAgent(directory);
     if (unattended && (fleetPaused() || !canRunUnattended(config))) return { state: "idle" as const };
     return withExecutionSlot(fleetDirectory(), async () => {
-      const run = () => runClaimedWork(id, directory, config, lease, unattended, dashboardRun);
+      const selection = dashboardRun?.kind === "chief-chat" ? dashboardRun.modelSelection : undefined;
+      const runWithProvider = (provider = () => providerOptions(config, directory)) =>
+        runClaimedWork(id, directory, config, lease, unattended, dashboardRun, provider);
+      const run = () => (selection?.provider ?? config.providerChain[0]) === "openrouter"
+        ? withOpenRouterAdmission(id, config, directory, runWithProvider)
+        : runWithProvider();
       const usesSharedAccount = config.providerChain[0] !== "openrouter" ||
-        (dashboardRun?.kind === "chief-chat" && dashboardRun.modelSelection?.provider === "chatgpt");
+        selection?.provider === "chatgpt";
       return usesSharedAccount ? withProviderAccount(fleetDirectory(), "read", run) : run();
     });
   });
@@ -64,7 +78,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
 }
 
 async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, lease: WorkerLease,
-  unattended: boolean, dashboardRun?: DashboardRun): Promise<WorkResult> {
+  unattended: boolean, dashboardRun: DashboardRun | undefined, openRouterProvider: () => OpenRouterProvider): Promise<WorkResult> {
     const db = createDatabase(stateFile(directory));
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -180,12 +194,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               }
             },
           };
-        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) : await (async () => {
-          const provider = providerOptions(config, directory);
-          if (provider.verifyCap && provider.apiKey) await assignKey(id, provider.apiKey);
-          return createOpenRouter({ ...inferenceOptions, ...provider,
+        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) :
+          createOpenRouter({ ...inferenceOptions, ...openRouterProvider(),
             requestCeilingNanos: unattended && config.unattended ? config.unattended.maxRequestNanos : undefined });
-        })();
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;

@@ -6,10 +6,11 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { chromium } from "playwright";
 import { createDashboardServer } from "../dashboard/server.js";
-import { createConfiguredAgent, stateFile, setUnattended } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, stateFile, setUnattended } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { work } from "../agent/worker.js";
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -306,20 +307,55 @@ it("excludes concurrent use of one capped OpenRouter key without blocking anothe
     const post = (id: string, route: string, value: unknown) => actualFetch(`${origin}/api/agents/${id}/${route}`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
     });
-    const start = (id: string) => post(id, "run", { requestId: randomUUID(), prompt: "Write a short research brief." });
+    const start = (id: string, requestId = randomUUID()) => post(id, "run", { requestId, prompt: "Write a short research brief." });
     for (const id of ["alpha", "beta", "gamma"]) {
       await createConfiguredAgent({ id, name: id, instructions: "Draft only.", openRouterKey: id === "gamma" ? "other-fixture" : "shared-fixture" });
     }
+    const betaDirectory = agentDirectory("beta");
+    setUnattended(betaDirectory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+    const betaDb = createDatabase(stateFile(betaDirectory));
+    const betaJobs = new JobStore(betaDb.raw);
+    const queued = betaJobs.enqueue("Prepare a report.");
+    betaDb.close();
+    const betaRun = randomUUID();
     runs.push(post("alpha", "test-model", { provider: "openrouter", key: "shared-fixture" }));
     await vi.waitFor(() => expect(keys).toEqual(["Bearer shared-fixture"]), { timeout: 5000 });
-    expect(await (await start("beta")).json()).toMatchObject({ state: "failed" });
+    const busy = await start("beta", betaRun);
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toEqual({ error: "Provider key is in use. No new job started." });
+    expect(await work("beta", true)).toMatchObject({ state: "busy" });
+    const waiting = createDatabase(stateFile(betaDirectory));
+    try {
+      const jobs = new JobStore(waiting.raw);
+      expect(jobs.recent()).toEqual([expect.objectContaining({ id: queued, state: "queued", attempts: 0 })]);
+      expect(jobs.pauseReason()).toBeUndefined();
+      expect(waiting.raw.prepare("SELECT * FROM provider_usage").all()).toEqual([]);
+    } finally { waiting.close(); }
     runs.push(start("gamma"));
     await vi.waitFor(() => expect(keys).toEqual(["Bearer shared-fixture", "Bearer other-fixture"]), { timeout: 5000 });
     release();
     expect((await Promise.all(runs)).map(response => response.status)).toEqual([200, 200]);
-    expect(await (await start("beta")).json()).toMatchObject({ state: "succeeded" });
+    expect(await (await start("beta", betaRun)).json()).toEqual({ id: `dashboard-${betaRun}`, state: "succeeded" });
+    expect(await work("beta", true)).toMatchObject({ jobId: queued, state: "succeeded" });
+    const completed = createDatabase(stateFile(betaDirectory));
+    try {
+      expect(completed.raw.prepare("SELECT job_id, status, reserved_cost_nanos, cost_nanos FROM provider_usage ORDER BY rowid").all()).toEqual([
+        { job_id: `dashboard-${betaRun}`, status: "actual", reserved_cost_nanos: null, cost_nanos: 1400 },
+        { job_id: queued, status: "actual", reserved_cost_nanos: 1_000_000, cost_nanos: 1400 },
+      ]);
+    } finally { completed.close(); }
     expect(await (await start("alpha")).json()).toMatchObject({ state: "failed" });
-    expect(keys).toEqual(["Bearer shared-fixture", "Bearer other-fixture", "Bearer shared-fixture"]);
+    const alphaDirectory = agentDirectory("alpha");
+    setUnattended(alphaDirectory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+    const alphaDb = createDatabase(stateFile(alphaDirectory));
+    try {
+      const jobs = new JobStore(alphaDb.raw);
+      const id = jobs.enqueue("Prepare a report.");
+      expect(await work("alpha", true)).toMatchObject({ jobId: id, state: "queued" });
+      expect(jobs.pauseReason()).toBe("Provider key could not be assigned to this agent.");
+      expect(alphaDb.raw.prepare("SELECT job_id FROM provider_usage").all()).toEqual([{ job_id: null }]);
+    } finally { alphaDb.close(); }
+    expect(keys).toEqual(["Bearer shared-fixture", "Bearer other-fixture", "Bearer shared-fixture", "Bearer shared-fixture"]);
   } finally {
     release();
     await Promise.allSettled(runs);
