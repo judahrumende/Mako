@@ -4,6 +4,7 @@ import type { ChatMessage } from "../types.js";
 import { initializeUsage, readUsage } from "../inference/openrouter.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./database.js";
+import { interruptSubagents } from "./subagents.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -456,6 +457,7 @@ export class JobStore {
       const retry = action === "retry" && state === "queued";
       const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
       this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action);
+      interruptSubagents(this.db, job.id, error);
       if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
       if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
       if (action === "pause") this.pause(error);

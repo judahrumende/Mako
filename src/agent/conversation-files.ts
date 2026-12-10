@@ -39,6 +39,7 @@ type Options = {
   workspace: string;
   readOnlyFiles: readonly string[];
   beforeEffect: () => void;
+  subagentId?: string;
 };
 
 export function conversationFileExecutor(options: Options) {
@@ -48,7 +49,7 @@ export function conversationFileExecutor(options: Options) {
     const operation = isFileOperation(name) ? name : "unavailable";
     let input: ReturnType<typeof parseInput> | undefined;
     try { input = parseInput(raw); } catch { /* Invalid and potentially sensitive input is not public evidence. */ }
-    const id = beginFileOperation(db, jobId, operation, operation === "unavailable" ? null : input?.path ?? null);
+    const id = beginFileOperation(db, jobId, operation, operation === "unavailable" ? null : input?.path ?? null, options.subagentId);
     let result: string, detail: string;
     try {
       if (operation === "unavailable" || !input) throw new Error("Unavailable tool or invalid arguments.");

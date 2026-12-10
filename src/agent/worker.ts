@@ -225,7 +225,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             instructions: [config.instructions, config.businessAssignment?.procedure].filter(Boolean).join("\n\n"),
             prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
-            inference, active, beforeEffect: () => jobs.markEffect(job),
+            inference, runner: { provider: providerId, model: inference.getDefaultModel() },
+            active, beforeEffect: () => jobs.markEffect(job),
             activity: kind => recordChiefActivity(db.raw, job.id, kind),
             checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint),
           });

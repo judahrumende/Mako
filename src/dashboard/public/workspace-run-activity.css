@@ -49,3 +49,22 @@
 .ws-run-activity[data-waiting="true"] .ws-run-icon { color: var(--ac-waiting); }
 .ws-run-activity[data-state="needs_review"] .ws-run-icon { color: var(--ac-attention); }
 .ws-run-activity .ac-status .ac-spinner { width: 12px; height: 12px; }
+
+.ws-subagent-cards { display: grid; gap: var(--space-2); }
+.ws-subagent-card { border: 1px solid var(--border); border-radius: var(--radius-control); min-width: 0; }
+.ws-subagent-summary { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; list-style: none; padding: 8px; min-height: 44px; }
+.ws-subagent-summary::-webkit-details-marker { display: none; }
+.ws-subagent-summary::marker { content: ""; }
+.ws-subagent-summary:hover { background: var(--hover); border-radius: var(--radius-control); }
+.ws-subagent-card[open] > .ws-subagent-summary .ws-run-chevron { transform: rotate(90deg); }
+.ws-subagent-heading { display: grid; min-width: 0; flex: 1; gap: 2px; overflow-wrap: anywhere; }
+.ws-subagent-title { color: var(--text); font-weight: 600; }
+.ws-subagent-status { flex: none; font-size: .75rem; }
+.ws-subagent-runner { display: flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 400; }
+.ws-subagent-provider { background: currentColor; width: 14px; height: 14px; flex: none; border-radius: 50%; }
+.ws-subagent-provider[data-provider="openrouter"] { mask: url("/design-system/assets/openrouter.svg") center / contain no-repeat; border-radius: 0; }
+.ws-subagent-provider:is([data-provider="openai"], [data-provider="chatgpt"]) { mask: url("/design-system/assets/openai.svg") center / contain no-repeat; border-radius: 0; }
+.ws-subagent-body { padding: 8px 12px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.ws-subagent-body p { white-space: pre-wrap; margin: 4px 0; font-weight: 400; }
+.ws-subagent-message + .ws-subagent-message { margin-block-start: var(--space-2); }
+.ws-subagent-message small { color: var(--text-subtle); }

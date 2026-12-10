@@ -689,7 +689,7 @@ function renderTurn(turn, message) {
   turn.activity.update({
     state, label: heading, events: message.activity,
     startedAt: message.startedAt, finishedAt: message.finishedAt,
-    lastObservedAt: message.lastObservedAt, attempts: message.attempts,
+    lastObservedAt: message.lastObservedAt, attempts: message.attempts, subagents: message.subagents,
     outputLink: agentsWorkspace ? { label: "View job record", href: jobPath("chief-of-staff", message.jobId) } : undefined,
     waiting: !final && !provisional && (state === "queued" || active && !recovering && /waiting for response/i.test(lastLabel)),
   });

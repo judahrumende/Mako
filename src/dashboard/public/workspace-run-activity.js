@@ -32,6 +32,71 @@ export function providerLabel(provider) {
     "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex" }[provider] ?? provider ?? "Runner unavailable";
 }
 
+function createSubagentCard(runKey, id) {
+  const status = el("span", "ac-status ws-subagent-status");
+  const mark = el("span", "ac-mark"); mark.setAttribute("aria-hidden", "true");
+  const state = el("span");
+  status.append(mark, state);
+  const title = el("strong", "ws-subagent-title");
+  const runner = el("span", "ws-subagent-runner");
+  const provider = el("span", "ws-subagent-provider");
+  provider.setAttribute("aria-hidden", "true");
+  const model = el("span");
+  runner.append(provider, model);
+  const summary = el("summary", "ws-subagent-summary",
+    el("span", "ws-subagent-heading", title, runner), status, icon("next", "ws-run-chevron"));
+  const body = el("div", "ws-subagent-body");
+  const card = el("details", "ws-subagent-card", summary, body);
+  card.dataset.subagentId = id;
+  const key = `archipelago.subagent:${runKey}:${id}`;
+  try { card.open = sessionStorage.getItem(key) === "open"; } catch {}
+  card.addEventListener("toggle", () => {
+    try { sessionStorage.setItem(key, card.open ? "open" : "closed"); } catch {}
+  });
+  let signature;
+  const section = (heading, ...content) => el("section", "ws-run-section", el("h3", "", heading), ...content);
+  function update(child, parentState) {
+    const current = child.status === "running" && parentState === "unconfirmed" ? "unconfirmed" : child.status;
+    const visual = {
+      running: ["running", "Working", "ac-spinner"], succeeded: ["done", "Completed", "ph ph-check-circle"],
+      failed: ["failed", "Failed", "ph ph-x-circle"], blocked: ["attention", "Blocked", "ph ph-warning-circle"],
+      interrupted: ["cancelled", "Interrupted", "ph ph-minus-circle"], unconfirmed: ["unavailable", "Status unavailable", "ph ph-clock"],
+    }[current];
+    status.dataset.state = visual[0];
+    state.textContent = visual[1];
+    mark.className = `ac-mark ${visual[2]}`;
+    title.textContent = `Subagent · ${child.title}`;
+    const identity = child.actualRunner ?? child.selectedRunner;
+    provider.dataset.provider = identity.provider;
+    model.textContent = `${providerLabel(identity.provider)} · ${identity.model ?? "Model unavailable"}` +
+      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected");
+    const next = JSON.stringify(child);
+    if (next === signature) return;
+    signature = next;
+    const transcript = child.messages.map(message => el("div", "ws-subagent-message",
+      el("small", "", message.tool ? `Tool · ${message.tool}` :
+        ({ system: "Instructions", user: "Prompt", assistant: "Response", tool: "Tool result" })[message.role]),
+      message.content ? el("p", "", message.content) : null,
+      message.tools?.length ? el("p", "", `Called: ${message.tools.join(", ")}`) : null));
+    body.replaceChildren(...[
+      section("Assigned task", el("p", "", child.task),
+        el("small", "", [`Started ${clock.format(new Date(child.startedAt))}`,
+          durationLabel(child.startedAt, child.finishedAt)].filter(Boolean).join(" · "))),
+      section("Messages", ...transcript),
+      child.attempts.length ? section("Provider activity", ...child.attempts.map(attempt => el("p", "",
+        [clock.format(new Date(attempt.startedAt)), providerLabel(attempt.provider), attempt.reportedModel || attempt.requestedModel, attempt.status,
+          attempt.failureReason].filter(Boolean).join(" · ")))) : null,
+      child.activity.length ? section("Workspace activity", ...child.activity.map(event => el("p", "",
+        [clock.format(new Date(event.at)), event.label, event.detail, event.status].filter(Boolean).join(" · ")))) : null,
+      child.files.length ? section("Associated files", ...child.files.map(file => el("p", "",
+        `${file.path} · ${file.operation}`))) : null,
+      child.result ? section("Result", el("p", "", child.result)) : null,
+      child.error ? section("Blocker", el("p", "", child.error)) : null,
+    ].filter(Boolean));
+  }
+  return { card, update };
+}
+
 export function createRunActivity(runKey) {
   const dense = document.body.classList.contains("ws-agents-workspace");
   const root = el("div", "ws-run-activity");
@@ -69,15 +134,26 @@ export function createRunActivity(runKey) {
       } catch {}
     });
   }
-  root.append(flatEvents, plain, disclosure);
+  const children = el("div", "ws-subagent-cards");
+  const childCards = new Map();
+  root.append(flatEvents, plain, disclosure, children);
   let rendered;
   let waitTimer;
   let waiting = false;
 
   function update({ state, label, events = [], waiting: nextWaiting = false, publicSummary, outputLink,
-    startedAt, finishedAt, lastObservedAt, attempts = [] }) {
+    startedAt, finishedAt, lastObservedAt, attempts = [], subagents = [] }) {
     root.dataset.state = state;
     root.dataset.waiting = String(nextWaiting);
+    for (const child of subagents) {
+      let view = childCards.get(child.id);
+      if (!view) {
+        view = createSubagentCard(runKey, child.id);
+        childCards.set(child.id, view);
+        children.append(view.card);
+      }
+      view.update(child, state);
+    }
     const duration = durationLabel(startedAt, finishedAt ?? lastObservedAt);
     const expandedContent = events.length > 0 || Boolean(publicSummary || outputLink || attempts.length);
     const focused = document.activeElement === toggle;

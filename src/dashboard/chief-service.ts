@@ -18,6 +18,7 @@ import { chiefModelCatalog, parseChiefModelSelection, requireChiefModel } from "
 import { conversationTitle, createWorkSession, decideWorkSession, initializeWorkSessions, workSessionEvidence, type SessionRoute } from "./work-sessions.js";
 import { conversationMemory } from "./conversation-memory.js";
 import { delegationsForJob, type Delegation, type DelegationResult } from "./delegation-service.js";
+import { subagentsForJob } from "../state/subagents.js";
 
 const chief = "chief-of-staff";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -253,7 +254,8 @@ function publicJob(agentId: string, db: Database.Database, message: Message) {
     state: job?.state ?? (message.dispatchError ? "failed" : "queued"),
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,
     sources: job ? sourceEvidence(agentId, [id]).sources : [],
-    activity, attempts: job ? jobAttempts(db, id) : [], currentActivity: evidence?.activity, partialOutput, proposal: proposal && !worker, worker,
+    activity, attempts: job ? jobAttempts(db, id) : [], subagents: job ? subagentsForJob(db, id) : [],
+    currentActivity: evidence?.activity, partialOutput, proposal: proposal && !worker, worker,
     startedAt: evidence?.startedAt ?? null, finishedAt: evidence?.finishedAt ?? null,
     lastEventAt: evidence?.lastEventAt ?? message.createdAt, lastObservedAt: evidence?.lastObservedAt ?? null,
     fresh: evidence?.fresh ?? false, execution: evidence?.execution ?? "inactive",

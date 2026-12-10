@@ -23,6 +23,12 @@ export function initializeConversationFiles(db: Database.Database) {
     );
     CREATE INDEX IF NOT EXISTS conversation_file_operations_job ON conversation_file_operations(jobId,id);
   `);
+  db.transaction(() => {
+    const columns = db.prepare<[], { name: string }>("PRAGMA table_info(conversation_file_operations)").all();
+    if (!columns.some(column => column.name === "subagentId")) {
+      db.exec("ALTER TABLE conversation_file_operations ADD COLUMN subagentId TEXT");
+    }
+  }).immediate();
 }
 
 function hasFileWork(db: Database.Database) {
@@ -40,24 +46,25 @@ export function registerFileWork(db: Database.Database, scope: FileWorkScope) {
     .run(scope.jobId, scope.agentId, scope.conversationId);
 }
 
-export function beginFileOperation(db: Database.Database, jobId: string, operation: FileOperation | "unavailable", path: string | null) {
-  return db.prepare("INSERT INTO conversation_file_operations(jobId,operation,path,at,status,detail) VALUES (?,?,?,?,'pending','')")
-    .run(jobId, operation, path, Date.now()).lastInsertRowid;
+export function beginFileOperation(db: Database.Database, jobId: string, operation: FileOperation | "unavailable", path: string | null, subagentId?: string) {
+  return db.prepare("INSERT INTO conversation_file_operations(jobId,operation,path,at,status,detail,subagentId) VALUES (?,?,?,?,'pending','',?)")
+    .run(jobId, operation, path, Date.now(), subagentId ?? null).lastInsertRowid;
 }
 
 export function finishFileOperation(db: Database.Database, id: number | bigint, status: "succeeded" | "failed", detail: string) {
   db.prepare("UPDATE conversation_file_operations SET status=?,detail=? WHERE id=?").run(status, detail, id);
 }
 
-export function fileWorkActivity(db: Database.Database, jobId: string): PublicActivity[] {
+export function fileWorkActivity(db: Database.Database, jobId: string, subagentId?: string): PublicActivity[] {
   if (!hasFileWork(db)) return [];
   const labels = {
     list_files: "List workspace folder", read_file: "Read workspace file",
     write_file: "Write workspace file", mkdir: "Create workspace folder", unavailable: "Unavailable tool",
   };
-  const events = db.prepare<[string], {
+  const events = db.prepare<[string, ...string[]], {
     operation: keyof typeof labels; path: string | null; at: number; status: string; detail: string;
-  }>("SELECT operation,path,at,status,detail FROM conversation_file_operations WHERE jobId=? ORDER BY id").all(jobId);
+  }>(`SELECT operation,path,at,status,detail FROM conversation_file_operations WHERE jobId=?
+    ${subagentId ? "AND subagentId=?" : ""} ORDER BY id`).all(jobId, ...(subagentId ? [subagentId] : []));
   return events.map(event => ({
     label: event.operation === "write_file" && event.status === "succeeded" ? "Wrote workspace file" : labels[event.operation],
     kind: event.status === "failed" ? "warning" : "file",
@@ -67,13 +74,14 @@ export function fileWorkActivity(db: Database.Database, jobId: string): PublicAc
   }));
 }
 
-export function fileWorkEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[]): FileEvidence[] {
+export function fileWorkEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[], subagentId?: string): FileEvidence[] {
   if (!hasFileWork(db)) return [];
-  return db.prepare<{ agent: string; jobs: string | null }, FileEvidence>(
+  return db.prepare<{ agent: string; jobs: string | null; child?: string }, FileEvidence>(
     `SELECT w.agentId,w.conversationId,w.jobId,o.path,o.operation,MAX(o.at) AS at
      FROM conversation_file_operations o JOIN conversation_file_work w ON w.jobId=o.jobId
      WHERE w.agentId=@agent AND o.status='succeeded' AND o.path<>'.' AND o.operation IN ('read_file','write_file','mkdir')
      AND (@jobs IS NULL OR w.jobId IN (SELECT value FROM json_each(@jobs)))
+     ${subagentId ? "AND o.subagentId=@child" : ""}
      GROUP BY w.jobId,o.path,o.operation ORDER BY MAX(o.id) DESC`,
-  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
+  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds), ...(subagentId ? { child: subagentId } : {}) });
 }

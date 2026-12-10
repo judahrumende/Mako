@@ -11,6 +11,8 @@ import { InferenceStop, type OpenRouterClient } from "../inference/openrouter.js
 import type { ActivityKind } from "../state/chief-activity.js";
 import type { JobCheckpoint } from "../state/jobs.js";
 import type { InferenceToolDefinition } from "../types.js";
+import { subagentTool } from "./subagent-tool.js";
+import { subagentCheckpointRequest, type SubagentRunner } from "../state/subagents.js";
 
 type Tool = {
   definition: InferenceToolDefinition;
@@ -24,6 +26,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   instructions: string;
   prompt: string;
   inference: OpenRouterClient;
+  runner: SubagentRunner;
   active: () => void;
   activity: (kind: ActivityKind) => void;
   checkpoint: (requestId: string, data: JobCheckpoint) => void;
@@ -53,6 +56,7 @@ export async function runConversationTools(options: Options): Promise<string> {
     const name = definition.function.name;
     registry.set(name, { definition, advertised: mailConfigured, run: raw => mail(name, raw) });
   }
+  registry.set("spawn_subagent", subagentTool(options));
   registry.set("web_search", {
     definition: { type: "function", function: {
       name: "web_search",
@@ -100,6 +104,6 @@ export async function runConversationTools(options: Options): Promise<string> {
       active();
       messages.push({ role: "tool", tool_call_id: id, content });
     }
-    options.checkpoint(response.id, { messages });
+    options.checkpoint(subagentCheckpointRequest(options.db, scope.jobId, response.id), { messages });
   }
 }

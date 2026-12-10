@@ -24,7 +24,7 @@ const fixture = createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   const turn = ++turns;
-  assert.deepEqual(payload.tools.map(tool => tool.function.name).sort(), ["list_files", "mkdir", "read_file", "write_file"]);
+  assert.deepEqual(payload.tools.map(tool => tool.function.name).sort(), ["list_files", "mkdir", "read_file", "spawn_subagent", "write_file"]);
   if (turn === 2) await update;
   if (turn === 3) await answer;
   const calls = turn === 1 ? [
