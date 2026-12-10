@@ -4,7 +4,7 @@
 
 **Blocked by:** 17: Real subagent spawning.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] A parent can initiate multiple independent Subagent tasks under one active top-level job.
 - [ ] At least two authorized Subagents can execute simultaneously, with independent actual states and results visible in the parent Conversation.
