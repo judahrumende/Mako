@@ -85,6 +85,8 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-context-tabs .ac-tab::after { display: none; }
 .agents-context-identity { display: flex; gap: 10px; align-items: center; padding: 16px 16px 12px; }
 .agents-context-identity strong { font-weight: 600; }
+.agents-context-scope { display: flex; align-items: center; gap: 8px; padding: 0 16px 12px; }
+.agents-context-scope select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--ac-control); border-radius: var(--ac-r-control); background: var(--ac-canvas); color: var(--ac-ink); font: inherit; }
 .agents-context-body { padding: 0 14px 16px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .agents-group { margin-bottom: 14px; }
 .workspace-ui .agents-group > summary { display: flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 4px; list-style: none; font-size: var(--ac-caption); font-weight: 600; color: var(--ac-quiet); }
@@ -156,6 +158,7 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 }
 @media (pointer: coarse), (max-width: 767px) {
   .agents-context-tabs .ac-tab, .agents-child, .agents-task-row, .agents-mini-action, .agents-filter > summary { min-height: 44px; }
+  .agents-context-scope select { min-height: 44px; }
   .agents-mini-action { min-width: 36px; }
   .agents-pin, .agents-agent-settings { opacity: 1; position: static; width: 36px; }
   .agents-bot-line:hover .agents-bot-row, .agents-bot-line:focus-within .agents-bot-row { padding-right: 5px; }

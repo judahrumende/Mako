@@ -288,6 +288,37 @@ export async function dispatchChiefMessage(): Promise<boolean> {
   return true;
 }
 
+type DecisionKind = "proposal" | "sales" | "purchase";
+type OwnerDecision = { id: string; kind: DecisionKind; title: string; href: string; action: string };
+
+export function workspaceOwnerDecisions(agentId?: string, jobIds?: readonly string[]) {
+  const rows: OwnerDecision[] = [];
+  const unavailable: DecisionKind[] = [];
+  const matches = (id: string) => jobIds === undefined || jobIds.includes(id);
+  if (!agentId || agentId === chief) try {
+    const workers = linkedWorkers();
+    const proposals = workspaceProposals(-1).filter(item => matches(item.id) && !workers.has(item.id));
+    rows.push(...proposals.map(item => ({
+      id: item.id, title: item.name, href: `/inbox/worker-proposals/${item.id}`, action: "Review proposed agent", kind: "proposal" as const,
+    })));
+  } catch { unavailable.push("proposal"); }
+  if ((!agentId || agentId === chief) && jobIds === undefined) try {
+    const decisions = salesDecisions(-1).pending;
+    rows.push(...decisions.map(item => ({
+      id: item.id, title: item.organization, href: `/work?view=sales&lead=${encodeURIComponent(item.id)}`, action: item.reason, kind: "sales" as const,
+    })));
+  } catch { unavailable.push("sales"); }
+  try {
+    const purchases = withFinance(finance => finance.purchases().filter(item =>
+      item.status === "pending" && (!agentId || item.agent === agentId) &&
+      (jobIds === undefined || (item.id.startsWith(`${item.agent}:`) && matches(item.id.slice(item.agent.length + 1))))));
+    rows.push(...purchases.map(item => ({
+      id: item.id, title: item.merchant, href: `/finance?tab=purchases&agent=${encodeURIComponent(item.agent)}`, action: "Review purchase", kind: "purchase" as const,
+    })));
+  } catch { unavailable.push("purchase"); }
+  return { rows, unavailable };
+}
+
 export function chiefOverview() {
   let identity;
   let identityAvailable = true;
@@ -311,32 +342,19 @@ export function chiefOverview() {
   let search = { searchStatus: null, sources: [] } as ReturnType<typeof chiefSearchActivity>;
   let searchUnavailable = false;
   try { search = chiefSearchActivity(); } catch { partial = searchUnavailable = true; }
-  try {
-    const workers = linkedWorkers();
-    const proposals = workspaceProposals(-1).filter(item => !workers.has(item.id));
-    snapshot.summary.review += proposals.length;
-    attention.push(...proposals.slice(0, 30).map(item => ({
-      title: item.name, href: `/inbox/worker-proposals/${item.id}`, action: "Review proposed agent",
-    })));
-  } catch { partial = true; }
-  try {
-    const decisions = salesDecisions(-1).pending;
-    snapshot.summary.review += decisions.length;
-    attention.push(...decisions.slice(0, 20).map(item => ({
-      title: item.organization, href: `/work?view=sales&lead=${encodeURIComponent(item.id)}`, action: item.reason,
-    })));
-  } catch { partial = true; }
-  try {
-    const purchases = withFinance(finance => finance.purchases().filter(item => item.status === "pending"));
-    snapshot.summary.review += purchases.length;
-    attention.push(...purchases.slice(0, 10).map(item => ({
-      title: item.merchant, href: `/finance?tab=purchases&agent=${encodeURIComponent(item.agent)}`, action: "Review purchase",
-    })));
-  } catch { partial = true; }
+  const decisions = workspaceOwnerDecisions();
+  snapshot.summary.review += decisions.rows.length;
+  partial ||= decisions.unavailable.length > 0;
+  const decisionLimits = { proposal: 30, sales: 20, purchase: 10 };
+  for (const kind of ["proposal", "sales", "purchase"] as const) {
+    attention.push(...decisions.rows.filter(row => row.kind === kind).slice(0, decisionLimits[kind])
+      .map(({ title, href, action }) => ({ title, href, action })));
+  }
   snapshot.summary.complete = !partial;
   let composerModels = null;
   if (identity) try { composerModels = chiefModelCatalog(loadAgent(agentDirectory(chief)), agentDirectory(chief)); } catch { /* Model availability is separate from workspace status. */ }
   return { profile: identity?.profile ?? null, composerModels, conversations: identity?.conversations ?? [],
-    archivedConversations: identity?.archivedConversations ?? [], ...snapshot, attention, ...search, searchUnavailable, partial,
+    archivedConversations: identity?.archivedConversations ?? [], conversationsUnavailable: !identityAvailable,
+    ...snapshot, attention, ...search, searchUnavailable, partial,
     ...workspaceChiefEvidence(), partialAgents, paused: identity?.paused ?? fleetPaused(), operation: undefined };
 }

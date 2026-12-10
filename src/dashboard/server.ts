@@ -19,7 +19,7 @@ import { dispatchDashboardWork, observeDispatcher } from "../supervisor.js";
 import { completeMailSignIn } from "../sales-mail.js";
 import { salesService, salesTick, salesDecisions } from "./sales-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
-import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchChiefMessage } from "./chief-service.js";
+import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchChiefMessage, workspaceOwnerDecisions } from "./chief-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const assets = new Map([
@@ -591,6 +591,26 @@ async function handleRequest(
   if (pathname === "/api/agents" && request.method === "GET") {
     send(response, 200, JSON.stringify(await getFleetOverview()), "application/json; charset=utf-8");
     return;
+  }
+  const agentWork = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/context$/.exec(pathname);
+  if (agentWork?.[1] && request.method === "GET") {
+    if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "")) {
+      return sendJson(response, 403, { error: "Local access only." });
+    }
+    const { parseWorkspaceWork, workspaceAgentWork } = await import("./workspace-reads.js");
+    let work;
+    try {
+      work = parseWorkspaceWork(searchParams);
+    } catch {
+      return sendJson(response, 400, { error: "Choose a valid work context." });
+    }
+    try {
+      const data = workspaceAgentWork(agentWork[1], work);
+      const decisions = workspaceOwnerDecisions(agentWork[1], data.jobIds);
+      return sendJson(response, 200, { ...data, decisions: decisions.rows, decisionUnavailable: decisions.unavailable });
+    } catch {
+      return sendJson(response, 503, { error: "Couldn’t check this work context." });
+    }
   }
   const agentMatch = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})$/.exec(pathname);
   if (agentMatch && request.method === "GET") {

@@ -69,7 +69,7 @@ try {
   await receipt.locator("summary").click();
   await receipt.getByText(/glm-5.3-flash/).waitFor();
   await page.getByRole("tab", { name: "Sources" }).click();
-  await page.getByText("No sources recorded.", { exact: true }).waitFor();
+  await page.getByText("No sources linked to this work.", { exact: true }).waitFor();
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
   assert.equal(await receipt.evaluate(el => el.open), true);
   await page.getByRole("tab", { name: "Sources" }).press("Home");
@@ -199,6 +199,7 @@ try {
   const waiting = page.locator("#ws-agent-tree").getByRole("link", { name: /Refresh freight rates/ });
   assert.equal(await waiting.locator(".ac-spinner").count(), 0);
   await page.getByRole("tab", { name: "Sources" }).click();
+  await page.getByLabel("Work context").selectOption("agent");
   const source = page.locator(".agents-context-body").getByRole("button", { name: /Freight rates/ });
   await source.click();
   await page.getByRole("dialog", { name: "Source details" }).getByText(/No verified page read/).waitFor();

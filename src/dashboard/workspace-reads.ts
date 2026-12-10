@@ -227,12 +227,106 @@ export function workspaceJob(agentId: string, jobId: string) {
     if (!job) return null;
     const { id, state, dueAt, trigger, output, error } = job;
     return { id, state, dueAt, trigger, prompt: visibleJobPrompt(db, job), output, error, agentId, agentName,
+      conversationId: jobConversationId(db, id),
       ...publicExecution(db, job, Date.now()),
       events: publicRunActivity(db, job),
       partialOutput: publicPartialOutput(db, job),
       attempts: jobAttempts(db, id),
       proposal: agentId === "chief-of-staff" && state === "succeeded" && !!output && !!readWorkerProposal(output),
     };
+  });
+}
+
+function jobConversationId(db: Database.Database, id: string) {
+  return hasChiefMessages(db) && id.startsWith(chiefChatJobPrefix)
+    ? db.prepare<[string], { conversationId: string }>("SELECT conversationId FROM chief_messages WHERE id=?")
+      .get(id.slice(chiefChatJobPrefix.length))?.conversationId
+    : undefined;
+}
+
+export type WorkspaceWork = { kind: "agent" } | { kind: "job" | "conversation"; id: string };
+
+export function parseWorkspaceWork(params: URLSearchParams): WorkspaceWork {
+  const job = params.get("job");
+  const conversation = params.get("conversation");
+  if (job !== null && conversation !== null) throw new Error("Choose one work context.");
+  if (job !== null) {
+    if (!/^[a-z0-9-]{1,128}$/i.test(job)) throw new Error("Invalid job.");
+    return { kind: "job", id: job };
+  }
+  if (conversation !== null) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversation)) throw new Error("Invalid conversation.");
+    return { kind: "conversation", id: conversation };
+  }
+  return { kind: "agent" };
+}
+
+export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
+  return readAgent(agentId, (db, agentName) => {
+    const jobs = new JobStore(db, false);
+    const checkedAt = Date.now();
+    const hasMessages = agentId === "chief-of-staff" && hasChiefMessages(db);
+    const conversationId = work.kind === "conversation" ? work.id
+      : work.kind === "job" ? jobConversationId(db, work.id) : undefined;
+    const conversation = conversationId && hasMessages && hasTable(db, "chief_conversations")
+      ? db.prepare<[string], { id: string; title: string; updatedAt: number; archived: number }>(
+        "SELECT id,title,updatedAt,archived FROM chief_conversations WHERE id=?",
+      ).get(conversationId) : undefined;
+    const available = work.kind === "agent" || (work.kind === "job" ? Boolean(jobs.get(work.id)) : Boolean(conversation));
+    const filter = work.kind === "agent" ? "1=1" : work.kind === "job" ? "id=@id"
+      : available ? `id IN (SELECT '${chiefChatJobPrefix}'||id FROM chief_messages WHERE conversationId=@id)` : "0=1";
+    const id = work.kind === "agent" ? null : work.id;
+    const fields = `id,state,due_at AS dueAt,substr(${jobTitleExpression(db)},1,96) AS title,
+      error,lease_until AS leaseUntil,${jobEvidenceFields(db)}`;
+    const closedOrder = "finishedAt IS NULL,finishedAt DESC,dueAt DESC,id DESC";
+    const states = [
+      { name: "review", where: "state='needs_review'", order: "dueAt ASC,id" },
+      { name: "active", where: "state='running'", order: "dueAt ASC,id" },
+      { name: "planned", where: "state='queued'", order: "dueAt ASC,id" },
+      { name: "closed", where: "state IN ('succeeded','failed')", order: closedOrder },
+    ];
+    const present = (row: WorkRow & { error: string | null }) => ({
+      id: row.id, state: row.state, dueAt: row.dueAt, title: row.title, error: row.error, agentId, agentName,
+      conversationId: jobConversationId(db, row.id),
+      ...publicExecution(db, row, checkedAt),
+    });
+    const readGroup = (where: string, order: string) => {
+      const rows = db.prepare<{ id: string | null }, WorkRow & { error: string | null }>(
+        `SELECT ${fields} FROM agent_jobs WHERE ${filter} AND ${where} ORDER BY ${order} LIMIT 30`,
+      ).all({ id });
+      const count = db.prepare<{ id: string | null }, { count: number }>(
+        `SELECT COUNT(*) AS count FROM agent_jobs WHERE ${filter} AND ${where}`,
+      ).get({ id })?.count ?? 0;
+      return { jobs: rows.map(present), count };
+    };
+    const groups = states.map(({ name, where, order }) => ({ name, ...readGroup(where, order) }));
+    const results = readGroup("state='succeeded' AND length(trim(COALESCE(output,'')))>0", closedOrder);
+    const jobIds = work.kind !== "agent" ? db.prepare<{ id: string | null }, { id: string }>(
+      `SELECT id FROM agent_jobs WHERE ${filter}`,
+    ).all({ id }).map(row => row.id) : undefined;
+    const historicalPartial = Boolean(db.prepare<{ id: string | null }>(
+      `SELECT 1 FROM (SELECT id, state, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${filter})
+       WHERE state IN ('succeeded','failed') AND finishedAt IS NULL LIMIT 1`,
+    ).get({ id }));
+    const schedules = hasTable(db, "recurring_jobs") ? db.prepare<[], {
+      id: string; prompt: string; intervalMs: number; nextDueAt: number; enabled: number;
+    }>("SELECT id,prompt,interval_ms AS intervalMs,next_due_at AS nextDueAt,enabled FROM recurring_jobs ORDER BY id").all() : [];
+    const scheduleId = work.kind === "job" && available ? jobs.scheduleFor(work.id) : undefined;
+    const pendingMessages = hasMessages && work.kind !== "job" ? db.prepare<{ id: string | null }, {
+      id: string; conversationId: string; title: string; createdAt: number; dispatchError: string | null;
+    }>(`SELECT m.id,m.conversationId,substr(m.text,1,96) AS title,m.createdAt,m.dispatchError
+      FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
+      WHERE j.id IS NULL AND (@id IS NULL OR m.conversationId=@id) ORDER BY m.createdAt`).all({ id }) : [];
+    const running = jobs.running();
+    const usageReviews = hasTable(db, "provider_usage") ? usageToReview(db, running && executionStatus(running, checkedAt) === "fresh" ? running : undefined) : [];
+    const chargeReviewCount = usageReviews.filter(review => {
+      if (work.kind === "agent") return true;
+      if (typeof review !== "object" || !review || !("jobId" in review) || typeof review.jobId !== "string") return false;
+      return work.kind === "job" ? review.jobId === work.id : jobConversationId(db, review.jobId) === work.id;
+    }).length;
+    return { checkedAt, available, work, groups, results, jobIds, historicalPartial, conversation,
+      schedules: work.kind === "agent" ? schedules : schedules.filter(row => row.id === scheduleId),
+      pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? null };
   });
 }
 
