@@ -881,14 +881,22 @@ function renderComposer() {
   }
   editor.readOnly = Boolean(pending || busy);
   editor.disabled = unavailable && !waitingHere;
-  $("work-mode").disabled = editor.disabled || editor.readOnly;
-  if (pending) $("work-mode").value = pending.workMode ?? "text";
+  const mode = $("work-mode");
+  const models = overview?.composerModels;
+  const provider = modelPicker.selection?.provider ?? models?.defaultProvider;
+  const planOnly = provider === "chatgpt" || (!modelPicker.selection && provider === "openai" &&
+    !models.options.some(option => option.provider === "openai" && option.state === "available") &&
+    models.options.some(option => option.provider === "chatgpt" && option.state === "available"));
+  mode.disabled = editor.disabled || editor.readOnly || planOnly;
+  if (pending) mode.value = pending.workMode ?? "text";
+  else if (planOnly) mode.value = "text";
   const active = conversation?.messages.some(message => message.state === "running" || message.state === "queued");
   $("send").disabled = unavailable || !modelPicker.available || busy || Boolean(pending) || (!automatic && Boolean(active)) || !editor.value.trim();
   $("new").disabled = !overview?.profile || Boolean(pending) || busy || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
+    planOnly ? "ChatGPT plan · Text replies. Authorized work requires a bounded paid model." :
     active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
       : $("work-mode").value === "files" ? "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";

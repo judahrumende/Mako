@@ -162,7 +162,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         let activityAvailable = true;
         try { initializeChiefActivity(db.raw); } catch { activityAvailable = false; }
         let lastDraftAt = 0;
-        const onText = activityAvailable && dashboardRun && !fileWork ? (delta: string) => {
+        const onText = activityAvailable && dashboardRun ? (delta: string) => {
           const firstText = !visibleDraft.trim();
           visibleDraft = (visibleDraft + delta).slice(0, 24_000);
           if (!visibleDraft.trim()) return;
@@ -228,6 +228,12 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
             authorizedProviders: config.providerChain,
             active, beforeEffect: () => jobs.markEffect(job),
+            clearDraft: () => {
+              if (!visibleDraft) return;
+              visibleDraft = "";
+              lastDraftAt = 0;
+              try { saveResponseDraft(db.raw, job.id, ""); } catch { /* Display telemetry only. */ }
+            },
             activity: kind => recordChiefActivity(db.raw, job.id, kind),
             checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint),
           });

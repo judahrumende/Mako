@@ -31,6 +31,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   runner: SubagentRunner;
   authorizedProviders: ProviderId[];
   active: () => void;
+  clearDraft: () => void;
   activity: (kind: ActivityKind) => void;
   checkpoint: (requestId: string, data: JobCheckpoint) => void;
 };
@@ -104,6 +105,7 @@ export async function runConversationTools(options: Options): Promise<string> {
       if (!response.message.content.trim()) throw new InferenceStop("limit", "The model returned no final response.");
       return response.message.content;
     }
+    options.clearDraft();
     messages.push({ ...response.message, tool_calls: calls });
     for (const { id, function: call } of calls) {
       active();

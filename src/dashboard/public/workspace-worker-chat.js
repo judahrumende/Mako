@@ -54,6 +54,11 @@ export function mountWorkerChat(stage, agent, changed) {
   mode.setAttribute("aria-label", "Conversation work mode");
   mode.append(new Option("Authorized work", "files"), new Option("Text reply", "text"));
   mode.title = "Use workspace files, enabled public research and shared Gmail within approved limits.";
+  if (agent.providerChain?.[0] === "chatgpt") {
+    mode.value = "text";
+    mode.options[0].disabled = true;
+    mode.title = "ChatGPT plan supports text replies. Authorized work requires a bounded paid model.";
+  }
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
     location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);

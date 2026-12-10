@@ -181,7 +181,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           }
           throw new InferenceStop(kind, `${label} returned HTTP ${response.status}.`);
         }
-        const data = await completedResponse(response, options.onText);
+        const data = await completedResponse(response, purpose === "agent_turn" ? options.onText : undefined);
         const usage = record(data.usage);
         const inputTokens = count(usage.input_tokens);
         const output = count(usage.output_tokens);
