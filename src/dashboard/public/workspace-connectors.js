@@ -120,7 +120,7 @@ export function gmailConnectionDetails(connection, stale = false) {
     el("p", "ws-meta", connection.grantedScopes.length
       ? "Last authorized Google permissions: search and read mail (gmail.readonly), send mail (gmail.send). Drafts are composed locally."
       : "No confirmed Gmail permissions."),
-    el("p", "ws-meta", "One mailbox for authorized fleet use. Authorized conversation work can search and read mail and prepare local drafts. Drafts are not sent or uploaded to Gmail. Existing sales and paid report messages still require approval."),
+    el("p", "ws-meta", "One mailbox for authorized fleet use. Agents can search, read, prepare local drafts and send clearly authorized routine email. Commercial sales and paid report messages still require approval."),
   ];
 }
 

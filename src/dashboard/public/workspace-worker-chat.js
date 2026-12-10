@@ -127,7 +127,7 @@ export function mountWorkerChat(stage, agent, changed) {
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
       : awaiting ? "Checking the saved message…" : active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Wait for the current response."
-      : mode.value === "files" ? "Workspace files, enabled research and Gmail read or local draft · Approved limits apply."
+       : mode.value === "files" ? "Workspace files, research and authorized Gmail · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.";
   }
 
