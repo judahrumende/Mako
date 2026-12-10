@@ -39,9 +39,7 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
     try {
       const result = await get("/api/connectors", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "connect-brave", key: candidate, approved: true }), signal: AbortSignal.timeout(25_000) });
-      connection = result.brave;
-      details.replaceChildren(...braveConnectionDetails(connection));
-      check.textContent = connection.configured ? "Reconnect Brave Search" : "Check and save Brave Search";
+      updateConnection(result.brave);
       status.textContent = result.attempt.detail + (result.keptPrior ? " Your previous key has been kept." : "");
       onUpdate(connection);
     } catch (error) {
@@ -50,6 +48,13 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
       check.disabled = input.disabled = approved.disabled = false;
     }
   }, primary);
+  function updateConnection(next) {
+    if (JSON.stringify(connection) === JSON.stringify(next)) return;
+    if (!check.disabled && (connection.state !== next.state || connection.checkedAt !== next.checkedAt)) status.textContent = "";
+    connection = next;
+    details.replaceChildren(...braveConnectionDetails(connection));
+    check.textContent = connection.configured ? "Reconnect Brave Search" : "Check and save Brave Search";
+  }
   input.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
@@ -58,12 +63,13 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
   });
   const provider = link("Create or manage a Brave Search API key", "https://brave.com/search/api/");
   provider.target = "_blank"; provider.rel = "noopener noreferrer";
-  return el("div", "ws-panel ws-stack-small", details,
+  const panel = el("div", "ws-panel ws-stack-small", details,
     el("p", "", provider),
     el("label", "ws-stack-small", "Brave Search API key", input),
     el("p", "ws-meta", "If a key is already saved, leave the field empty to check it again. The key is saved privately and shared across the fleet."),
     el("label", "payment-check", approved, "I approve one connection-check request, which may be billed by Brave."),
     check, status);
+  return Object.assign(panel, { updateConnection });
 }
 
 export const gmailStatusLabel = state => ({
@@ -100,6 +106,7 @@ export function gmailReturnNotice() {
 
 export function gmailConnectionPanel(initial, { destination, notice = "", onUpdate = () => {}, onAuthorize = () => {} }) {
   let connection = initial;
+  let pending = false;
   const details = el("div", "ws-stack-small", ...gmailConnectionDetails(connection));
   const clientId = el("input");
   const clientSecret = el("input");
@@ -121,37 +128,45 @@ export function gmailConnectionPanel(initial, { destination, notice = "", onUpda
     }
     const candidate = { clientId: clientId.value, clientSecret: clientSecret.value };
     clientId.value = clientSecret.value = "";
-    connect.disabled = check.disabled = clientId.disabled = clientSecret.disabled = true;
+    setPending(true);
     status.textContent = "Opening Google authorization…";
     try {
       const result = await post({ action: "connect-gmail", destination, ...candidate });
-      if (onAuthorize() === false) { unlock(); return; }
+      if (onAuthorize() === false) { setPending(false); return; }
       location.assign(result.url);
     } catch (error) {
       status.textContent = error.message;
-      unlock();
+      setPending(false);
     }
   }, primary);
   const check = button("Check Gmail access", async () => {
-    connect.disabled = check.disabled = clientId.disabled = clientSecret.disabled = true;
+    setPending(true);
     status.textContent = "Checking Gmail access…";
     try {
       const result = await post({ action: "check-gmail" });
-      connection = result.gmail;
-      details.replaceChildren(...gmailConnectionDetails(connection));
+      updateConnection(result.gmail);
       status.textContent = connection.detail;
       onUpdate(connection);
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      unlock();
+      setPending(false);
     }
   });
-  function unlock() {
-    connect.disabled = clientId.disabled = clientSecret.disabled = false;
-    check.disabled = !connection.configured;
+  function setPending(value) {
+    pending = value;
+    connect.disabled = clientId.disabled = clientSecret.disabled = pending;
+    check.disabled = pending || !connection.configured;
   }
-  unlock();
+  function updateConnection(next) {
+    if (JSON.stringify(connection) === JSON.stringify(next)) return;
+    if (!pending && (connection.state !== next.state || connection.checkedAt !== next.checkedAt)) status.textContent = "";
+    connection = next;
+    details.replaceChildren(...gmailConnectionDetails(connection));
+    connect.textContent = connectLabel();
+    check.disabled = pending || !connection.configured;
+  }
+  setPending(false);
   for (const input of [clientId, clientSecret]) {
     input.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.isComposing) {
@@ -162,7 +177,7 @@ export function gmailConnectionPanel(initial, { destination, notice = "", onUpda
   }
   const provider = link("Create a Google desktop OAuth client", "https://console.cloud.google.com/apis/credentials");
   provider.target = "_blank"; provider.rel = "noopener noreferrer";
-  return el("div", "ws-panel ws-stack-small", details,
+  const panel = el("div", "ws-panel ws-stack-small", details,
     el("p", "", provider),
     el("p", "ws-meta", "Enable the Gmail API in your Google Cloud project, create a Desktop app OAuth client, and add your account as a test user if required."),
     el("p", "ws-meta", "Google will ask for permission to search, read and send mail. Authorizing the connection does not send any email."),
@@ -170,4 +185,5 @@ export function gmailConnectionPanel(initial, { destination, notice = "", onUpda
     el("label", "ws-stack-small", "Google OAuth client secret", clientSecret),
     el("p", "ws-meta", "Use a dedicated business mailbox. Reconnect the same mailbox; leave both fields empty to reuse your saved client. Credentials stay private on this computer."),
     connect, check, status);
+  return Object.assign(panel, { updateConnection });
 }

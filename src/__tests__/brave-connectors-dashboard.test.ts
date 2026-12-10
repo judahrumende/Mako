@@ -18,6 +18,7 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
   const invalid = "fixture-invalid-secret";
   const legacy = "fixture-legacy-secret";
   let outage = false;
+  let searchGate: Promise<void> | undefined;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
@@ -25,6 +26,7 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
     const key = new Headers(init?.headers).get("X-Subscription-Token");
     const query = url.searchParams.get("q");
     searches.push({ key, query });
+    await searchGate;
     if (key === invalid) return new Response(invalid, { status: 401 });
     if (outage) throw new Error(secret);
     expect(url.searchParams.get("safesearch")).toBe("strict");
@@ -135,8 +137,20 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
       await page.getByText(/Your previous key has been kept/).waitFor();
       expect(await status()).toMatchObject({ state: "connected" });
       outage = true;
+      let releaseSearch = () => {};
+      searchGate = new Promise<void>(resolve => { releaseSearch = resolve; });
       await approve.check();
-      await page.getByRole("button", { name: "Reconnect Brave Search" }).click();
+      try {
+        await page.getByRole("button", { name: "Reconnect Brave Search" }).click();
+        await page.getByText("Checking Brave Search…", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Refresh" }).click();
+        await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
+        expect(await page.getByRole("button", { name: "Reconnect Brave Search" }).isDisabled()).toBe(true);
+        await page.getByText("Checking Brave Search…", { exact: true }).waitFor();
+      } finally {
+        releaseSearch();
+      }
+      searchGate = undefined;
       await page.locator("#brave-connection").getByText("Unavailable", { exact: true }).waitFor();
       expect(await status()).toMatchObject({ state: "unavailable" });
       outage = false;

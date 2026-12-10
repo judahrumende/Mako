@@ -21,6 +21,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   let searches = 0;
   let sends = 0;
   let repliesAvailable = false;
+  let threadStatus = 200;
+  let sendStatus = 200;
+  let sentLookupStatus = 200;
   let modelTurns = 0;
   let uncertainMessage: { id: string; header: string; subject: string; to: string; body: string } | undefined;
   const sentBodies: string[] = [];
@@ -81,9 +84,10 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         sends++;
         const payload = JSON.parse(String(init?.body));
         const raw = Buffer.from(payload.raw, "base64url").toString("utf8");
-        expect(raw).toContain(`To: ${sends === 4 ? "other@example.org" : customer}\r\n`);
+        expect(raw).toContain(`To: ${sends === 4 ? "other@example.org" : sends === 5 ? "third@example.com" : customer}\r\n`);
         expect(raw).not.toMatch(/\r\n(?:Cc|Bcc):/i);
         sentBodies.push(Buffer.from(raw.split("\r\n\r\n")[1], "base64").toString("utf8"));
+        if (sendStatus !== 200) return new Response("fixture-mail", { status: sendStatus });
         if (sends === 4) {
           uncertainMessage = { id: "sent-uncertain", header: /^Message-ID: (.+)\r$/m.exec(raw)![1],
             subject: /^Subject: (.+)\r$/m.exec(raw)![1], to: "other@example.org", body: sentBodies.at(-1)! };
@@ -92,6 +96,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         return Response.json({ id: `sent-${sends}`, threadId: "sales-thread" });
       }
       if (url.pathname.endsWith("/messages") && uncertainMessage) {
+        if (sentLookupStatus !== 200) return new Response("fixture-mail", { status: sentLookupStatus });
         expect(url.searchParams.get("q")).toContain(uncertainMessage.header.slice(1, -1));
         return Response.json({ messages: [{ id: uncertainMessage.id }] });
       }
@@ -103,6 +108,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         } });
       }
       if (url.pathname.endsWith("/threads/sales-thread")) {
+        if (threadStatus !== 200) return new Response("fixture-mail", { status: threadStatus });
         return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
       }
     }
@@ -185,6 +191,18 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages[0].state).toBe("sent");
     expect(sends).toBe(1);
+    const gmailStatus = async () => (await (await actualFetch(`${origin}/api/connectors`)).json()).gmail;
+    await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
+    threadStatus = 401;
+    await page.getByRole("button", { name: "Check replies now" }).click();
+    await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
+    expect(await gmailStatus()).toMatchObject({ state: "expired", email, configured: true });
+    await page.getByText("Gmail · Expired", { exact: true }).waitFor();
+    expect((await sales()).gmail).toEqual({ connected: true, email });
+    expect(sends).toBe(1);
+    threadStatus = 200;
+    await page.getByRole("button", { name: "Check Gmail access" }).click();
+    await page.getByText("Gmail · Connected", { exact: true }).waitFor();
     expect(sentBodies[0]).toContain("AUD $299");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
@@ -245,9 +263,35 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("unconfirmed");
     expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(4);
+    sentLookupStatus = 403;
+    expect((await post("/api/sales", { action: "check-sent", id: secondDraft.id })).status).toBe(400);
+    expect(await gmailStatus()).toMatchObject({ state: "expired", email });
+    expect(sends).toBe(4);
+    sentLookupStatus = 200;
+    expect((await post("/api/connectors", { action: "check-gmail" })).status).toBe(200);
+    expect(await gmailStatus()).toMatchObject({ state: "connected", email });
     expect((await post("/api/sales", { action: "check-sent", id: secondDraft.id })).status).toBe(200);
     expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("sent");
     expect(sends).toBe(4);
+    const thirdLead = await (await post("/api/sales", { action: "add-lead", organization: "Third distributor",
+      sourceUrl: "https://example.com/", evidence: "Fixture referral." })).json();
+    const thirdId = thirdLead.lead.id;
+    expect((await post("/api/sales", { action: "qualify", id: thirdId, email: "third@example.com",
+      consent: "Requested our offer.", approved: true })).status).toBe(200);
+    const thirdDraft = await (await post("/api/sales", { action: "draft", id: thirdId })).json();
+    sendStatus = 403;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    const thirdProspect = page.locator(`#sales-${thirdId}`);
+    await thirdProspect.getByText("Third distributor", { exact: true }).click();
+    await thirdProspect.getByLabel("I approve this exact message to third@example.com.").check();
+    await thirdProspect.getByRole("button", { name: "Approve and send email" }).click();
+    await page.locator("#sales-status").getByText(/Message delivery is unconfirmed/).waitFor();
+    await page.getByText("Gmail · Expired", { exact: true }).waitFor();
+    expect(await gmailStatus()).toMatchObject({ state: "expired", email });
+    expect((await sales()).leads.find((item: { id: string }) => item.id === thirdId).messages[0].state).toBe("unconfirmed");
+    expect(sends).toBe(5);
+    expect((await post("/api/sales", { action: "send", id: thirdDraft.id, approved: true })).status).toBe(400);
+    expect(sends).toBe(5);
     expect((await sales()).search).not.toHaveProperty("key");
     expect((await sales()).mailbox).not.toHaveProperty("accessToken");
     expect(pageErrors).toEqual([]);

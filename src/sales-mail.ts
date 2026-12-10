@@ -4,6 +4,7 @@ import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
+const tokenUrl = "https://oauth2.googleapis.com/token";
 export type MailSignInDestination = "sales" | "setup";
 const destinations = {
   sales: "/work?view=sales#gmail-connection",
@@ -171,18 +172,31 @@ export function beginMailSignIn(origin: string, clientId: string, clientSecret: 
 }
 
 class GmailRequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly invalidGrant = false) {
     super(`Gmail request failed (${status}).`);
+  }
+
+  get accessRejected() {
+    return this.status === 401 || this.status === 403 || this.invalidGrant;
   }
 }
 
 async function requestJson(url: string, init: RequestInit, limit = 64_000): Promise<Record<string, unknown>> {
   const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) });
-  if (!response.ok || !response.body) {
+  if (!response.ok) {
+    if (url === tokenUrl && response.status === 400 && response.body) {
+      const error = await readJsonBody(response.body, limit).catch(() => undefined);
+      throw new GmailRequestError(response.status, error?.error === "invalid_grant");
+    }
     await response.body?.cancel();
     throw new GmailRequestError(response.status);
   }
-  const reader = response.body.getReader();
+  if (!response.body) throw new GmailRequestError(response.status);
+  return readJsonBody(response.body, limit);
+}
+
+async function readJsonBody(body: ReadableStream<Uint8Array>, limit: number): Promise<Record<string, unknown>> {
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
@@ -203,7 +217,7 @@ async function requestJson(url: string, init: RequestInit, limit = 64_000): Prom
 }
 
 async function exchange(client: Client, params: Record<string, string>, priorRefresh?: string): Promise<Tokens> {
-  const data = await requestJson("https://oauth2.googleapis.com/token", {
+  const data = await requestJson(tokenUrl, {
     method: "POST",
     body: new URLSearchParams({ ...params, client_id: client.clientId, client_secret: client.clientSecret }),
   });
@@ -265,7 +279,7 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
 }
 
 function failedMailCheck(saved: Session, error: unknown) {
-  const rejected = error instanceof GmailRequestError && (error.status === 401 || error.status === 403);
+  const rejected = error instanceof GmailRequestError && error.accessRejected;
   privateWrite(storage, JSON.stringify({ ...saved, check: {
     state: rejected ? "expired" : "unavailable", at: Date.now(),
   } } satisfies Session));
@@ -311,6 +325,24 @@ function access(): Promise<Session> {
       throw error;
     }
   });
+}
+
+async function requestSalesJson(saved: Session, url: string, init: RequestInit, limit?: number) {
+  try {
+    return await requestJson(url, init, limit);
+  } catch (error) {
+    if (error instanceof GmailRequestError && error.accessRejected) {
+      await withCredentials(async () => {
+        const current = session();
+        if (current && current.accessToken === saved.accessToken && current.refreshToken === saved.refreshToken &&
+            current.expiresAt === saved.expiresAt && current.clientId === saved.clientId &&
+            current.clientSecret === saved.clientSecret && current.email === saved.email) {
+          failedMailCheck(current, error);
+        }
+      }).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 function header(payload: Record<string, unknown>, name: string): string {
@@ -375,7 +407,7 @@ export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; 
     "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64",
   ];
   if (thread && input.threadId) {
-    const messages = threadMessages(await requestJson(thread, { headers: authorization }, 1_000_000), input.threadId);
+    const messages = threadMessages(await requestSalesJson(saved, thread, { headers: authorization }, 1_000_000), input.threadId);
     if (!messages.length) throw new Error("Cannot identify the prior sales message.");
     const prior = header(object(messages[messages.length - 1].payload), "message-id");
     if (!prior.startsWith("<") || !prior.endsWith(">")) throw new Error("Cannot identify the prior sales message.");
@@ -385,7 +417,7 @@ export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; 
   const body = Buffer.from(input.body.replace(/\r\n|\r|\n/g, "\r\n"), "utf8").toString("base64");
   const mime = `${headers.join("\r\n")}\r\n\r\n${body.match(/.{1,76}/g)?.join("\r\n")}\r\n`;
   try {
-    const data = await requestJson(`${gmail}/messages/send`, {
+    const data = await requestSalesJson(saved, `${gmail}/messages/send`, {
       method: "POST", headers: { ...authorization, "Content-Type": "application/json" },
       body: JSON.stringify({ raw: Buffer.from(mime).toString("base64url"), ...(input.threadId ? { threadId: input.threadId } : {}) }),
     });
@@ -426,7 +458,7 @@ function fromAddress(payload: Record<string, unknown>): string {
 export async function readSalesThread(threadId: string): Promise<SalesMessage[]> {
   const url = threadUrl(threadId, "full");
   const saved = await access();
-  const data = await requestJson(url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
+  const data = await requestSalesJson(saved, url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
   return threadMessages(data, threadId).map(message => {
     const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
       ? Number(message.internalDate) : NaN;
@@ -447,11 +479,11 @@ export async function confirmSentMail(input: Pick<OutgoingMail, "to" | "subject"
   const id = messageId(input.messageId);
   const headers = { Authorization: `Bearer ${saved.accessToken}` };
   const query = new URLSearchParams({ q: `in:sent rfc822msgid:${id.slice(1, -1)}`, maxResults: "2" });
-  const result = await requestJson(`${gmail}/messages?${query}`, { headers });
+  const result = await requestSalesJson(saved, `${gmail}/messages?${query}`, { headers });
   if (!Array.isArray(result.messages) || result.messages.length !== 1) return null;
   const candidate = object(result.messages[0]);
   if (!gmailId(candidate.id)) return null;
-  const response = await requestJson(`${gmail}/messages/${candidate.id}?format=full`, { headers }, 1_000_000);
+  const response = await requestSalesJson(saved, `${gmail}/messages/${candidate.id}?format=full`, { headers }, 1_000_000);
   if (!gmailId(response.id) || !gmailId(response.threadId) || response.id !== candidate.id ||
       !Array.isArray(response.labelIds) || !response.labelIds.includes("SENT")) return null;
   const payload = object(response.payload);

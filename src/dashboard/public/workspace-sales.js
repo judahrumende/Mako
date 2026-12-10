@@ -14,6 +14,8 @@ $("sales-pipeline").after(demandSection, $("sales-connections"));
 let busy = false;
 let salesOffset = 0;
 let gmailNotice = gmailReturnNotice();
+let sharedPanels;
+const connectorRevision = { brave: 0, gmail: 0 };
 addEventListener("pagehide", () => {
   for (const input of document.querySelectorAll("[data-connector-secret]")) input.value = "";
 });
@@ -65,6 +67,8 @@ async function perform(control, action) {
     $("sales-status").textContent = "Saved.";
   } catch (error) {
     $("sales-status").textContent = error.message;
+    const revision = { ...connectorRevision };
+    await get("/api/connectors").then(connections => updateSharedConnections(connections, revision)).catch(() => {});
   } finally {
     busy = control.disabled = false;
   }
@@ -95,11 +99,19 @@ function reveal(label, target, style = primary) {
   }, style);
 }
 
-function connectionPanels(state) {
+function updateSharedConnections(connections, revision) {
+  if (!sharedPanels) return;
+  if (revision.brave === connectorRevision.brave) sharedPanels.brave.updateConnection(connections.brave);
+  if (revision.gmail === connectorRevision.gmail) {
+    sharedPanels.gmail.updateConnection(connections.gmail);
+    sharedPanels.mailSummary.textContent = `Gmail · ${gmailStatusLabel(connections.gmail.state)}`;
+  }
+}
+
+function connectionPanels(state, revision) {
   const business = state.business;
   const demand = state.search.demandTest;
   const usd = mills => `US$${(mills / 1000).toFixed(mills % 10 ? 3 : 2)}`;
-  const legacyOpen = $("legacy-sales-connections")?.open;
   const managed = el("section", "ws-panel ws-stack-small",
     el("div", "ws-section-head", el("h2", "", "Business tools"), badge(business.connected ? "Connected" : "Not connected")),
     el("p", "", "One MCP connection for your entire workspace. Chief of Staff can research businesses and manage approved customer conversations through a dedicated inbox."),
@@ -148,8 +160,7 @@ function connectionPanels(state) {
           field("I checked the provider's usage records.", "approved", { type: "checkbox" }),
         ], values => post({ action: "acknowledge-business-cost", approved: values.has("approved") }))) : null) : null);
   const search = state.search;
-  const brave = braveConnectionPanel(state.brave);
-  brave.id = "brave-connection";
+  const previousDiscovery = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]");
   const searchSection = el("details", "ws-panel",
     el("summary", "", "Business discovery · ", search.enabled && !business.connected ? "Enabled" : "Not enabled"),
     el("p", "ws-meta", "Find public company websites with one Brave Search request per UTC day. Search results are potential leads, not consent or confirmed sales. Brave billing is separate; set a usage limit in your account."),
@@ -159,25 +170,43 @@ function connectionPanels(state) {
     ], values => post({ action: "save-search", market: values.get("market"), enabled: values.has("enabled") })),
     search.last ? el("p", "ws-meta", `${search.last.day} · ${search.last.message} ${search.last.found} new sources.`) : null,
       search.enabled && demand && !demand.blocker ? action("Research market now", { action: "discover" }, primary) : null);
-  const mailSummary = el("summary", "", `Gmail · ${gmailStatusLabel(state.gmailConnection.state)}`);
-  const mail = el("details", "ws-panel",
-    mailSummary,
-    gmailConnectionPanel(state.gmailConnection, { destination: "sales", notice: gmailNotice,
-      onUpdate: connection => { mailSummary.textContent = `Gmail · ${gmailStatusLabel(connection.state)}`; } }),
-    state.gmail.connected ? action("Check replies now", { action: "check-replies" }) : null);
-  gmailNotice = "";
-  mail.id = "gmail-connection";
-  searchSection.open = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]")?.open ?? !state.brave.configured;
+  searchSection.open = previousDiscovery?.open ?? !state.brave.configured;
   searchSection.dataset.braveDiscovery = "";
-  mail.open = location.hash === "#gmail-connection" || !state.gmail.connected && search.configured || Boolean($("gmail-connection")?.open);
-  const legacy = el("details", "ws-panel ws-stack-small",
-    el("summary", "", "Existing Brave and Gmail connections"),
-    el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
-    brave, business.connected ? null : searchSection, mail);
-  legacy.id = "legacy-sales-connections";
-  legacy.open = legacyOpen ?? (["#brave-connection", "#gmail-connection"].includes(location.hash) || state.brave.configured || state.gmail.connected);
-  $("sales-connections").replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
-  $("sales-connections").className = "ws-stack-small";
+  const container = $("sales-connections");
+  if (!sharedPanels) {
+    const brave = braveConnectionPanel(state.brave, () => { connectorRevision.brave++; });
+    brave.id = "brave-connection";
+    const mailSummary = el("summary", "", `Gmail · ${gmailStatusLabel(state.gmailConnection.state)}`);
+    const gmail = gmailConnectionPanel(state.gmailConnection, { destination: "sales", notice: gmailNotice,
+      onUpdate: connection => {
+        connectorRevision.gmail++;
+        mailSummary.textContent = `Gmail · ${gmailStatusLabel(connection.state)}`;
+      } });
+    const replies = action("Check replies now", { action: "check-replies" });
+    const mail = el("details", "ws-panel", mailSummary, gmail, replies);
+    gmailNotice = "";
+    mail.id = "gmail-connection";
+    mail.open = location.hash === "#gmail-connection" || !state.gmail.connected && search.configured;
+    const legacy = el("details", "ws-panel ws-stack-small",
+      el("summary", "", "Existing Brave and Gmail connections"),
+      el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
+      brave, business.connected ? null : searchSection, mail);
+    legacy.id = "legacy-sales-connections";
+    legacy.open = ["#brave-connection", "#gmail-connection"].includes(location.hash) || state.brave.configured || state.gmail.connected;
+    container.replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
+    container.className = "ws-stack-small";
+    sharedPanels = { brave, gmail, mail, mailSummary, replies, managed, searchConfigured: search.configured };
+  } else {
+    sharedPanels.managed.replaceWith(managed);
+    sharedPanels.managed = managed;
+    if (business.connected) previousDiscovery?.remove();
+    else if (previousDiscovery) previousDiscovery.replaceWith(searchSection);
+    else sharedPanels.mail.before(searchSection);
+    if (!state.gmail.connected && search.configured && !sharedPanels.searchConfigured) sharedPanels.mail.open = true;
+    sharedPanels.searchConfigured = search.configured;
+    updateSharedConnections({ brave: state.brave, gmail: state.gmailConnection }, revision);
+  }
+  sharedPanels.replies.hidden = !state.gmail.connected;
 }
 
 function demandPanel(state) {
@@ -562,6 +591,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
 }
 
 async function load() {
+  const revision = { ...connectorRevision };
   const open = new Set([...document.querySelectorAll(".sales-lead[open]")].map(node => node.dataset.leadId));
   if (!document.querySelector(".sales-lead")) open.add(new URLSearchParams(location.search).get("lead"));
   const params = new URLSearchParams({ offset: String(salesOffset) });
@@ -631,7 +661,7 @@ async function load() {
     offerPanel,
     !state.chiefConfigured ? el("div", "ws-actions", link("Set up Chief of Staff", "/agents/new/chief-of-staff", primary))
       : el("p", "ws-meta", state.automatic ? "Chief of Staff is configured for unattended reviews of new prospects and replies." : "Chief of Staff is not scheduled for automatic work."));
-  connectionPanels(state);
+  connectionPanels(state, revision);
   $("sales-leads").replaceChildren(...(leads.length ? leads.map(lead => {
     const account = lead.messages.find(message => message.account)?.account ?? lead.enquiry?.account;
     const canSend = account ? [state.mailbox.connected ? state.mailbox.email : null, state.gmail.connected ? state.gmail.email : null].includes(account)
