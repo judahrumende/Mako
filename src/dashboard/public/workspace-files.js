@@ -289,7 +289,7 @@ function agentExplorer(agentId, work) {
   return {
     root, refresh,
     openReference(path) {
-      outputPath = path;
+      outputPath = associations.get(path)?.some(record => record.operation === "write_file") ? path : null;
       for (let folder = parent(path); folder !== "."; folder = parent(folder)) expanded.add(folder);
       selectPreview(path);
       renderTree();
