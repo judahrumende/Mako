@@ -130,24 +130,45 @@ export async function saveChiefProfile(input: unknown) {
   return saved;
 }
 
-function conversationLists(agentId: string, db: Database.Database) {
+function orderedConversations(agentId: string, db: Database.Database) {
   const sessions = workSessionEvidence(db, conversationJobPrefix(agentId));
-  const rows = db.prepare<[], Conversation>("SELECT * FROM chief_conversations").all()
+  return db.prepare<[], Conversation>("SELECT * FROM chief_conversations").all()
     .map(row => {
       const workSession = sessions.get(row.id);
       return { ...row, updatedAt: workSession?.lastActivityAt ?? row.updatedAt, workSession, origin: "owner" as const };
     }).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-  return { conversations: rows.filter(row => !row.archived).slice(0, 100), archivedConversations: rows.filter(row => row.archived).slice(0, 100) };
+}
+
+function conversationPage(rows: ReturnType<typeof orderedConversations>, archived: boolean, before?: string) {
+  const boundary = before === undefined ? null : /^(\d+):(.+)$/.exec(before);
+  if (before !== undefined && (!boundary || !Number.isSafeInteger(Number(boundary[1])))) throw new Error("Invalid conversation page.");
+  const timestamp = boundary ? Number(boundary[1]) : null;
+  const id = boundary ? identifier(boundary[2]) : null;
+  const matching = rows.filter(row => Boolean(row.archived) === archived &&
+    (timestamp === null || row.updatedAt < timestamp || (row.updatedAt === timestamp && id !== null && row.id.localeCompare(id) < 0)));
+  const page = matching.slice(0, 100);
+  const last = page.at(-1);
+  return { rows: page, next: matching.length > 100 && last ? `${last.updatedAt}:${last.id}` : null };
+}
+
+function conversationLists(agentId: string, db: Database.Database, before?: string, archivedBefore?: string) {
+  const rows = orderedConversations(agentId, db);
+  const active = conversationPage(rows, false, before);
+  const archived = conversationPage(rows, true, archivedBefore);
+  return { conversations: active.rows, archivedConversations: archived.rows,
+    conversationsNext: active.next, archivedConversationsNext: archived.next };
 }
 
 export function chiefProfile() { return profile(); }
 
-export function chiefConversations() { return withChief(db => conversationLists(chief, db).conversations); }
+export function chiefConversations(before?: string, archivedBefore?: string) {
+  return withChief(db => conversationLists(chief, db, before, archivedBefore));
+}
 
-export function agentConversations(agentId: string) {
+export function agentConversations(agentId: string, before?: string, archivedBefore?: string) {
   return withConversationAgent(agentId, db => {
     const jobs = new JobStore(db, false);
-    return { ...conversationLists(agentId, db),
+    return { ...conversationLists(agentId, db, before, archivedBefore),
       paused: fleetPaused() || Boolean(jobs.pauseReason()) || jobs.reviews().length > 0 };
   });
 }
@@ -239,8 +260,12 @@ export function agentConversation(agentId: string, id: string, before?: string) 
     ).all(id, boundary?.rowid ?? null, boundary?.rowid ?? null);
     const page = rows.slice(0, 50);
     const workSession = workSessionEvidence(db, conversationJobPrefix(agentId), id).get(id);
+    const active = orderedConversations(agentId, db).filter(row => !row.archived);
+    const index = active.findIndex(row => row.id === id);
     return { ...conversation, updatedAt: workSession?.lastActivityAt ?? conversation.updatedAt, workSession,
       origin: "owner" as const, archived: Boolean(conversation.archived), messages: page.reverse().map(row => publicJob(agentId, db, row)),
+      olderConversationId: index >= 0 ? active[index + 1]?.id ?? null : null,
+      newerConversationId: index > 0 ? active[index - 1]?.id ?? null : null,
       next: rows.length > 50 ? page[0]?.id ?? null : null };
   })());
 }
@@ -464,6 +489,7 @@ export function chiefOverview() {
   if (identity) try { composerModels = chiefModelCatalog(loadAgent(agentDirectory(chief)), agentDirectory(chief)); } catch { /* Model availability is separate from workspace status. */ }
   return { profile: identity?.profile ?? null, composerModels, conversations: identity?.conversations ?? [],
     archivedConversations: identity?.archivedConversations ?? [], conversationsUnavailable: !identityAvailable,
+    conversationsNext: identity?.conversationsNext ?? null, archivedConversationsNext: identity?.archivedConversationsNext ?? null,
     ...snapshot, attention, ...search, searchUnavailable, partial,
     ...workspaceChiefEvidence(), partialAgents, paused: identity?.paused ?? fleetPaused(), operation: undefined };
 }

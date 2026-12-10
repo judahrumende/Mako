@@ -95,6 +95,7 @@ for (const file of ["openai", "openrouter"]) {
 }
 assets.set("/workspace-chief-models.js", { file: "workspace-chief-models.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-worker-chat.js", { file: "workspace-worker-chat.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-chat-pages.js", { file: "workspace-chat-pages.js", type: "text/javascript; charset=utf-8" });
 
 const agentIdPattern = "[a-z][a-z0-9-]{0,31}";
 const jobIdPattern = "[a-zA-Z0-9-]{1,128}";
@@ -175,7 +176,8 @@ async function handleRequest(
     try {
       if (request.method === "GET" && pathname === "/api/chief/overview") return sendJson(response, 200, { ...chiefOverview(), canSend: dashboardRunsEnabled() });
       if (request.method === "GET" && pathname === "/api/chief/profile") return sendJson(response, 200, chiefProfile());
-      if (request.method === "GET" && pathname === "/api/chief/conversations") return sendJson(response, 200, { conversations: chiefConversations() });
+      if (request.method === "GET" && pathname === "/api/chief/conversations") return sendJson(response, 200,
+        chiefConversations(searchParams.get("before") ?? undefined, searchParams.get("archivedBefore") ?? undefined));
       if (request.method === "POST" && pathname === "/api/chief/profile") {
         return sendJson(response, 200, await saveChiefProfile(await readJsonBody(request, 170_000)));
       }
@@ -210,7 +212,7 @@ async function handleRequest(
       if (request.method === "GET" && !messages) {
         return sendJson(response, 200, conversationId
           ? agentConversation(agentId!, conversationId, searchParams.get("before") ?? undefined)
-          : { ...agentConversations(agentId!), canSend: dashboardRunsEnabled() });
+          : { ...agentConversations(agentId!, searchParams.get("before") ?? undefined, searchParams.get("archivedBefore") ?? undefined), canSend: dashboardRunsEnabled() });
       }
       if (request.method === "POST" && !conversationId && !messages) {
         return sendJson(response, 200, updateAgentConversation(agentId!, await readJsonBody(request)));

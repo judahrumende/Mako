@@ -19,7 +19,7 @@ export function mountWorkerChat(stage, agent, changed) {
   const intentionalBlank = params.get("new") === "1";
   const automatic = !intentionalBlank && (!chatId || params.get("auto") === "1");
   let initialized = false, sending = false, loading = false, stale = false, list, conversation;
-  let earlier = [], cursor, pending, awaiting;
+  let cursor, pending, awaiting;
   const turns = new Map();
   const draftKey = () => `draft:${chatId || "new"}`;
   const pendingKey = () => automatic ? "pending:auto" : `pending:${chatId}`;
@@ -32,13 +32,14 @@ export function mountWorkerChat(stage, agent, changed) {
   scroll.tabIndex = 0; scroll.setAttribute("aria-label", "Conversation");
   const loadEarlier = button("Load earlier messages", async () => {
     if (!cursor || loading) return;
+    const requestedChat = chatId;
     loading = true; loadEarlier.disabled = true;
     try {
-      const page = await get(`${base}/${chatId}?before=${encodeURIComponent(cursor)}`);
-      earlier = [...page.messages, ...earlier]; cursor = page.next;
-      const height = scroll.scrollHeight;
+      const page = await get(`${base}/${requestedChat}?before=${encodeURIComponent(cursor)}`);
+      if (requestedChat !== chatId) return;
+      conversation = { ...conversation, messages: [...page.messages, ...conversation.messages] };
+      cursor = page.next;
       renderHistory();
-      scroll.scrollTop += scroll.scrollHeight - height;
     } catch { notice.textContent = "Couldn’t load earlier messages. Try again."; }
     finally { loading = false; loadEarlier.disabled = false; }
   }, "ac-button");
@@ -62,12 +63,26 @@ export function mountWorkerChat(stage, agent, changed) {
   const feedback = meta(""); feedback.setAttribute("role", "status");
   const failure = el("p", "worker-chat-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
   const retry = button("Retry same message", () => void submit(), "ac-button"); retry.hidden = true;
-  const footer = el("div", "agents-run-footer", failure, retry, form, feedback);
+  const jump = button("Jump to latest", () => {
+    scroll.focus({ preventScroll: true });
+    scroll.scrollTop = scroll.scrollHeight;
+    syncScrollEdge();
+  }, "ac-button");
+  jump.hidden = true;
+  const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, form, feedback);
   stage.append(scroll, footer);
+  const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  function syncScrollEdge() {
+    const hide = !turns.size || nearEnd();
+    if (hide && document.activeElement === jump) scroll.focus({ preventScroll: true });
+    jump.hidden = hide;
+  }
+  scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
+  new ResizeObserver(syncScrollEdge).observe(scroll);
 
   function select(id) {
     if (id !== chatId) {
-      conversation = null; earlier = []; cursor = undefined;
+      conversation = null; cursor = undefined;
       turns.clear(); history.replaceChildren();
     }
     chatId = id;
@@ -112,8 +127,11 @@ export function mountWorkerChat(stage, agent, changed) {
   }
 
   function renderHistory() {
-    const messages = [...earlier, ...(conversation?.messages ?? [])];
-    const nearEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    const messages = conversation?.messages ?? [];
+    const follow = nearEnd() && !loading;
+    const top = scroll.getBoundingClientRect().top;
+    const anchor = !follow && [...history.children].find(node => node.getBoundingClientRect().bottom > top);
+    const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
     heading.textContent = conversation?.title || (chatId ? "Opening conversation…" : `Chat with ${agent.name}`);
     const relatedId = conversation?.workSession?.relatedConversationId;
     relatedChat.hidden = !relatedId;
@@ -154,7 +172,9 @@ export function mountWorkerChat(stage, agent, changed) {
       const node = turns.get(message.id).node;
       if (history.children[index] !== node) history.insertBefore(node, history.children[index] ?? null);
     }
-    if (nearEnd && !loading) scroll.scrollTop = scroll.scrollHeight;
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
+    else if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - top - offset;
+    syncScrollEdge();
   }
 
   function confirmPending() {
@@ -183,14 +203,25 @@ export function mountWorkerChat(stage, agent, changed) {
       try {
         const page = await get(`${base}/${requestedChat}`);
         if (requestedChat !== chatId) return;
-        const old = conversation;
-        if (old && earlier.length) {
-          const retained = old.messages.filter(message => !page.messages.some(current => current.id === message.id));
-          earlier.push(...retained.filter(message => !earlier.some(current => current.id === message.id)));
+        const previous = conversation?.messages ?? [];
+        if (previous.length) {
+          const retained = new Map(previous.map(message => [message.id, message]));
+          let incoming = page.messages;
+          let before = page.next;
+          while (before && !incoming.some(message => retained.has(message.id))) {
+            const older = await get(`${base}/${requestedChat}?before=${encodeURIComponent(before)}`);
+            if (requestedChat !== chatId) return;
+            incoming = [...older.messages, ...incoming];
+            before = older.next;
+          }
+          for (const message of incoming) retained.set(message.id, message);
+          conversation = { ...page, messages: [...retained.values()] };
+        } else {
+          conversation = page;
+          cursor = page.next;
         }
-        if (!earlier.length) cursor = page.next;
-        conversation = page; confirmPending();
-        if (awaiting && page.messages.some(message => message.id === awaiting)) awaiting = null;
+        confirmPending();
+        if (awaiting && conversation.messages.some(message => message.id === awaiting)) awaiting = null;
       } catch { stale = true; }
       finally { loading = false; }
     }
@@ -223,8 +254,10 @@ export function mountWorkerChat(stage, agent, changed) {
       await refresh(list);
       if (pending) setError("Message saved response received, but history could not yet be confirmed.");
     } catch (error) {
-      if (automatic && error.status >= 400 && error.status < 500 && !/could not confirm/i.test(error.message)) {
-        save(pendingKey(), null); pending = null;
+      if (pending && ((error.status >= 400 && error.status < 500 && error.status !== 409 && !/could not confirm/i.test(error.message)) ||
+          (error.status === 409 && /connect an inference provider/i.test(error.message)))) {
+        save(pendingKey(), null);
+        pending = null;
       }
       setError(error.message);
     }
@@ -234,7 +267,10 @@ export function mountWorkerChat(stage, agent, changed) {
   mode.addEventListener("change", syncComposer);
   form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
   editor.addEventListener("keydown", event => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); void submit(); }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      if (!send.disabled) form.requestSubmit();
+    }
   });
   syncComposer();
   return { refresh, setModel: value => { model.textContent = value; } };

@@ -222,6 +222,9 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .worker-chat-error { color: var(--ac-failed); font-size: var(--ac-caption); overflow-wrap: anywhere; }
 .worker-chat-scroll h2 { font-size: 18px; line-height: 24px; overflow-wrap: anywhere; }
 .worker-chat-scroll :is(p, h2):empty { display: none; }
+.worker-chat-footer { position: relative; }
+.worker-chat-jump-row { position: absolute; inset: auto 0 calc(100% + 8px); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
+.worker-chat-jump-row button { pointer-events: auto; background: var(--ac-surface); }
 .agents-job-action-tools > .agents-next-provider { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-job-action-tools > .ac-send { flex: none; }
 @media (pointer: coarse), (max-width: 767px) { .agents-job-action .ac-send { width: 44px; height: 44px; } }

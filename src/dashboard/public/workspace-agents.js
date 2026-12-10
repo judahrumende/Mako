@@ -6,6 +6,7 @@ import { renderJobDraft } from "./job-export.js";
 import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gmailConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
+import { createChatPages } from "./workspace-chat-pages.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
@@ -154,7 +155,7 @@ export async function mountAgents(root) {
   const groupOpen = new Map();
   const tabScroll = new Map();
   let activeWorkTab;
-  let workerChats, workerChatsError = false, workerChat;
+  let workerChats, workerChatsError = false, workerChat, chatPages;
   let jobActivity, jobTitle, jobPrompt, jobAnswer, jobFeedback, jobFooter, chips, nextProvider, profileControl;
 
   function route(bot, options = {}) {
@@ -407,9 +408,12 @@ export async function mountAgents(root) {
       }
       case "Chats": {
         const records = chatsFor(selected);
-        const allChats = [...(records?.conversations ?? []), ...(records?.archivedConversations ?? [])];
-        const chats = work ? (data?.conversation ? [allChats.find(chat => chat.id === data.conversation.id) ?? data.conversation] : []) : allChats;
         const chatUnavailable = selected.id === "chief-of-staff" ? !overview || overview.stale || overview.conversationsUnavailable : !workerChats || workerChatsError;
+        if (!chatPages) chatPages = createChatPages(
+          selected.id === "chief-of-staff" ? "/api/chief/conversations" : `/api/agents/${encodeURIComponent(selected.id)}/conversations`, renderInspector);
+        if (!chatUnavailable) chatPages.update(records);
+        const allChats = [...chatPages.page(false).rows, ...chatPages.page(true).rows];
+        const chats = work ? (data?.conversation ? [allChats.find(chat => chat.id === data.conversation.id) ?? data.conversation] : []) : allChats;
         content = [
           ...chats.map(chat => {
             const row = key(link(el("div", "agents-bot-copy", el("strong", "agents-truncate", chat.title),
@@ -423,7 +427,13 @@ export async function mountAgents(root) {
           ...(work ? [key(button("View all chats", () => {
             scope.value = "agent";
             scope.dispatchEvent(new Event("change"));
-          }, "ac-button"), "all-chats")] : []),
+          }, "ac-button"), "all-chats")] : [false, true].flatMap(archived => {
+            const page = chatPages.page(archived);
+            const more = key(button(page.loading ? "Loading older chats…" : archived ? "Load older archived chats" : "Load older chats",
+              () => void chatPages.load(archived), "ac-button"), `older-chats-${archived}`);
+            more.disabled = page.loading;
+            return [page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
+          })),
           link("New chat", route(selected.id, { new: true }), "ac-button"),
         ];
         break;

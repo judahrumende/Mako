@@ -3,6 +3,7 @@ import { renderJobDraft, copyJob } from "./job-export.js";
 import { confirmedRunning, dispatchLabel, teamStatus } from "./workspace-activity.js";
 import { createRunActivity } from "./workspace-run-activity.js";
 import { createChiefModelPicker } from "./workspace-chief-models.js";
+import { createChatPages } from "./workspace-chat-pages.js";
 
 const $ = id => document.getElementById(`chief-${id}`);
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -39,6 +40,7 @@ let profileAvatar = "initials";
 let avatarRead = 0;
 let editMode = "rename";
 let showingArchived = false;
+const chatPages = createChatPages("/api/chief/conversations", () => renderChats());
 let newChatId = null;
 let creatingChat = false;
 let profileRequested = params.get("profile") === "1";
@@ -322,10 +324,8 @@ function renderOverview() {
   $("activity-open").setAttribute("aria-label", `Team activity. ${statusLine()}`);
   $("new").disabled = !profile || Boolean(pending) || busy || creatingChat;
   $("new-open").disabled = $("new").disabled;
-  const chats = overview?.conversations ?? [];
-  const current = chats.findIndex(chat => chat.id === chatId);
-  $("previous").disabled = current < 0 || current + 1 >= chats.length || Boolean(pending) || busy;
-  $("next").disabled = current <= 0 || Boolean(pending) || busy;
+  $("previous").disabled = !conversation?.olderConversationId || Boolean(pending) || busy;
+  $("next").disabled = !conversation?.newerConversationId || Boolean(pending) || busy;
   const sources = uniqueSources(overview?.sources ?? []);
   const attention = overview?.attention ?? [];
   update($("attention"), [attention, overview?.summary?.review, overviewError, overview?.partial], () => attention.length ? [
@@ -593,17 +593,20 @@ function renderActivity() {
 
 function renderChats() {
   const query = $("chat-search").value.trim().toLocaleLowerCase();
-  const chats = (showingArchived ? overview?.archivedConversations : overview?.conversations) ?? [];
-  const list = chats.filter(chat => chat.title.toLocaleLowerCase().includes(query));
-  update($("conversations"), [list, query, chatId, Boolean(overview), overviewError, showingArchived], () => {
+  if (!overviewError && !overview?.conversationsUnavailable) chatPages.update(overview);
+  const page = chatPages.page(showingArchived);
+  const list = page.rows.filter(chat => chat.title.toLocaleLowerCase().includes(query));
+  update($("conversations"), [list, query, chatId, Boolean(overview), overviewError, showingArchived, page.next, page.loading, page.error], () => {
     if (!overview) return [empty(overviewError || "Loading chats…")];
-    if (!list.length) return [empty(query ? "No matching chats." : showingArchived ? "No archived conversations." : "No conversations yet.")];
-    return [el("ul", "chief-chat-list", ...list.map(chat => {
+    const rows = list.length ? el("ul", "chief-chat-list", ...list.map(chat => {
       const item = focusKey(link("", chatUrl(chat.id), "chief-chat-link"), `chat-${chat.id}`);
       item.append(el("strong", "", chat.title), el("span", "chief-meta", time(chat.updatedAt)));
       if (chat.id === chatId) item.setAttribute("aria-current", "page");
       return el("li", "", item);
-    }))];
+    })) : empty(query ? page.next ? "No matching loaded chats." : "No matching chats." : showingArchived ? "No archived conversations." : "No conversations yet.");
+    const more = focusKey(button(page.loading ? "Loading older chats…" : "Load older chats", () => void chatPages.load(showingArchived), "chief-control"), "older-chats");
+    more.disabled = page.loading;
+    return [rows, page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
   });
 }
 
@@ -1248,12 +1251,10 @@ $("new-open").addEventListener("click", () => {
   }
   $("new").click();
 });
-for (const [id, direction] of [["previous", 1], ["next", -1]]) {
+for (const [id, targetId] of [["previous", "olderConversationId"], ["next", "newerConversationId"]]) {
   $(id).addEventListener("click", () => {
-    const chats = overview?.conversations ?? [];
-    const current = chats.findIndex(chat => chat.id === chatId);
-    const target = chats[current + direction];
-    if (current >= 0 && target && !pending && !busy) location.assign(chatUrl(target.id));
+    const target = conversation?.[targetId];
+    if (target && !pending && !busy) location.assign(chatUrl(target));
   });
 }
 $("conversations-open").addEventListener("click", () => openDialog("conversations"));
