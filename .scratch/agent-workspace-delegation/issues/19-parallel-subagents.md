@@ -19,3 +19,5 @@
 ## Comments
 
 Integrated in `abf1964`. Two active children per parent share atomic cost and token reservations. The combined 29-test provider and subagent regression run passed. The browser fixture verified completion of one child during sibling work, live cards and recovery.
+
+`caf85e1` adds background spawning and independent outcome collection. The parent can consume the next completed child or a specific child while another remains active. Eight additional fixture cases verify overlap, limits, conflicting output, interruption and recovery.

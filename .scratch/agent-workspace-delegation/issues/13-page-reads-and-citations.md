@@ -19,3 +19,5 @@
 ## Comments
 
 Integrated in `ddfaafd`. Real dashboard source fixtures verify scoped discovery, confirmed page access, and citation identity. Reads support bounded HTML/plain text over eligible public IPv4 destinations and discovered same-origin redirects.
+
+Review corrections in `8d79b14` and `64a4578` preserve earlier verified links after a blocked read and require the exact confirmed `sourceId` and `readId` pair for citations, including parallel child research.

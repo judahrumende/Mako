@@ -20,3 +20,5 @@
 ## Comments
 
 Integrated in `1e6d11a`. Ordinary sends require a clearly authorized routine purpose and exact recipient or thread. The shared durable send ledger prevents conflicting replies and ambiguous retries. Typecheck and the five integrated ordinary mail, sales, commercial work and report gate fixture tests passed.
+
+Review correction `d6f552f` recognizes direct owner instructions in delegated chats and permits fresh owner-authorized work following a definitive rejection. Confirmed and unresolved sends retain their protections.
