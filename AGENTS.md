@@ -80,7 +80,9 @@ real behavior.
   and leave cash charges unconfirmed until reconciled; the owner controls
   additional credits in ChatGPT Settings. New dual-provider agents
   automatically queue a bounded initial review, and the running dashboard
-  dispatches due work under the existing worker lock. Standalone legacy
+  dispatches due work under agent-scoped worker locks and a fleet capacity
+  limit in `dispatch-lock.ts`. Shared provider account changes and ChatGPT
+  refreshes use separate locks. Standalone legacy
   ChatGPT agents remain manual; existing OpenRouter agents and fixture
   mode continue to work.
 - Westpac OnlinePay hosted payment links live at `/finance?tab=checkout`.

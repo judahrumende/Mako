@@ -101,6 +101,28 @@ it("recovers a clean claim and refuses to repeat a claim with an effect", async 
   }
 });
 
+it("only allows recovery under the lease for the job's agent database", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "archipelago-agent-lease-"));
+  const agent = path.join(root, "alpha");
+  await withWorkerLock(agent, async () => true);
+  const state = createDatabase(path.join(agent, "state.db"));
+  try {
+    const jobs = new JobStore(state.raw);
+    const now = Date.now();
+    const id = jobs.enqueue("Recover only this agent's claim.", now);
+    jobs.claim(now, now + 1000);
+    await withWorkerLock(path.join(root, "beta"), async lease => {
+      expect(() => jobs.recover(lease)).toThrow("different agent");
+    });
+    expect(jobs.get(id)?.state).toBe("running");
+    await withWorkerLock(agent, async lease => jobs.recover(lease));
+    expect(jobs.get(id)?.state).toBe("queued");
+  } finally {
+    state.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("does not dispatch a queued occurrence after its schedule is stopped", () => {
   const now = Date.now();
   queue.schedule("daily", "Write the report.", 300_000, now);

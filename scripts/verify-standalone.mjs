@@ -34,6 +34,9 @@ let requests = 0;
 let crashedRequest;
 let earlyActive = 0;
 let peakActive = 0;
+let fleetGate;
+let fleetOverlap;
+const fleetInFlight = new Set();
 let rejectedOnce = false;
 const answered = new Set();
 const server = createServer(async (request, response) => {
@@ -76,7 +79,15 @@ const server = createServer(async (request, response) => {
     if (!calls) {
       earlyActive++;
       peakActive = Math.max(peakActive, earlyActive);
-      await new Promise(resolve => setTimeout(resolve, 25));
+      const fleetAgent = /^\[creator\] fleet fixture ([a-z0-9-]+)(?: |$)/.exec(prompt)?.[1];
+      if (fleetAgent) {
+        assert.ok(!fleetInFlight.has(fleetAgent), `Agent ${fleetAgent} ran two requests at once.`);
+        fleetInFlight.add(fleetAgent);
+        if (fleetInFlight.size >= 2) fleetOverlap();
+        await fleetGate;
+        await delay(150);
+        fleetInFlight.delete(fleetAgent);
+      } else await delay(25);
       earlyActive--;
     }
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -151,14 +162,18 @@ try {
   const child = spawn(process.execPath, [entry, "work", "beta"], { env, stdio: "ignore" });
   try {
     await Promise.race([entered, once(child, "exit").then(() => { throw Error("Worker exited before the fixture request."); })]);
-    assert.equal(await work("alpha"), "busy");
+    assert.equal(await work("alpha"), "idle");
+    assert.equal(await work("beta"), "busy");
+    await cli("enqueue", "alpha", "Independent work during beta's request");
+    assert.equal(await work("alpha"), "succeeded");
   } finally {
     child.kill("SIGKILL");
     await once(child, "close");
   }
   assert.equal(await work("beta"), "idle");
   assert.equal((await jobs("beta"))[0].state, "needs_review");
-  assert.equal(requests, 6);
+  assert.equal(await work("beta"), "idle");
+  assert.equal(requests, 7);
   console.log("Fresh and imported CLI jobs, isolated workspaces, exact spend, early message, preserved continuation, zero idle requests, and uncertain crash recovery passed.");
 
   const alphaConfig = join(home, "agents/alpha/agent.json");
@@ -168,7 +183,7 @@ try {
   assert.equal(bounded.jobId, followup.id);
   assert.equal(bounded.state, "failed");
   assert.match(bounded.error, /chain inference call limit/);
-  assert.equal(requests, 6);
+  assert.equal(requests, 7);
   writeFileSync(alphaConfig, configuration);
   console.log("A fresh worker inherited the completed job's two calls and stopped the follow-up before inference.");
 
@@ -177,7 +192,7 @@ try {
     assert.equal(await work("alpha"), "queued");
     assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "paused");
     assert.equal(await work("alpha"), "idle");
-    assert.equal(requests, 7);
+    assert.equal(requests, 8);
     await cli("resume", "alpha");
     assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "waiting");
     assert.equal(await work("alpha"), "succeeded");
@@ -189,11 +204,14 @@ try {
     await Promise.all(Array.from({ length: 18 }, (_, i) =>
       cli("init", `fleet-${i}`, "Run only the assigned fixture.")));
     const fleet = ["alpha", "beta", ...Array.from({ length: 18 }, (_, i) => `fleet-${i}`)];
-    await Promise.all(fleet.map(id => cli("enqueue", id, "fleet fixture")));
+    await Promise.all(fleet.map(id => cli("enqueue", id, `fleet fixture ${id}`)));
+    await cli("enqueue", "alpha", "fleet fixture alpha second");
     await cli("pause", "beta");
     assert.equal(JSON.parse(await cli("list")).length, 20);
-    await cli("resume", "beta");
     peakActive = 0;
+    let releaseFleet;
+    fleetGate = new Promise(resolve => { releaseFleet = resolve; });
+    const overlapping = new Promise(resolve => { fleetOverlap = resolve; });
     const fleetSupervisor = spawn(process.execPath, [entry, "supervise"], { env, stdio: ["ignore", "pipe", "inherit"] });
     const fleetFinished = once(fleetSupervisor, "close");
     const fleetOutput = createInterface({ input: fleetSupervisor.stdout });
@@ -207,11 +225,18 @@ try {
       peakWorkers = Math.max(peakWorkers, children.length);
     }, 50);
     try {
+      await Promise.race([overlapping, delay(8000, undefined, { ref: false }).then(() => {
+        throw new Error("Independent workers did not reach the provider simultaneously.");
+      })]);
+      assert.equal(fleetInFlight.has("beta"), false);
+      assert.equal((await jobs("beta"))[0].state, "queued");
+      await cli("resume", "beta");
+      releaseFleet();
       const drain = async () => {
         let done = 0;
         for await (const line of fleetOutput) {
           assert.equal(JSON.parse(line).state, "succeeded");
-          if (++done === fleet.length) return;
+          if (++done === fleet.length + 1) return;
         }
         throw new Error("Fleet supervisor exited before all jobs ran.");
       };
@@ -219,16 +244,17 @@ try {
         throw new Error("Fleet supervisor did not finish the fixture jobs.");
       })]);
     } finally {
+      releaseFleet();
       clearInterval(sample);
       fleetSupervisor.kill("SIGTERM");
       await fleetFinished;
       fleetOutput.close();
     }
     await cli("supervise", "--once");
-    assert.equal(requests - baseline, fleet.length);
-    assert.equal(peakActive, 1);
-    assert.equal(peakWorkers, 1);
-    console.log("20 configured agents shared one supervisor slot; process sampling observed one child at a time.");
+    assert.equal(requests - baseline, fleet.length + 1);
+    assert.ok(peakActive >= 2 && peakActive <= 4);
+    assert.ok(peakWorkers >= 2 && peakWorkers <= 4);
+    console.log("20 configured agents made overlapping provider requests with up to four workers, one job per agent, and a paused agent stayed queued until resumed.");
 
     const due = Date.now() + 1000;
     await cli("enqueue", "alpha", "resident timer fixture", "--at", new Date(due).toISOString());
@@ -249,7 +275,7 @@ try {
       await finished;
       output.close();
     }
-    assert.equal(requests - baseline, fleet.length + 1);
+    assert.equal(requests - baseline, fleet.length + 2);
     console.log("Resident supervisor ran a future job at its due time and shut down on SIGTERM.");
   }
 

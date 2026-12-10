@@ -1,5 +1,5 @@
 import { privateRead, privateWrite } from "./chatgpt-session.js";
-import { withWorkerLock } from "../dispatch-lock.js";
+import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 
 export const OPENAI_MODEL = "gpt-6-luna";
@@ -43,7 +43,7 @@ export async function saveOpenAiKey(candidate: string) {
   }
   const model = await response.json();
   if (model.id !== OPENAI_MODEL) throw new Error("OpenAI did not confirm GPT-6 Luna.");
-  const saved = await withWorkerLock(fleetDirectory(), async () => {
+  const saved = await withProviderAccount(fleetDirectory(), "write", async () => {
     privateWrite("openai-connection.json", JSON.stringify({ key, checkedAt: Date.now() }));
     return openAiStatus();
   });

@@ -108,7 +108,8 @@ export async function saveChiefProfile(input: unknown) {
   const image = avatar(data.avatar);
   const description = text(data.description ?? "", 240, "a description", true);
   const preference = text(data.preference ?? "", 240, "a communication preference", true);
-  const saved = await withWorkerLock(fleetDirectory(), async () => {
+  if (!chiefExists()) throw new Error("Set up your Chief of Staff first.");
+  const saved = await withWorkerLock(agentDirectory(chief), async () => {
     saveChiefAgentProfile(agentDirectory(chief), name, { avatar: image, description, preference });
     return profile();
   });
@@ -266,13 +267,17 @@ export function submitChiefMessage(conversationId: string, input: unknown) {
   }).immediate());
 }
 
-export async function dispatchChiefMessage(): Promise<boolean> {
-  if (!chiefExists() || fleetPaused()) return false;
+export function dispatchChiefMessage(): Promise<boolean> | undefined {
+  if (!chiefExists() || fleetPaused()) return undefined;
   const next = withChief(db => db.prepare<[], Message>(`SELECT m.* FROM chief_messages m
     LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
     WHERE m.dispatchError IS NULL AND (j.id IS NULL OR j.state='running')
     ORDER BY m.createdAt,m.rowid LIMIT 1`).get());
-  if (!next) return false;
+  if (!next) return undefined;
+  return runChiefMessage(next);
+}
+
+async function runChiefMessage(next: Message): Promise<boolean> {
   try {
     const { work } = await import("../agent/worker.js");
     const selection = parseChiefModelSelection(next.modelSelection ? JSON.parse(next.modelSelection) : null);

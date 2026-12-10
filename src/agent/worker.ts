@@ -1,7 +1,7 @@
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
-import { withWorkerLock } from "../dispatch-lock.js";
+import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { createOpenRouter, InferenceStop } from "../inference/openrouter.js";
@@ -11,7 +11,7 @@ import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { requireChiefModel, type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
 import { runLocalAutomaton } from "./local-loop.js";
-import { checkKeyAssignment } from "../inference/credentials.js";
+import { assignProviderKey } from "../inference/credentials.js";
 import { fleetPaused } from "../supervisor.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
@@ -31,9 +31,9 @@ function hasVerifiedArtifact(workspace: string, artifact: string | undefined, wr
   }
 }
 
-function assignKey(id: string, key: string): void {
+async function assignKey(id: string, key: string): Promise<void> {
   try {
-    checkKeyAssignment(id, key, true);
+    await assignProviderKey(id, key);
   } catch {
     throw new InferenceStop("auth", "Provider key could not be assigned to this agent.");
   }
@@ -43,13 +43,28 @@ type DashboardRun = { requestId: string; prompt: string } & (
   { kind?: undefined } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
 );
 
-export async function work(id: string, unattended = false, dashboardRun?: DashboardRun): Promise<{
+type WorkResult = {
   state: JobState | "idle" | "busy"; jobId?: string; error?: string;
-}> {
+};
+
+export async function work(id: string, unattended = false, dashboardRun?: DashboardRun): Promise<WorkResult> {
   const directory = agentDirectory(id);
-  const result = await withWorkerLock(fleetDirectory(), async lease => {
+  loadAgent(directory);
+  const result = await withWorkerLock(directory, async lease => {
     const config = loadAgent(directory);
     if (unattended && (fleetPaused() || !canRunUnattended(config))) return { state: "idle" as const };
+    return withExecutionSlot(fleetDirectory(), async () => {
+      const run = () => runClaimedWork(id, directory, config, lease, unattended, dashboardRun);
+      const usesSharedAccount = config.providerChain[0] !== "openrouter" ||
+        (dashboardRun?.kind === "chief-chat" && dashboardRun.modelSelection?.provider === "chatgpt");
+      return usesSharedAccount ? withProviderAccount(fleetDirectory(), "read", run) : run();
+    });
+  });
+  return result ?? { state: "busy" };
+}
+
+async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, lease: WorkerLease,
+  unattended: boolean, dashboardRun?: DashboardRun): Promise<WorkResult> {
     const db = createDatabase(stateFile(directory));
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -165,9 +180,9 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
               }
             },
           };
-        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) : (() => {
+        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) : await (async () => {
           const provider = providerOptions(config, directory);
-          if (provider.verifyCap && provider.apiKey) assignKey(id, provider.apiKey);
+          if (provider.verifyCap && provider.apiKey) await assignKey(id, provider.apiKey);
           return createOpenRouter({ ...inferenceOptions, ...provider,
             requestCeilingNanos: unattended && config.unattended ? config.unattended.maxRequestNanos : undefined });
         })();
@@ -236,6 +251,4 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
       observationDb?.close();
       db.close();
     }
-  });
-  return result ?? { state: "busy" };
 }

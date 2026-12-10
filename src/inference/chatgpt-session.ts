@@ -3,6 +3,8 @@ import path from "node:path";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { fleetDirectory } from "../fleet-paths.js";
 import { InferenceStop } from "./openrouter.js";
+import { withFleetLock } from "../dispatch-lock.js";
+import { setTimeout as delay } from "node:timers/promises";
 
 const issuer = "https://auth.openai.com";
 const resource = "https://api.openai.com/v1";
@@ -204,7 +206,6 @@ async function eligibleModels(accessToken: string): Promise<string[]> {
   return [...new Set(models)];
 }
 
-// Callers hold the worker lock, serializing refreshes.
 async function authorizedSession(): Promise<Session> {
   const saved = session();
   if (!saved) throw new InferenceStop("auth", "Connect your ChatGPT account first.");
@@ -217,15 +218,24 @@ async function authorizedSession(): Promise<Session> {
   return current;
 }
 
-export async function chatGptAccess(requestedModel?: string) {
-  const current = await authorizedSession();
-  if (requestedModel) {
-    const refreshed = await refreshModels(current);
-    if (!refreshed.models?.includes(requestedModel)) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
-    return { ...refreshed, model: requestedModel };
-  }
-  if (current.models?.length === 0) throw new InferenceStop("auth", "No eligible ChatGPT model is available. Reconnect your account.");
-  return current;
+export async function chatGptAccess(requestedModel?: string, signal?: AbortSignal) {
+  const deadline = Date.now() + 30_000;
+  do {
+    if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped while waiting for the ChatGPT account.");
+    const result = await withFleetLock(fleetDirectory(), "chatgpt-session", async () => {
+      const current = await authorizedSession();
+      if (requestedModel) {
+        const refreshed = await refreshModels(current);
+        if (!refreshed.models?.includes(requestedModel)) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
+        return { ...refreshed, model: requestedModel };
+      }
+      if (current.models?.length === 0) throw new InferenceStop("auth", "No eligible ChatGPT model is available. Reconnect your account.");
+      return current;
+    });
+    if (result) return result;
+    await delay(100, undefined, { signal });
+  } while (Date.now() < deadline);
+  throw new InferenceStop("transport", "ChatGPT account refresh is busy.");
 }
 
 async function refreshModels(current: Session): Promise<Session> {

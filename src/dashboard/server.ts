@@ -12,7 +12,7 @@ import { checkoutSandbox } from "./checkout-sandbox.js";
 import { existingWorkspacePage, workspacePage, type WorkspaceSection } from "./workspace-shell.js";
 import { RevenueExpansionPaused } from "../strict-revenue.js";
 import { beginChatGptSignIn, chatGptStatus, completeChatGptSignIn, refreshChatGptModels } from "../inference/chatgpt-session.js";
-import { withWorkerLock, withFleetLock } from "../dispatch-lock.js";
+import { maxConcurrentWorkers, withProviderAccount, withFleetLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
 import { dispatchDashboardWork, observeDispatcher } from "../supervisor.js";
@@ -253,7 +253,7 @@ async function handleRequest(
     if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });
     if (process.env.ARCHIPELAGO_FIXTURE_URL || !chatGptStatus().connected) return sendJson(response, 409, { error: "Connect ChatGPT before refreshing models." });
     try {
-      const status = await withWorkerLock(fleetDirectory(), refreshChatGptModels);
+      const status = await withProviderAccount(fleetDirectory(), "write", refreshChatGptModels);
       if (!status) return sendJson(response, 409, { error: "A job is running. Refresh models after it completes." });
       return sendJson(response, 200, status);
     } catch {
@@ -275,7 +275,7 @@ async function handleRequest(
   if (pathname === "/auth/callback" && request.method === "GET") {
     if (!/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? "")) return send(response, 403, "Local callback only.");
     try {
-      const returnUrl = await withWorkerLock(fleetDirectory(), () => completeChatGptSignIn(searchParams));
+      const returnUrl = await withProviderAccount(fleetDirectory(), "write", () => completeChatGptSignIn(searchParams));
       if (!returnUrl) return send(response, 409, "A job is running. Return to Archipelago and try signing in again.");
       response.setHeader("Location", returnUrl);
       return send(response, 303, "Returning to Archipelago.");
@@ -780,6 +780,7 @@ export function createDashboardServer() {
   server.once("close", sandbox.close);
   let dispatching = false;
   let chatDispatchEnabled = false;
+  const active = new Set<string>();
   const jobTimer = setInterval(async () => {
     if (dispatching) {
       observeDispatcher("dashboard", !process.env.ARCHIPELAGO_FIXTURE_URL, chatDispatchEnabled);
@@ -789,8 +790,17 @@ export function createDashboardServer() {
     try {
       chatDispatchEnabled = dashboardRunsEnabled();
       observeDispatcher("dashboard", !process.env.ARCHIPELAGO_FIXTURE_URL, chatDispatchEnabled);
-      const dispatched = chatDispatchEnabled && await dispatchChiefMessage();
-      if (!dispatched) await dispatchDashboardWork();
+      if (chatDispatchEnabled && active.size < maxConcurrentWorkers && !active.has("chief-of-staff")) {
+        const chat = dispatchChiefMessage();
+        if (chat) {
+          active.add("chief-of-staff");
+          void chat.catch(() => true).then(async dispatched => {
+            active.delete("chief-of-staff");
+            if (!dispatched && server.listening) await dispatchDashboardWork(active);
+          }).catch(() => {});
+        }
+      }
+      await dispatchDashboardWork(active);
     } catch {
       // Job state and review records expose failures.
     } finally {

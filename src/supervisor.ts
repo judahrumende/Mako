@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
-import { withFleetLock } from "./dispatch-lock.js";
+import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
 import { JobStore, executionFreshMs, type Job } from "./state/jobs.js";
 import { randomUUID } from "node:crypto";
 
@@ -69,9 +69,10 @@ export function pauseFleet(paused: boolean): void {
   else fs.rmSync(marker, { force: true });
 }
 
-function dueWork(ids: string[], openAiOnly = false): { id?: string; delayMs: number } {
+function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
   const now = Date.now();
   let delayMs = 15_000;
+  const due: { id: string; at: number }[] = [];
   for (const id of ids) {
     try {
       const file = stateFile(agentDirectory(id));
@@ -82,12 +83,15 @@ function dueWork(ids: string[], openAiOnly = false): { id?: string; delayMs: num
       const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
       try {
         const jobs = new JobStore(db, false);
-        if (jobs.running()) return { id, delayMs: 0 };
+        if (jobs.running()) {
+          due.push({ id, at: -1 });
+          continue;
+        }
         if (jobs.pauseReason()) continue;
         const next: Job | undefined = jobs.next();
         const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
-        if (dueAt <= now) return { id, delayMs: 0 };
-        delayMs = Math.min(delayMs, dueAt - now);
+        if (dueAt <= now) due.push({ id, at: dueAt });
+        else delayMs = Math.min(delayMs, dueAt - now);
       } finally {
         db.close();
       }
@@ -95,17 +99,20 @@ function dueWork(ids: string[], openAiOnly = false): { id?: string; delayMs: num
       console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
     }
   }
-  return { delayMs };
+  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), delayMs: due.length ? 1000 : delayMs };
 }
 
-// The desktop dashboard also dispatches opted-in OpenAI agents. Keep the
-// existing worker lease as the single execution authority across processes.
-export async function dispatchDashboardWork() {
+export async function dispatchDashboardWork(active: Set<string>) {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
-  const next = dueWork(agentIds(), true);
-  if (!next.id) return;
+  const next = dueWork(agentIds().filter(id => !active.has(id)), true);
   const { work } = await import("./agent/worker.js");
-  await work(next.id, true);
+  for (const id of next.ids) {
+    if (active.size >= maxConcurrentWorkers || fleetPaused()) break;
+    if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+    if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
+    active.add(id);
+    void work(id, true).catch(() => {}).finally(() => active.delete(id));
+  }
 }
 
 function startWorker(id: string, signal: AbortSignal): Promise<void> {
@@ -155,6 +162,8 @@ export async function supervise(once: boolean): Promise<void> {
       observeDispatcher("supervisor", true);
       const heartbeat = setInterval(() => observeDispatcher("supervisor", true), 5_000);
       heartbeat.unref();
+      const active = new Map<string, Promise<void>>();
+      let workerError: unknown;
       try {
       let last: string | undefined;
       let nextReportCheck = 0;
@@ -185,24 +194,29 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() ? { delayMs: 15_000 } : dueWork([...ids.slice(split), ...ids.slice(0, split)]);
-        if (next.id && !controller.signal.aborted) {
-          const slotFree = await withFleetLock(directory, "worker", async () => true);
-          if (slotFree) {
-            last = next.id;
-            try {
-              await startWorker(next.id, controller.signal);
-            } catch (error) {
-              console.error(error instanceof Error ? error.message : "Worker failed.");
-              if (once) throw error;
-            }
-          }
-          next.delayMs = slotFree ? 250 : 1000;
+        const next = fleetPaused() ? { ids: [], delayMs: 15_000 } :
+          dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
+        for (const id of next.ids) {
+          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
+          if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+          last = id;
+          const running = startWorker(id, controller.signal).catch(error => {
+            console.error(error instanceof Error ? error.message : "Worker failed.");
+            workerError = error;
+          }).finally(() => { active.delete(id); });
+          active.set(id, running);
         }
-        if (!once && !controller.signal.aborted) await delay(next.delayMs, undefined, { signal: controller.signal });
+        if (!once && !controller.signal.aborted) {
+          await delay(active.size ? Math.min(next.delayMs, 250) : next.delayMs, undefined, { signal: controller.signal });
+        }
       } while (!once && !controller.signal.aborted);
+      if (once) await Promise.all(active.values());
+      if (once && workerError) throw workerError;
       return true;
-      } finally { clearInterval(heartbeat); }
+      } finally {
+        await Promise.all(active.values());
+        clearInterval(heartbeat);
+      }
     });
     if (!result) throw new Error("A supervisor is already running for this fleet.");
   } catch (error) {

@@ -1,6 +1,6 @@
 # Archipelago
 
-Archipelago runs independent Automatons as scheduled local processes. Each agent has its own goals, inbox, memory, SQLite database, and workspace. The supervisor starts one worker at a time and makes no model calls itself.
+Archipelago runs independent Automatons as scheduled local processes. Each agent has its own goals, inbox, memory, SQLite database, and workspace. Up to four workers can run at the same time, with one active job per agent. The supervisor makes no model calls itself.
 
 Archipelago uses paid GLM 5.3 Flash through OpenRouter. Set up the first agent as Chief of Staff with one capped OpenRouter key. The Chief of Staff can propose specialist workers. Review a proposal to prefill worker setup, then supply a separate capped key and create the worker.
 
@@ -15,7 +15,7 @@ pnpm test
 node scripts/verify-standalone.mjs --fleet
 ```
 
-The fixture uses a loopback server and temporary state directories. It queues jobs for 20 agents and checks that workers run serially. It does not use your OpenRouter account.
+The fixture uses a loopback server and temporary state directories. It queues jobs for 20 agents and checks that independent workers overlap without running more than one job per agent or exceeding four active workers. It does not use your OpenRouter account.
 
 Use `node dist/index.js` from the checkout or `archipelago` after installing the runtime package. Run `archipelago --help` for commands. See the [operator guide](DOCUMENTATION.md) for the two-agent pilot, state import, and rollback.
 

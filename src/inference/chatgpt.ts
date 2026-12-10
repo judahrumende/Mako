@@ -95,7 +95,8 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
     setLowComputeMode: () => {},
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
       if (readUsage(db).unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
-      const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel);
+      const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
+      if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { accessToken, model } = credential;
       if (options.requestedModel && options.requestedModel !== model) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
       if (!accessToken) throw new PrimaryUnavailable("auth", "OpenAI API key is not connected.");

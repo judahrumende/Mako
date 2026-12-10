@@ -379,7 +379,7 @@ export class JobStore {
   }
 
   recover(lease: WorkerLease, maxRetries = 2): void {
-    assertWorkerLease(lease);
+    assertWorkerLease(lease, this.db.name);
     const job = this.running();
     if (!job) return;
     this.interrupt(job, "Previous worker stopped before completing this job.", isSupervisedJob(job.id) ? "fail" : "retry", maxRetries, true);

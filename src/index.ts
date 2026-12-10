@@ -88,8 +88,10 @@ async function main(args: string[]): Promise<void> {
       throw new Error("Use unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set for OpenAI, DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS for OpenRouter, or unattended ID off.");
     }
     const { withWorkerLock } = await import("./dispatch-lock.js");
-    const saved = await withWorkerLock(fleetDirectory(), async () => {
-      setUnattended(agentDirectory(id), disable ? undefined : monthly ? {
+    const directory = agentDirectory(id);
+    loadAgent(directory);
+    const saved = await withWorkerLock(directory, async () => {
+      setUnattended(directory, disable ? undefined : monthly ? {
         monthlyLimitNanos: Number(value), maxRequestNanos: Number(source),
       } : {
         dailyLimitNanos: Number(value), lifetimeLimitNanos: Number(source), maxRequestNanos: Number(file),

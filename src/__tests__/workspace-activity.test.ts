@@ -69,7 +69,7 @@ it("counts work independently of the list limit and separates historical, fresh 
       jobs.resume();
 
       clock.mockReturnValue(now + 30_000);
-      await withWorkerLock(home, async lease => { jobs.recover(lease); });
+      await withWorkerLock(directory, async lease => { jobs.recover(lease); });
       expect(jobs.get(activeId)).toMatchObject({ state: "queued", startedAt: now, finishedAt: null, lastEventAt: now + 30_000 });
       const transitions = db.raw.prepare("SELECT kind,state,at,claim FROM job_transitions WHERE job_id=? ORDER BY sequence").all(activeId);
       expect(transitions).toEqual([
