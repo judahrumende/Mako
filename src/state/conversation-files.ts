@@ -1,0 +1,79 @@
+import type Database from "better-sqlite3";
+import type { PublicActivity } from "./chief-activity.js";
+
+export type FileOperation = "list_files" | "read_file" | "write_file" | "mkdir";
+export type FileWorkScope = { agentId: string; conversationId: string; jobId: string };
+type FileEvidence = FileWorkScope & { path: string; operation: FileOperation; at: number };
+
+export function initializeConversationFiles(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_file_work (
+      jobId TEXT PRIMARY KEY REFERENCES agent_jobs(id),
+      agentId TEXT NOT NULL,
+      conversationId TEXT NOT NULL REFERENCES chief_conversations(id)
+    );
+    CREATE TABLE IF NOT EXISTS conversation_file_operations (
+      id INTEGER PRIMARY KEY,
+      jobId TEXT NOT NULL REFERENCES conversation_file_work(jobId),
+      operation TEXT NOT NULL CHECK(operation IN ('list_files','read_file','write_file','mkdir','unavailable')),
+      path TEXT,
+      at INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed')),
+      detail TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS conversation_file_operations_job ON conversation_file_operations(jobId,id);
+  `);
+}
+
+function hasFileWork(db: Database.Database) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_file_work'").get());
+}
+
+export function fileWorkScope(db: Database.Database, jobId: string) {
+  return hasFileWork(db) ? db.prepare<[string], FileWorkScope>(
+    "SELECT * FROM conversation_file_work WHERE jobId=?",
+  ).get(jobId) : undefined;
+}
+
+export function registerFileWork(db: Database.Database, scope: FileWorkScope) {
+  db.prepare("INSERT INTO conversation_file_work(jobId,agentId,conversationId) VALUES (?,?,?)")
+    .run(scope.jobId, scope.agentId, scope.conversationId);
+}
+
+export function beginFileOperation(db: Database.Database, jobId: string, operation: FileOperation | "unavailable", path: string | null) {
+  return db.prepare("INSERT INTO conversation_file_operations(jobId,operation,path,at,status,detail) VALUES (?,?,?,?,'pending','')")
+    .run(jobId, operation, path, Date.now()).lastInsertRowid;
+}
+
+export function finishFileOperation(db: Database.Database, id: number | bigint, status: "succeeded" | "failed", detail: string) {
+  db.prepare("UPDATE conversation_file_operations SET status=?,detail=? WHERE id=?").run(status, detail, id);
+}
+
+export function fileWorkActivity(db: Database.Database, jobId: string): PublicActivity[] {
+  if (!hasFileWork(db)) return [];
+  const labels = {
+    list_files: "List workspace folder", read_file: "Read workspace file",
+    write_file: "Write workspace file", mkdir: "Create workspace folder", unavailable: "Unavailable tool",
+  };
+  const events = db.prepare<[string], {
+    operation: keyof typeof labels; path: string | null; at: number; status: string; detail: string;
+  }>("SELECT operation,path,at,status,detail FROM conversation_file_operations WHERE jobId=? ORDER BY id").all(jobId);
+  return events.map(event => ({
+    label: event.operation === "write_file" && event.status === "succeeded" ? "Wrote workspace file" : labels[event.operation],
+    kind: event.status === "failed" ? "warning" : "file",
+    at: event.at,
+    status: event.status === "succeeded" ? "Completed" : event.status === "failed" ? "Failed" : "Outcome unconfirmed",
+    detail: [event.path, event.detail].filter(Boolean).join(" · "),
+  }));
+}
+
+export function fileWorkEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[]): FileEvidence[] {
+  if (!hasFileWork(db)) return [];
+  return db.prepare<{ agent: string; jobs: string | null }, FileEvidence>(
+    `SELECT w.agentId,w.conversationId,w.jobId,o.path,o.operation,MAX(o.at) AS at
+     FROM conversation_file_operations o JOIN conversation_file_work w ON w.jobId=o.jobId
+     WHERE w.agentId=@agent AND o.status='succeeded' AND o.path<>'.' AND o.operation IN ('read_file','write_file','mkdir')
+     AND (@jobs IS NULL OR w.jobId IN (SELECT value FROM json_each(@jobs)))
+     GROUP BY w.jobId,o.path,o.operation ORDER BY MAX(o.id) DESC`,
+  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
+}

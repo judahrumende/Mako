@@ -430,8 +430,9 @@ export async function mountAgents(root) {
       case "Files": {
         const pendingOutput = data?.groups.some(item => ["active", "planned"].includes(item.name) && item.count > 0)
           || data?.pendingMessages.some(item => !item.dispatchError);
-        files.update(selected.id, work ? unavailable ? "File provenance unavailable for selected work."
+        files.update(selected.id, work, data?.files, work ? unavailable ? "File provenance unavailable for selected work."
           : !data ? "Checking file provenance…"
+          : data.files?.length ? null
           : pendingOutput ? "Work is pending. No linked file output has been recorded."
           : "No file provenance was recorded for this work." : null);
         content = [files.element, group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded.")];

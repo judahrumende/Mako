@@ -1,4 +1,4 @@
-import { button, el, get, link, workspaceIcon } from "./workspace-ui.js";
+import { button, el, get, jobPath, link, workspaceIcon } from "./workspace-ui.js";
 
 const parent = path => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
 const child = (path, name) => path === "." ? name : `${path}/${name}`;
@@ -25,7 +25,7 @@ function itemError(error, type) {
   return `${type} status unavailable. Retrying…`;
 }
 
-function agentExplorer(agentId) {
+function agentExplorer(agentId, scoped) {
   const root = el("section", "agents-file-explorer");
   const tree = el("div", "agents-file-tree");
   tree.setAttribute("role", "tree");
@@ -34,6 +34,8 @@ function agentExplorer(agentId) {
   const listingStatus = el("div", "agents-file-status");
   listingStatus.setAttribute("role", "status");
   const filename = el("strong", "agents-file-path");
+  const provenance = el("div", "agents-meta");
+  const scopeNotice = notice("");
   const download = link("Download file", "", "ac-button");
   download.download = "";
   const close = button("Close preview", () => {
@@ -49,17 +51,18 @@ function agentExplorer(agentId) {
   const text = el("pre", "agents-file-preview");
   text.tabIndex = 0;
   text.setAttribute("aria-label", "Read-only file preview");
-  const preview = el("section", "agents-file-detail", filename, el("div", "agents-file-actions", download, close), status, text);
+  const preview = el("section", "agents-file-detail", filename, provenance, el("div", "agents-file-actions", download, close), status, text);
   preview.setAttribute("aria-label", "Selected file");
   preview.hidden = true;
   root.append(el("header", "agents-file-heading", icon("folder-open"), el("strong", "", "Workspace")),
-    notice("Agent-wide files · Originating work not recorded."), tree, listingStatus, preview);
+    scopeNotice, tree, listingStatus, preview);
 
   const expanded = new Set(["."]);
   const directories = new Map();
   const requests = new Map();
   const rows = new Map();
   let selected = null, focused = null, previewRequest = null, refreshing = false;
+  let evidence, associations = new Map(), included = new Set();
   let visible = [];
   const url = (path, mode) => `/api/agents/${encodeURIComponent(agentId)}/workspace?${new URLSearchParams({ path, ...(mode ? { [mode]: "1" } : {}) })}`;
 
@@ -67,13 +70,14 @@ function agentExplorer(agentId) {
     const items = [], messages = [];
     function walk(path, level) {
       const directory = directories.get(path);
-      if (!directory || directory.error || directory.entries.length === 0) {
+      const candidates = directory?.entries?.filter(entry => !scoped || included.has(child(path, entry.name)));
+      if (!directory || directory.error || !candidates.length) {
         const label = path === "." ? "Workspace" : path;
-        const message = !directory ? "Loading files…" : directory.error || "No files in this folder.";
+        const message = !directory ? "Loading files…" : directory.error || (scoped ? "No linked files in this folder." : "No files in this folder.");
         messages.push([label, message]);
         return;
       }
-      const entries = [...directory.entries].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
+      const entries = [...candidates].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
       for (const entry of entries) {
         const pathName = child(path, entry.name);
         items.push({ ...entry, path: pathName, level });
@@ -101,16 +105,17 @@ function agentExplorer(agentId) {
       const opened = item.directory && expanded.has(item.path);
       const type = item.directory ? opened ? "folder-open" : "folder-simple" : fileIcon(item.name);
       const ext = item.directory ? "" : extension(item.name);
-      const signature = `${type}:${item.name}:${ext}`;
+      const origin = associations.has(item.path) ? "Observed in work" : evidence ? "Origin unknown" : "Origin unavailable";
+      const signature = `${type}:${item.name}:${ext}:${origin}`;
       if (row.dataset.signature !== signature) {
         row.dataset.signature = signature;
         row.replaceChildren(
           item.directory ? icon(opened ? "caret-down" : "caret-right") : el("span", "agents-file-spacer"),
           ["file-code", "file-image", "file-pdf", "file-archive"].includes(type) ? workspaceIcon(type, "agents-file-symbol") : icon(type),
-          el("span", "agents-truncate", item.name), ...(ext ? [el("small", "agents-file-type", ext)] : []),
+          el("span", "agents-truncate", item.name), ...(!item.directory ? [el("small", "agents-file-type", [ext, origin].filter(Boolean).join(" · "))] : []),
         );
       }
-      row.title = item.path;
+      row.title = item.directory ? item.path : `${item.path} · ${origin}`;
       row.setAttribute("aria-label", item.name);
       row.setAttribute("aria-level", String(item.level));
       if (item.directory) row.setAttribute("aria-expanded", String(opened));
@@ -132,6 +137,18 @@ function agentExplorer(agentId) {
       listingStatus.dataset.description = description;
       listingStatus.replaceChildren(...messages.map(([path, message]) => notice(path === "Workspace" ? message : `${path} · ${message}`)));
     }
+    if (selected) renderProvenance();
+  }
+
+  function renderProvenance() {
+    const records = associations.get(selected) ?? [];
+    const signature = JSON.stringify([selected, Boolean(evidence), records.map(record => [record.jobId, record.operation])]);
+    if (provenance.dataset.signature === signature) return;
+    provenance.dataset.signature = signature;
+    provenance.replaceChildren(...(records.length ? records.slice(0, 5).map(record =>
+      el("div", "", `${{ write_file: "Written", read_file: "Read", mkdir: "Folder created or observed" }[record.operation]} in `,
+        link("job record", jobPath(agentId, record.jobId), "ws-link")))
+      : [document.createTextNode(evidence ? "Originating work unknown." : "File provenance unavailable.")]));
   }
 
   async function loadFolder(path) {
@@ -195,6 +212,7 @@ function agentExplorer(agentId) {
       if (selected !== path) {
         selected = path;
         filename.textContent = path;
+        renderProvenance();
         preview.hidden = false;
         previewState("Opening file…");
         void loadPreview();
@@ -260,6 +278,23 @@ function agentExplorer(agentId) {
   renderTree();
   return {
     root, refresh,
+    setEvidence(records) {
+      evidence = records;
+      associations = new Map();
+      included = new Set();
+      for (const record of records ?? []) {
+        const existing = associations.get(record.path) ?? [];
+        associations.set(record.path, [...existing, record]);
+        let path = record.path;
+        while (path !== ".") {
+          included.add(path);
+          path = parent(path);
+        }
+      }
+      scopeNotice.textContent = scoped ? "Files observed in selected work · Current workspace contents."
+        : evidence ? "Agent-wide files · Origin shown where recorded." : "Agent-wide files · Provenance unavailable.";
+      renderTree();
+    },
     hide() {
       previewRequest = null;
       if (selected) previewState("Checking file…");
@@ -270,13 +305,22 @@ function agentExplorer(agentId) {
 export function createFileExplorer() {
   const element = el("div", "agents-file-panel");
   let owner, explorer, contextNotice;
+  const explorers = new Map();
   return {
     element,
     hide() { explorer?.hide(); },
-    update(agentId, message) {
+    update(agentId, work, records, message) {
       if (owner !== agentId) {
         owner = agentId;
-        explorer = agentExplorer(agentId);
+        explorers.clear();
+        contextNotice = null;
+      }
+      const key = work ? `${work.kind}:${work.id}` : "agent";
+      if (!explorers.has(key)) explorers.set(key, agentExplorer(agentId, Boolean(work)));
+      const next = explorers.get(key);
+      if (explorer !== next) {
+        explorer?.hide();
+        explorer = next;
         contextNotice = null;
       }
       if (message) {
@@ -288,6 +332,7 @@ export function createFileExplorer() {
         return;
       }
       if (!element.contains(explorer.root)) element.replaceChildren(explorer.root);
+      explorer.setEvidence(records);
       void explorer.refresh();
     },
   };

@@ -128,6 +128,7 @@ export function createRunActivity(runKey) {
       flatEvents.replaceChildren(...events.map(event => el("div", "ws-run-flat-event",
         icon(eventIcons[event.kind] ?? "activity"), el("span", "", event.label),
         event.detail ? el("small", "", event.detail) : null,
+        event.status ? el("small", "", event.status) : null,
         outputLink && event.boundary === "finish" ? link("Job record", outputLink.href, "ac-chip") : null)));
       attemptsSection.hidden = !attempts.length;
       attemptsSection.replaceChildren(...attempts.map(attempt => el("div", "ws-run-flat-event",

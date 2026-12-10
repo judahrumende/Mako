@@ -16,11 +16,13 @@ import { fleetPaused } from "../supervisor.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
-import { catalogReport } from "../skills/catalog-report.js";
+import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../dashboard/growth-service.js";
 import { initializeChiefActivity, recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
+import { fileWorkScope } from "../state/conversation-files.js";
+import { runConversationFiles } from "./conversation-files.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -144,10 +146,12 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const fileWork = dashboardRun?.kind && fileWorkScope(db.raw, job.id);
+        if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         let activityAvailable = true;
         try { initializeChiefActivity(db.raw); } catch { activityAvailable = false; }
         let lastDraftAt = 0;
-        const onText = activityAvailable && dashboardRun ? (delta: string) => {
+        const onText = activityAvailable && dashboardRun && !fileWork ? (delta: string) => {
           const firstText = !visibleDraft.trim();
           visibleDraft = (visibleDraft + delta).slice(0, 24_000);
           if (!visibleDraft.trim()) return;
@@ -165,6 +169,12 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           requireChiefModel(selection, config, directory);
         }
         const providerId = selection?.provider ?? config.providerChain[0];
+        if (fileWork && providerId === "chatgpt") {
+          throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
+        }
+        if (fileWork && !process.env.ARCHIPELAGO_FIXTURE_URL && !config.unattended) {
+          throw new InferenceStop("budget", "Approve a request spending ceiling with archipelago unattended before enabling workspace file work.");
+        }
         const inferenceOptions = { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText };
         if (providerId !== "openrouter" && process.env.ARCHIPELAGO_FIXTURE_URL) {
           throw new InferenceStop("auth", "OpenAI inference is unavailable in fixture mode.");
@@ -178,7 +188,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             maxRequestNanos: Math.min(monthlyLimitNanos, approvedPlanLimitNanos ?? monthlyLimitNanos,
               config.unattended ? config.unattended.maxRequestNanos : openAiLimits.maxRequestNanos),
           });
-          if (selection) return primary;
+          if (selection || fileWork) return primary;
           let backup: ReturnType<typeof createChatGpt> | undefined;
           return {
             ...primary,
@@ -196,7 +206,19 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           };
         })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) :
           createOpenRouter({ ...inferenceOptions, ...openRouterProvider(),
-            requestCeilingNanos: unattended && config.unattended ? config.unattended.maxRequestNanos : undefined });
+            boundRequestCost: Boolean(fileWork),
+            requestCeilingNanos: (unattended || fileWork) && config.unattended ? config.unattended.maxRequestNanos : undefined });
+        if (fileWork) {
+          const output = await runConversationFiles({
+            db: db.raw, jobId: job.id, name: config.name, instructions: config.instructions, prompt: job.prompt, workspace,
+            readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
+            inference, active, beforeEffect: () => jobs.markEffect(job),
+            activity: kind => recordChiefActivity(db.raw, job.id, kind),
+            checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint),
+          });
+          jobs.complete(job, output);
+          return { state: "succeeded", jobId: job.id };
+        }
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;

@@ -4,6 +4,7 @@ import { agentDirectory, fleetDirectory, loadAgent, saveChiefAgentProfile, state
 import { withWorkerLock } from "../dispatch-lock.js";
 import { agentIds, fleetPaused } from "../supervisor.js";
 import { initializeChiefActivity } from "../state/chief-activity.js";
+import { fileWorkScope, initializeConversationFiles, registerFileWork } from "../state/conversation-files.js";
 import { JobStore, chiefChatPromptLimit, conversationJobKind, conversationJobPrefix, isSupervisedJob, supervisedJobId } from "../state/jobs.js";
 import { readWorkerProposal } from "../business-playbook.js";
 import { chiefSearchActivity } from "../sales.js";
@@ -66,6 +67,7 @@ function withConversationAgent<T>(agentId: string, action: (db: Database.Databas
       if (!hasSelection()) db.exec("ALTER TABLE chief_messages ADD COLUMN modelSelection TEXT");
     }).immediate();
     initializeChiefActivity(db);
+    initializeConversationFiles(db);
     return action(db);
   } finally {
     db.close();
@@ -202,6 +204,7 @@ function publicJob(agentId: string, db: Database.Database, message: Message) {
   const worker = proposal ? linkedWorkers().get(id) : undefined;
   return {
     id: message.id, text: message.text, createdAt: message.createdAt, jobId: id,
+    workMode: fileWorkScope(db, id) ? "files" : "text",
     state: job?.state ?? (message.dispatchError ? "failed" : "queued"),
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,
     activity, attempts: job ? jobAttempts(db, id) : [], currentActivity: evidence?.activity, partialOutput, proposal: proposal && !worker, worker,
@@ -236,6 +239,8 @@ export function submitAgentMessage(agentId: string, conversationId: string, inpu
   const id = identifier(data.id);
   const message = data.text;
   if (typeof message !== "string" || message.length > 4000 || !message.trim()) throw new Error("Enter a message up to 4000 characters.");
+  const workMode = data.workMode === undefined ? "text" : data.workMode;
+  if (workMode !== "text" && workMode !== "files") throw new Error("Choose a valid conversation work mode.");
   const selection = parseChiefModelSelection(data.modelSelection);
   if (selection && agentId !== chief) throw new Error("Choose the Worker's configured model.");
   const savedSelection = selection ? JSON.stringify(selection) : null;
@@ -244,7 +249,8 @@ export function submitAgentMessage(agentId: string, conversationId: string, inpu
     const conversation = getConversation(db, identifier(conversationId));
     const prior = db.prepare<[string], Message>("SELECT * FROM chief_messages WHERE id=?").get(id);
     if (prior) {
-      if (prior.conversationId !== conversationId || prior.text !== message || prior.modelSelection !== savedSelection) throw new Error("This message ID belongs to another request.");
+      if (prior.conversationId !== conversationId || prior.text !== message || prior.modelSelection !== savedSelection ||
+          Boolean(fileWorkScope(db, jobId(agentId, id))) !== (workMode === "files")) throw new Error("This message ID belongs to another request.");
       return { id };
     }
     if (selection) requireChiefModel(selection, loadAgent(agentDirectory(agentId)), agentDirectory(agentId));
@@ -271,6 +277,7 @@ export function submitAgentMessage(agentId: string, conversationId: string, inpu
     db.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,modelSelection) VALUES (?,?,?,?,?,?)")
       .run(id, conversationId, message, prompt, now, savedSelection);
     jobs.enqueueOnce(jobId(agentId, id), prompt);
+    if (workMode === "files") registerFileWork(db, { agentId, conversationId, jobId: jobId(agentId, id) });
     db.prepare("UPDATE chief_conversations SET title=?,updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? message.trim().split(/\r?\n/u)[0]!.slice(0, 72) : conversation.title, now, conversationId);
     return { id };

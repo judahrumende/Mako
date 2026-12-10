@@ -10,6 +10,16 @@ export class WorkspaceReadError extends Error {
   }
 }
 
+export function validateWorkspacePath(name: string): string {
+  if (name.length > 240 || name.includes("\\") || path.isAbsolute(name)) {
+    throw new WorkspaceReadError("restricted", "Use a workspace-relative path.");
+  }
+  if (name !== "." && name.split("/").some(part => !/^[a-zA-Z0-9._ -]+$/.test(part) || part.startsWith("."))) {
+    throw new WorkspaceReadError("restricted", "Invalid workspace path.");
+  }
+  return name;
+}
+
 export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
   if (!fs.lstatSync(directory).isDirectory()) {
     throw new WorkspaceReadError("restricted", "Workspace must be a real agent-owned directory.");
@@ -17,16 +27,11 @@ export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
   const root = fs.realpathSync(directory);
 
   function locate(name: string, missingLeaf = false): string {
-    if (name.length > 240 || name.includes("\\") || path.isAbsolute(name)) {
-      throw new WorkspaceReadError("restricted", "Use a workspace-relative path.");
-    }
+    validateWorkspacePath(name);
     if (name === ".") return root;
     const parts = name.split("/");
     let target = root;
     for (const [index, part] of parts.entries()) {
-      if (!/^[a-zA-Z0-9._ -]+$/.test(part) || part.startsWith(".")) {
-        throw new WorkspaceReadError("restricted", "Invalid workspace path.");
-      }
       target = path.join(target, part);
       const info = fs.lstatSync(target, { throwIfNoEntry: false });
       const leaf = index === parts.length - 1;
@@ -101,6 +106,15 @@ export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
     },
     read(name: string): string {
       return readBytes(name).toString("utf8");
+    },
+    mkdir(name: string, beforeChange: () => void): string {
+      const target = locate(name, true);
+      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (existing?.isDirectory()) return "Directory already exists.";
+      if (existing) throw new Error("Choose a directory path.");
+      beforeChange();
+      fs.mkdirSync(target, { mode: 0o700 });
+      return "Directory created.";
     },
     write(name: string, content: string, beforeChange: () => void): string {
       if (Buffer.byteLength(content) > MAX_BYTES) throw new Error("Workspace file exceeds the write limit.");

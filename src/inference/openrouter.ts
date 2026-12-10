@@ -6,6 +6,7 @@ export const OPENROUTER_MODEL = "z-ai/glm-5.3-flash";
 const OPENROUTER_MODEL_SNAPSHOT = "z-ai/glm-5.3-flash-20260826";
 const API = "https://openrouter.ai/api/v1/";
 const NANOS_PER_USD = 1_000_000_000;
+const maxPrice = { prompt: 0.0356, completion: 0.0815 };
 
 export class InferenceStop extends Error {
   constructor(
@@ -31,6 +32,7 @@ export interface OpenRouterOptions {
   signal?: AbortSignal;
   verifyCap?: boolean;
   requestCeilingNanos?: number;
+  boundRequestCost?: boolean;
 }
 
 type ChatOptions = Omit<InferenceOptions, "tools"> & {
@@ -223,6 +225,11 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
       maxOutput = Math.min(maxOutput, budget.maxTokens - used.tokens - inputBytes);
       if (maxOutput < 1) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
     }
+    if (options.boundRequestCost && requestCeilingNanos !== undefined) {
+      const inputNanos = Math.ceil(inputBytes * maxPrice.prompt * 1000);
+      maxOutput = Math.min(maxOutput, Math.floor((requestCeilingNanos - inputNanos) / (maxPrice.completion * 1000)));
+      if (maxOutput < 1) throw new InferenceStop("budget", "OpenRouter request would exceed its configured spending ceiling.");
+    }
     db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, requested_model, reserved_cost_nanos, answered, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending')`).run(id, now, jobId ?? null, purpose,
       OPENROUTER_MODEL, OPENROUTER_MODEL, requestCeilingNanos ?? null);
@@ -270,7 +277,7 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
           only: ["relace/fp4"],
           allow_fallbacks: false,
           require_parameters: true,
-          max_price: { prompt: 0.0356, completion: 0.0815 },
+          max_price: maxPrice,
         },
       };
       const inputBytes = Buffer.byteLength(JSON.stringify(payload)) + 128;

@@ -6,6 +6,7 @@ import { canRunUnattended, loadAgent, stateFile } from "../local-config.js";
 import { JobStore, chiefChatJobPrefix, workerChatJobPrefix, conversationJobPrefix, conversationMessageId, executionStatus, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations, fleetPaused } from "../supervisor.js";
 import { chiefActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
+import { fileWorkEvidence, fileWorkScope } from "../state/conversation-files.js";
 import { jobAttempts, usageToReview } from "../inference/openrouter.js";
 import { readWorkerProposal } from "../business-playbook.js";
 
@@ -68,7 +69,8 @@ export function publicRunActivity(db: Database.Database, job: Job): PublicActivi
   if (job.finishedAt !== null && !history.some(event => event.boundary === "finish" && event.at === job.finishedAt)) {
     history.push({ label: job.state === "failed" ? "Job failed" : "Job marked completed", at: job.finishedAt });
   }
-  return [...history, ...requests].sort((left, right) => left.at - right.at).slice(-60);
+  const events = [...history, ...requests].sort((left, right) => left.at - right.at);
+  return fileWorkScope(db, job.id) ? events : events.slice(-60);
 }
 
 export function publicPartialOutput(db: Database.Database, job: Job) {
@@ -330,6 +332,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
       return work.kind === "job" ? review.jobId === work.id : jobConversationId(db, review.jobId) === work.id;
     }).length;
     return { checkedAt, available, work, groups, results, jobIds, historicalPartial, conversation,
+      files: fileWorkEvidence(db, agentId, jobIds),
       schedules: work.kind === "agent" ? schedules : schedules.filter(row => row.id === scheduleId),
       pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? (jobs.reviews().length ? "Awaiting job review" : null) };
   });

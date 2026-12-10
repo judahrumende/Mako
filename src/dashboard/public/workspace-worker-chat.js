@@ -46,12 +46,16 @@ export function mountWorkerChat(stage, agent, changed) {
   editor.setAttribute("aria-label", `Message ${agent.name}`);
   const send = el("button", "ac-send", ph("arrow-up")); send.type = "submit"; send.setAttribute("aria-label", "Send message");
   const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.providerChain?.[0]));
+  const mode = el("select", "agents-work-mode");
+  mode.setAttribute("aria-label", "Conversation work mode");
+  mode.append(new Option("Text reply", "text"), new Option("Workspace files", "files"));
+  mode.title = "Workspace files allows local file operations only, within the agent's approved inference limits.";
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
     location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);
   }, "ac-button");
   const form = el("form", "agents-job-action",
-    editor, el("div", "agents-job-action-tools", review, model, send));
+    editor, el("div", "agents-job-action-tools", review, mode, model, send));
   const feedback = meta(""); feedback.setAttribute("role", "status");
   const failure = el("p", "worker-chat-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
   const retry = button("Retry same message", () => void submit(), "ac-button"); retry.hidden = true;
@@ -80,6 +84,8 @@ export function mountWorkerChat(stage, agent, changed) {
     const available = list && !stale && (!chatId || conversation || pending?.create);
     editor.disabled = !initialized || Boolean(conversation?.archived);
     editor.readOnly = Boolean(pending || sending);
+    mode.disabled = editor.disabled || editor.readOnly;
+    if (pending) mode.value = pending.workMode ?? "text";
     send.disabled = !available || !list?.canSend || sending || Boolean(pending || awaiting || active || conversation?.archived) || !editor.value.trim();
     review.disabled = sending || Boolean(pending);
     retry.hidden = !pending || sending;
@@ -88,7 +94,8 @@ export function mountWorkerChat(stage, agent, changed) {
       : !list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
-      : awaiting ? "Checking the saved message…" : active ? "Wait for the current response." : "Text replies · Review as job for the manual launcher.";
+      : awaiting ? "Checking the saved message…" : active ? "Wait for the current response."
+      : mode.value === "files" ? "Local workspace files only · Approved inference limits apply." : "Text replies · Review as job for the manual launcher.";
   }
 
   function renderHistory() {
@@ -183,7 +190,7 @@ export function mountWorkerChat(stage, agent, changed) {
         select(crypto.randomUUID());
         save("draft:new", null);
       }
-      pending = { id: crypto.randomUUID(), text: editor.value, create };
+      pending = { id: crypto.randomUUID(), text: editor.value, create, workMode: mode.value };
       save(draftKey(), pending.text); save(pendingKey(), pending);
     }
     const submitted = pending;
@@ -191,7 +198,7 @@ export function mountWorkerChat(stage, agent, changed) {
     const post = (url, body) => get(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     try {
       if (submitted.create) await post(base, { id: chatId });
-      const accepted = await post(`${base}/${chatId}/messages`, { id: submitted.id, text: submitted.text });
+      const accepted = await post(`${base}/${chatId}/messages`, { id: submitted.id, text: submitted.text, workMode: submitted.workMode });
       if (accepted.id === submitted.id && pending?.id === submitted.id) {
         awaiting = submitted.id; clearPending();
       }
@@ -201,6 +208,7 @@ export function mountWorkerChat(stage, agent, changed) {
     finally { sending = false; syncComposer(); changed(); }
   }
   editor.addEventListener("input", () => { save(draftKey(), editor.value); syncComposer(); });
+  mode.addEventListener("change", syncComposer);
   form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
   editor.addEventListener("keydown", event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); void submit(); }

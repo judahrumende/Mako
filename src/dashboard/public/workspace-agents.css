@@ -209,6 +209,7 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .workspace-ui .agents-job-action textarea { display: block; width: 100%; min-height: 35px; max-height: 160px; padding: 0 5px; font: 400 var(--ac-ui)/var(--ac-ui-line) var(--ac-font); background: transparent; border: 0; resize: vertical; }
 .agents-job-action textarea::placeholder { color: var(--ac-quiet); }
 .agents-job-action-tools { display: flex; align-items: center; gap: 5px; padding-inline-start: 4px; }
+.workspace-ui select.agents-work-mode { min-height: 28px; max-width: 128px; padding: 4px 6px; font-size: var(--ac-caption); color: var(--ac-body); }
 .agents-job-action .ac-send { display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--ac-send-ink); background: var(--ac-send); width: 28px; height: 28px; cursor: pointer; }
 .agents-job-action .ac-send:hover { background: var(--ac-send-hover); }
 .agents-job-action .ac-send:disabled { opacity: .52; cursor: default; }
@@ -224,6 +225,7 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-job-action-tools > .agents-next-provider { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-job-action-tools > .ac-send { flex: none; }
 @media (pointer: coarse), (max-width: 767px) { .agents-job-action .ac-send { width: 44px; height: 44px; } }
+@media (pointer: coarse), (max-width: 767px) { .workspace-ui select.agents-work-mode { min-height: 44px; } }
 
 .ws-agents-workspace #ws-agent-tree { flex: none; }
 .ws-agents-workspace .agents-workspace-links { margin-block-start: auto; }

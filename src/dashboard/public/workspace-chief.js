@@ -839,13 +839,16 @@ function renderComposer() {
   }
   editor.readOnly = Boolean(pending || busy);
   editor.disabled = unavailable && !waitingHere;
+  $("work-mode").disabled = editor.disabled || editor.readOnly;
+  if (pending) $("work-mode").value = pending.workMode ?? "text";
   const active = conversation?.messages.some(message => message.state === "running" || message.state === "queued");
   $("send").disabled = unavailable || !modelPicker.available || busy || Boolean(pending) || Boolean(active) || !editor.value.trim();
   $("new").disabled = !overview?.profile || Boolean(pending) || busy || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
-    active ? "Draft a follow-up while the response finishes." : "";
+    active ? "Draft a follow-up while the response finishes." :
+    $("work-mode").value === "files" ? "Local workspace files only · Approved inference limits apply." : "";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;
   $("new-open").disabled = $("new").disabled;
@@ -965,7 +968,7 @@ function selectChat(id) {
 async function sendMessage() {
   if (busy || !overview?.profile || overview.paused || overviewError || (!pending && $("send").disabled)) return;
   if (pending && ((chatId && pending.chatId !== chatId) || (!chatId && intentionalBlank))) return;
-  const request = pending || { id: crypto.randomUUID(), chatId: chatId || crypto.randomUUID(), text: editor.value.trim(), create: !chatId, modelSelection: modelPicker.selection };
+  const request = pending || { id: crypto.randomUUID(), chatId: chatId || crypto.randomUUID(), text: editor.value.trim(), create: !chatId, modelSelection: modelPicker.selection, workMode: $("work-mode").value };
   if (!request.text) return;
   setPending(request);
   busy = true;
@@ -976,7 +979,7 @@ async function sendMessage() {
       await post("/conversations", { id: request.chatId });
       if (chatId !== request.chatId) selectChat(request.chatId);
     }
-    await post(`/conversations/${encodeURIComponent(request.chatId)}/messages`, { id: request.id, text: request.text, modelSelection: request.modelSelection });
+    await post(`/conversations/${encodeURIComponent(request.chatId)}/messages`, { id: request.id, text: request.text, modelSelection: request.modelSelection, workMode: request.workMode });
     saveDraft(request.chatId, "");
     if (request.create) saveDraft("new", "");
     setPending(null);
@@ -1276,6 +1279,7 @@ $("earlier").addEventListener("click", async () => {
   }
 });
 $("retry").addEventListener("click", sendMessage);
+$("work-mode").addEventListener("change", renderComposer);
 $("rename-open").addEventListener("click", () => { $("conversation-menu").open = false; openEdit("rename"); });
 $("archive-open").addEventListener("click", () => { $("conversation-menu").open = false; openEdit("archive"); });
 $("composer").addEventListener("submit", event => { event.preventDefault(); void sendMessage(); });

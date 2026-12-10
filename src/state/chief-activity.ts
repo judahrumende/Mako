@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { fileWorkActivity } from "./conversation-files.js";
 
 export interface PublicActivity {
   label: string;
@@ -108,6 +109,10 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
       : event.state === "succeeded" || event.state === "failed" ? "finish" : undefined,
     at: event.at,
   }));
-  return [...lifecycle.filter(event => event.boundary === "start"), ...operations,
+  const history: PublicActivity[] = [...lifecycle.filter(event => event.boundary === "start"), ...operations,
     ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
+  const files = fileWorkActivity(db, jobId);
+  if (!files.length) return history;
+  return [...history.filter(event => event.boundary !== "finish"), ...files,
+    ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
 }

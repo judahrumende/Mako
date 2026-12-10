@@ -636,6 +636,7 @@
   white-space: nowrap;
 }
 .chief-model-trigger + .chief-send { margin-inline-start: 4px; }
+.workspace-ui select.chief-work-mode { min-height: 28px; max-width: 128px; padding: 4px 6px; font-size: var(--ac-caption); color: var(--ac-body); }
 .chief-model-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .chief-model-effort, .chief-model-provider { color: var(--ac-quiet); font-size: var(--ac-caption); white-space: nowrap; }
 .chief-model-mark {
@@ -704,6 +705,7 @@
 .chief-model-reset { width: 100%; min-height: 30px; padding: 6px; margin-top: 4px; border: 0; border-radius: var(--ac-r-control); color: var(--ac-muted); background: transparent; text-align: left; font: inherit; font-size: var(--ac-caption); cursor: pointer; }
 @media (pointer: coarse), (max-width: 767px) {
   .chief-control.chief-model-trigger, .chief-model-option, .chief-model-close, .chief-model-reset { min-height: 44px; }
+  .workspace-ui select.chief-work-mode { min-height: 44px; }
 }
 @media (max-width: 360px) {
   .workspace-ui .chief-composer-tools .chief-prompt-trigger { font-size: 0; width: 36px; padding-inline: 0; }
