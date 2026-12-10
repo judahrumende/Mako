@@ -6,6 +6,7 @@ import { withWorkerLock } from "../dispatch-lock.js";
 import { agentIds, fleetPaused } from "../supervisor.js";
 import { initializeChiefActivity } from "../state/chief-activity.js";
 import { fileWorkScope, initializeConversationFiles, registerFileWork } from "../state/conversation-files.js";
+import { sourceEvidence } from "../state/conversation-research.js";
 import { JobStore, chiefChatPromptLimit, conversationJobKind, conversationJobPrefix, isSupervisedJob, supervisedJobId } from "../state/jobs.js";
 import { readWorkerProposal } from "../business-playbook.js";
 import { chiefSearchActivity } from "../sales.js";
@@ -251,6 +252,7 @@ function publicJob(agentId: string, db: Database.Database, message: Message) {
     workMode: fileWorkScope(db, id) ? "files" : "text",
     state: job?.state ?? (message.dispatchError ? "failed" : "queued"),
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,
+    sources: job ? sourceEvidence(agentId, [id]).sources : [],
     activity, attempts: job ? jobAttempts(db, id) : [], currentActivity: evidence?.activity, partialOutput, proposal: proposal && !worker, worker,
     startedAt: evidence?.startedAt ?? null, finishedAt: evidence?.finishedAt ?? null,
     lastEventAt: evidence?.lastEventAt ?? message.createdAt, lastObservedAt: evidence?.lastObservedAt ?? null,

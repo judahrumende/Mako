@@ -390,9 +390,10 @@ function jobView(job) {
   view.result.querySelector("h2").textContent = partialOutput ? "Provisional response" : "Result";
   view.result.hidden = !text && set;
   view.exports.hidden = !finalOutput;
-  if (view.outputText !== text || view.outputIsFinal !== !!finalOutput) {
+  const sourceSignature = JSON.stringify(job.sources);
+  if (view.outputText !== text || view.outputIsFinal !== !!finalOutput || view.sourceSignature !== sourceSignature) {
     const focus = view.output.contains(document.activeElement) ? document.activeElement : null;
-    if (text) renderJobDraft(view.output, text);
+    if (text) renderJobDraft(view.output, text, job.sources);
     else view.output.replaceChildren(el("p", "ws-empty", "No result was recorded."));
     if (focus && focus !== view.output) {
       const replacement = Array.from(view.output.querySelectorAll("a")).find(anchor =>
@@ -402,6 +403,7 @@ function jobView(job) {
     view.feedback.textContent = "";
     view.outputText = text;
     view.outputIsFinal = !!finalOutput;
+    view.sourceSignature = sourceSignature;
   }
   const dates = [
     ["Scheduled due time", recordedTime(job.dueAt) ?? "Time unavailable"],

@@ -152,6 +152,7 @@ export async function mountAgents(root) {
   let connections, connectionError = false, connectionsRequest;
   let initialized = false, chiefMounted = false, refreshing = false, previewOrigin;
   const runId = params.get("run");
+  let requestedSource = params.get("source");
   const groupOpen = new Map();
   const tabScroll = new Map();
   let activeWorkTab;
@@ -301,13 +302,42 @@ export async function mountAgents(root) {
   function openSource(source, origin) {
     previewOrigin = origin;
     const external = link("Open website", source.url, "ac-button"); external.target = "_blank"; external.rel = "noopener noreferrer"; external.referrerPolicy = "no-referrer";
-    const discovery = source.search;
+    const discovery = source.discoveries?.[0];
+    const attempts = source.attempts ?? [];
+    const linkAllowed = !attempts.some(attempt => attempt.operation === "read" && attempt.status === "blocked");
     preview.replaceChildren(el("header", "agents-drawer-head", el("strong", "", "Source details"), button("Close", () => preview.close(), "ac-button")),
-      el("div", "agents-source-detail", el("h2", "", source.title || source.domain), meta(`${source.domain} · Discovered · Read unverified${(discovery ? contextSnapshot()?.error : overview?.searchUnavailable || stale) ? " · Last confirmed" : ""}`),
-        meta(discovery ? `Brave Search · ${discovery.query} · ${localTime(discovery.finishedAt)} · ${discovery.agentId}` : "Historical business discovery"),
-        ...(discovery ? [link("View originating job", route(discovery.agentId, { run: discovery.jobId }), "agents-task-row")] : []),
-        meta(source.url), el("p", "", source.snippet || "No excerpt recorded."), el("p", "agents-meta", "Search result only. No verified page read or use in this run is recorded."), external));
+      el("div", "agents-source-detail", el("h2", "", source.title || source.domain), meta(`${source.domain} · ${sourceStatus(source)}${(discovery ? contextSnapshot()?.error : overview?.searchUnavailable || stale) ? " · Last confirmed" : ""}`),
+        ...(discovery ? [
+          ...source.discoveries.map(item => meta(`Brave Search · ${item.query} · ${localTime(item.at)} · ${source.agentId}`)),
+          link("View originating job", route(source.agentId, { run: source.jobId }), "agents-task-row"),
+          link("View conversation", route(source.agentId, { chat: source.conversationId }), "agents-task-row"),
+        ] : [meta("Historical business discovery")]),
+        meta(source.url), meta("Search excerpt"), el("p", "", source.snippet || "No excerpt recorded."),
+        ...(verified(source) ? [] : [el("p", "agents-meta", "Search result only. No verified page read or use in this run is recorded.")]),
+        ...attempts.map(attempt => el("section", "agents-research-row",
+          el("strong", "", `${attempt.operation === "cite" ? "Reference" : "Page access"} · ${attemptLabel(attempt)}`),
+          meta(`${localTime(attempt.finishedAt ?? attempt.at)} · ${attempt.detail}`),
+          attempt.accessedUrl ? meta(`Accessed ${attempt.accessedUrl}`) : null,
+          attempt.excerpt ? el("p", "", attempt.excerpt) : null,
+          attempt.reference ? el("p", "", attempt.reference) : null,
+          attempt.readId ? meta(`Agent reference to page read #${attempt.readId}; claim not independently verified.`) : null,
+          attempt.status === "read" ? meta(`Page read #${attempt.id}`) : null)),
+        linkAllowed ? external : empty("Website link unavailable after blocked access.")));
     preview.showModal();
+  }
+  const verified = source => source.attempts?.some(attempt => attempt.status === "read");
+  const attemptLabel = attempt => ({
+    pending: "Access outcome unconfirmed", read: "Verified read", cited: "Explicit reference",
+    blocked: "Blocked · Access required", failed: "Failed · Source unavailable",
+  })[attempt.status];
+  function sourceStatus(source) {
+    const attempts = source.attempts ?? [];
+    const lastRead = attempts.filter(attempt => attempt.operation === "read").at(-1);
+    const references = attempts.filter(attempt => attempt.status === "cited").length;
+    return [verified(source) ? "Verified read" : "Discovered · Read unverified",
+      lastRead && lastRead.status !== "read" ? attemptLabel(lastRead) : null,
+      attempts.some(attempt => attempt.operation === "cite" && attempt.status === "blocked") ? "Reference blocked" : null,
+      references ? `${references} ${references === 1 ? "reference" : "references"}` : null].filter(Boolean).join(" · ");
   }
   preview.addEventListener("close", () => {
     const origin = previewOrigin?.isConnected ? previewOrigin : [...root.querySelectorAll("[data-agents-key]")].find(node =>
@@ -315,16 +345,20 @@ export async function mountAgents(root) {
     (origin || inspectorTabs.querySelector('[aria-selected="true"]'))?.focus({ preventScroll: true });
   });
   function sourceButton(source, chip = false) {
-    const node = key(button(chip ? el("span", "ac-chip__label", source.title || source.domain) : el("span", "", el("span", "ac-source__title", source.title || source.domain), el("span", "ac-source__meta", `${source.domain} · Read unverified`)),
+    const node = key(button(chip ? el("span", "ac-chip__label", source.title || source.domain) : el("span", "", el("span", "ac-source__title", source.title || source.domain), el("span", "ac-source__meta", `${source.domain} · ${sourceStatus(source)}`)),
       event => openSource(sources().find(item => item.identity === source.identity) ?? source, event.currentTarget), chip ? "ac-chip" : "ac-source"), `source-${source.identity}`);
     node.prepend(ph("globe")); return node;
   }
   const research = () => contextSnapshot()?.data?.research ?? [];
-  const researchSources = () => research().flatMap(search => search.sources.map((source, rank) =>
-    safeSource({ ...source, search, identity: `research-${search.id}-${rank}` }))).filter(Boolean);
+  const researchSources = () => (contextSnapshot()?.data?.sourceEvidence?.sources ?? [])
+    .map(source => safeSource({ ...source, identity: source.sourceId })).filter(Boolean);
   const businessSources = () => selected?.id === "chief-of-staff" && !workContext().work
     ? (overview?.sources ?? []).map(source => safeSource({ ...source, identity: `sales-${source.url}` })).filter(Boolean) : [];
   const sources = () => [...researchSources(), ...businessSources()];
+  root.addEventListener("archipelago-source-reference", event => {
+    const recorded = safeSource({ ...event.detail, identity: event.detail.sourceId });
+    if (recorded?.agentId === selected?.id) openSource(sources().find(source => source.identity === recorded.identity) ?? recorded, event.target);
+  });
   function researchRow(search) {
     const status = { reserved: "Reserved · Outcome unconfirmed", succeeded: "Completed", blocked: "Blocked", failed: "Failed" }[search.status];
     return key(el("div", "agents-research-row",
@@ -405,14 +439,17 @@ export async function mountAgents(root) {
     switch (currentContext) {
       case "Sources": content = [
         group("Discovered", [
-          ...researchSources().map(source => sourceButton(source)),
-          ...(researchSources().length ? [empty("Websites not verified as read.")] : []),
+          ...researchSources().filter(source => !verified(source)).map(source => sourceButton(source)),
         ], unavailable || !data
-          ? "Source status unavailable." : work ? "No sources linked to this work." : "No sources recorded."),
+          ? "Source status unavailable." : researchSources().length ? "All recorded sources have been read." : work ? "No sources linked to this work." : "No sources recorded."),
         ...(!work && selected.id === "chief-of-staff" ? [group("Historical business discovery", businessSources().map(source => sourceButton(source)),
           overview?.searchUnavailable || stale ? "Business discovery status unavailable." : "No business discovery results recorded.")] : []),
         ...(work && selected.id === "chief-of-staff" ? [empty("Historical business discovery has no recorded work association. Select All agent work to inspect it.")] : []),
-        group("Verified reads", [], "No verified page reads recorded."),
+        group("Verified reads", researchSources().filter(verified).map(source => sourceButton(source)),
+          unavailable || !data ? "Source status unavailable." : "No verified page reads recorded."),
+        ...(data?.sourceEvidence?.unassociated.length ? [group("Unassociated access attempts", data.sourceEvidence.unassociated.map(attempt =>
+          key(el("div", "agents-research-row", meta(attemptLabel(attempt)), meta(attempt.detail),
+            link("View originating job", route(attempt.agentId, { run: attempt.jobId }), "agents-task-row")), `source-attempt-${attempt.id}`)), "")] : []),
         group("Inputs used", [], "No run attachment or file-use records available."),
         group("Generated results", results(), unavailable || !data ? fallback : "No generated results recorded."),
       ]; break;
@@ -507,7 +544,7 @@ export async function mountAgents(root) {
       data?.historicalPartial ? empty("Some historical completion times were not recorded.") : null,
       ...content,
     ].filter(Boolean));
-    if (chips) refreshChildren(chips, !activeWork() && sources().length ? [meta("Discovery sources · Read unverified"), ...sources().slice(0, 3).map(source => sourceButton(source, true))] : []);
+    if (chips) refreshChildren(chips, !activeWork() && businessSources().length ? [meta("Historical business discovery · Read unverified"), ...businessSources().slice(0, 3).map(source => sourceButton(source, true))] : []);
   }
   for (const [name, symbol] of contextTabs) {
     const item = button(el("span", "", ph(symbol), name), () => {
@@ -605,7 +642,8 @@ export async function mountAgents(root) {
       startedAt: job.startedAt, finishedAt: job.finishedAt, lastObservedAt: job.lastObservedAt, waiting: state === "waiting",
       outputLink: { label: "View job record", href: jobPath(selected.id, job.id) } });
     const output = job.output || job.partialOutput || "";
-    if (jobAnswer.dataset.output !== output) { renderJobDraft(jobAnswer, output); jobAnswer.dataset.output = output; }
+    const signature = JSON.stringify([output, job.sources]);
+    if (jobAnswer.dataset.output !== signature) { renderJobDraft(jobAnswer, output, job.sources); jobAnswer.dataset.output = signature; }
     jobFeedback.textContent = job.error || (job.partialOutput && !job.output ? "Provisional response · No committed result" : !job.output ? "No committed result yet." : "");
   }
   function render() {
@@ -643,6 +681,16 @@ export async function mountAgents(root) {
         if (contextRequest === request) {
           contextRequest = null;
           if (initialized && contextUrl() === url) renderInspector();
+          if (initialized && requestedSource && contextUrl() === url && !contextSnapshot()?.error && contextSnapshot()?.data) {
+            const source = researchSources().find(item => item.identity === requestedSource && item.jobId === runId);
+            requestedSource = null;
+            if (source) {
+              inspectorTabs.querySelector("#agents-context-sources").click();
+              const trigger = [...inspectorBody.querySelectorAll("[data-agents-key]")].find(node =>
+                node.dataset.agentsKey === `source-${source.identity}` && node.getClientRects().length);
+              openSource(source, trigger ?? contextTrigger);
+            }
+          }
         }
       }
     })();

@@ -34,18 +34,41 @@ export function workerProposal(output) {
 
 const inlineTokens = new RegExp([
   /(?<![\\`])`(?<code>[^`]+)`(?!`)/,
+  /\[\[source:(?<sourceId>src-[0-9a-f]{32})\]\]/,
   /(?<![\\!\[])\[(?<label>[^\[\]]+)\]\((?<href>(?:[^()\s]|\([^()\s]*\))+)\)/,
   /(?<![\\*])(?<stars>\*\*|\*)(?![\s*])(?<starText>[^*]+?)(?<!\s)\k<stars>(?!\*)/,
   /(?<![\\\w_])(?<underscores>__|_)(?![\s_])(?<underscoreText>[^_]+?)(?<!\s)\k<underscores>(?![\w_])/,
 ].map(pattern => pattern.source).join("|"), "g");
 
-function appendInline(parent, text) {
+function appendInline(parent, text, sources) {
   let end = 0;
   for (const match of text.matchAll(inlineTokens)) {
     if (match.index > end) parent.append(text.slice(end, match.index));
     end = match.index + match[0].length;
-    const { code, label, href, stars, starText, underscores, underscoreText } = match.groups;
-    if (href !== undefined) {
+    const { code, label, href, stars, starText, underscores, underscoreText, sourceId } = match.groups;
+    if (sourceId !== undefined) {
+      const source = sources.find(item => item.sourceId === sourceId && item.attempts.some(attempt => attempt.status === "cited"));
+      if (!source) {
+        parent.append(match[0]);
+        continue;
+      }
+      const embedded = document.body.classList.contains("ws-agents-workspace");
+      const chip = document.createElement(embedded ? "button" : "a");
+      chip.className = "ac-chip source-reference";
+      chip.dataset.sourceId = sourceId;
+      const caption = document.createElement("span");
+      caption.className = "ac-chip__label";
+      caption.textContent = source.title;
+      chip.append(caption);
+      chip.setAttribute("aria-label", `Source: ${source.title}`);
+      if (embedded) {
+        chip.type = "button";
+        chip.addEventListener("click", () => chip.dispatchEvent(new CustomEvent("archipelago-source-reference", { bubbles: true, detail: source })));
+      } else {
+        chip.href = `/agents?${new URLSearchParams({ bot: source.agentId, run: source.jobId, source: source.sourceId })}`;
+      }
+      parent.append(chip);
+    } else if (href !== undefined) {
       let url;
       try { url = new URL(href); } catch { /* Leave malformed links as text. */ }
       if (!url || !/^https?:\/\//i.test(href) || !/^https?:$/.test(url.protocol) || url.username || url.password) {
@@ -69,7 +92,7 @@ function appendInline(parent, text) {
   if (end < text.length) parent.append(text.slice(end));
 }
 
-export function renderJobDraft(container, text) {
+export function renderJobDraft(container, text, sources = []) {
   container.replaceChildren();
   let list;
   let code;
@@ -77,7 +100,7 @@ export function renderJobDraft(container, text) {
   let paragraph;
   function append(tag, value, parent = container) {
     const node = document.createElement(tag);
-    appendInline(node, value);
+    appendInline(node, value, sources);
     parent.append(node);
     return node;
   }
@@ -169,7 +192,7 @@ export function renderJobDraft(container, text) {
         paragraph = undefined;
       } else if (paragraph) {
         paragraph.append("\n");
-        appendInline(paragraph, line);
+        appendInline(paragraph, line, sources);
       } else {
         paragraph = append("p", line);
       }

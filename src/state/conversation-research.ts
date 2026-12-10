@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import type { FileWorkScope } from "./conversation-files.js";
@@ -10,7 +11,23 @@ type SearchRow = FileWorkScope & {
   id: number; query: string | null; at: number; finishedAt: number | null;
   status: SearchStatus; detail: string;
 };
-export type ResearchEvidence = SearchRow & { sources: DiscoveredSource[] };
+type IdentifiedSource = DiscoveredSource & { sourceId: string };
+export type ResearchEvidence = SearchRow & { sources: IdentifiedSource[] };
+type SourceStatus = "pending" | "read" | "cited" | "blocked" | "failed";
+export type SourceAttempt = FileWorkScope & {
+  id: number; sourceId: string | null; operation: "read" | "cite";
+  status: SourceStatus; at: number; finishedAt: number | null; detail: string;
+  excerpt: string | null; accessedUrl: string | null; readId: number | null; reference: string | null;
+};
+export type SourceRecord = FileWorkScope & IdentifiedSource & {
+  discoveries: { searchId: number; query: string | null; at: number | null }[];
+  attempts: SourceAttempt[];
+};
+
+export function identifySource(scope: FileWorkScope, source: DiscoveredSource): IdentifiedSource {
+  const identity = JSON.stringify([scope.agentId, scope.conversationId, scope.jobId, source.url]);
+  return { ...source, sourceId: `src-${createHash("sha256").update(identity).digest("hex").slice(0, 32)}` };
+}
 
 const defaultLimit = 5;
 const day = () => new Date().toISOString().slice(0, 10);
@@ -50,6 +67,16 @@ function withResearch<T>(action: (db: Database.Database) => T): T {
         rank INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, snippet TEXT NOT NULL,
         PRIMARY KEY(searchId,rank)
       );
+      CREATE TABLE IF NOT EXISTS research_source_attempts (
+        id INTEGER PRIMARY KEY,
+        agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
+        sourceId TEXT, operation TEXT NOT NULL CHECK(operation IN ('read','cite')),
+        status TEXT NOT NULL CHECK(status IN ('pending','read','cited','blocked','failed')),
+        at INTEGER NOT NULL, finishedAt INTEGER, detail TEXT NOT NULL,
+        excerpt TEXT, accessedUrl TEXT,
+        readId INTEGER REFERENCES research_source_attempts(id), reference TEXT
+      );
+      CREATE INDEX IF NOT EXISTS research_attempts_work ON research_source_attempts(agentId,jobId,id);
     `);
     return action(db);
   } finally { db.close(); }
@@ -107,14 +134,119 @@ export function finishResearch(id: number | bigint, outcome: Outcome) {
   }).immediate());
 }
 
+function readResearch(db: Database.Database, agentId: string, jobIds?: readonly string[]): ResearchEvidence[] {
+  const searches = db.prepare<{ agent: string; jobs: string | null }, SearchRow>(
+    `SELECT id,agentId,conversationId,jobId,query,at,finishedAt,status,detail FROM research_searches
+     WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id DESC`,
+  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
+  const sources = db.prepare<[number], DiscoveredSource>("SELECT title,url,snippet FROM research_sources WHERE searchId=? ORDER BY rank");
+  return searches.map(search => ({ ...search, sources: sources.all(search.id).map(source => identifySource(search, source)) }));
+}
+
 export function researchEvidence(agentId: string, jobIds?: readonly string[]): ResearchEvidence[] {
   if (!fs.existsSync(file())) return [];
+  return withResearch(db => db.transaction(() => readResearch(db, agentId, jobIds))());
+}
+
+function readSources(db: Database.Database, agentId: string, jobIds?: readonly string[]) {
+  const sources = new Map<string, SourceRecord>();
+  for (const search of readResearch(db, agentId, jobIds).reverse()) {
+    for (const source of search.sources) {
+      const existing = sources.get(source.sourceId);
+      const discovery = { searchId: search.id, query: search.query, at: search.finishedAt };
+      if (existing) {
+        if (!existing.discoveries.some(item => item.searchId === search.id)) existing.discoveries.push(discovery);
+      } else sources.set(source.sourceId, {
+        ...source, agentId, conversationId: search.conversationId, jobId: search.jobId,
+        discoveries: [discovery], attempts: [],
+      });
+    }
+  }
+  const attempts = db.prepare<{ agent: string; jobs: string | null }, SourceAttempt>(
+    `SELECT * FROM research_source_attempts
+     WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id`,
+  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
+  const unassociated: SourceAttempt[] = [];
+  for (const attempt of attempts) {
+    const source = attempt.sourceId && sources.get(attempt.sourceId);
+    if (source) source.attempts.push(attempt);
+    else unassociated.push(attempt);
+  }
+  return { sources: [...sources.values()], unassociated };
+}
+
+export function sourceEvidence(agentId: string, jobIds?: readonly string[]) {
+  if (!fs.existsSync(file())) return { sources: [], unassociated: [] };
+  return withResearch(db => db.transaction(() => readSources(db, agentId, jobIds))());
+}
+
+function inScope(db: Database.Database, scope: FileWorkScope) {
+  const evidence = readSources(db, scope.agentId, [scope.jobId]);
+  return {
+    sources: evidence.sources.filter(source => source.conversationId === scope.conversationId),
+    unassociated: evidence.unassociated.filter(attempt => attempt.conversationId === scope.conversationId),
+  };
+}
+
+function insertAttempt(db: Database.Database, scope: FileWorkScope, sourceId: string | null,
+  operation: SourceAttempt["operation"], status: SourceStatus, detail: string, reference?: { readId: number; text: string }) {
+  const at = Date.now();
+  return Number(db.prepare(`INSERT INTO research_source_attempts
+    (agentId,conversationId,jobId,sourceId,operation,status,at,finishedAt,detail,readId,reference)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, sourceId, operation,
+    status, at, status === "pending" ? null : at, detail, reference?.readId ?? null, reference?.text ?? null).lastInsertRowid);
+}
+
+export function reserveSourceRead(scope: FileWorkScope, requestedId: string | null) {
   return withResearch(db => db.transaction(() => {
-    const searches = db.prepare<{ agent: string; jobs: string | null }, SearchRow>(
-      `SELECT id,agentId,conversationId,jobId,query,at,finishedAt,status,detail FROM research_searches
-       WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id DESC`,
-    ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
-    const sources = db.prepare<[number], DiscoveredSource>("SELECT title,url,snippet FROM research_sources WHERE searchId=? ORDER BY rank");
-    return searches.map(search => ({ ...search, sources: sources.all(search.id) }));
-  })());
+    const { sources, unassociated } = inScope(db, scope);
+    const source = sources.find(source => source.sourceId === requestedId);
+    const attempts = [...sources.flatMap(source => source.attempts), ...unassociated];
+    const blocker = !allowance(db, day()).enabled ? "Ordinary research is not authorized."
+      : !source ? "Choose a source identity discovered by this job."
+      : attempts.filter(attempt => attempt.operation === "read").length >= 8
+        ? "This job's page read limit is exhausted." : null;
+    if (blocker || !source) {
+      const detail = blocker ?? "Source unavailable.";
+      insertAttempt(db, scope, source?.sourceId ?? null, "read", "blocked", detail);
+      return { status: "blocked", detail } as const;
+    }
+    const id = insertAttempt(db, scope, source.sourceId, "read", "pending", "Access outcome unconfirmed.");
+    return { status: "pending", id, source, permittedUrls: sources.map(source => source.url) } as const;
+  }).immediate());
+}
+
+type ReadOutcome = { status: "read"; excerpt: string; accessedUrl: string } |
+  { status: "blocked" | "failed"; detail: string };
+
+export function finishSourceRead(id: number, outcome: ReadOutcome) {
+  withResearch(db => {
+    const detail = outcome.status === "read" ? "Captured page text for the agent." : outcome.detail;
+    const updated = db.prepare(`UPDATE research_source_attempts SET status=?,detail=?,finishedAt=?,excerpt=?,accessedUrl=?
+      WHERE id=? AND operation='read' AND status='pending'`).run(outcome.status, detail, Date.now(),
+      outcome.status === "read" ? outcome.excerpt : null, outcome.status === "read" ? outcome.accessedUrl : null, id);
+    if (updated.changes !== 1) throw new Error("Page read reservation is unavailable.");
+  });
+}
+
+export function citeSource(scope: FileWorkScope, requestedId: string | null, reference: string | null) {
+  return withResearch(db => db.transaction(() => {
+    const { sources } = inScope(db, scope);
+    const source = sources.find(source => source.sourceId === requestedId);
+    const read = source?.attempts.slice().reverse().find(attempt => attempt.status === "read");
+    const blocker = !allowance(db, day()).enabled ? "Ordinary research is not authorized."
+      : !source ? "Choose a source identity discovered by this job."
+      : !read ? "No confirmed page read for this source in this job."
+      : !reference ? "Provide the specific passage or claim being referenced."
+      : sources.flatMap(source => source.attempts).filter(attempt => attempt.status === "cited").length >= 30
+        ? "This job's reference limit is exhausted." : null;
+    if (blocker || !source || !read || !reference) {
+      const detail = blocker ?? "Reference unavailable.";
+      insertAttempt(db, scope, source?.sourceId ?? null, "cite", "blocked", detail);
+      return { status: "blocked", detail };
+    }
+    const id = insertAttempt(db, scope, source.sourceId, "cite", "cited", "Agent explicitly referenced a confirmed page read.",
+      { readId: read.id, text: reference });
+    return { status: "cited", sourceId: source.sourceId, readId: read.id, referenceId: id, marker: `[[source:${source.sourceId}]]` };
+  }).immediate());
 }

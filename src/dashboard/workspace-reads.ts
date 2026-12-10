@@ -7,7 +7,7 @@ import { JobStore, chiefChatJobPrefix, workerChatJobPrefix, conversationJobPrefi
 import { dispatcherObservations, fleetPaused } from "../supervisor.js";
 import { chiefActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
 import { fileWorkEvidence, fileWorkScope } from "../state/conversation-files.js";
-import { researchEvidence } from "../state/conversation-research.js";
+import { researchEvidence, sourceEvidence } from "../state/conversation-research.js";
 import { mailEvidence } from "../state/conversation-mail.js";
 import { jobAttempts, usageToReview } from "../inference/openrouter.js";
 import { readWorkerProposal } from "../business-playbook.js";
@@ -239,6 +239,7 @@ export function workspaceJob(agentId: string, jobId: string) {
       events: publicRunActivity(db, job),
       partialOutput: publicPartialOutput(db, job),
       attempts: jobAttempts(db, id),
+      sources: sourceEvidence(agentId, [id]).sources,
       proposal: agentId === "chief-of-staff" && state === "succeeded" && !!output && !!readWorkerProposal(output),
     };
   });
@@ -337,6 +338,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
       files: fileWorkEvidence(db, agentId, jobIds),
       research: researchEvidence(agentId, jobIds),
       mail: mailEvidence(db, agentId, jobIds),
+      sourceEvidence: sourceEvidence(agentId, jobIds),
       schedules: work.kind === "agent" ? schedules : schedules.filter(row => row.id === scheduleId),
       pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? (jobs.reviews().length ? "Awaiting job review" : null) };
   });

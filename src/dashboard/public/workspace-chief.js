@@ -644,11 +644,12 @@ function createTurn(message) {
   return Object.assign(turn, { copy, details });
 }
 
-function renderAnswer(turn, output) {
-  if (turn.output === output) return;
-  turn.output = output;
+function renderAnswer(turn, output, sources) {
+  const signature = JSON.stringify([output, sources]);
+  if (turn.output === signature) return;
+  turn.output = signature;
   const draft = el("div", "");
-  renderJobDraft(draft, output);
+  renderJobDraft(draft, output, sources);
   const oldNodes = [...turn.answer.childNodes];
   const newNodes = [...draft.childNodes];
   let prefix = 0;
@@ -703,7 +704,7 @@ function renderTurn(turn, message) {
   turn.qualifier.hidden = !provisional;
   turn.qualifier.textContent = stale ? "Last observed provisional response · Execution unconfirmed" :
     ["failed", "succeeded", "needs_review"].includes(state) ? "Provisional response · No committed result" : "Provisional response";
-  renderAnswer(turn, output);
+  renderAnswer(turn, output, message.sources);
   turn.copy.hidden = !output || ["queued", "running", "streaming"].includes(state);
   if (turn.copy.hidden && document.activeElement === turn.copy) {
     turn.answer.tabIndex = -1;

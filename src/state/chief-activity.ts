@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { fileWorkActivity, fileWorkScope } from "./conversation-files.js";
-import { researchEvidence } from "./conversation-research.js";
+import { researchEvidence, sourceEvidence } from "./conversation-research.js";
 import { mailEvidence } from "./conversation-mail.js";
 
 export interface PublicActivity {
@@ -129,7 +129,18 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
     detail: [operation.query, operation.threadId ? `Thread ${operation.threadId}` : null,
       operation.draft?.subject, operation.detail].filter(Boolean).join(" · "),
   })) : [];
-  if (!files.length && !research.length && !mail.length) return history;
-  return [...history.filter(event => event.boundary !== "finish"), ...files, ...research, ...mail,
+  const pages = scope ? sourceEvidence(scope.agentId, [jobId]) : undefined;
+  const pageActivity: PublicActivity[] = pages ? [
+    ...pages.sources.flatMap(source => source.attempts.map(attempt => ({ attempt, title: source.title }))),
+    ...pages.unassociated.map(attempt => ({ attempt, title: "Unassociated source" })),
+  ].map(({ attempt, title }) => ({
+    label: attempt.operation === "cite" ? "Reference source" : "Access public page",
+    at: attempt.at,
+    kind: attempt.status === "blocked" || attempt.status === "failed" ? "warning" : "tool",
+    status: { pending: "Outcome unconfirmed", read: "Verified read", cited: "Explicit reference", blocked: "Blocked", failed: "Failed" }[attempt.status],
+    detail: `${title} · ${attempt.detail}`,
+  })) : [];
+  if (!files.length && !research.length && !mail.length && !pageActivity.length) return history;
+  return [...history.filter(event => event.boundary !== "finish"), ...files, ...research, ...mail, ...pageActivity,
     ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
 }

@@ -165,7 +165,8 @@ export function mountWorkerChat(stage, agent, changed) {
       turn.activity.update({ ...message, state, label, events: message.activity, waiting: state === "running" && label === "Waiting for response",
         outputLink: { label: "View job record", href: jobPath(agent.id, message.jobId) } });
       const output = message.output ?? message.partialOutput ?? "";
-      if (turn.output !== output) { renderJobDraft(turn.answer, output); turn.output = output; }
+      const signature = JSON.stringify([output, message.sources]);
+      if (turn.output !== signature) { renderJobDraft(turn.answer, output, message.sources); turn.output = signature; }
       turn.provisional.textContent = !message.output && output ? "Provisional response · No committed result" : "";
       turn.error.textContent = message.error || "";
       turn.error.hidden = !message.error;
