@@ -22,7 +22,7 @@ import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../dashboard/growth-service.js";
 import { initializeChiefActivity, recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
-import { runConversationFiles } from "./conversation-files.js";
+import { runConversationTools } from "./conversation-tools.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -209,8 +209,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             boundRequestCost: Boolean(fileWork),
             requestCeilingNanos: (unattended || fileWork) && config.unattended ? config.unattended.maxRequestNanos : undefined });
         if (fileWork) {
-          const output = await runConversationFiles({
-            db: db.raw, jobId: job.id, name: config.name, instructions: config.instructions, prompt: job.prompt, workspace,
+          const output = await runConversationTools({
+            db: db.raw, jobId: job.id, scope: fileWork, name: config.name, instructions: config.instructions, prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, active, beforeEffect: () => jobs.markEffect(job),
             activity: kind => recordChiefActivity(db.raw, job.id, kind),

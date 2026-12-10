@@ -13,6 +13,7 @@ import type { SalesLease } from "./dispatch-lock.js";
 import { auditVersions, demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import { type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
+import { researchAllowance } from "./state/conversation-research.js";
 
 export type LeadStage = "found" | "qualified" | "declined" | "invoiced";
 export type SalesMessageState = "draft" | "sending" | "sent" | "unconfirmed";
@@ -936,6 +937,7 @@ export function saveSalesSearch(input: { key: unknown; market: unknown; enabled:
 
 export function sharedBraveConnection() {
   const connection = braveSearchStatus();
+  const ordinaryResearch = researchAllowance();
   const selectedForSales = !businessSalesStatus().connected;
   const day = new Date().toISOString().slice(0, 10);
   const daily = withSales(db => {
@@ -947,7 +949,8 @@ export function sharedBraveConnection() {
   });
   return {
     ...connection,
-    permissions: { salesDiscovery: connection.enabled && selectedForSales, ordinaryResearch: false },
+    permissions: { salesDiscovery: connection.enabled && selectedForSales, ordinaryResearch: ordinaryResearch.enabled },
+    ordinaryResearch,
     salesDiscovery: {
       selected: selectedForSales, dailyLimit: 1, claimedToday: daily.claimed ? 1 : 0,
       available: connection.configured && connection.enabled && selectedForSales && daily.eligible && !daily.claimed ? 1 : 0,

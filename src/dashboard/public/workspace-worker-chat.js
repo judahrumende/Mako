@@ -52,8 +52,8 @@ export function mountWorkerChat(stage, agent, changed) {
   const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.providerChain?.[0]));
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
-  mode.append(new Option("Text reply", "text"), new Option("Workspace files", "files"));
-  mode.title = "Workspace files allows local file operations only, within the agent's approved inference limits.";
+  mode.append(new Option("Text reply", "text"), new Option("Authorized work", "files"));
+  mode.title = "Use workspace files and enabled public research within approved limits.";
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
     location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);

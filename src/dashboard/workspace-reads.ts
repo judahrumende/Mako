@@ -7,6 +7,7 @@ import { JobStore, chiefChatJobPrefix, workerChatJobPrefix, conversationJobPrefi
 import { dispatcherObservations, fleetPaused } from "../supervisor.js";
 import { chiefActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
 import { fileWorkEvidence, fileWorkScope } from "../state/conversation-files.js";
+import { researchEvidence } from "../state/conversation-research.js";
 import { jobAttempts, usageToReview } from "../inference/openrouter.js";
 import { readWorkerProposal } from "../business-playbook.js";
 
@@ -333,6 +334,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
     }).length;
     return { checkedAt, available, work, groups, results, jobIds, historicalPartial, conversation,
       files: fileWorkEvidence(db, agentId, jobIds),
+      research: researchEvidence(agentId, jobIds),
       schedules: work.kind === "agent" ? schedules : schedules.filter(row => row.id === scheduleId),
       pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? (jobs.reviews().length ? "Awaiting job review" : null) };
   });

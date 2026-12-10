@@ -4,6 +4,7 @@ import { businessSalesStatus } from "../integrations/business-sales.js";
 import { beginMailSignIn, checkMailConnection, sharedMailConnection } from "../sales-mail.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { saveResearchAllowance } from "../state/conversation-research.js";
 
 export async function connectorService(payload?: unknown, origin?: string) {
   if (payload === undefined) return {
@@ -13,6 +14,10 @@ export async function connectorService(payload?: unknown, origin?: string) {
   };
   if (!payload || typeof payload !== "object" || !("action" in payload)) {
     throw new Error("Choose a connector action.");
+  }
+  if (payload.action === "save-research") {
+    saveResearchAllowance("enabled" in payload ? payload.enabled : undefined, "dailyLimit" in payload ? payload.dailyLimit : undefined);
+    return { brave: sharedBraveConnection() };
   }
   if (payload.action === "connect-gmail" || payload.action === "check-gmail") {
     const result = await withSalesLock(fleetDirectory(), async () => {

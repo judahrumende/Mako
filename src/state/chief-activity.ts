@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import { fileWorkActivity } from "./conversation-files.js";
+import { fileWorkActivity, fileWorkScope } from "./conversation-files.js";
+import { researchEvidence } from "./conversation-research.js";
 
 export interface PublicActivity {
   label: string;
@@ -112,7 +113,15 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
   const history: PublicActivity[] = [...lifecycle.filter(event => event.boundary === "start"), ...operations,
     ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
   const files = fileWorkActivity(db, jobId);
-  if (!files.length) return history;
-  return [...history.filter(event => event.boundary !== "finish"), ...files,
+  const scope = fileWorkScope(db, jobId);
+  const research: PublicActivity[] = scope ? researchEvidence(scope.agentId, [jobId]).map(search => ({
+    label: "Searched public web",
+    at: search.at,
+    kind: search.status === "failed" || search.status === "blocked" ? "warning" : "tool",
+    status: { succeeded: "Completed", failed: "Failed", reserved: "Outcome unconfirmed", blocked: "Blocked" }[search.status],
+    detail: [search.query, search.detail].filter(Boolean).join(" · "),
+  })) : [];
+  if (!files.length && !research.length) return history;
+  return [...history.filter(event => event.boundary !== "finish"), ...files, ...research,
     ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
 }

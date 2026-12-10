@@ -301,9 +301,12 @@ export async function mountAgents(root) {
   function openSource(source, origin) {
     previewOrigin = origin;
     const external = link("Open website", source.url, "ac-button"); external.target = "_blank"; external.rel = "noopener noreferrer"; external.referrerPolicy = "no-referrer";
+    const discovery = source.search;
     preview.replaceChildren(el("header", "agents-drawer-head", el("strong", "", "Source details"), button("Close", () => preview.close(), "ac-button")),
-      el("div", "agents-source-detail", el("h2", "", source.title || source.domain), meta(`${source.domain} · Discovered · Read unverified${overview?.searchUnavailable || stale ? " · Last confirmed" : ""}`),
-        el("p", "", source.snippet || "No excerpt recorded."), el("p", "agents-meta", "Search result only. No verified page read or use in this run is recorded."), external));
+      el("div", "agents-source-detail", el("h2", "", source.title || source.domain), meta(`${source.domain} · Discovered · Read unverified${(discovery ? contextSnapshot()?.error : overview?.searchUnavailable || stale) ? " · Last confirmed" : ""}`),
+        meta(discovery ? `Brave Search · ${discovery.query} · ${localTime(discovery.finishedAt)} · ${discovery.agentId}` : "Historical business discovery"),
+        ...(discovery ? [link("View originating job", route(discovery.agentId, { run: discovery.jobId }), "agents-task-row")] : []),
+        meta(source.url), el("p", "", source.snippet || "No excerpt recorded."), el("p", "agents-meta", "Search result only. No verified page read or use in this run is recorded."), external));
     preview.showModal();
   }
   preview.addEventListener("close", () => {
@@ -313,11 +316,23 @@ export async function mountAgents(root) {
   });
   function sourceButton(source, chip = false) {
     const node = key(button(chip ? el("span", "ac-chip__label", source.title || source.domain) : el("span", "", el("span", "ac-source__title", source.title || source.domain), el("span", "ac-source__meta", `${source.domain} · Read unverified`)),
-      event => openSource(sources().find(item => item.url === source.url) ?? source, event.currentTarget), chip ? "ac-chip" : "ac-source"), `source-${source.url}`);
+      event => openSource(sources().find(item => item.identity === source.identity) ?? source, event.currentTarget), chip ? "ac-chip" : "ac-source"), `source-${source.identity}`);
     node.prepend(ph("globe")); return node;
   }
-  const sources = () => selected?.id === "chief-of-staff" && !workContext().work
-    ? (overview?.sources ?? []).map(safeSource).filter(Boolean) : [];
+  const research = () => contextSnapshot()?.data?.research ?? [];
+  const researchSources = () => research().flatMap(search => search.sources.map((source, rank) =>
+    safeSource({ ...source, search, identity: `research-${search.id}-${rank}` }))).filter(Boolean);
+  const businessSources = () => selected?.id === "chief-of-staff" && !workContext().work
+    ? (overview?.sources ?? []).map(source => safeSource({ ...source, identity: `sales-${source.url}` })).filter(Boolean) : [];
+  const sources = () => [...researchSources(), ...businessSources()];
+  function researchRow(search) {
+    const status = { reserved: "Reserved · Outcome unconfirmed", succeeded: "Completed", blocked: "Blocked", failed: "Failed" }[search.status];
+    return key(el("div", "agents-research-row",
+      el("strong", "", search.query ?? "Invalid search query"),
+      meta(`${status} · ${localTime(search.at)} · ${search.agentId}`),
+      meta(search.detail),
+      link("View originating job", route(search.agentId, { run: search.jobId }), "agents-task-row")), `research-search-${search.id}`);
+  }
   function results() {
     const entry = contextSnapshot()?.data?.results;
     if (!entry) return [];
@@ -375,17 +390,21 @@ export async function mountAgents(root) {
     switch (currentContext) {
       case "Sources": content = [
         group("Discovered", [
-          ...sources().map(source => sourceButton(source)),
-          ...(sources().length ? [empty(`${overview?.searchUnavailable || stale ? "Last confirmed discovery · " : ""}Websites not verified as read.`)] : []),
-        ], unavailable || !data || (!work && selected.id === "chief-of-staff" && (!overview || overview.stale || overview.searchUnavailable))
+          ...researchSources().map(source => sourceButton(source)),
+          ...(researchSources().length ? [empty("Websites not verified as read.")] : []),
+        ], unavailable || !data
           ? "Source status unavailable." : work ? "No sources linked to this work." : "No sources recorded."),
+        ...(!work && selected.id === "chief-of-staff" ? [group("Historical business discovery", businessSources().map(source => sourceButton(source)),
+          overview?.searchUnavailable || stale ? "Business discovery status unavailable." : "No business discovery results recorded.")] : []),
         ...(work && selected.id === "chief-of-staff" ? [empty("Historical business discovery has no recorded work association. Select All agent work to inspect it.")] : []),
         group("Verified reads", [], "No verified page reads recorded."),
         group("Inputs used", [], "No run attachment or file-use records available."),
         group("Generated results", results(), unavailable || !data ? fallback : "No generated results recorded."),
       ]; break;
       case "Connectors": {
-        content = [empty(work ? "Agent-wide connection settings. No connector usage records are linked to this work." : "Agent-wide connection settings."),
+        content = [group("Ordinary research usage", research().map(researchRow),
+          unavailable || !data ? "Research usage unavailable." : "No research requests recorded in this context."),
+          empty("Fleet-wide connection settings."),
           ...(detail?.credentials ?? []).map(item => el("div", "agents-task-row",
           ph("plug"), providerLabel(item.provider), meta(item.configured ? "Configured" : "Not configured")))];
         if (connections) {

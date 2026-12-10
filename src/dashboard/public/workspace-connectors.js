@@ -9,10 +9,12 @@ export const braveStatusLabel = state => ({
 export function braveConnectionDetails(connection, stale = false) {
   const label = stale ? "Status unavailable" : braveStatusLabel(connection.state);
   const daily = connection.salesDiscovery;
+  const research = connection.ordinaryResearch;
   return [
     el("div", "ws-section-head", el("strong", "", "Brave Search"), badge(label, stale ? "warn" : connection.state === "connected" ? "success" : "warn")),
     el("p", "ws-meta", connection.detail + (connection.checkedAt ? ` Last ${connection.operation}: ${localTime(connection.checkedAt)}.` : "")),
-    el("p", "ws-meta", "Fleet-wide public web search connection. Ordinary agent research is not available yet."),
+    el("p", "ws-meta", "Fleet-wide public web search connection."),
+    el("p", "ws-meta", `Ordinary research: ${research.enabled ? "Enabled" : "Not enabled"}. ${research.available} of ${research.dailyLimit} local research requests available today (UTC); ${research.reservedToday} reserved.`),
     el("p", "ws-meta", daily.selected
       ? `Chief of Staff sales discovery: ${connection.permissions.salesDiscovery ? "Enabled" : "Not enabled"}. ${daily.available} of ${daily.dailyLimit} local requests available today (UTC); ${daily.claimedToday} daily slot claimed.`
       : "Business tools handles sales discovery. Brave Search is not selected for sales."),
@@ -28,6 +30,28 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
   input.dataset.connectorSecret = "";
   const approved = el("input");
   approved.type = "checkbox";
+  const enabled = el("input");
+  enabled.type = "checkbox"; enabled.checked = connection.ordinaryResearch.enabled;
+  const dailyLimit = el("input");
+  dailyLimit.type = "number"; dailyLimit.min = "1"; dailyLimit.max = "50"; dailyLimit.step = "1";
+  dailyLimit.value = String(connection.ordinaryResearch.dailyLimit);
+  let researchDirty = false;
+  enabled.addEventListener("change", () => { researchDirty = true; });
+  dailyLimit.addEventListener("input", () => { researchDirty = true; });
+  const researchStatus = el("p", "ws-meta"); researchStatus.setAttribute("role", "status");
+  const saveResearch = button("Save research allowance", async () => {
+    if (!dailyLimit.checkValidity() || !dailyLimit.value) { dailyLimit.reportValidity(); return; }
+    saveResearch.disabled = enabled.disabled = dailyLimit.disabled = true;
+    try {
+      const result = await get("/api/connectors", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save-research", enabled: enabled.checked, dailyLimit: Number(dailyLimit.value) }) });
+      researchDirty = false;
+      updateConnection(result.brave);
+      researchStatus.textContent = "Research allowance saved.";
+      onUpdate(connection);
+    } catch (error) { researchStatus.textContent = error.message; }
+    finally { saveResearch.disabled = enabled.disabled = dailyLimit.disabled = false; }
+  }, "ac-button");
   const status = el("p", "ws-meta"); status.setAttribute("role", "status");
   const check = button(connection.configured ? "Reconnect Brave Search" : "Check and save Brave Search", async () => {
     if (!input.value.trim() && !connection.configured) { status.textContent = "Enter a Brave Search API key."; input.focus(); return; }
@@ -54,6 +78,10 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
     connection = next;
     details.replaceChildren(...braveConnectionDetails(connection));
     check.textContent = connection.configured ? "Reconnect Brave Search" : "Check and save Brave Search";
+    if (!researchDirty && !saveResearch.disabled) {
+      enabled.checked = connection.ordinaryResearch.enabled;
+      dailyLimit.value = String(connection.ordinaryResearch.dailyLimit);
+    }
   }
   input.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -68,7 +96,12 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
     el("label", "ws-stack-small", "Brave Search API key", input),
     el("p", "ws-meta", "If a key is already saved, leave the field empty to check it again. The key is saved privately and shared across the fleet."),
     el("label", "payment-check", approved, "I approve one connection-check request, which may be billed by Brave."),
-    check, status);
+    check, status,
+    el("div", "ws-stack-small", el("strong", "", "Ordinary research allowance"),
+      el("p", "ws-meta", "Enable billable public research for authorized conversation work. Each request, including an unconfirmed or failed one, reserves a daily slot. This local limit is separate from sales discovery and Brave billing."),
+      el("label", "payment-check", enabled, "Enable ordinary research for the fleet"),
+      el("label", "ws-stack-small", "Daily research request limit", dailyLimit),
+      saveResearch, researchStatus));
   return Object.assign(panel, { updateConnection });
 }
 
