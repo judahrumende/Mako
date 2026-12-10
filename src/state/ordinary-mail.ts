@@ -20,6 +20,61 @@ type Attempt = FileWorkScope & {
 
 const file = () => path.join(fleetDirectory(), "ordinary-mail.db");
 
+function releaseUnusedClaims(db: Database.Database) {
+  db.exec(`DELETE FROM ordinary_thread_claims AS c WHERE NOT EXISTS (
+    SELECT 1 FROM ordinary_send_intents i WHERE i.mailbox=c.mailbox AND i.status<>'failed'
+      AND (i.threadId=c.threadId OR i.sentThreadId=c.threadId)
+  )`);
+}
+
+function initializeMail(db: Database.Database) {
+  const initialized = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='ordinary_send_active_reply'");
+  if (initialized.get()) return;
+  db.transaction(() => {
+    if (initialized.get()) return;
+    const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ordinary_send_intents'").get();
+    if (legacy) db.exec(`
+      ALTER TABLE ordinary_send_intents RENAME TO ordinary_send_intents_old;
+      ALTER TABLE ordinary_send_attempts RENAME TO ordinary_send_attempts_old;
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ordinary_thread_claims (
+        mailbox TEXT NOT NULL, threadId TEXT NOT NULL, agentId TEXT NOT NULL,
+        PRIMARY KEY(mailbox,threadId)
+      );
+      CREATE TABLE ordinary_send_intents (
+        id TEXT PRIMARY KEY, agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
+        mailbox TEXT NOT NULL, threadId TEXT, anchorId TEXT, messageId TEXT NOT NULL UNIQUE,
+        recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+        workKey TEXT NOT NULL UNIQUE, replyKey TEXT NOT NULL, topicKey TEXT NOT NULL,
+        at INTEGER NOT NULL, finishedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed')),
+        providerId TEXT, sentThreadId TEXT, detail TEXT NOT NULL,
+        CHECK((status='succeeded')=(providerId IS NOT NULL AND sentThreadId IS NOT NULL))
+      );
+      CREATE TABLE ordinary_send_attempts (
+        id INTEGER PRIMARY KEY, agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
+        mailbox TEXT, draftId TEXT, intentId TEXT REFERENCES ordinary_send_intents(id), threadId TEXT,
+        at INTEGER NOT NULL, finishedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','blocked','failed')),
+        detail TEXT NOT NULL
+      );
+    `);
+    if (legacy) {
+      db.exec(`
+        INSERT INTO ordinary_send_intents SELECT * FROM ordinary_send_intents_old;
+        INSERT INTO ordinary_send_attempts SELECT * FROM ordinary_send_attempts_old;
+        DROP TABLE ordinary_send_attempts_old;
+        DROP TABLE ordinary_send_intents_old;
+      `);
+      releaseUnusedClaims(db);
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX ordinary_send_active_reply ON ordinary_send_intents(replyKey) WHERE status<>'failed';
+      CREATE INDEX ordinary_send_work ON ordinary_send_attempts(agentId,jobId,id);
+      CREATE INDEX ordinary_send_topic ON ordinary_send_intents(mailbox,topicKey);
+    `);
+  }).immediate();
+}
+
 function withMail<T>(action: (db: Database.Database) => T): T {
   fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(file(), fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
@@ -32,29 +87,7 @@ function withMail<T>(action: (db: Database.Database) => T): T {
   const db = new Database(file());
   try {
     db.pragma("foreign_keys = ON");
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS ordinary_thread_claims (
-        mailbox TEXT NOT NULL, threadId TEXT NOT NULL, agentId TEXT NOT NULL,
-        PRIMARY KEY(mailbox,threadId)
-      );
-      CREATE TABLE IF NOT EXISTS ordinary_send_intents (
-        id TEXT PRIMARY KEY, agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
-        mailbox TEXT NOT NULL, threadId TEXT, anchorId TEXT, messageId TEXT NOT NULL UNIQUE,
-        recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
-        workKey TEXT NOT NULL UNIQUE, replyKey TEXT NOT NULL UNIQUE, topicKey TEXT NOT NULL,
-        at INTEGER NOT NULL, finishedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed')),
-        providerId TEXT, sentThreadId TEXT, detail TEXT NOT NULL,
-        CHECK((status='succeeded')=(providerId IS NOT NULL AND sentThreadId IS NOT NULL))
-      );
-      CREATE TABLE IF NOT EXISTS ordinary_send_attempts (
-        id INTEGER PRIMARY KEY, agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
-        mailbox TEXT, draftId TEXT, intentId TEXT REFERENCES ordinary_send_intents(id), threadId TEXT,
-        at INTEGER NOT NULL, finishedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','blocked','failed')),
-        detail TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS ordinary_send_work ON ordinary_send_attempts(agentId,jobId,id);
-      CREATE INDEX IF NOT EXISTS ordinary_send_topic ON ordinary_send_intents(mailbox,topicKey);
-    `);
+    initializeMail(db);
     return action(db);
   } finally { db.close(); }
 }
@@ -101,10 +134,10 @@ function claim(db: Database.Database, mailbox: string, threadId: string, agentId
 }
 
 export function reserveOrdinaryIntent(input: {
-  scope: FileWorkScope; mailbox: string; draft: LocalMailDraft & { threadId: string | null };
-  anchor: string | null; priorMessageIds: string[]; attempt: number | bigint;
+  scope: FileWorkScope; mailbox: string; draft: LocalMailDraft & { threadId: string | null; jobId: string };
+  ownerTaskAt: number; anchor: string | null; priorMessageIds: string[]; attempt: number | bigint;
 }) {
-  const { scope, mailbox, draft, anchor, priorMessageIds, attempt } = input;
+  const { scope, mailbox, draft, ownerTaskAt, anchor, priorMessageIds, attempt } = input;
   return withMail(db => db.transaction(() => {
     if (find(db, draft.id)) throw new OrdinarySendBlocked("This draft already has a recorded send intent. Check its outcome.");
     const threadId = draft.threadId;
@@ -128,12 +161,19 @@ export function reserveOrdinaryIntent(input: {
     const topicKey = key([mailbox, draft.to, draft.subject.replace(/^(?:re:\s*)+/i, "").trim().toLowerCase()]);
     const replyKey = draft.threadId ? key([mailbox, draft.threadId, anchor])
       : topicKey;
-    if (db.prepare("SELECT 1 FROM ordinary_send_intents WHERE workKey=? OR replyKey=?").get(workKey, replyKey)) {
+    if (db.prepare(`SELECT 1 FROM ordinary_send_intents WHERE workKey=? OR (replyKey=? AND status<>'failed')`)
+      .get(workKey, replyKey)) {
       throw new OrdinarySendBlocked("An ordinary send is already recorded for this work or message. Check its outcome before another email.");
     }
-    if (!draft.threadId && db.prepare(`SELECT 1 FROM ordinary_send_intents WHERE mailbox=? AND
+    if (!draft.threadId && db.prepare(`SELECT 1 FROM ordinary_send_intents WHERE mailbox=? AND status<>'failed' AND
       (topicKey=? OR (threadId IS NULL AND recipient=? AND status='pending'))`).get(mailbox, topicKey, draft.to)) {
       throw new OrdinarySendBlocked("An ordinary send is already recorded for this recipient and topic, or an earlier send remains unconfirmed. Check its outcome.");
+    }
+    if (db.prepare(`SELECT 1 FROM ordinary_send_intents
+      WHERE status='failed' AND (replyKey=? OR (? IS NULL AND mailbox=? AND topicKey=?))
+        AND (finishedAt IS NULL OR finishedAt>=? OR ?<>?)`)
+      .get(replyKey, draft.threadId, mailbox, topicKey, ownerTaskAt, draft.jobId, scope.jobId)) {
+      throw new OrdinarySendBlocked("A prior send was rejected. Start new owner-authorized work and prepare a new draft.");
     }
     const messageId = ordinaryMessageId(draft.id);
     db.prepare(`INSERT INTO ordinary_send_intents
@@ -153,6 +193,7 @@ export function finishOrdinaryIntent(intent: Intent, outcome: Receipt | { failed
     if ("failed" in outcome) {
       db.prepare(`UPDATE ordinary_send_intents SET status='failed',detail=?,finishedAt=? WHERE id=? AND status='pending'`)
         .run(outcome.failed, Date.now(), intent.id);
+      releaseUnusedClaims(db);
     } else {
       if (intent.threadId && intent.threadId !== outcome.threadId) throw new Error("Unexpected Gmail thread.");
       const responsible = claim(db, intent.mailbox, outcome.threadId, intent.agentId);

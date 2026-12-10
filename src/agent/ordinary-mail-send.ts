@@ -52,9 +52,9 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw }: {
     beforeEffect();
     const receipt = await sendOrdinaryMail({ ...draft, mailbox, anchor, threadId: threadId ?? undefined,
       messageId: ordinaryMessageId(draft.id) }, reply => {
-      requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply);
+      const ownerTaskAt = requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply);
       beforeEffect();
-      intent = reserveOrdinaryIntent({ scope, mailbox, draft, anchor: anchor ?? null, priorMessageIds: reply.priorMessageIds, attempt });
+      intent = reserveOrdinaryIntent({ scope, mailbox, draft, ownerTaskAt, anchor: anchor ?? null, priorMessageIds: reply.priorMessageIds, attempt });
     });
     if (!intent) throw new Error("No recorded intent.");
     return ordinaryIntentResult(finishOrdinaryIntent(intent, receipt));
