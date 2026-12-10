@@ -5,6 +5,7 @@ import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./w
 import { renderJobDraft } from "./job-export.js";
 import { braveConnectionDetails, braveConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
+import { mountWorkerChat } from "./workspace-worker-chat.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
@@ -153,6 +154,7 @@ export async function mountAgents(root) {
   const groupOpen = new Map();
   const tabScroll = new Map();
   let activeWorkTab;
+  let workerChats, workerChatsError = false, workerChat;
   let jobActivity, jobTitle, jobPrompt, jobAnswer, jobFeedback, jobFooter, chips, nextProvider, profileControl;
 
   function route(bot, options = {}) {
@@ -168,7 +170,7 @@ export async function mountAgents(root) {
   const activeWork = () => {
     const chatId = new URLSearchParams(location.search).get("chat");
     return runId ? { kind: "job", id: runId }
-      : selected?.id === "chief-of-staff" && chatId ? { kind: "conversation", id: chatId } : null;
+      : chatId ? { kind: "conversation", id: chatId } : null;
   };
   const workContext = () => ({
     agentId: selected?.id,
@@ -217,11 +219,8 @@ export async function mountAgents(root) {
   const identityAvatar = agent => el("span", "agents-avatar-wrap", avatar(agent),
     working(agent) ? el("span", "agents-avatar-badge", mark("running")) : null);
   const jobHref = job => route(job.agentId || selected.id, { run: job.id });
+  const chatsFor = agent => agent.id === "chief-of-staff" ? overview : agent.id === selected?.id ? workerChats : undefined;
   const jobMeta = job => durationLabel(job.startedAt, job.finishedAt ?? job.lastObservedAt) || (job.dueAt ? new Date(job.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
-  const latestJob = () => {
-    const records = jobs(selected);
-    return records.find(job => job.state === "running") ?? records.find(job => job.state === "succeeded") ?? records[0];
-  };
   function jobRow(job, nested = false) {
     const snapshot = contextSnapshot();
     const state = nested ? stateOf(job, isStale({ id: job.agentId || selected.id }))
@@ -256,7 +255,7 @@ export async function mountAgents(root) {
       pin.setAttribute("aria-pressed", String(agentPinned(agent.id)));
       const details = key(link(ph("gear"), agentPath(agent.id), "agents-mini-action agents-agent-settings"), `detail-${agent.id}`); details.setAttribute("aria-label", `${agent.name} details`);
       const children = current ? el("div", "agents-children",
-        ...((agent.id === "chief-of-staff" ? overview?.conversations ?? [] : []).map(chat => {
+        ...((chatsFor(agent)?.conversations ?? []).map(chat => {
           const item = key(link(el("span", "agents-truncate", ph("house"), chat.title), route(agent.id, { chat: chat.id }), "agents-child"), `chat-${chat.id}`);
           if (!runId && new URLSearchParams(location.search).get("chat") === chat.id) item.setAttribute("aria-current", "location");
           return item;
@@ -273,9 +272,9 @@ export async function mountAgents(root) {
   function renderTabs() {
     if (!selected) return;
     const chatId = new URLSearchParams(location.search).get("chat");
-    const chats = selected.id === "chief-of-staff" ? overview?.conversations ?? [] : [];
+    const chats = chatsFor(selected)?.conversations ?? [];
     const homeChat = chats.find(chat => chat.id === chatId);
-    const list = [tab(selected.name, route(selected.id, homeChat ? { chat: homeChat.id } : { new: chief() }), !runId && (!chatId || Boolean(homeChat)), avatar(selected)),
+    const list = [tab(selected.name, route(selected.id, homeChat ? { chat: homeChat.id } : { new: true }), !runId && (!chatId || Boolean(homeChat)), avatar(selected)),
       ...chats.filter(chat => chat.id !== homeChat?.id).slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
@@ -405,13 +404,26 @@ export async function mountAgents(root) {
         break;
       }
       case "Chats": {
-        const chats = work ? (data?.conversation ? [data.conversation] : []) : [...(overview?.conversations ?? []), ...(overview?.archivedConversations ?? [])];
-        content = selected.id === "chief-of-staff" ? [
-          ...chats.map(chat => key(link(el("span", "agents-truncate", chat.title), route(selected.id, { chat: chat.id }), "agents-task-row"), `chat-${chat.id}`)),
-          ...(chats.length ? [] : [empty(unavailable || (work ? !data : (!overview || overview.stale || overview.conversationsUnavailable)) ? "Chat status unavailable." : work ? "No conversation linked to this work." : "No conversations yet.")]),
-          ...(!work && (overview?.stale || overview?.conversationsUnavailable) ? [empty("Last confirmed conversations. Current status unconfirmed.")] : []),
+        const records = chatsFor(selected);
+        const allChats = [...(records?.conversations ?? []), ...(records?.archivedConversations ?? [])];
+        const chats = work ? (data?.conversation ? [allChats.find(chat => chat.id === data.conversation.id) ?? data.conversation] : []) : allChats;
+        const chatUnavailable = selected.id === "chief-of-staff" ? !overview || overview.stale || overview.conversationsUnavailable : !workerChats || workerChatsError;
+        content = [
+          ...chats.map(chat => {
+            const row = key(link(el("div", "agents-bot-copy", el("strong", "agents-truncate", chat.title),
+              meta(`${chat.origin === "owner" ? "Owner" : "Origin unavailable"} · ${localTime(chat.updatedAt)}${chat.archived ? " · Archived" : ""}`)),
+              route(selected.id, { chat: chat.id }), "agents-task-row agents-chat-row"), `chat-${chat.id}`);
+            if (activeWork()?.kind === "conversation" && activeWork().id === chat.id) row.setAttribute("aria-current", "location");
+            return row;
+          }),
+          ...(chats.length ? [] : [empty(chatUnavailable || unavailable || (work && !data) ? "Chat status unavailable." : work ? "No conversation linked to this work." : "No conversations yet.")]),
+          ...(chats.length && chatUnavailable ? [empty("Last confirmed conversations. Current status unconfirmed.")] : []),
+          ...(work ? [key(button("View all chats", () => {
+            scope.value = "agent";
+            scope.dispatchEvent(new Event("change"));
+          }, "ac-button"), "all-chats")] : []),
           link("New chat", route(selected.id, { new: true }), "ac-button"),
-        ] : [empty("This agent has job runs. Conversations are not available."), detailLink("View job history", "?tab=jobs")];
+        ];
         break;
       }
       case "Files": {
@@ -484,6 +496,15 @@ export async function mountAgents(root) {
       profileControl.append(ph("sliders-horizontal"));
       identity.append(profileControl);
       import("./workspace-chief.js").catch(() => stage.replaceChildren(empty("Conversation could not load."), link("Open Chief chat", "/chief")));
+    } else if (!runId) {
+      const newChat = link(ph("plus"), route(selected.id, { new: true }), "agents-mini-action");
+      newChat.setAttribute("aria-label", "New chat");
+      top.insertBefore(newChat, contextTrigger);
+      workerChat = mountWorkerChat(stage, selected, () => {
+        render();
+        void refreshContext();
+        void refresh();
+      });
     } else {
       const scroll = el("div", "agents-run-scroll");
       jobTitle = el("h2", "", "Checking work…"); jobPrompt = el("div", "agents-job-prompt"); jobAnswer = el("div", "agents-job-answer ac-prose");
@@ -514,8 +535,7 @@ export async function mountAgents(root) {
   }
   function renderRun() {
     if (chiefMounted || !jobTitle) return;
-    const summary = latestJob();
-    const job = runId ? run : run?.id === summary?.id ? run : summary;
+    const job = run;
     if (!job) {
       jobTitle.textContent = runId ? "Selected job unavailable" : "No jobs recorded";
       jobActivity.element.hidden = true;
@@ -548,6 +568,7 @@ export async function mountAgents(root) {
       if (nextProvider.textContent !== value) nextProvider.textContent = value;
       nextProvider.title = `Configured next request. Historical requests retain their recorded model.`;
     }
+    if (workerChat) workerChat.setModel(`Next · ${detail?.nextModel || providerLabel(selected.providerChain?.[0])}`);
   }
   function initialize() {
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
@@ -613,21 +634,18 @@ export async function mountAgents(root) {
       if (initialized && nextSelected.id !== selected.id) { location.assign(route(nextSelected.id)); return; }
       if (!initialized && params.has("bot") && params.get("bot") !== nextSelected.id) { location.replace(route(nextSelected.id)); return; }
       selected = nextSelected;
-      const records = await Promise.allSettled([get(`/api/agents/${encodeURIComponent(selected.id)}`), refreshContext()]);
+      const records = await Promise.allSettled([get(`/api/agents/${encodeURIComponent(selected.id)}`), runId ? get(`/api${jobPath(selected.id, runId)}`) : Promise.resolve(null), refreshContext(),
+        selected.id === "chief-of-staff" ? Promise.resolve(null) : get(`/api/agents/${encodeURIComponent(selected.id)}/conversations`)]);
       detailStale = records[0].status === "rejected";
       if (!detailStale) detail = records[0].value;
-      const target = runId || (!chief() && latestJob()?.id);
-      runStale = false;
-      if (target) {
-        if (run?.id !== target) run = undefined;
-        try { run = await get(`/api${jobPath(selected.id, target)}`); }
-        catch (error) {
-          runStale = true;
-          if (error.status === 404) run = undefined;
-        }
-      } else run = undefined;
+      runStale = records[1].status === "rejected";
+      if (!runStale) run = records[1].value;
+      else if (records[1].reason?.status === 404) run = undefined;
+      workerChatsError = records[3].status === "rejected";
+      if (!workerChatsError) workerChats = records[3].value;
       if (!initialized) initialize();
       render();
+      if (workerChat) await workerChat.refresh(workerChats, workerChatsError);
       if (currentContext === "Connectors") void refreshConnections();
     } finally { refreshing = false; }
   }

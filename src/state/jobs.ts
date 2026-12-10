@@ -65,14 +65,30 @@ export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "lea
 const pauseKey = "archipelago_pause";
 const dashboardJobPrefix = "dashboard-";
 export const chiefChatJobPrefix = "chief-chat-";
+export const workerChatJobPrefix = "worker-chat-";
 export const chiefChatPromptLimit = 12_000;
+export type ConversationJobKind = "chief-chat" | "worker-chat";
+type SupervisedJobKind = "dashboard" | ConversationJobKind;
 
-export function supervisedJobId(requestId: string, kind: "dashboard" | "chief-chat" = "dashboard"): string {
-  return (kind === "chief-chat" ? chiefChatJobPrefix : dashboardJobPrefix) + requestId;
+export function conversationJobKind(agentId: string): ConversationJobKind {
+  return agentId === "chief-of-staff" ? "chief-chat" : "worker-chat";
+}
+
+export function conversationJobPrefix(agentId: string): string {
+  return conversationJobKind(agentId) + "-";
+}
+
+export function conversationMessageId(jobId: string): string | undefined {
+  const prefix = [chiefChatJobPrefix, workerChatJobPrefix].find(value => jobId.startsWith(value));
+  return prefix ? jobId.slice(prefix.length) : undefined;
+}
+
+export function supervisedJobId(requestId: string, kind: SupervisedJobKind = "dashboard"): string {
+  return `${kind}-${requestId}`;
 }
 
 export function isSupervisedJob(id: string): boolean {
-  return id.startsWith(dashboardJobPrefix) || id.startsWith(chiefChatJobPrefix);
+  return id.startsWith(dashboardJobPrefix) || conversationMessageId(id) !== undefined;
 }
 
 export class JobStore {
@@ -169,6 +185,15 @@ export class JobStore {
     }).immediate();
   }
 
+  failBeforeStart(id: string, error: string): void {
+    this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, finished_at=?, transition_at=?
+        WHERE id=? AND state='queued' AND attempts=0`).run(error, now, now, id).changes;
+      if (changed) this.recordTransition(id, null, "fail", "failed", now);
+    }).immediate();
+  }
+
   get(id: string): Job | undefined {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ?`).get(id) as Job | undefined;
   }
@@ -248,7 +273,7 @@ export class JobStore {
   }
 
   private insert(trigger: Trigger, prompt: string, dueAt: number, inboxId?: string, parentId?: string, id: string = randomUUID()): string {
-    const limit = id.startsWith(chiefChatJobPrefix) ? chiefChatPromptLimit : 4_000;
+    const limit = conversationMessageId(id) !== undefined ? chiefChatPromptLimit : 4_000;
     if (!prompt.trim() || prompt.length > limit) throw new Error(`Job prompt must be 1 to ${limit.toLocaleString("en-US")} characters.`);
     if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new Error("Invalid job due time.");
     const now = Date.now();
@@ -259,8 +284,9 @@ export class JobStore {
     return id;
   }
 
-  next(): Job | undefined {
-    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+  next(includeConversations = true): Job | undefined {
+    const filter = includeConversations ? "" : `AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
   }
 
   running(): Job | undefined {
@@ -304,16 +330,17 @@ export class JobStore {
     `).get(id) as JobUsage;
   }
 
-  claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: "dashboard" | "chief-chat" = "dashboard"): Job | undefined {
+  claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: SupervisedJobKind = "dashboard"): Job | undefined {
     return this.db.transaction(() => {
       if (this.pauseReason() || this.running()) return undefined;
       const id = supervisedJobId(requestId, kind);
       const existing = this.get(id);
       if (existing) {
         if (existing.prompt !== prompt) throw new Error("This run ID belongs to a different task.");
-        return existing;
+        if (existing.state !== "queued" || kind === "dashboard") return existing;
+      } else {
+        this.insert("operator", prompt, now, undefined, undefined, id);
       }
-      this.insert("operator", prompt, now, undefined, undefined, id);
       return this.claim(now, leaseUntil, true, id);
     }).immediate();
   }
@@ -322,7 +349,7 @@ export class JobStore {
     return this.db.transaction((): Job | undefined => {
       if (this.pauseReason() || this.running()) return undefined;
       if (!exactId) this.enqueueSchedules(now);
-      const next = exactId ? this.get(exactId) : this.next();
+      const next = exactId ? this.get(exactId) : this.next(false);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;

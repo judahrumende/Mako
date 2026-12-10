@@ -276,6 +276,143 @@ describe("local agent dashboard server", () => {
     }
   }, 15000);
 
+  it("persists independent Worker chats, dispatches exact instructions, and resumes queued work after restart", async () => {
+    let origin = await startServer();
+    const post = (route: string, value: unknown) => fetch(origin + route, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    });
+    const read = async (route: string) => {
+      const response = await fetch(origin + route);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    for (const [id, name] of [["chief-of-staff", "Chief"], ["alpha", "Alpha"], ["beta", "Private Beta"]]) {
+      expect((await post("/api/agents", {
+        id, name, instructions: `Draft for ${name}.`, openRouterKey: `fixture-${id}`,
+      })).status).toBe(201);
+    }
+    const alpha = "/api/agents/alpha/conversations";
+    const beta = "/api/agents/beta/conversations";
+    const chat = randomUUID(), peerChat = randomUUID(), anotherChat = randomUUID();
+    const first = { id: randomUUID(), text: "  Alpha private instruction.\nKeep the whitespace.  " };
+    const second = { id: randomUUID(), text: "Follow up using the previous result." };
+    const peer = { id: randomUUID(), text: "Beta sensitive instruction." };
+    const failed = { id: randomUUID(), text: "Return a rejected fixture response." };
+    const supervisory = { id: randomUUID(), text: "Inspect the Worker conversations." };
+    const calls: string[] = [];
+    let releaseFirst!: () => void;
+    const firstResponse = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const fixture = createServer(async (request, response) => {
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      calls.push(raw);
+      const number = calls.length;
+      if (raw.includes("Draft for Alpha.") && !raw.includes(second.text) && raw.includes("Alpha private instruction.")) await firstResponse;
+      if (raw.includes(failed.text) && !raw.includes(supervisory.text)) {
+        response.writeHead(400, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Fixture request rejected." } }));
+        return;
+      }
+      const answer = raw.includes(peer.text) ? "Beta private result." : raw.includes(second.text)
+        ? "Alpha follow-up result." : "Alpha first result.";
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        id: `fixture-worker-${number}`, model: "z-ai/glm-5.3-flash-20260826",
+        usage: { prompt_tokens: 60, completion_tokens: 10, cost: 0.0000014 },
+        choices: [{ finish_reason: "stop", message: { content: answer } }],
+      }));
+    });
+    await new Promise<void>(resolve => fixture.listen(0, "127.0.0.1", resolve));
+    const address = fixture.address();
+    if (!address || typeof address === "string") throw new Error("No fixture address.");
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", `http://127.0.0.1:${address.port}`);
+    try {
+      const dashboard = servers.pop()!;
+      expect((await post(alpha, { id: chat })).status).toBe(200);
+      expect((await post(beta, { id: peerChat })).status).toBe(200);
+      expect((await post(alpha, { id: anotherChat })).status).toBe(200);
+      expect((await post(`${alpha}/${chat}/messages`, first)).status).toBe(202);
+      expect((await post(`${alpha}/${chat}/messages`, first)).status).toBe(202);
+      expect((await post(`${alpha}/${chat}/messages`, { ...first, text: "Different request." })).status).toBe(400);
+      expect((await post(`${beta}/${peerChat}/messages`, peer)).status).toBe(202);
+      const firstJob = `worker-chat-${first.id}`;
+      expect(await read(`/api/jobs/alpha/${firstJob}`)).toMatchObject({ id: firstJob, prompt: first.text, state: "queued" });
+      expect(await read(`/api/agents/alpha/context?conversation=${chat}`)).toMatchObject({
+        available: true, conversation: { id: chat }, jobIds: [firstJob],
+      });
+      expect((await fetch(`${origin}${beta}/${chat}`)).status).toBe(400);
+      expect(await read(`/api/agents/beta/context?conversation=${chat}`)).toMatchObject({ available: false, jobIds: [] });
+      await new Promise<void>(resolve => { dashboard.close(() => resolve()); dashboard.closeAllConnections(); });
+      origin = await startServer();
+      await vi.waitFor(async () => {
+        expect(await read(`${alpha}/${chat}`)).toMatchObject({
+          messages: [expect.objectContaining({ id: first.id, state: "running", fresh: true })],
+        });
+        expect(await read(`${beta}/${peerChat}`)).toMatchObject({
+          messages: [expect.objectContaining({ id: peer.id, state: "succeeded", output: "Beta private result." })],
+        });
+      }, { timeout: 7000 });
+      expect((await post(`${alpha}/${chat}/messages`, second)).status).toBe(400);
+      releaseFirst();
+      await vi.waitFor(async () => {
+        expect(await read(`${alpha}/${chat}`)).toMatchObject({
+          messages: [expect.objectContaining({ ...first, jobId: firstJob, state: "succeeded", output: "Alpha first result." })],
+        });
+        expect(await read(`${beta}/${peerChat}`)).toMatchObject({
+          messages: [expect.objectContaining({ ...peer, state: "succeeded", output: "Beta private result." })],
+        });
+      }, { timeout: 7000 });
+      expect(await read(alpha)).toMatchObject({ conversations: expect.arrayContaining([
+        expect.objectContaining({ id: chat, title: "Alpha private instruction.", origin: "owner", updatedAt: expect.any(Number) }),
+        expect.objectContaining({ id: anotherChat, title: "New chat" }),
+      ]) });
+      expect(await read(`${alpha}/${anotherChat}`)).toMatchObject({ messages: [] });
+      expect((await post(`${alpha}/${chat}/messages`, first)).status).toBe(202);
+      expect((await post(`${alpha}/${chat}/messages`, second)).status).toBe(202);
+      await vi.waitFor(async () => {
+        expect(await read(`${alpha}/${chat}`)).toMatchObject({ messages: [
+          expect.objectContaining({ id: first.id, output: "Alpha first result." }),
+          expect.objectContaining({ id: second.id, output: "Alpha follow-up result." }),
+        ] });
+      }, { timeout: 7000 });
+      expect(calls).toHaveLength(3);
+      const alphaRequests = calls.filter(call => call.includes("Draft for Alpha."));
+      expect(alphaRequests).toHaveLength(2);
+      for (const call of alphaRequests) {
+        expect(call).not.toContain("Private Beta");
+        expect(call).not.toContain("Beta sensitive instruction.");
+        expect(call).not.toContain('"tools"');
+      }
+      const followUp = JSON.parse(alphaRequests.find(call => call.includes(second.text))!);
+      expect(JSON.stringify(followUp.messages)).toContain("Alpha first result.");
+      expect(followUp.messages.at(-1).content).toContain(second.text);
+      expect(JSON.parse(alphaRequests.find(call => !call.includes(second.text))!).messages.at(-1).content).toContain(first.text);
+      expect((await post(`${alpha}/${anotherChat}/messages`, failed)).status).toBe(202);
+      const chiefChat = randomUUID();
+      expect((await post("/api/chief/conversations", { id: chiefChat })).status).toBe(200);
+      expect((await post(`/api/chief/conversations/${chiefChat}/messages`, supervisory)).status).toBe(202);
+      await vi.waitFor(async () => {
+        expect(await read(`${alpha}/${anotherChat}`)).toMatchObject({
+          messages: [expect.objectContaining({ id: failed.id, state: "failed", error: expect.any(String) })],
+        });
+        expect(await read(`/api/chief/conversations/${chiefChat}`)).toMatchObject({
+          messages: [expect.objectContaining({ id: supervisory.id, state: "succeeded" })],
+        });
+      }, { timeout: 7000 });
+      const chiefRequest = calls.find(call => call.includes(supervisory.text));
+      expect(chiefRequest).toContain("Alpha follow-up result.");
+      expect(chiefRequest).toContain("Beta private result.");
+      const newChatRequest = calls.find(call => call.includes(failed.text) && call.includes("Draft for Alpha."));
+      expect(newChatRequest).not.toContain("Alpha first result.");
+      expect(newChatRequest).not.toContain("Beta sensitive instruction.");
+    } finally {
+      releaseFirst();
+      fixture.closeAllConnections();
+      await new Promise<void>(resolve => fixture.close(() => resolve()));
+      vi.unstubAllEnvs();
+    }
+  }, 20_000);
+
   it("checks the exact office save in storage without applying it again", async () => {
     const origin = await startServer();
     const base = origin + "/api/agents";

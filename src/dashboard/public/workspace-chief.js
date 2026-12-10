@@ -426,7 +426,8 @@ function activityRow(job) {
   const live = !overviewError && confirmedRunning(job);
   const icon = el("span", `chief-job-mark ${finished ? job.state : live ? "is-live" : ""}`, job.state === "succeeded" ? "✓" : job.state === "failed" ? "!" : "·");
   icon.setAttribute("aria-hidden", "true");
-  const target = job.conversationId ? chatUrl(job.conversationId) : jobPath(job.agentId, job.id);
+  const target = job.conversationId ? job.agentId === "chief-of-staff" ? chatUrl(job.conversationId)
+    : `/agents?bot=${encodeURIComponent(job.agentId)}&chat=${encodeURIComponent(job.conversationId)}` : jobPath(job.agentId, job.id);
   const row = focusKey(link("", target, "chief-activity-job"), `job-${job.agentId}-${job.id}`);
   const next = overview?.next;
   const nextStatus = job.state === "queued" && next?.id === job.id && next.agentId === job.agentId ? nextAvailability(next) : null;

@@ -66,7 +66,10 @@ function jobRow(job) {
   });
 }
 
-const jobTarget = job => job.conversationId ? `/chief?chat=${encodeURIComponent(job.conversationId)}` : jobPath(job.agentId, job.id);
+const jobTarget = job => job.conversationId
+  ? job.agentId === "chief-of-staff" ? `/chief?chat=${encodeURIComponent(job.conversationId)}`
+    : `/agents?bot=${encodeURIComponent(job.agentId)}&chat=${encodeURIComponent(job.conversationId)}`
+  : jobPath(job.agentId, job.id);
 
 function updateRows(container, rows, empty) {
   if (!rows.length) {

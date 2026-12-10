@@ -115,7 +115,6 @@ try {
   await completed.waitFor();
   assert.match(await completed.innerText(), /\b\d+s\b/);
   assert.equal(await completed.evaluate(node => node === document.activeElement), true);
-  await page.locator(".agents-job-answer").getByText("Recorded result 1", { exact: true }).waitFor();
   withFinance(finance => {
     for (const [id, merchant] of [[run.id, "Live Alpha purchase"], [old, "Earlier Alpha purchase"]]) {
       finance.propose({ id: `alpha:${id}`, agent: "alpha", merchant, checkout: "https://example.invalid/checkout",
@@ -129,6 +128,7 @@ try {
   await visit(`/agents?bot=alpha&run=${run.id}`);
   await scope.waitFor();
   assert.equal(await scope.inputValue(), "work");
+  await page.locator(".agents-job-answer").getByText("Recorded result 1", { exact: true }).waitFor();
   await group("Closed").getByText("Live Alpha task", { exact: true }).waitFor();
   await group("Needs you").getByText("Live Alpha purchase", { exact: true }).waitFor();
   assert.doesNotMatch(await inspector.innerText(), /Earlier Alpha result|Earlier Alpha purchase|Future Alpha task|Daily Alpha report/);

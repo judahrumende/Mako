@@ -88,7 +88,7 @@ function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: n
           continue;
         }
         if (jobs.pauseReason()) continue;
-        const next: Job | undefined = jobs.next();
+        const next: Job | undefined = jobs.next(false);
         const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
         if (dueAt <= now) due.push({ id, at: dueAt });
         else delayMs = Math.min(delayMs, dueAt - now);

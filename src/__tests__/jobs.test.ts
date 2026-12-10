@@ -168,3 +168,23 @@ it("does not requeue an interrupted dashboard draft", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("leaves queued conversations for draft-only dispatch and does not repeat an interrupted turn", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "arch-worker-chat-recovery-"));
+  try {
+    const now = Date.now();
+    const id = queue.enqueueOnce("worker-chat-recovery", "Conversation context and owner request.");
+    const ordinary = queue.enqueue("Ordinary scheduled work.", now);
+    const regularClaim = queue.claim(now + 1, now + 5000)!;
+    expect(regularClaim.id).toBe(ordinary);
+    queue.complete(regularClaim, "Ordinary result.");
+    expect(queue.claim(now + 1, now + 5000)).toBeUndefined();
+    const chat = queue.claimDashboardJob("recovery", "Conversation context and owner request.", now + 1, now + 5000, "worker-chat");
+    expect(chat).toMatchObject({ id, state: "running" });
+    await withWorkerLock(dir, async lease => queue.recover(lease));
+    expect(queue.get(id)).toMatchObject({ state: "failed" });
+    expect(queue.claimDashboardJob("recovery", "Conversation context and owner request.", now + 1, now + 5000, "worker-chat")?.state).toBe("failed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

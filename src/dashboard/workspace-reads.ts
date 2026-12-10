@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, stateFile } from "../local-config.js";
-import { JobStore, chiefChatJobPrefix, executionStatus, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { JobStore, chiefChatJobPrefix, workerChatJobPrefix, conversationJobPrefix, conversationMessageId, executionStatus, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations, fleetPaused } from "../supervisor.js";
 import { chiefActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
 import { jobAttempts, usageToReview } from "../inference/openrouter.js";
@@ -92,19 +92,22 @@ function readAgent<T>(id: string, read: (db: Database.Database, name: string) =>
   }
 }
 
-function hasChiefMessages(db: Database.Database): boolean {
+function hasConversationMessages(db: Database.Database): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_messages'").get());
 }
 
 export function visibleJobPrompt(db: Database.Database, job: Job): string {
-  if (!job.id.startsWith(chiefChatJobPrefix) || !hasChiefMessages(db)) return job.prompt;
-  const message = db.prepare<[string], { text: string }>("SELECT text FROM chief_messages WHERE id=?").get(job.id.slice(chiefChatJobPrefix.length));
+  const messageId = conversationMessageId(job.id);
+  if (!messageId || !hasConversationMessages(db)) return job.prompt;
+  const message = db.prepare<[string], { text: string }>("SELECT text FROM chief_messages WHERE id=?").get(messageId);
   return message?.text ?? job.prompt;
 }
 
 function jobTitleExpression(db: Database.Database): string {
-  return hasChiefMessages(db)
-    ? `COALESCE((SELECT text FROM chief_messages WHERE agent_jobs.id LIKE '${chiefChatJobPrefix}%' AND chief_messages.id=substr(agent_jobs.id,${chiefChatJobPrefix.length + 1})),prompt)`
+  return hasConversationMessages(db)
+    ? `COALESCE((SELECT text FROM chief_messages WHERE id=CASE
+        WHEN agent_jobs.id LIKE '${chiefChatJobPrefix}%' THEN substr(agent_jobs.id,${chiefChatJobPrefix.length + 1})
+        WHEN agent_jobs.id LIKE '${workerChatJobPrefix}%' THEN substr(agent_jobs.id,${workerChatJobPrefix.length + 1}) END),prompt)`
     : "prompt";
 }
 
@@ -238,9 +241,10 @@ export function workspaceJob(agentId: string, jobId: string) {
 }
 
 function jobConversationId(db: Database.Database, id: string) {
-  return hasChiefMessages(db) && id.startsWith(chiefChatJobPrefix)
+  const messageId = conversationMessageId(id);
+  return messageId && hasConversationMessages(db)
     ? db.prepare<[string], { conversationId: string }>("SELECT conversationId FROM chief_messages WHERE id=?")
-      .get(id.slice(chiefChatJobPrefix.length))?.conversationId
+      .get(messageId)?.conversationId
     : undefined;
 }
 
@@ -265,7 +269,8 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
   return readAgent(agentId, (db, agentName) => {
     const jobs = new JobStore(db, false);
     const checkedAt = Date.now();
-    const hasMessages = agentId === "chief-of-staff" && hasChiefMessages(db);
+    const hasMessages = hasConversationMessages(db);
+    const prefix = conversationJobPrefix(agentId);
     const conversationId = work.kind === "conversation" ? work.id
       : work.kind === "job" ? jobConversationId(db, work.id) : undefined;
     const conversation = conversationId && hasMessages && hasTable(db, "chief_conversations")
@@ -274,7 +279,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
       ).get(conversationId) : undefined;
     const available = work.kind === "agent" || (work.kind === "job" ? Boolean(jobs.get(work.id)) : Boolean(conversation));
     const filter = work.kind === "agent" ? "1=1" : work.kind === "job" ? "id=@id"
-      : available ? `id IN (SELECT '${chiefChatJobPrefix}'||id FROM chief_messages WHERE conversationId=@id)` : "0=1";
+      : available ? `id IN (SELECT '${prefix}'||id FROM chief_messages WHERE conversationId=@id)` : "0=1";
     const id = work.kind === "agent" ? null : work.id;
     const fields = `id,state,due_at AS dueAt,substr(${jobTitleExpression(db)},1,96) AS title,
       error,lease_until AS leaseUntil,${jobEvidenceFields(db)}`;
@@ -315,7 +320,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
     const pendingMessages = hasMessages && work.kind !== "job" ? db.prepare<{ id: string | null }, {
       id: string; conversationId: string; title: string; createdAt: number; dispatchError: string | null;
     }>(`SELECT m.id,m.conversationId,substr(m.text,1,96) AS title,m.createdAt,m.dispatchError
-      FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
+      FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${prefix}'||m.id
       WHERE j.id IS NULL AND (@id IS NULL OR m.conversationId=@id) ORDER BY m.createdAt`).all({ id }) : [];
     const running = jobs.running();
     const usageReviews = hasTable(db, "provider_usage") ? usageToReview(db, running && executionStatus(running, checkedAt) === "fresh" ? running : undefined) : [];
@@ -368,7 +373,7 @@ export function workspaceChiefEvidence(): {
       const now = Date.now();
       const running = jobs.running();
       const execution = running ? publicExecution(db, running, now) : undefined;
-      const hasMessages = hasChiefMessages(db);
+      const hasMessages = hasConversationMessages(db);
       const pending = hasMessages && !!db.prepare(`SELECT 1 FROM chief_messages m
         LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
         WHERE m.dispatchError IS NULL AND j.id IS NULL LIMIT 1`).get();
@@ -400,9 +405,7 @@ export function workspaceChiefEvidence(): {
           activity: execution?.activity, partial: history.partial > 0 },
         chiefOutputs: outputs.map(({ id, title, finishedAt }) => ({
           id, title, finishedAt, agentId, agentName,
-          conversationId: hasMessages && id.startsWith(chiefChatJobPrefix)
-            ? db.prepare<[string], { conversationId: string }>("SELECT conversationId FROM chief_messages WHERE id=?").get(id.slice(chiefChatJobPrefix.length))?.conversationId
-            : undefined,
+          conversationId: jobConversationId(db, id),
         })),
         chiefOutputsPartial: history.outputsPartial > 0,
       };
@@ -442,12 +445,13 @@ export function workspaceActivity(at?: number) {
         const dispatcherState: DispatchState = paused || pauseReason ? "paused"
           : observed?.fresh && observed.automatic ? "available"
           : !automatic || (dashboard.fresh && (!dashboard.automatic || config.providerChain[0] !== "openai")) ? "manual" : "unknown";
-        const chatBlocked = agentId === "chief-of-staff" && (paused || !!pauseReason || jobs.reviews().length > 0);
-        const chatAvailable = agentId === "chief-of-staff" && !chatBlocked && dashboard.fresh && dashboard.chat;
+        const chatBlocked = paused || !!pauseReason || jobs.reviews().length > 0;
+        const chatAvailable = !chatBlocked && dashboard.fresh && dashboard.chat;
         const dispatcher = { agentId, agentName, state: dispatcherState, lastObservedAt: observed?.lastObservedAt ?? null,
           pauseReason: pauseReason ?? null, pauseScope: paused ? "fleet" : pauseReason ? "agent" : null,
           chatAvailable };
-        const hasMessages = hasChiefMessages(db);
+        const hasMessages = hasConversationMessages(db);
+        const prefix = conversationJobPrefix(agentId);
         const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
           lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
         const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
@@ -455,9 +459,7 @@ export function workspaceActivity(at?: number) {
         ).all();
         const present = (row: WorkRow) => ({
           id: row.id, state: row.state, dueAt: row.dueAt, title: row.title, agentId, agentName,
-          conversationId: hasMessages && row.id.startsWith(chiefChatJobPrefix)
-            ? db.prepare<[string], { conversationId: string }>("SELECT conversationId FROM chief_messages WHERE id=?").get(row.id.slice(chiefChatJobPrefix.length))?.conversationId
-            : undefined,
+          conversationId: jobConversationId(db, row.id),
           ...publicExecution(db, row, at ?? Date.now()),
         });
         const counts = db.prepare<[], { state: JobState; count: number; scheduled: number; recent: number; undated: number }>(`
@@ -473,10 +475,10 @@ export function workspaceActivity(at?: number) {
           WHERE state IN ('succeeded','failed') AND finishedAt>=? AND finishedAt<=? GROUP BY day
         `).all(recentSince, checkedAt);
         const waiting = hasMessages ? db.prepare<[], { id: string; text: string; createdAt: number; conversationId: string }>(`
-          SELECT m.id,m.text,m.createdAt,m.conversationId FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
+          SELECT m.id,m.text,m.createdAt,m.conversationId FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${prefix}'||m.id
           WHERE m.dispatchError IS NULL AND j.id IS NULL ORDER BY m.createdAt LIMIT 20`).all() : [];
         const pending = waiting.map(message => ({
-          id: chiefChatJobPrefix + message.id, title: message.text.slice(0, 96), dueAt: message.createdAt,
+          id: prefix + message.id, title: message.text.slice(0, 96), dueAt: message.createdAt,
           state: "queued" as const, agentId, agentName, conversationId: message.conversationId,
           startedAt: null, finishedAt: null, lastEventAt: message.createdAt, lastObservedAt: null,
           fresh: false, execution: "inactive" as const, activity: undefined,
@@ -496,14 +498,14 @@ export function workspaceActivity(at?: number) {
           ...pending.slice(0, 1).map(row => ({ kind: "job" as const, id: row.id, title: row.title, dueAt: row.dueAt })),
           ...schedules.slice(0, 1).map(row => ({ kind: "schedule" as const, id: row.id, title: row.prompt.slice(0, 96), dueAt: row.dueAt })),
         ].map(row => ({ ...row, agentId, agentName,
-          dispatcherState: row.kind === "job" && row.id.startsWith(chiefChatJobPrefix)
+          dispatcherState: row.kind === "job" && row.id.startsWith(prefix)
             ? chatBlocked ? "paused" as const : chatAvailable ? "available" as const : "unknown" as const
             : dispatcherState }));
         const byState = (state: JobState) => counts.find(row => row.state === state);
         const queued = byState("queued");
         const completed = byState("succeeded");
         const failed = byState("failed");
-        const pendingCount = hasMessages ? Number(db.prepare(`SELECT COUNT(*) FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${chiefChatJobPrefix}'||m.id
+        const pendingCount = hasMessages ? Number(db.prepare(`SELECT COUNT(*) FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${prefix}'||m.id
           WHERE m.dispatchError IS NULL AND j.id IS NULL`).pluck().get()) : 0;
         const runningCount = running.filter(row => row.fresh).length;
         return { dispatcher, active, recent, review, scheduled, next, days, usageReviewCount, counts: {

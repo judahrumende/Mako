@@ -14,15 +14,15 @@ import { checkoutSandbox } from "./checkout-sandbox.js";
 import { existingWorkspacePage, workspacePage, type WorkspaceSection } from "./workspace-shell.js";
 import { RevenueExpansionPaused } from "../strict-revenue.js";
 import { beginChatGptSignIn, chatGptStatus, completeChatGptSignIn, refreshChatGptModels } from "../inference/chatgpt-session.js";
-import { maxConcurrentWorkers, withProviderAccount, withFleetLock } from "../dispatch-lock.js";
-import { fleetDirectory } from "../fleet-paths.js";
+import { maxConcurrentWorkers, withProviderAccount, withFleetLock, withWorkerLock } from "../dispatch-lock.js";
+import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
-import { dispatchDashboardWork, observeDispatcher } from "../supervisor.js";
+import { agentIds, dispatchDashboardWork, observeDispatcher } from "../supervisor.js";
 import { completeMailSignIn } from "../sales-mail.js";
 import { salesService, salesTick, salesDecisions } from "./sales-service.js";
 import { connectorService } from "./connector-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
-import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchChiefMessage, workspaceOwnerDecisions } from "./chief-service.js";
+import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation, updateAgentConversation, submitAgentMessage } from "./chief-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const assets = new Map([
@@ -94,6 +94,7 @@ for (const file of ["openai", "openrouter"]) {
   assets.set(`/design-system/assets/${file}.svg`, { file: `design-system/assets/${file}.svg`, type: "image/svg+xml" });
 }
 assets.set("/workspace-chief-models.js", { file: "workspace-chief-models.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-worker-chat.js", { file: "workspace-worker-chat.js", type: "text/javascript; charset=utf-8" });
 
 const agentIdPattern = "[a-z][a-z0-9-]{0,31}";
 const jobIdPattern = "[a-zA-Z0-9-]{1,128}";
@@ -192,7 +193,32 @@ async function handleRequest(
       return sendJson(response, 404, { error: "Chief of Staff action not found." });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      return sendJson(response, 400, { error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your Chief|Your team)/.test(message)
+      return sendJson(response, 400, { error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent|Your Chief|Your team)/.test(message)
+        ? message : "Could not confirm the conversation change. Check its saved state before retrying." });
+    }
+  }
+  const agentChat = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/conversations(?:\/([a-f0-9-]{36})(\/messages)?)?$/i.exec(pathname);
+  if (agentChat?.[1]) {
+    if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||
+        (request.method !== "GET" && !sameLocalOrigin(request))) return sendJson(response, 403, { error: "Local access only." });
+    const [, agentId, conversationId, messages] = agentChat;
+    try {
+      if (request.method === "GET" && !messages) {
+        return sendJson(response, 200, conversationId
+          ? agentConversation(agentId!, conversationId, searchParams.get("before") ?? undefined)
+          : { ...agentConversations(agentId!), canSend: dashboardRunsEnabled() });
+      }
+      if (request.method === "POST" && !conversationId) {
+        return sendJson(response, 200, updateAgentConversation(agentId!, await readJsonBody(request)));
+      }
+      if (request.method === "POST" && conversationId && messages) {
+        if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
+        return sendJson(response, 202, submitAgentMessage(agentId!, conversationId, await readJsonBody(request)));
+      }
+      return sendJson(response, 405, { error: "Conversation action unavailable." });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent)/.test(message)
         ? message : "Could not confirm the conversation change. Check its saved state before retrying." });
     }
   }
@@ -832,15 +858,20 @@ export function createDashboardServer() {
     try {
       chatDispatchEnabled = dashboardRunsEnabled();
       observeDispatcher("dashboard", !process.env.ARCHIPELAGO_FIXTURE_URL, chatDispatchEnabled);
-      if (chatDispatchEnabled && active.size < maxConcurrentWorkers && !active.has("chief-of-staff")) {
-        const chat = dispatchChiefMessage();
-        if (chat) {
-          active.add("chief-of-staff");
+      if (chatDispatchEnabled) for (const id of agentIds()) {
+        if (active.size >= maxConcurrentWorkers) break;
+        if (active.has(id)) continue;
+        try {
+          if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+          if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
+          const chat = dispatchAgentMessage(id);
+          if (!chat) continue;
+          active.add(id);
           void chat.catch(() => true).then(async dispatched => {
-            active.delete("chief-of-staff");
+            active.delete(id);
             if (!dispatched && server.listening) await dispatchDashboardWork(active);
           }).catch(() => {});
-        }
+        } catch { /* An unavailable agent must not prevent other agents from dispatching. */ }
       }
       await dispatchDashboardWork(active);
     } catch {

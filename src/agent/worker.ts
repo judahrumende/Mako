@@ -49,7 +49,7 @@ async function withOpenRouterAdmission(id: string, config: ReturnType<typeof loa
 }
 
 type DashboardRun = { requestId: string; prompt: string } & (
-  { kind?: undefined } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
+  { kind?: undefined } | { kind: "worker-chat" } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
 );
 
 type WorkResult = {
@@ -99,7 +99,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const existing = dashboardRun && jobs.get(supervisedJobId(dashboardRun.requestId, dashboardRun.kind));
       if (existing) {
         if (existing.prompt !== dashboardRun.prompt) throw new Error("This run ID belongs to a different task.");
-        return { state: existing.state, jobId: existing.id };
+        if (existing.state !== "queued" || !dashboardRun.kind) return { state: existing.state, jobId: existing.id };
       }
       const job = dashboardRun
         ? jobs.claimDashboardJob(dashboardRun.requestId, dashboardRun.prompt, now, now + config.maxJobMs, dashboardRun.kind)

@@ -120,7 +120,7 @@ it("reports Chief-only durable presence and actual outputs even when the fleet r
       submitChiefMessage(conversationId, { id: messageId, text: "Review operations" });
       expect(chiefOverview().chiefPresence.state).toBe("queued");
       const chatId = `chief-chat-${messageId}`;
-      const chat = jobs.claimDashboardJob(messageId, "Internal context", now, now + 300_000, "chief-chat")!;
+      const chat = jobs.claim(now, now + 300_000, true, chatId)!;
       clock.mockReturnValue(now + 1);
       recordChiefActivity(db.raw, chatId, "prepare");
       expect(chiefOverview().chiefPresence).toMatchObject({

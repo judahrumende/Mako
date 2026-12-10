@@ -1,0 +1,210 @@
+import { el, link, button, get, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { createRunActivity, providerLabel } from "./workspace-run-activity.js";
+import { renderJobDraft } from "./job-export.js";
+
+const pendingStates = ["queued", "running"];
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const meta = value => el("p", "agents-meta", value);
+const ph = name => { const icon = el("i", `ph ph-${name}`); icon.setAttribute("aria-hidden", "true"); return icon; };
+
+export function mountWorkerChat(stage, agent, changed) {
+  const base = `/api/agents/${encodeURIComponent(agent.id)}/conversations`;
+  const storage = `archipelago.worker-chat:${agent.id}:`;
+  const read = key => { try { return JSON.parse(sessionStorage.getItem(storage + key)); } catch { return null; } };
+  const save = (key, value) => {
+    try { if (value == null) sessionStorage.removeItem(storage + key); else sessionStorage.setItem(storage + key, JSON.stringify(value)); } catch {}
+  };
+  const params = new URLSearchParams(location.search);
+  let chatId = params.get("chat");
+  const intentionalBlank = params.get("new") === "1";
+  let initialized = false, sending = false, loading = false, stale = false, list, conversation;
+  let earlier = [], cursor, pending, awaiting;
+  const turns = new Map();
+  const draftKey = () => `draft:${chatId || "new"}`;
+  const pendingKey = () => `pending:${chatId}`;
+  const heading = el("h2", "", "Checking conversation…");
+  const notice = meta(""); notice.setAttribute("role", "status");
+  const history = el("div", "worker-chat-history");
+  const scroll = el("div", "agents-run-scroll worker-chat-scroll", heading, notice);
+  scroll.tabIndex = 0; scroll.setAttribute("aria-label", "Conversation");
+  const loadEarlier = button("Load earlier messages", async () => {
+    if (!cursor || loading) return;
+    loading = true; loadEarlier.disabled = true;
+    try {
+      const page = await get(`${base}/${chatId}?before=${encodeURIComponent(cursor)}`);
+      earlier = [...page.messages, ...earlier]; cursor = page.next;
+      const height = scroll.scrollHeight;
+      renderHistory();
+      scroll.scrollTop += scroll.scrollHeight - height;
+    } catch { notice.textContent = "Couldn’t load earlier messages. Try again."; }
+    finally { loading = false; loadEarlier.disabled = false; }
+  }, "ac-button");
+  loadEarlier.hidden = true;
+  scroll.append(loadEarlier, history);
+  const editor = el("textarea");
+  editor.rows = 2; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
+  editor.setAttribute("aria-label", `Message ${agent.name}`);
+  const send = el("button", "ac-send", ph("arrow-up")); send.type = "submit"; send.setAttribute("aria-label", "Send message");
+  const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.providerChain?.[0]));
+  const review = button("Review as job", () => {
+    saveAgentJobDraft(agent.id, editor.value);
+    location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);
+  }, "ac-button");
+  const form = el("form", "agents-job-action",
+    editor, el("div", "agents-job-action-tools", review, model, send));
+  const feedback = meta(""); feedback.setAttribute("role", "status");
+  const failure = el("p", "worker-chat-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
+  const retry = button("Retry same message", () => void submit(), "ac-button"); retry.hidden = true;
+  const footer = el("div", "agents-run-footer", failure, retry, form, feedback);
+  stage.append(scroll, footer);
+
+  function select(id) {
+    chatId = id;
+    const url = new URL(location.href);
+    if (id) { url.searchParams.set("chat", id); url.searchParams.delete("new"); }
+    else { url.searchParams.delete("chat"); url.searchParams.set("new", "1"); }
+    window.history.replaceState(null, "", url);
+    save("selected", id || "new");
+  }
+
+  function restoreDraft() {
+    const value = chatId && read(pendingKey());
+    pending = value && uuid.test(value.id) && typeof value.text === "string" ? value : null;
+    editor.value = pending?.text ?? read(draftKey()) ?? "";
+  }
+
+  function setError(text) { failure.textContent = text; failure.hidden = !text; }
+
+  function syncComposer() {
+    const active = conversation?.messages.some(message => pendingStates.includes(message.state));
+    const available = list && !stale && (!chatId || conversation || pending?.create);
+    editor.disabled = !initialized || Boolean(conversation?.archived);
+    editor.readOnly = Boolean(pending || sending);
+    send.disabled = !available || !list?.canSend || sending || Boolean(pending || awaiting || active || conversation?.archived) || !editor.value.trim();
+    review.disabled = sending || Boolean(pending);
+    retry.hidden = !pending || sending;
+    retry.disabled = !list?.canSend;
+    feedback.textContent = sending ? "Saving message…" : pending ? "Message not yet confirmed. Retry uses the same request."
+      : !list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
+      : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
+      : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
+      : awaiting ? "Checking the saved message…" : active ? "Wait for the current response." : "Text replies · Review as job for the manual launcher.";
+  }
+
+  function renderHistory() {
+    const messages = [...earlier, ...(conversation?.messages ?? [])];
+    const nearEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    heading.textContent = conversation?.title || (chatId ? "Opening conversation…" : `Chat with ${agent.name}`);
+    notice.textContent = stale ? (conversation ? "Last confirmed messages. Refresh unavailable." : "Conversation unavailable. Retrying…")
+      : !messages.length && !chatId ? `Send a message to ${agent.name}. Replies stay in this conversation.` : "";
+    loadEarlier.hidden = !cursor;
+    for (const message of messages) {
+      let turn = turns.get(message.id);
+      if (!turn) {
+        const activity = createRunActivity(`${agent.id}/${message.jobId}`);
+        const answer = el("div", "agents-job-answer ac-prose");
+        const error = el("p", "worker-chat-error");
+        const provisional = meta("");
+        const node = el("article", "worker-chat-turn",
+          meta(`You · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
+          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, error);
+        node.setAttribute("aria-label", "Message and response");
+        history.append(node);
+        turn = { node, activity, answer, error, provisional, output: null };
+        turns.set(message.id, turn);
+      }
+      const unconfirmed = message.state === "running" && (stale || !message.fresh);
+      const state = unconfirmed ? "unconfirmed" : message.state;
+      const label = unconfirmed ? "Execution unconfirmed" : {
+        queued: list?.paused ? "Queued · Agent paused or needs review" : "Waiting to start",
+        running: message.currentActivity || "Working", succeeded: "Response completed", failed: "Couldn’t finish", needs_review: "Needs review",
+      }[state];
+      turn.activity.update({ ...message, state, label, events: message.activity, waiting: state === "running" && label === "Waiting for response",
+        outputLink: { label: "View job record", href: jobPath(agent.id, message.jobId) } });
+      const output = message.output ?? message.partialOutput ?? "";
+      if (turn.output !== output) { renderJobDraft(turn.answer, output); turn.output = output; }
+      turn.provisional.textContent = !message.output && output ? "Provisional response · No committed result" : "";
+      turn.error.textContent = message.error || "";
+      turn.error.hidden = !message.error;
+    }
+    for (const [index, message] of messages.entries()) {
+      const node = turns.get(message.id).node;
+      if (history.children[index] !== node) history.insertBefore(node, history.children[index] ?? null);
+    }
+    if (nearEnd && !loading) scroll.scrollTop = scroll.scrollHeight;
+  }
+
+  function confirmPending() {
+    if (!pending || !conversation?.messages.some(message => message.id === pending.id && message.text === pending.text)) return;
+    clearPending();
+  }
+
+  function clearPending() {
+    save(pendingKey(), null); save(draftKey(), null);
+    pending = null; editor.value = ""; setError("");
+  }
+
+  async function refresh(nextList, unavailable = false) {
+    list = nextList; stale = unavailable;
+    if (!initialized && (list || chatId || intentionalBlank)) {
+      if (!chatId && !intentionalBlank) {
+        const saved = read("selected");
+        const selected = list?.conversations.find(chat => chat.id === saved);
+        const pendingSelection = uuid.test(saved) && read(`pending:${saved}`) ? saved : null;
+        select(saved === "new" ? null : selected?.id ?? pendingSelection ?? list?.conversations[0]?.id ?? null);
+        changed();
+      } else save("selected", chatId || "new");
+      initialized = true; restoreDraft();
+    }
+    if (chatId && !loading) {
+      loading = true;
+      try {
+        const page = await get(`${base}/${chatId}`);
+        const old = conversation;
+        if (old && earlier.length) {
+          const retained = old.messages.filter(message => !page.messages.some(current => current.id === message.id));
+          earlier.push(...retained.filter(message => !earlier.some(current => current.id === message.id)));
+        }
+        if (!earlier.length) cursor = page.next;
+        conversation = page; confirmPending();
+        if (awaiting && page.messages.some(message => message.id === awaiting)) awaiting = null;
+      } catch { stale = true; }
+      finally { loading = false; }
+    }
+    renderHistory(); syncComposer();
+  }
+
+  async function submit() {
+    if (sending) return;
+    if (!pending && send.disabled) return;
+    if (!pending) {
+      const create = !chatId;
+      if (create) {
+        select(crypto.randomUUID());
+        save("draft:new", null);
+      }
+      pending = { id: crypto.randomUUID(), text: editor.value, create };
+      save(draftKey(), pending.text); save(pendingKey(), pending);
+    }
+    const submitted = pending;
+    sending = true; setError(""); syncComposer(); changed();
+    const post = (url, body) => get(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      if (submitted.create) await post(base, { id: chatId });
+      const accepted = await post(`${base}/${chatId}/messages`, { id: submitted.id, text: submitted.text });
+      if (accepted.id === submitted.id && pending?.id === submitted.id) {
+        awaiting = submitted.id; clearPending();
+      }
+      await refresh(list);
+      if (pending) setError("Message saved response received, but history could not yet be confirmed.");
+    } catch (error) { setError(error.message); }
+    finally { sending = false; syncComposer(); changed(); }
+  }
+  editor.addEventListener("input", () => { save(draftKey(), editor.value); syncComposer(); });
+  form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
+  editor.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); void submit(); }
+  });
+  syncComposer();
+  return { refresh, setModel: value => { model.textContent = value; } };
+}
