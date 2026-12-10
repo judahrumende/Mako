@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../dashboard/chief-service.js";
-import { authorizedDelegationOrigin, delegateWork } from "../dashboard/delegation-service.js";
+import { authorizedDelegationOrigin, delegationUnderReview, delegateWork, reviseDelegatedWork } from "../dashboard/delegation-service.js";
 import { agentIds } from "../supervisor.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
@@ -30,13 +30,32 @@ function argumentsFor(raw: string) {
 
 export function delegationTools(db: Database.Database, scope: FileWorkScope, beforeEffect: () => void): Map<string, DelegationTool> {
   const entries = new Map<string, DelegationTool>();
-  if (!authorizedDelegationOrigin(db, scope)) return entries;
   function register(toolDefinition: InferenceToolDefinition, run: (raw: string) => string) {
     entries.set(toolDefinition.function.name, { definition: toolDefinition, advertised: true, run: raw => {
       try { return run(raw); }
       catch (error) { return JSON.stringify({ error: error instanceof Error ? error.message : "Worker operation could not be confirmed." }); }
     } });
   }
+  const review = delegationUnderReview(db, scope);
+  if (review) {
+    register(definition("revise_delegated_work",
+      "Request one bounded improvement to this actual recorded Worker outcome, in the same Work and Business. " +
+      "Only use it if necessary within the original owner authority. Never use for report orders, outreach, purchases, external effects or to bypass owner review. " +
+      "Finish your review without waiting. If blocked, report the actual reason and ask for the applicable owner decision.",
+      ["delegationId", "task"], { delegationId: { type: "string", enum: [review.id] }, task: { type: "string", description: "Exact improvement instructions up to 4000 characters." } }), raw => {
+      if (raw.length > 20_000) throw new Error("Tool arguments exceed the limit.");
+      const value: unknown = JSON.parse(raw);
+      if (!value || typeof value !== "object" || !("delegationId" in value) || value.delegationId !== review.id ||
+          !("task" in value) || typeof value.task !== "string" || !value.task.trim() || value.task.length > 4000) {
+        throw new Error("Provide the reviewed delegation ID and exact improvement instructions up to 4000 characters.");
+      }
+      const row = reviseDelegatedWork(db, scope, review.id, value.task, beforeEffect);
+      return JSON.stringify({ id: row.id, parentId: row.parentId, workerId: row.workerId, state: row.state,
+        workerConversationId: row.workerConversationId, error: row.error });
+    });
+    return entries;
+  }
+  if (!authorizedDelegationOrigin(db, scope)) return entries;
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects, or to bypass an owner decision. " +

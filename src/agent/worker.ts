@@ -154,7 +154,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dashboardRun?.kind && fileWorkScope(db.raw, job.id);
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
-        delegatedTask = fileWork && id !== "chief-of-staff" ? delegatedWorkerTask(db.raw, job.id) : undefined;
+        delegatedTask = dashboardRun?.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
         if (delegatedTask !== undefined) {
           const reason = delegatedExecutionBlock(id, db.raw, delegatedTask);
           if (reason) throw new InferenceStop("budget", reason);

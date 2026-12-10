@@ -719,13 +719,19 @@ function renderTurn(turn, message) {
   const focusedDecision = turn.details.contains(document.activeElement);
   const delegations = (message.delegations ?? []).map(row => {
     const labels = { pending: "Assignment pending confirmation", queued: "Assignment queued", running: "Worker is working", waiting: "Waiting · Needs attention", succeeded: "Worker completed", failed: "Worker failed", blocked: "Assignment blocked", unconfirmed: "Worker status unavailable" };
-    const details = el("details", "", el("summary", "chief-meta", "Assignment details"),
+    const kind = row.requestedBy === "owner" ? "Owner instruction" : row.parentId ? "Revision" : null;
+    const followupStates = { pending: "pending confirmation", queued: "queued", running: "running", waiting: "waiting · Needs attention", succeeded: "completed", failed: "failed", blocked: "blocked", unconfirmed: "status unavailable" };
+    const status = kind ? `${kind} ${followupStates[row.state] ?? "status unavailable"}` : labels[row.state] ?? "Status unavailable";
+    const details = el("details", "", el("summary", "chief-meta", kind ? `${kind} details` : "Assignment details"),
       el("p", "chief-meta", row.task), row.output ? el("p", "chief-meta", row.output) : null);
     details.dataset.chiefDetail = `delegation-details-${row.id}`;
     const files = row.outputs?.files ?? [];
     return el("div", "chief-approval",
-      el("div", "", el("strong", "", `${row.workerName} · ${labels[row.state] ?? "Status unavailable"}`),
+      el("div", "", el("strong", "", `${row.workerName} · ${status}`),
         row.error ? el("p", "chief-turn-error", row.error) : null, details,
+        row.workerConversationId && row.state !== "blocked" ? focusKey(link("View Worker job", jobPath(row.workerId, row.workerJobId), "ws-link"), `worker-job-${row.id}`) : null,
+        row.reviewJobId ? focusKey(link("View Chief review job", jobPath("chief-of-staff", row.reviewJobId), "ws-link"), `review-job-${row.id}`) : null,
+        row.recovery ? focusKey(link(row.recovery.label, row.recovery.href, "ws-link"), `worker-recovery-${row.id}`) : null,
         files.length ? el("div", "chief-meta", "Worker workspace outputs · Current contents checked on open",
           ...files.map(file => el("div", "", focusKey(link(file.path, fileWorkPath(file)), `delegated-file-${row.id}-${file.path}`))))
           : row.outputs?.status === "unavailable" ? el("p", "chief-meta", "Worker output references unavailable.") : null),

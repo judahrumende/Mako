@@ -145,31 +145,38 @@ export function mountWorkerChat(stage, agent, changed) {
         const activity = createRunActivity(`${agent.id}/${message.jobId}`);
         const answer = el("div", "agents-job-answer ac-prose");
         const error = el("p", "worker-chat-error");
+        const recovery = link("", "#", "ws-link"); recovery.hidden = true;
         const provisional = meta("");
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
-          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, error);
+          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, error, recovery);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);
-        turn = { node, activity, answer, error, provisional, output: null };
+        turn = { node, activity, answer, error, recovery, provisional, output: null };
         turns.set(message.id, turn);
       }
       const unconfirmed = message.state === "running" && (stale || !message.fresh);
       const state = unconfirmed ? "unconfirmed" : message.state;
       const label = unconfirmed ? "Execution unconfirmed" : {
         queued: list?.paused ? "Queued · Agent paused or needs review" : "Waiting to start",
-        running: message.currentActivity || "Working", succeeded: "Response completed", failed: "Couldn’t finish", needs_review: "Needs review",
+        running: message.currentActivity || "Working", succeeded: "Response completed",
+        failed: !message.jobExists && message.delegation ? "Assignment blocked" : "Couldn’t finish", needs_review: "Needs review",
       }[state];
       turn.activity.update({ ...message, state, label, events: message.activity, waiting: state === "running" && label === "Waiting for response",
-        outputLink: { label: "View job record", href: jobPath(agent.id, message.jobId) } });
+        outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
       const output = message.output ?? message.partialOutput ?? "";
       const signature = JSON.stringify([output, message.sources]);
       if (turn.output !== signature) { renderJobDraft(turn.answer, output, message.sources); turn.output = signature; }
       turn.provisional.textContent = !message.output && output ? "Provisional response · No committed result" : "";
       turn.error.textContent = message.error || "";
       turn.error.hidden = !message.error;
+      turn.recovery.hidden = !message.recovery;
+      if (message.recovery) {
+        turn.recovery.textContent = message.recovery.label;
+        turn.recovery.href = message.recovery.href;
+      }
     }
     for (const [index, message] of messages.entries()) {
       const node = turns.get(message.id).node;
