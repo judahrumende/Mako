@@ -242,7 +242,8 @@ async function handleRequest(
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||
         (request.method === "POST" && !sameLocalOrigin(request))) return sendJson(response, 403, { error: "Open your workspace on this computer." });
     try {
-      return sendJson(response, 200, await connectorService(request.method === "POST" ? await readJsonBody(request, 4096) : undefined));
+      return sendJson(response, 200, await connectorService(request.method === "POST" ? await readJsonBody(request, 4096) : undefined,
+        `http://${request.headers.host}`));
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       return sendJson(response, request.method === "GET" ? 503 : 400, { error: /^(Choose|Enter|Confirm|Wait)/.test(message)
@@ -265,11 +266,11 @@ async function handleRequest(
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "")) return send(response, 403, "Local callback only.");
     try {
       const redirect = await withFleetLock(fleetDirectory(), "sales", () => completeMailSignIn(searchParams));
-      if (!redirect) return send(response, 409, "Sales is busy. Return to Sales and reconnect Gmail.");
+      if (!redirect) return send(response, 409, "A connection or sales action is busy. Return to your workspace and try again.");
       response.setHeader("Location", redirect);
-      return send(response, 303, "Returning to Sales.");
+      return send(response, 303, "Returning to your workspace.");
     } catch {
-      return send(response, 400, "Gmail sign-in could not be completed. Return to Sales and try again.");
+      return send(response, 400, "Gmail sign-in could not be completed. Return to your workspace and try again.");
     }
   }
   if (pathname === "/api/openai" && request.method === "GET") {

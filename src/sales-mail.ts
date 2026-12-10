@@ -4,7 +4,11 @@ import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
-const returnPath = "/work?view=sales";
+export type MailSignInDestination = "sales" | "setup";
+const destinations = {
+  sales: "/work?view=sales#gmail-connection",
+  setup: "/agents/new/chief-of-staff",
+};
 const maxText = 24_000;
 const maxOutgoingText = 90_000;
 
@@ -21,6 +25,12 @@ interface Tokens {
 
 interface Session extends Client, Tokens {
   email: string;
+  check?: MailCheck;
+}
+
+interface MailCheck {
+  state: "connected" | "expired" | "unavailable";
+  at: number;
 }
 
 interface Authorization extends Client {
@@ -28,6 +38,7 @@ interface Authorization extends Client {
   verifier: string;
   redirectUri: string;
   expiresAt: number;
+  destination: MailSignInDestination;
 }
 
 interface OutgoingMail {
@@ -77,12 +88,22 @@ function parseJson(value: string): Record<string, unknown> {
 function session(): Session | undefined {
   const raw = privateRead(storage);
   if (!raw) return;
-  const { clientId, clientSecret, accessToken, refreshToken, expiresAt, email } = parseJson(raw);
+  const { clientId, clientSecret, accessToken, refreshToken, expiresAt, email, check } = parseJson(raw);
   if (!nonempty(clientId) || !nonempty(clientSecret) || !nonempty(accessToken) || !nonempty(refreshToken) ||
     typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || !emailAddress(email)) {
     throw new Error("Invalid Gmail connection. Reconnect Gmail.");
   }
-  return { clientId, clientSecret, accessToken, refreshToken, expiresAt, email };
+  const record = check === undefined ? undefined : object(check);
+  let observation: MailCheck | undefined;
+  if (record) {
+    const { state, at } = record;
+    if ((state !== "connected" && state !== "expired" && state !== "unavailable") ||
+        typeof at !== "number" || !Number.isSafeInteger(at) || at <= 0) {
+      throw new Error("Invalid Gmail connection. Reconnect Gmail.");
+    }
+    observation = { state, at };
+  }
+  return { clientId, clientSecret, accessToken, refreshToken, expiresAt, email, check: observation };
 }
 
 export function mailStatus(): { connected: boolean; email: string | null } {
@@ -95,20 +116,47 @@ export function mailStatus(): { connected: boolean; email: string | null } {
   return { connected: false, email: null };
 }
 
+export function sharedMailConnection() {
+  let saved: Session | undefined;
+  try {
+    saved = session();
+  } catch {
+    return { state: "unavailable", configured: false, email: null, grantedScopes: [], checkedAt: null,
+      expiresAt: null, detail: "The saved Gmail connection could not be read. Reconnect Gmail." };
+  }
+  if (!saved) return { state: "disconnected", configured: false, email: null, grantedScopes: [],
+    checkedAt: null, expiresAt: null, detail: "No Gmail mailbox has been authorized." };
+  const state = saved.check?.state === "unavailable" || saved.check?.state === "expired" ? saved.check.state
+    : saved.expiresAt <= Date.now() ? "expired" : saved.check?.state ?? "unverified";
+  const detail = {
+    connected: "Gmail access was confirmed. Permission and access may change before the next check.",
+    expired: "The access token expired or Gmail rejected access. Check access or reconnect the same mailbox.",
+    unavailable: "The last access check could not confirm Gmail. Your saved mailbox is retained.",
+    unverified: "A mailbox is saved from earlier setup. Check Gmail access to confirm its current status.",
+  }[state];
+  return { state, configured: true, email: saved.email.toLowerCase(), grantedScopes: [...scopes],
+    checkedAt: saved.check?.at ?? null, expiresAt: saved.expiresAt, detail };
+}
+
 let pending: Authorization | undefined;
 
-export function beginMailSignIn(origin: string, clientId: string, clientSecret: string): string {
+export function beginMailSignIn(origin: string, clientId: string, clientSecret: string,
+  destination: MailSignInDestination = "sales"): string {
   if (!nonempty(origin) || !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?\/?$/.test(origin)) {
     throw new Error("Gmail sign-in requires the local dashboard.");
   }
   const local = new URL(origin);
+  if (!clientId && !clientSecret) {
+    const saved = session();
+    if (saved) ({ clientId, clientSecret } = saved);
+  }
   if (!nonempty(clientId) || !nonempty(clientSecret)) throw new Error("Enter your Google desktop client ID and secret.");
   const attempt = {
     clientId, clientSecret,
     state: randomBytes(32).toString("base64url"),
     verifier: randomBytes(32).toString("base64url"),
     redirectUri: `${local.origin}/auth/gmail/callback`,
-    expiresAt: Date.now() + 10 * 60_000,
+    expiresAt: Date.now() + 10 * 60_000, destination,
   };
   pending = attempt;
   const params = new URLSearchParams({
@@ -122,11 +170,17 @@ export function beginMailSignIn(origin: string, clientId: string, clientSecret: 
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
 
+class GmailRequestError extends Error {
+  constructor(readonly status: number) {
+    super(`Gmail request failed (${status}).`);
+  }
+}
+
 async function requestJson(url: string, init: RequestInit, limit = 64_000): Promise<Record<string, unknown>> {
   const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error(`Gmail request failed (${response.status}).`);
+    throw new GmailRequestError(response.status);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -178,25 +232,71 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
     throw new Error("Gmail sign-in expired or did not match.");
   }
   pending = undefined;
-  if (query.has("error")) return returnPath;
+  const destination = new URL(destinations[attempt.destination], attempt.redirectUri);
+  const finish = (outcome: "connected" | "denied" | "failed") => {
+    destination.searchParams.set("gmail", outcome);
+    return destination.pathname + destination.search + destination.hash;
+  };
+  if (query.has("error")) return finish("denied");
   const code = query.get("code");
-  if (!nonempty(code) || query.getAll("code").length !== 1) throw new Error("Invalid Gmail sign-in response.");
+  if (!nonempty(code) || query.getAll("code").length !== 1) return finish("failed");
+  try {
+    await withCredentials(async () => {
+      const tokens = await exchange(attempt, {
+        grant_type: "authorization_code", code, redirect_uri: attempt.redirectUri, code_verifier: attempt.verifier,
+      });
+      const profile = await requestJson(`${gmail}/profile`, {
+        headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      });
+      if (!emailAddress(profile.emailAddress)) throw new Error("Could not identify the Gmail mailbox.");
+      const previous = mailStatus();
+      if (previous.email && previous.email.toLowerCase() !== profile.emailAddress.toLowerCase()) {
+        throw new Error("Reconnect the same Gmail mailbox to keep your sales threads associated.");
+      }
+      privateWrite(storage, JSON.stringify({
+        ...tokens, clientId: attempt.clientId, clientSecret: attempt.clientSecret, email: profile.emailAddress,
+        check: { state: "connected", at: Date.now() },
+      } satisfies Session));
+    });
+    return finish("connected");
+  } catch {
+    return finish("failed");
+  }
+}
+
+function failedMailCheck(saved: Session, error: unknown) {
+  const rejected = error instanceof GmailRequestError && (error.status === 401 || error.status === 403);
+  privateWrite(storage, JSON.stringify({ ...saved, check: {
+    state: rejected ? "expired" : "unavailable", at: Date.now(),
+  } } satisfies Session));
+}
+
+async function renewAccess(saved: Session): Promise<Session> {
+  if (saved.expiresAt > Date.now() + 60_000) return saved;
+  const tokens = await exchange(saved, { grant_type: "refresh_token", refresh_token: saved.refreshToken }, saved.refreshToken);
+  const renewed = { ...saved, ...tokens, check: { state: "connected", at: Date.now() } } satisfies Session;
+  privateWrite(storage, JSON.stringify(renewed));
+  return renewed;
+}
+
+export function checkMailConnection() {
   return withCredentials(async () => {
-    const tokens = await exchange(attempt, {
-      grant_type: "authorization_code", code, redirect_uri: attempt.redirectUri, code_verifier: attempt.verifier,
-    });
-    const profile = await requestJson(`${gmail}/profile`, {
-      headers: { Authorization: `Bearer ${tokens.accessToken}` },
-    });
-    if (!emailAddress(profile.emailAddress)) throw new Error("Could not identify the Gmail mailbox.");
-    const previous = mailStatus();
-    if (previous.email && previous.email.toLowerCase() !== profile.emailAddress.toLowerCase()) {
-      throw new Error("Reconnect the same Gmail mailbox to keep your sales threads associated.");
+    const saved = session();
+    if (!saved) throw new Error("Connect Gmail first.");
+    let current = saved;
+    try {
+      current = await renewAccess(saved);
+      const profile = await requestJson(`${gmail}/profile`, {
+        headers: { Authorization: `Bearer ${current.accessToken}` },
+      });
+      if (!emailAddress(profile.emailAddress) || profile.emailAddress.toLowerCase() !== saved.email.toLowerCase()) {
+        throw new Error("Gmail mailbox identity could not be confirmed.");
+      }
+      privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session));
+    } catch (error) {
+      failedMailCheck(current, error);
     }
-    privateWrite(storage, JSON.stringify({
-      ...tokens, clientId: attempt.clientId, clientSecret: attempt.clientSecret, email: profile.emailAddress,
-    } satisfies Session));
-    return returnPath;
+    return sharedMailConnection();
   });
 }
 
@@ -204,11 +304,12 @@ function access(): Promise<Session> {
   return withCredentials(async () => {
     const saved = session();
     if (!saved) throw new Error("Connect Gmail first.");
-    if (saved.expiresAt > Date.now() + 60_000) return saved;
-    const tokens = await exchange(saved, { grant_type: "refresh_token", refresh_token: saved.refreshToken }, saved.refreshToken);
-    const renewed = { ...saved, ...tokens };
-    privateWrite(storage, JSON.stringify(renewed));
-    return renewed;
+    try {
+      return await renewAccess(saved);
+    } catch (error) {
+      failedMailCheck(saved, error);
+      throw error;
+    }
   });
 }
 

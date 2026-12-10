@@ -1,5 +1,5 @@
 import { aud, badge, button, el, get, link, localTime, primary, quiet } from "./workspace-ui.js";
-import { braveConnectionPanel } from "./workspace-connectors.js";
+import { braveConnectionPanel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
 const stylesheet = el("link");
@@ -13,6 +13,10 @@ $("sales-pipeline").after(demandSection, $("sales-connections"));
 
 let busy = false;
 let salesOffset = 0;
+let gmailNotice = gmailReturnNotice();
+addEventListener("pagehide", () => {
+  for (const input of document.querySelectorAll("[data-connector-secret]")) input.value = "";
+});
 const post = body => get("/api/sales", {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   signal: AbortSignal.timeout(120000),
@@ -155,29 +159,23 @@ function connectionPanels(state) {
     ], values => post({ action: "save-search", market: values.get("market"), enabled: values.has("enabled") })),
     search.last ? el("p", "ws-meta", `${search.last.day} · ${search.last.message} ${search.last.found} new sources.`) : null,
       search.enabled && demand && !demand.blocker ? action("Research market now", { action: "discover" }, primary) : null);
+  const mailSummary = el("summary", "", `Gmail · ${gmailStatusLabel(state.gmailConnection.state)}`);
   const mail = el("details", "ws-panel",
-    el("summary", "", `Gmail · ${state.gmail.connected ? "Connected" : "Not connected"}`),
-    el("p", "ws-meta", "Connect a dedicated business Gmail mailbox. Archipelago sends only approved messages and checks only their sales conversation threads."),
-    state.gmail.connected ? el("p", "", state.gmail.email) : null,
-    el("p", "", external("Create a Google desktop OAuth client", "https://console.cloud.google.com/apis/credentials")),
-    el("p", "ws-meta", "Enable the Gmail API in that Google Cloud project, choose a Desktop app OAuth client, and add your account as a test user if required."),
-    form(state.gmail.connected ? "Reconnect Gmail" : "Connect Gmail", [
-      field("Google OAuth client ID", "clientId", { max: 512 }),
-      field("Google OAuth client secret", "clientSecret", { type: "password", max: 512 }),
-    ], async values => {
-      const result = await post({ action: "connect-mail", clientId: values.get("clientId"), clientSecret: values.get("clientSecret") });
-      location.assign(result.url);
-    }),
+    mailSummary,
+    gmailConnectionPanel(state.gmailConnection, { destination: "sales", notice: gmailNotice,
+      onUpdate: connection => { mailSummary.textContent = `Gmail · ${gmailStatusLabel(connection.state)}`; } }),
     state.gmail.connected ? action("Check replies now", { action: "check-replies" }) : null);
+  gmailNotice = "";
+  mail.id = "gmail-connection";
   searchSection.open = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]")?.open ?? !state.brave.configured;
   searchSection.dataset.braveDiscovery = "";
-  if (!state.gmail.connected && search.configured) mail.open = true;
+  mail.open = location.hash === "#gmail-connection" || !state.gmail.connected && search.configured || Boolean($("gmail-connection")?.open);
   const legacy = el("details", "ws-panel ws-stack-small",
     el("summary", "", "Existing Brave and Gmail connections"),
     el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
     brave, business.connected ? null : searchSection, mail);
   legacy.id = "legacy-sales-connections";
-  legacy.open = legacyOpen ?? (location.hash === "#brave-connection" || state.brave.configured || state.gmail.connected);
+  legacy.open = legacyOpen ?? (["#brave-connection", "#gmail-connection"].includes(location.hash) || state.brave.configured || state.gmail.connected);
   $("sales-connections").replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
   $("sales-connections").className = "ws-stack-small";
 }

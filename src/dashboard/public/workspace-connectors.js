@@ -1,6 +1,7 @@
 import { badge, button, el, get, link, localTime, primary } from "./workspace-ui.js";
 
 export const braveConnectionPath = "/work?view=sales#brave-connection";
+export const gmailConnectionPath = "/work?view=sales#gmail-connection";
 export const braveStatusLabel = state => ({
   connected: "Connected", disconnected: "Disconnected", unavailable: "Unavailable", unverified: "Unverified",
 })[state] ?? "Unavailable";
@@ -63,4 +64,110 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
     el("p", "ws-meta", "If a key is already saved, leave the field empty to check it again. The key is saved privately and shared across the fleet."),
     el("label", "payment-check", approved, "I approve one connection-check request, which may be billed by Brave."),
     check, status);
+}
+
+export const gmailStatusLabel = state => ({
+  connected: "Connected", disconnected: "Disconnected", expired: "Expired",
+  unavailable: "Unavailable", unverified: "Unverified",
+})[state] ?? "Unavailable";
+
+export function gmailConnectionDetails(connection, stale = false) {
+  return [
+    el("div", "ws-section-head", el("strong", "", "Gmail"),
+      badge(stale ? "Status unavailable" : gmailStatusLabel(connection.state),
+        !stale && connection.state === "connected" ? "success" : "warn")),
+    ...(connection.email ? [el("p", "", connection.email)] : []),
+    el("p", "ws-meta", connection.detail + (connection.checkedAt ? ` Last check: ${localTime(connection.checkedAt)}.` : "")),
+    el("p", "ws-meta", connection.grantedScopes.length
+      ? "Last authorized Google permissions: search and read mail (gmail.readonly), send mail (gmail.send). Drafts are composed locally."
+      : "No confirmed Gmail permissions."),
+    el("p", "ws-meta", "One mailbox for authorized fleet use. Ordinary mail tools are not available yet. Existing sales and paid report messages still require approval."),
+  ];
+}
+
+export function gmailReturnNotice() {
+  const url = new URL(location.href);
+  const message = {
+    connected: "Gmail authorization completed.",
+    denied: "Gmail authorization was declined. You can continue without changing the saved connection.",
+    failed: "Gmail authorization could not be completed. Check the requested permissions and reconnect the same mailbox.",
+  }[url.searchParams.get("gmail")];
+  if (typeof message !== "string") return "";
+  url.searchParams.delete("gmail");
+  history.replaceState(history.state, "", url);
+  return message;
+}
+
+export function gmailConnectionPanel(initial, { destination, notice = "", onUpdate = () => {}, onAuthorize = () => {} }) {
+  let connection = initial;
+  const details = el("div", "ws-stack-small", ...gmailConnectionDetails(connection));
+  const clientId = el("input");
+  const clientSecret = el("input");
+  for (const input of [clientId, clientSecret]) {
+    input.type = "password"; input.maxLength = 512; input.autocomplete = "off"; input.spellcheck = false;
+    input.dataset.connectorSecret = "";
+  }
+  const status = el("p", "ws-meta", notice);
+  status.setAttribute("role", "status");
+  const connectLabel = () => connection.configured ? "Reconnect Gmail" : "Connect Gmail";
+  const post = body => get("/api/connectors", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(45_000) });
+  const connect = button(connectLabel(), async () => {
+    if ((!clientId.value.trim() || !clientSecret.value.trim()) &&
+        !(connection.configured && !clientId.value.trim() && !clientSecret.value.trim())) {
+      status.textContent = "Enter both Google desktop client details.";
+      (clientId.value.trim() ? clientSecret : clientId).focus();
+      return;
+    }
+    const candidate = { clientId: clientId.value, clientSecret: clientSecret.value };
+    clientId.value = clientSecret.value = "";
+    connect.disabled = check.disabled = clientId.disabled = clientSecret.disabled = true;
+    status.textContent = "Opening Google authorization…";
+    try {
+      const result = await post({ action: "connect-gmail", destination, ...candidate });
+      if (onAuthorize() === false) { unlock(); return; }
+      location.assign(result.url);
+    } catch (error) {
+      status.textContent = error.message;
+      unlock();
+    }
+  }, primary);
+  const check = button("Check Gmail access", async () => {
+    connect.disabled = check.disabled = clientId.disabled = clientSecret.disabled = true;
+    status.textContent = "Checking Gmail access…";
+    try {
+      const result = await post({ action: "check-gmail" });
+      connection = result.gmail;
+      details.replaceChildren(...gmailConnectionDetails(connection));
+      status.textContent = connection.detail;
+      onUpdate(connection);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      unlock();
+    }
+  });
+  function unlock() {
+    connect.disabled = clientId.disabled = clientSecret.disabled = false;
+    check.disabled = !connection.configured;
+  }
+  unlock();
+  for (const input of [clientId, clientSecret]) {
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        connect.click();
+      }
+    });
+  }
+  const provider = link("Create a Google desktop OAuth client", "https://console.cloud.google.com/apis/credentials");
+  provider.target = "_blank"; provider.rel = "noopener noreferrer";
+  return el("div", "ws-panel ws-stack-small", details,
+    el("p", "", provider),
+    el("p", "ws-meta", "Enable the Gmail API in your Google Cloud project, create a Desktop app OAuth client, and add your account as a test user if required."),
+    el("p", "ws-meta", "Google will ask for permission to search, read and send mail. Authorizing the connection does not send any email."),
+    el("label", "ws-stack-small", "Google OAuth client ID", clientId),
+    el("label", "ws-stack-small", "Google OAuth client secret", clientSecret),
+    el("p", "ws-meta", "Use a dedicated business mailbox. Reconnect the same mailbox; leave both fields empty to reuse your saved client. Credentials stay private on this computer."),
+    connect, check, status);
 }

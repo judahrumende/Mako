@@ -62,7 +62,7 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
     const setupSecret = page.getByLabel("Brave Search API key");
-    const panel = page.locator("#agents-context-panel");
+    const panel = page.locator('[data-agents-key="brave-connection"]');
     const approve = page.getByLabel("I approve one connection-check request, which may be billed by Brave.");
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));

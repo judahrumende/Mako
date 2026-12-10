@@ -3,7 +3,7 @@ import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
 import { confirmedRunning } from "./workspace-activity.js";
 import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderJobDraft } from "./job-export.js";
-import { braveConnectionDetails, braveConnectionPath } from "./workspace-connectors.js";
+import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gmailConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
 
@@ -389,15 +389,16 @@ export async function mountAgents(root) {
         if (connections) {
           content.push(key(el("div", "ws-stack-small", ...braveConnectionDetails(connections.brave, connectionError),
             link("Manage shared Brave Search", braveConnectionPath, "agents-task-row")), "brave-connection"));
+          content.push(key(el("div", "ws-stack-small", ...gmailConnectionDetails(connections.gmail, connectionError),
+            link("Manage shared Gmail", gmailConnectionPath, "agents-task-row")), "gmail-connection"));
           if (selected.id === "chief-of-staff") {
-            for (const [name, connected] of [["Business tools", connections.business.configured], ["Gmail", connections.gmail.configured]]) {
-              content.push(link(el("span", "agents-truncate", ph("plug"), ` ${name}`),
-                "/work?view=sales#sales-connections", "agents-task-row"));
-              content.at(-1).append(meta(connected ? "Configured" : "Not configured"));
-            }
+            content.push(link(el("span", "agents-truncate", ph("plug"), " Business tools"),
+              "/work?view=sales#sales-connections", "agents-task-row"));
+            content.at(-1).append(meta(connections.business.configured ? "Configured" : "Not configured"));
           }
         } else content.push(empty(connectionError ? "Shared connection status unavailable." : "Checking shared connections…"),
-          link("Manage shared Brave Search", braveConnectionPath, "agents-task-row"));
+          link("Manage shared Brave Search", braveConnectionPath, "agents-task-row"),
+          link("Manage shared Gmail", gmailConnectionPath, "agents-task-row"));
         if (connectionError && connections) content.push(empty("Last confirmed connection records. Current status unavailable."));
         content.push(detailLink("Manage inference connections", "?tab=settings"));
         if (!detail || detailStale) content.push(empty(detail ? "Last confirmed inference connection records. Current status unconfirmed." : "Inference connection status unavailable."));

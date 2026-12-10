@@ -1,7 +1,7 @@
 import { setupNotice } from "./fix-guide.js";
 import { agentPath, aud, button, el, get, jobPath, link } from "./workspace-ui.js";
 import { amountCents, chiefMission, investmentForecast, recommendedFunds } from "./chief-forecast.js";
-import { braveConnectionPanel, braveStatusLabel } from "./workspace-connectors.js";
+import { braveConnectionPanel, braveStatusLabel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
 const form = $("agent-form");
@@ -54,6 +54,8 @@ let chatGptConnection = { connected: false };
 let openAiConnection = { connected: false };
 let sharedToolsRead = 0;
 let braveConnection;
+let gmailConnection;
+let gmailNotice = gmailReturnNotice();
 const missionIdeas = [
   {
     label: "Catalog comparison", allowance: 0, quote: 0,
@@ -195,22 +197,38 @@ function flow() {
 async function loadOptionalConnections() {
   const panel = $("setup-optional-connections");
   const request = ++sharedToolsRead;
-  const update = connection => {
+  const update = () => {
     if (request !== sharedToolsRead) return;
-    braveConnection = connection;
     if (current === "optional-connections") {
-      next.textContent = returnToReview ? "Save and return to review" : connection.state === "connected" ? "Review setup" : "Skip for now";
+      next.textContent = returnToReview ? "Save and return to review"
+        : [braveConnection, gmailConnection].some(connection => connection?.state === "connected") ? "Review setup" : "Skip for now";
     }
   };
   panel.replaceChildren(el("p", "ws-meta", "Checking shared connections…"));
   try {
     const connections = await get("/api/connectors");
     if (request !== sharedToolsRead) return;
-    panel.replaceChildren(braveConnectionPanel(connections.brave, update));
-    update(connections.brave);
+    braveConnection = connections.brave;
+    gmailConnection = connections.gmail;
+    panel.replaceChildren(braveConnectionPanel(braveConnection, connection => {
+      if (request !== sharedToolsRead) return;
+      braveConnection = connection;
+      update();
+    }), gmailConnectionPanel(gmailConnection, { destination: "setup", notice: gmailNotice, onAuthorize: () => {
+      if (current !== "optional-connections" || request !== sharedToolsRead) return false;
+      saveDraft();
+    },
+      onUpdate: connection => {
+        if (request !== sharedToolsRead) return;
+        gmailConnection = connection;
+        update();
+      } }));
+    gmailNotice = "";
+    update();
   } catch {
     if (request !== sharedToolsRead) return;
     braveConnection = undefined;
+    gmailConnection = undefined;
     panel.replaceChildren(el("p", "ws-meta", "Shared connection status unavailable."),
       button("Try again", loadOptionalConnections));
   }
@@ -256,7 +274,9 @@ function selectStep(step, focus = true) {
       : tasks[selectedTask].label;
     if (chief) {
       $("review-optional-connections").hidden = false;
-      $("review-optional-status").textContent = braveConnection ? `Brave Search · ${braveStatusLabel(braveConnection.state)}` : "Optional shared tools";
+      $("review-optional-status").replaceChildren(
+        el("span", "", `Brave Search · ${braveStatusLabel(braveConnection?.state)}`), el("br"),
+        el("span", "", `Gmail · ${gmailStatusLabel(gmailConnection?.state)}`));
       const { seedCents, reserveCents, reinvestPercent, minimumReturnPercent } = savedFinance.budget;
       instructions.value = chiefMission(seedCents, reserveCents, reinvestPercent, minimumReturnPercent);
     }
