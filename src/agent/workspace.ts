@@ -98,6 +98,12 @@ export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
   return {
     entries,
     readBytes,
+    hasFile(name: string): boolean {
+      try {
+        fs.closeSync(openFile(name));
+        return true;
+      } catch { return false; }
+    },
     download(name: string) {
       return fs.createReadStream(name, { fd: openFile(name), autoClose: true });
     },

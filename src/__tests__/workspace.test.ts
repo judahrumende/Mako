@@ -17,6 +17,7 @@ it("constrains file tools to the selected workspace and marks effects before a w
     const workspace = openWorkspace(root);
     const effect = vi.fn();
     for (const name of ["../private.txt", secret, "symlink.txt", "alias/private.txt", "hardlink.txt"]) {
+      expect(workspace.hasFile(name)).toBe(false);
       expect(() => workspace.read(name)).toThrow();
       expect(() => workspace.write(name, "changed", effect)).toThrow();
     }
@@ -24,6 +25,7 @@ it("constrains file tools to the selected workspace and marks effects before a w
     workspace.write("local.txt", "local", effect);
     expect(effect).toHaveBeenCalledTimes(1);
     expect(workspace.read("local.txt")).toBe("local");
+    expect(workspace.hasFile("local.txt")).toBe(true);
     expect(readFileSync(secret, "utf8")).toBe("outside");
   } finally {
     rmSync(base, { recursive: true, force: true });
