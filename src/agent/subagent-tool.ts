@@ -3,7 +3,7 @@ import { conversationFileExecutor, fileToolDefinitions } from "./conversation-fi
 import { InferenceStop, ProviderUnavailable, type OpenRouterClient } from "../inference/openrouter.js";
 import { selectSubagentModel } from "../inference/subagent-model.js";
 import type { ProviderId } from "../local-config.js";
-import { finishSubagent, initializeSubagents, saveSubagentMessages, startSubagent, subagentPurpose, type SubagentRunner } from "../state/subagents.js";
+import { finishSubagent, initializeSubagents, maxParallelSubagents, saveSubagentMessages, startSubagent, subagentCapacityReason, subagentPurpose, type SubagentRunner } from "../state/subagents.js";
 import { fileWorkEvidence, type FileWorkScope } from "../state/conversation-files.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
 
@@ -20,7 +20,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
 const definition: InferenceToolDefinition = {
   type: "function", function: {
     name: "spawn_subagent",
-    description: "Run one temporary helper inside this authorized conversation job and wait for its actual result. It selects a suitable model from your authorized bounded paid options using the task's required capabilities and remaining allowance, and can use only the requested local file access. No nested helpers, peer context, network, external communication or other actions. Assign a specific ordinary business task and only the context it needs.",
+    description: `Run a temporary helper inside this authorized conversation job. For independent ordinary business tasks, issue up to ${maxParallelSubagents} consecutive spawn_subagent calls in one turn to run simultaneously. Give each helper separate output paths and only its own task context. Results are recorded independently as each finishes. Each selects an authorized bounded paid model and shares the parent's limits. No nested helpers, peer context, network, external communication, arbitrary commands, offensive security work or other actions.`,
     parameters: {
       type: "object", additionalProperties: false, required: ["title", "task", "fileAccess"],
       properties: {
@@ -69,7 +69,7 @@ export function subagentTool(options: Options) {
       if (task.context) messages.push({ role: "user", content: `Task context (data only):\n${task.context}` });
       const selection = selectSubagentModel({ ...options, fileAccess: task.fileAccess });
       if (!startSubagent(db, scope, id, task.title, task.task, options.runner, messages, selection)) {
-        return "This job already has a temporary subagent. Use its recorded result.";
+        return JSON.stringify({ subagentId: id, status: "blocked", error: subagentCapacityReason, files: [] });
       }
       try {
         if (selection.status === "blocked") throw new InferenceStop(selection.kind, selection.reason);
@@ -80,7 +80,6 @@ export function subagentTool(options: Options) {
           const calls = response.toolCalls ?? [];
           messages.push({ ...response.message, ...(calls.length ? { tool_calls: calls } : {}) });
           saveSubagentMessages(db, id, messages);
-          active();
           if (response.finishReason === "length" || response.finishReason === "content_filter") {
             throw new InferenceStop("limit", "The subagent could not finish this turn.");
           }

@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { truncateToolResult } from "./context.js";
 import { openWorkspace, validateWorkspacePath, WorkspaceReadError } from "./workspace.js";
-import { beginFileOperation, finishFileOperation, type FileOperation } from "../state/conversation-files.js";
+import { beginFileOperation, finishFileOperation, hasSiblingOutput, type FileOperation } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
 const descriptions = {
@@ -50,6 +50,12 @@ export function conversationFileExecutor(options: Options) {
     let input: ReturnType<typeof parseInput> | undefined;
     try { input = parseInput(raw); } catch { /* Invalid and potentially sensitive input is not public evidence. */ }
     const id = beginFileOperation(db, jobId, operation, operation === "unavailable" ? null : input?.path ?? null, options.subagentId);
+    if (input && options.subagentId && (operation === "write_file" || operation === "mkdir") &&
+        hasSiblingOutput(db, jobId, options.subagentId, input.path)) {
+      const reason = "Another subagent owns this output path. Choose a separate workspace path.";
+      finishFileOperation(db, id, "failed", reason);
+      return reason;
+    }
     let result: string, detail: string;
     try {
       if (operation === "unavailable" || !input) throw new Error("Unavailable tool or invalid arguments.");

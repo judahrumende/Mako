@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, initializeUsage, readUsage, checkMonthlySpendingReservation, remainingMonthlyAllowance, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
+import { InferenceStop, ProviderUnavailable, initializeUsage, assertUsageResolved, checkMonthlySpendingReservation, remainingMonthlyAllowance, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
 
@@ -91,6 +91,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
   const provider = paid ? "openai" : "chatgpt";
   const label = paid ? "OpenAI API" : "ChatGPT";
   initializeUsage(db);
+  const live = new Set<string>();
   return {
     getDefaultModel: () => paid ? OPENAI_MODEL : options.requestedModel ?? chatGptStatus().model ?? "ChatGPT",
     setLowComputeMode: () => {},
@@ -105,7 +106,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       reservation: "token-count",
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
-      if (readUsage(db).unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
+      assertUsageResolved(db, live);
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { accessToken, model } = credential;
@@ -119,12 +120,11 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const inputBytes = Buffer.byteLength(JSON.stringify(input));
       const used = jobBudget?.used();
       if (inputBytes > 80_000 || jobBudget && used &&
-          (used.calls >= jobBudget.maxCalls || used.tokens + inputBytes >= jobBudget.maxTokens)) {
+          (used.calls >= jobBudget.maxCalls || !paid && used.tokens + inputBytes >= jobBudget.maxTokens)) {
         throw new InferenceStop("limit", "Job chain inference limit reached.");
       }
       const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
-      let reserved: number | null = null;
-      let outputLimit = Math.max(1, Math.min(2048, maxTokens));
+      let estimatedInput = inputBytes;
       if (paid) {
         // The token-count endpoint measures the same input and tools before
         // generation. It does not run a model completion.
@@ -140,18 +140,25 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           }
           throw new InferenceStop("transport", `OpenAI API token count returned HTTP ${estimate.status}.`);
         }
-        const estimatedInput = count(record(await estimate.json()).input_tokens);
+        estimatedInput = count(record(await estimate.json()).input_tokens);
         if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
-        if (jobBudget && used) {
-          outputLimit = Math.min(outputLimit, jobBudget.maxTokens - used.tokens - estimatedInput);
-          if (outputLimit < minimumPaidOutputTokens) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
-        }
-        outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
-        if (outputLimit < minimumPaidOutputTokens) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
-        reserved = estimatedInput * inputNanos + outputLimit * outputNanos;
       }
       const attempt = randomUUID();
-      db.transaction(() => {
+      if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
+      const { outputLimit, reserved } = db.transaction(() => {
+        assertUsageResolved(db, live);
+        const latest = jobBudget?.used();
+        let outputLimit = Math.max(1, Math.min(2048, maxTokens));
+        if (jobBudget && latest) {
+          if (latest.calls >= jobBudget.maxCalls) throw new InferenceStop("limit", "Job chain inference limit reached.");
+          outputLimit = Math.min(outputLimit, jobBudget.maxTokens - latest.tokens - estimatedInput);
+          if (outputLimit < (paid ? minimumPaidOutputTokens : 1)) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
+        }
+        if (paid) {
+          outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
+          if (outputLimit < minimumPaidOutputTokens) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
+        }
+        const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
           try {
             checkMonthlySpendingReservation(db, { ...paid, maxRequestNanos: reserved });
@@ -160,9 +167,12 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
             throw error;
           }
         }
-        db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, fallback_reason)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)`).run(attempt, new Date().toISOString(), jobId ?? null, purpose, provider, model, model, reserved, fallbackReason ?? null);
+        db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, reserved_tokens, fallback_reason)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?)`).run(attempt, new Date().toISOString(), jobId ?? null, purpose, provider, model, model, reserved,
+            paid ? estimatedInput + outputLimit : null, fallbackReason ?? null);
+        return { outputLimit, reserved };
       }).immediate();
+      if (paid) live.add(attempt);
       const mark = db.prepare("UPDATE provider_usage SET status = ? WHERE attempt_id = ? AND status = 'pending'");
       try {
         const timeout = AbortSignal.timeout(90_000);
@@ -222,6 +232,8 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         db.prepare("UPDATE provider_usage SET failure_reason = ? WHERE attempt_id = ?").run(message, attempt);
         if (unresolved) throw new InferenceStop("usage", `${label} request outcome needs reconciliation.`);
         throw error instanceof InferenceStop ? error : new InferenceStop("transport", message);
+      } finally {
+        live.delete(attempt);
       }
     },
   };

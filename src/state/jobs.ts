@@ -323,7 +323,8 @@ export class JobStore {
       )
       SELECT
         (SELECT COUNT(*) FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS calls,
-        (SELECT COALESCE(SUM(MAX(COALESCE(reported_total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0)
+        (SELECT COALESCE(SUM(MAX(COALESCE(reported_total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0),
+          CASE WHEN status IN ('pending','unresolved') THEN COALESCE(reserved_tokens, 0) ELSE 0 END)), 0)
           FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS tokens,
         COALESCE(SUM(work_ms), 0) AS workMs,
         COALESCE(SUM(retry_count), 0) AS retries

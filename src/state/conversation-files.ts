@@ -55,6 +55,13 @@ export function finishFileOperation(db: Database.Database, id: number | bigint, 
   db.prepare("UPDATE conversation_file_operations SET status=?,detail=? WHERE id=?").run(status, detail, id);
 }
 
+export function hasSiblingOutput(db: Database.Database, jobId: string, childId: string, path: string) {
+  return Boolean(db.prepare(`SELECT 1 FROM conversation_file_operations
+    WHERE jobId=? AND subagentId<>? AND lower(path)=lower(?)
+    AND operation IN ('write_file','mkdir') AND status IN ('pending','succeeded') LIMIT 1`)
+    .get(jobId, childId, path));
+}
+
 export function fileWorkActivity(db: Database.Database, jobId: string, subagentId?: string): PublicActivity[] {
   if (!hasFileWork(db)) return [];
   const labels = {

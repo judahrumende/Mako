@@ -107,12 +107,29 @@ export async function runConversationTools(options: Options): Promise<string> {
     }
     options.clearDraft();
     messages.push({ ...response.message, tool_calls: calls });
-    for (const { id, function: call } of calls) {
+    for (let index = 0; index < calls.length;) {
       active();
+      const { id, function: call } = calls[index]!;
+      if (call.name === "spawn_subagent") {
+        const batch = [];
+        while (calls[index]?.function.name === "spawn_subagent") batch.push(calls[index++]!);
+        const results = await Promise.allSettled(batch.map(async ({ function: spawn }) => {
+          active();
+          const tool = registry.get(spawn.name);
+          return tool ? tool.run(spawn.arguments) : files(spawn.name, spawn.arguments);
+        }));
+        for (const [index, result] of results.entries()) {
+          if (result.status === "fulfilled") messages.push({ role: "tool", tool_call_id: batch[index]!.id, content: result.value });
+        }
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+        active();
+        continue;
+      }
       const tool = registry.get(call.name);
       const content = tool ? await tool.run(call.arguments) : files(call.name, call.arguments);
       active();
       messages.push({ role: "tool", tool_call_id: id, content });
+      index++;
     }
     options.checkpoint(subagentCheckpointRequest(options.db, scope.jobId, response.id), { messages });
   }

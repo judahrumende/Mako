@@ -75,7 +75,7 @@ export function initializeUsage(db: Database.Database): void {
       provider: "TEXT NOT NULL DEFAULT 'openrouter'", requested_model: "TEXT",
       reported_model: "TEXT", fallback_reason: "TEXT", failure_reason: "TEXT",
       answered: "INTEGER", reported_total_tokens: "INTEGER", reserved_cost_nanos: "INTEGER",
-      reported_request_id: "TEXT",
+      reported_request_id: "TEXT", reserved_tokens: "INTEGER",
     })) {
       if (!columns.some(column => column.name === name)) {
         db.exec(`ALTER TABLE provider_usage ADD COLUMN ${name} ${definition}`);
@@ -164,6 +164,15 @@ export function readUsage(db: Database.Database, since = "") {
   };
 }
 
+export function assertUsageResolved(db: Database.Database, live: ReadonlySet<string>): void {
+  const unsettled = db.prepare<[], { id: string; status: string }>(
+    "SELECT attempt_id AS id,status FROM provider_usage WHERE status IN ('pending','unresolved')",
+  ).all();
+  if (unsettled.some(attempt => attempt.status === "unresolved" || !live.has(attempt.id))) {
+    throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
+  }
+}
+
 export function usageToReview(db: Database.Database, current?: { id: string; startedAt: number | null }) {
   return db.prepare(`
     SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider
@@ -238,9 +247,10 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
   const { db, apiKey, dailyLimitNanos, lifetimeLimitNanos, requestCeilingNanos, jobId, transport = fetch, signal } = options;
   const budget = options.jobBudget;
   initializeUsage(db);
+  const live = new Set<string>();
   const reserve = db.transaction((id: string, purpose: string, requestedOutput: number, inputBytes: number) => {
+    assertUsageResolved(db, live);
     const total = readUsage(db);
-    if (total.unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
     const now = new Date().toISOString();
     const today = readUsage(db, now.slice(0, 10));
     if (today.costNanos >= dailyLimitNanos || total.costNanos >= lifetimeLimitNanos) {
@@ -261,9 +271,9 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
       maxOutput = Math.min(maxOutput, Math.floor((requestCeilingNanos - inputNanos) / (maxPrice.completion * 1000)));
       if (maxOutput < 1) throw new InferenceStop("budget", "OpenRouter request would exceed its configured spending ceiling.");
     }
-    db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, requested_model, reserved_cost_nanos, answered, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending')`).run(id, now, jobId ?? null, purpose,
-      OPENROUTER_MODEL, OPENROUTER_MODEL, requestCeilingNanos ?? null);
+    db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, requested_model, reserved_cost_nanos, reserved_tokens, answered, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending')`).run(id, now, jobId ?? null, purpose,
+      OPENROUTER_MODEL, OPENROUTER_MODEL, requestCeilingNanos ?? null, inputBytes + maxOutput);
     return maxOutput;
   });
   const mark = db.prepare("UPDATE provider_usage SET status = ? WHERE attempt_id = ? AND status = 'pending'");
@@ -328,7 +338,9 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
       const inputBytes = Buffer.byteLength(JSON.stringify(payload)) + 128;
       if (inputBytes > 80_000) throw new InferenceStop("limit", "Model input exceeds job limit.");
       const attempt = randomUUID();
+      if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const maxOutput = reserve.immediate(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
+      if (options.boundRequestCost && requestCeilingNanos !== undefined) live.add(attempt);
       try {
         const timeout = AbortSignal.timeout(45_000);
         const response = await transport(`${API}chat/completions`, {
@@ -390,6 +402,8 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
         if (unknownCharge) throw new InferenceStop("usage", "OpenRouter request outcome needs reconciliation.");
         if (error instanceof InferenceStop) throw error;
         throw new InferenceStop("transport", "OpenRouter request failed.");
+      } finally {
+        live.delete(attempt);
       }
     },
   };

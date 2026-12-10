@@ -10,7 +10,7 @@ import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgen
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
-import { initializeSubagents, startSubagent, subagentsForJob } from "../state/subagents.js";
+import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose, subagentsForJob } from "../state/subagents.js";
 
 const model = "z-ai/glm-5.3-flash-20260826";
 const tool = (name: string, args: object) => ({
@@ -44,7 +44,7 @@ it("executes real child requests under both parents' job limits and retains exac
       response.writeHead(404).end();
       return;
     }
-    const calls = turn === 1 ? [spawn(workerTask, "write"), spawn("Do not spawn twice.", "none")]
+    const calls = turn === 1 ? [spawn(workerTask, "write")]
       : turn === 2 ? [
         tool("write_file", { path: "child-note.txt", content: "Actual child output" }),
         tool("read_file", { path: "../../beta/workspace/private.txt" }),
@@ -149,7 +149,7 @@ it("executes real child requests under both parents' job limits and retains exac
     expect(readFileSync(path.join(worker, "workspace", "child-note.txt"), "utf8")).toBe("Actual child output");
     expect(JSON.stringify(requests[2]?.messages)).not.toContain("PEER SECRET");
     const outcomes = requests[3]?.messages.filter(message => message.role === "tool").map(message => message.content);
-    expect(outcomes).toEqual([expect.stringContaining("Worker child completed the note."), expect.stringContaining("already has a temporary subagent")]);
+    expect(outcomes).toEqual([expect.stringContaining("Worker child completed the note.")]);
     expect(await read(`/api/agents/alpha/context?conversation=${workerChat.chat}`)).toMatchObject({ files: child.files });
     expect(await read(`/api/agents/beta/context?conversation=${workerChat.chat}`)).toMatchObject({ files: [] });
 
@@ -344,17 +344,27 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       initializeSubagents(db);
       const jobs = new JobStore(db);
       const job = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat")!;
-      const child = randomUUID();
+      const completed = randomUUID(), child = randomUUID();
+      startSubagent(db, { agentId: "alpha", conversationId, jobId: job.id }, completed, "Completed sibling", "Review note",
+        { provider: "openrouter", model }, [{ role: "user", content: "Review note" }]);
       startSubagent(db, { agentId: "alpha", conversationId, jobId: job.id }, child, "Child", "Exact task",
         { provider: "openrouter", model }, [{ role: "user", content: "Exact task" }]);
+      finishSubagent(db, completed, { status: "succeeded", result: "Reviewed note." });
+      db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,job_id,purpose,model,status,reserved_cost_nanos)
+        VALUES (?,?,?,?,?,'pending',1000000)`).run(randomUUID(), new Date().toISOString(), job.id, subagentPurpose(child), model);
       db.exec("ALTER TABLE conversation_subagents DROP COLUMN selection");
-      expect(subagentsForJob(db, job.id)).toMatchObject([{ id: child, selection: null }]);
+      expect(subagentsForJob(db, job.id)).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
       initializeSubagents(db);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
       expect(subagentsForJob(db, job.id)).toMatchObject([{
+        id: completed, status: "succeeded", result: "Reviewed note.",
+      }, {
         id: child, status: "interrupted", error: "Previous worker stopped before completing this job.",
-        messages: [{ role: "user", content: "Exact task" }], actualRunner: null, selection: null,
+        messages: [{ role: "user", content: "Exact task" }], selection: null, attempts: [{ status: "pending" }],
       }]);
+      expect(jobs.get(job.id)?.state).toBe("needs_review");
+      expect(jobs.pauseReason()).toBe("Provider usage needs operator reconciliation.");
+      expect(dispatchAgentMessage("alpha")).toBeUndefined();
     } finally { db.close(); }
   } finally {
     vi.unstubAllEnvs();

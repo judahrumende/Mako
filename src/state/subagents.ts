@@ -5,6 +5,8 @@ import { fileWorkActivity, fileWorkEvidence, type FileWorkScope } from "./conver
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "blocked" | "interrupted";
 export type SubagentRunner = { provider: string; model: string };
+export const maxParallelSubagents = 2;
+export const subagentCapacityReason = `Temporary subagent execution capacity reached (${maxParallelSubagents} active helpers).`;
 type PublicMessage = Pick<ChatMessage, "role" | "content"> & { tools?: string[]; tool?: string };
 type SubagentRow = {
   id: string; jobId: string; title: string; task: string; provider: string; model: string;
@@ -59,11 +61,16 @@ function publicMessages(messages: ChatMessage[]): PublicMessage[] {
 export function startSubagent(db: Database.Database, scope: FileWorkScope, id: string, title: string,
   task: string, runner: SubagentRunner, messages: ChatMessage[], selection?: SubagentSelection) {
   return db.transaction(() => {
-    if (db.prepare("SELECT 1 FROM conversation_subagents WHERE jobId=?").get(scope.jobId)) return false;
-    db.prepare(`INSERT INTO conversation_subagents(id,jobId,title,task,provider,model,status,startedAt,messages,selection)
-      VALUES (?,?,?,?,?,?,'running',?,?,?)`).run(id, scope.jobId, title, task, runner.provider, runner.model,
-      Date.now(), JSON.stringify(publicMessages(messages)), selection ? JSON.stringify(selection) : null);
-    return true;
+    const running = db.prepare("SELECT COUNT(*) FROM conversation_subagents WHERE jobId=? AND status='running'").pluck().get(scope.jobId);
+    const blocked = Number(running) >= maxParallelSubagents;
+    const decision: SubagentSelection | undefined = blocked && selection
+      ? { ...selection, status: "blocked", kind: "limit", reason: subagentCapacityReason } : selection;
+    const now = Date.now();
+    db.prepare(`INSERT INTO conversation_subagents(id,jobId,title,task,provider,model,status,startedAt,finishedAt,messages,selection,error)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, scope.jobId, title, task, runner.provider, runner.model,
+      blocked ? "blocked" : "running", now, blocked ? now : null, JSON.stringify(publicMessages(messages)),
+      decision ? JSON.stringify(decision) : null, blocked ? subagentCapacityReason : null);
+    return !blocked;
   }).immediate();
 }
 
@@ -88,7 +95,7 @@ export function subagentsForJob(db: Database.Database, jobId: string) {
   if (!hasSubagents(db)) return [];
   const rows = db.prepare<[string], SubagentRow & FileWorkScope>(
     `SELECT s.*,w.agentId,w.conversationId FROM conversation_subagents s
-     JOIN conversation_file_work w ON w.jobId=s.jobId WHERE s.jobId=? ORDER BY s.startedAt,s.id`,
+     JOIN conversation_file_work w ON w.jobId=s.jobId WHERE s.jobId=? ORDER BY s.rowid`,
   ).all(jobId);
   return rows.map(({ messages, provider, model, selection, ...row }) => {
     const decision: SubagentSelection | null = selection ? JSON.parse(selection) : null;

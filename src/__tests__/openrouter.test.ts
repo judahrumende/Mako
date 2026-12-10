@@ -97,3 +97,23 @@ it("uses the same capped key for the metadata check and the pinned request", asy
     db.close();
   }
 });
+
+it("does not treat a pending attempt from another client as a live reservation", async () => {
+  const db = new Database(":memory:");
+  let release = () => {};
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const transport = vi.fn<typeof fetch>(async () => { await wait; return Response.json(answer); });
+  const options = { db, apiKey: "fixture", dailyLimitNanos: 1_000_000, lifetimeLimitNanos: 2_000_000,
+    transport, requestCeilingNanos: 200_000, boundRequestCost: true, jobId: "same-job" };
+  const inference = createOpenRouter(options);
+  const pending = inference.chat(messages);
+  try {
+    await expect(createOpenRouter(options).chat(messages)).rejects.toMatchObject({ kind: "usage" });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(readUsage(db)).toMatchObject({ attempts: 1, unresolved: 1 });
+  } finally {
+    release();
+    await pending;
+    db.close();
+  }
+});
