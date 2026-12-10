@@ -187,7 +187,9 @@ real behavior.
 
 ### Issue tracker
 
-Issues and specs are tracked in local markdown under `.scratch/`. See `docs/agents/issue-tracker.md`.
+GitHub Issues at `judahrumende/Mako` is the source of truth for issues and
+PRDs. Before creating, claiming, updating, or closing a ticket, read
+`docs/agents/issue-tracker.md`. Historical `.scratch/` tickets are archival.
 
 ### Domain docs
 
