@@ -12,6 +12,7 @@ import { InferenceStop, type OpenRouterClient } from "../inference/openrouter.js
 import type { ActivityKind } from "../state/chief-activity.js";
 import type { JobCheckpoint } from "../state/jobs.js";
 import type { InferenceToolDefinition } from "../types.js";
+import type { ProviderId } from "../local-config.js";
 import { subagentTool } from "./subagent-tool.js";
 import { subagentCheckpointRequest, type SubagentRunner } from "../state/subagents.js";
 
@@ -28,6 +29,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   prompt: string;
   inference: OpenRouterClient;
   runner: SubagentRunner;
+  authorizedProviders: ProviderId[];
   active: () => void;
   activity: (kind: ActivityKind) => void;
   checkpoint: (requestId: string, data: JobCheckpoint) => void;

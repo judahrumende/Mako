@@ -226,6 +226,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
+            authorizedProviders: config.providerChain,
             active, beforeEffect: () => jobs.markEffect(job),
             activity: kind => recordChiefActivity(db.raw, job.id, kind),
             checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint),

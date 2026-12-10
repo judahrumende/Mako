@@ -67,9 +67,9 @@ function createSubagentCard(runKey, id) {
     mark.className = `ac-mark ${visual[2]}`;
     title.textContent = `Subagent · ${child.title}`;
     const identity = child.actualRunner ?? child.selectedRunner;
-    provider.dataset.provider = identity.provider;
-    model.textContent = `${providerLabel(identity.provider)} · ${identity.model ?? "Model unavailable"}` +
-      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected");
+    provider.dataset.provider = identity?.provider ?? "";
+    model.textContent = identity ? `${providerLabel(identity.provider)} · ${identity.model ?? "Model unavailable"}` +
+      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected") : "No model selected";
     const next = JSON.stringify(child);
     if (next === signature) return;
     signature = next;
@@ -78,10 +78,18 @@ function createSubagentCard(runKey, id) {
         ({ system: "Instructions", user: "Prompt", assistant: "Response", tool: "Tool result" })[message.role]),
       message.content ? el("p", "", message.content) : null,
       message.tools?.length ? el("p", "", `Called: ${message.tools.join(", ")}`) : null));
+    const decision = child.selection;
+    const candidate = decision?.candidate;
     body.replaceChildren(...[
       section("Assigned task", el("p", "", child.task),
         el("small", "", [`Started ${clock.format(new Date(child.startedAt))}`,
           durationLabel(child.startedAt, child.finishedAt)].filter(Boolean).join(" · "))),
+      decision ? section("Model selection", el("p", "", decision.reason),
+        candidate ? el("p", "", `${providerLabel(candidate.provider)} · ${candidate.model}\n` +
+          `${candidate.priceBasis}: USD ${candidate.priceNanosPerToken.input / 1000} input / ${candidate.priceNanosPerToken.output / 1000} output per million tokens.\n` +
+          `Remaining approved allowance at selection: USD ${candidate.remainingAllowanceNanos / 1_000_000_000}.\n` +
+          `Request ceiling: USD ${candidate.requestCeilingNanos / 1_000_000_000}.`) : null,
+        ...decision.excludedProviders.map(option => el("p", "", `${providerLabel(option.provider)} · ${option.reason}`))) : null,
       section("Messages", ...transcript),
       child.attempts.length ? section("Provider activity", ...child.attempts.map(attempt => el("p", "",
         [clock.format(new Date(attempt.startedAt)), providerLabel(attempt.provider), attempt.reportedModel || attempt.requestedModel, attempt.status,

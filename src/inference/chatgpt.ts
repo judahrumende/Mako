@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
-import { OPENAI_MODEL, openAiKey } from "./openai-session.js";
-import { InferenceStop, initializeUsage, readUsage, checkMonthlySpendingReservation, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
+import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
+import { InferenceStop, ProviderUnavailable, initializeUsage, readUsage, checkMonthlySpendingReservation, remainingMonthlyAllowance, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
 
-export class PrimaryUnavailable extends InferenceStop {}
+export class PrimaryUnavailable extends ProviderUnavailable {}
 
 // Luna Standard rates, using the higher cache-write input rate as a
 // conservative upper bound. This excludes taxes and other account charges.
 const inputNanos = 125;
 const outputNanos = 500;
+const minimumPaidOutputTokens = 16;
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -93,6 +94,16 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
   return {
     getDefaultModel: () => paid ? OPENAI_MODEL : options.requestedModel ?? chatGptStatus().model ?? "ChatGPT",
     setLowComputeMode: () => {},
+    boundedModel: paid ? () => ({
+      provider: "openai", model: OPENAI_MODEL, available: openAiStatus().connected,
+      capabilities: ["text", "workspace-tools"],
+      priceNanosPerToken: { input: inputNanos, output: outputNanos },
+      priceBasis: "Luna Standard, conservative cache-write input rate",
+      requestCeilingNanos: paid.maxRequestNanos,
+      remainingAllowanceNanos: remainingMonthlyAllowance(db, paid),
+      minimumReservationNanos: inputNanos + minimumPaidOutputTokens * outputNanos,
+      reservation: "token-count",
+    }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
       if (readUsage(db).unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
@@ -133,10 +144,10 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
         if (jobBudget && used) {
           outputLimit = Math.min(outputLimit, jobBudget.maxTokens - used.tokens - estimatedInput);
-          if (outputLimit < 16) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
+          if (outputLimit < minimumPaidOutputTokens) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
         }
         outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
-        if (outputLimit < 16) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
+        if (outputLimit < minimumPaidOutputTokens) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
         reserved = estimatedInput * inputNanos + outputLimit * outputNanos;
       }
       const attempt = randomUUID();

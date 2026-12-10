@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
+import type { SubagentSelection } from "../inference/subagent-model.js";
 import { fileWorkActivity, fileWorkEvidence, type FileWorkScope } from "./conversation-files.js";
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "blocked" | "interrupted";
@@ -8,7 +9,7 @@ type PublicMessage = Pick<ChatMessage, "role" | "content"> & { tools?: string[];
 type SubagentRow = {
   id: string; jobId: string; title: string; task: string; provider: string; model: string;
   status: SubagentStatus; startedAt: number; finishedAt: number | null;
-  messages: string; result: string | null; error: string | null;
+  messages: string; result: string | null; error: string | null; selection?: string | null;
 };
 
 export function initializeSubagents(db: Database.Database) {
@@ -16,9 +17,14 @@ export function initializeSubagents(db: Database.Database) {
     id TEXT PRIMARY KEY, jobId TEXT NOT NULL REFERENCES conversation_file_work(jobId),
     title TEXT NOT NULL, task TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','blocked','interrupted')),
-    startedAt INTEGER NOT NULL, finishedAt INTEGER, messages TEXT NOT NULL, result TEXT, error TEXT
+    startedAt INTEGER NOT NULL, finishedAt INTEGER, messages TEXT NOT NULL, result TEXT, error TEXT, selection TEXT
   );
   CREATE INDEX IF NOT EXISTS conversation_subagents_job ON conversation_subagents(jobId,startedAt);`);
+  db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('conversation_subagents') WHERE name='selection'").get()) {
+      db.exec("ALTER TABLE conversation_subagents ADD COLUMN selection TEXT");
+    }
+  }).immediate();
 }
 
 function hasSubagents(db: Database.Database) {
@@ -51,12 +57,12 @@ function publicMessages(messages: ChatMessage[]): PublicMessage[] {
 }
 
 export function startSubagent(db: Database.Database, scope: FileWorkScope, id: string, title: string,
-  task: string, runner: SubagentRunner, messages: ChatMessage[]) {
+  task: string, runner: SubagentRunner, messages: ChatMessage[], selection?: SubagentSelection) {
   return db.transaction(() => {
     if (db.prepare("SELECT 1 FROM conversation_subagents WHERE jobId=?").get(scope.jobId)) return false;
-    db.prepare(`INSERT INTO conversation_subagents(id,jobId,title,task,provider,model,status,startedAt,messages)
-      VALUES (?,?,?,?,?,?,'running',?,?)`).run(id, scope.jobId, title, task, runner.provider, runner.model,
-      Date.now(), JSON.stringify(publicMessages(messages)));
+    db.prepare(`INSERT INTO conversation_subagents(id,jobId,title,task,provider,model,status,startedAt,messages,selection)
+      VALUES (?,?,?,?,?,?,'running',?,?,?)`).run(id, scope.jobId, title, task, runner.provider, runner.model,
+      Date.now(), JSON.stringify(publicMessages(messages)), selection ? JSON.stringify(selection) : null);
     return true;
   }).immediate();
 }
@@ -84,7 +90,8 @@ export function subagentsForJob(db: Database.Database, jobId: string) {
     `SELECT s.*,w.agentId,w.conversationId FROM conversation_subagents s
      JOIN conversation_file_work w ON w.jobId=s.jobId WHERE s.jobId=? ORDER BY s.startedAt,s.id`,
   ).all(jobId);
-  return rows.map(({ messages, provider, model, ...row }) => {
+  return rows.map(({ messages, provider, model, selection, ...row }) => {
+    const decision: SubagentSelection | null = selection ? JSON.parse(selection) : null;
     const attempts = db.prepare<[string, string], {
       id: string; provider: string; requestedModel: string | null; reportedModel: string | null;
       status: string; startedAt: string; costNanos: number | null; failureReason: string | null;
@@ -93,7 +100,7 @@ export function subagentsForJob(db: Database.Database, jobId: string) {
       FROM provider_usage WHERE job_id=? AND purpose=? ORDER BY rowid`).all(jobId, subagentPurpose(row.id));
     const last = attempts.filter(attempt => attempt.reportedModel).at(-1) ?? attempts.at(-1);
     return {
-      ...row, selectedRunner: { provider, model }, actualRunner: last ? {
+      ...row, selection: decision, selectedRunner: decision?.status === "blocked" ? null : { provider, model }, actualRunner: last ? {
         provider: last.provider, model: last.reportedModel ?? last.requestedModel, reported: Boolean(last.reportedModel),
       } : null,
       messages: JSON.parse(messages) as PublicMessage[], attempts,

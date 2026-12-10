@@ -4,8 +4,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import path from "node:path";
 import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
-import { createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
+import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
 import { initializeSubagents, startSubagent, subagentsForJob } from "../state/subagents.js";
@@ -38,6 +40,10 @@ it("executes real child requests under both parents' job limits and retains exac
       response.writeHead(400).end();
       return;
     }
+    if (turn === 19) {
+      response.writeHead(404).end();
+      return;
+    }
     const calls = turn === 1 ? [spawn(workerTask, "write"), spawn("Do not spawn twice.", "none")]
       : turn === 2 ? [
         tool("write_file", { path: "child-note.txt", content: "Actual child output" }),
@@ -48,7 +54,8 @@ it("executes real child requests under both parents' job limits and retains exac
         tool("write_file", { path: "not-authorized.txt", content: "should not exist" }),
       ] : turn === 9 ? [spawn(failedTask, "none")]
       : turn === 12 ? [spawn("Try a bounded note review.", "read")]
-      : turn > 12 ? [tool("list_files", { path: "." })] : [];
+      : turn > 12 && turn <= 17 ? [tool("list_files", { path: "." })]
+      : turn === 18 ? [spawn("Review supplier names.", "none")] : [];
     const content = turn === 3 ? "Worker child completed the note."
       : turn === 7 ? "Chief child read the note."
       : turn === 11 ? "Parent handled the child failure." : "Parent incorporated the actual child result.";
@@ -102,6 +109,15 @@ it("executes real child requests under both parents' job limits and retains exac
       }] });
     }, { timeout: 7000 });
     const before = (await currentWorker()).subagents[0];
+    expect(before.selection).toMatchObject({
+      status: "selected", requiredCapabilities: ["text", "workspace-tools"],
+      candidate: {
+        provider: "openrouter", model: "z-ai/glm-5.3-flash",
+        priceNanosPerToken: { input: 35.6, output: 81.5 },
+        requestCeilingNanos: 1_000_000, remainingAllowanceNanos: 99_998_600,
+      },
+      reason: expect.stringContaining("only authorized"),
+    });
     expect(requests[1]?.model).toBe(requests[0]?.model);
     expect(requests[1]?.model).toBe("z-ai/glm-5.3-flash");
     expect(requests[1]?.messages[1]?.content).toBe(workerTask);
@@ -147,6 +163,7 @@ it("executes real child requests under both parents' job limits and retains exac
     expect(JSON.stringify(requests[7]?.messages)).toContain("Chief child read the note.");
     expect(await currentChief()).toMatchObject({ subagents: [{
       agentId: "chief-of-staff", status: "succeeded", actualRunner: { provider: "openrouter", model },
+      selection: { status: "selected", requiredCapabilities: ["text", "workspace-tools"] },
       task: chiefTask, files: [{ path: "chief-input.txt", operation: "read_file" }],
       activity: expect.arrayContaining([expect.objectContaining({ label: "Unavailable tool", status: "Failed" })]),
     }] });
@@ -156,6 +173,7 @@ it("executes real child requests under both parents' job limits and retains exac
     await vi.waitFor(async () => expect((await read(failed.route)).messages[0]).toMatchObject({
       state: "succeeded", subagents: [{
         task: failedTask, status: "failed", error: "OpenRouter returned HTTP 400.",
+        selection: { status: "selected", requiredCapabilities: ["text"] },
         attempts: [{ status: "rejected" }], files: [],
       }],
     }), { timeout: 7000 });
@@ -171,6 +189,16 @@ it("executes real child requests under both parents' job limits and retains exac
       }], attempts: Array.from({ length: 6 }, () => expect.objectContaining({ status: "actual" })),
     }), { timeout: 7000 });
     expect(requests).toHaveLength(17);
+    const unavailable = await start("chief-of-staff", "Delegate a review when the provider no longer serves the model.");
+    await vi.waitFor(async () => expect((await read(unavailable.route)).messages[0]).toMatchObject({
+      state: "succeeded", subagents: [{
+        task: "Review supplier names.", status: "blocked", error: "OpenRouter returned HTTP 404.",
+        selection: { status: "selected", candidate: { available: true } },
+        actualRunner: { provider: "openrouter", model: "z-ai/glm-5.3-flash", reported: false },
+        attempts: [{ status: "rejected", costNanos: null }],
+      }],
+    }), { timeout: 7000 });
+    expect(requests).toHaveLength(20);
     expect(readdirSync(path.join(home, "agents")).sort()).toEqual(["alpha", "beta", "chief-of-staff"]);
   } finally {
     release();
@@ -182,6 +210,127 @@ it("executes real child requests under both parents' job limits and retains exac
   }
 }, 25000);
 
+it.each(["available", "unavailable", "authorization", "exhausted", "reservation-too-high", "ambiguous"])(
+  "uses the authorized bounded Luna model, not subscription fallback, when the child is %s",
+  async scenario => {
+    const home = mkdtempSync(path.join(process.cwd(), ".scratch", "subagent-luna-"));
+    vi.stubEnv("ARCHIPELAGO_HOME", home);
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    const requests: { model: string; input: { role?: string; content?: string }[]; max_output_tokens: number }[] = [];
+    const estimates: string[] = [];
+    const unexpected: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.openai.com/v1/responses/input_tokens") {
+        estimates.push(JSON.parse(String(init?.body)).model);
+        return Response.json({ input_tokens: 40 });
+      }
+      if (url !== "https://api.openai.com/v1/responses" ||
+          new Headers(init?.headers).get("Authorization") !== "Bearer fixture-api") {
+        unexpected.push(url);
+        throw new Error("Unexpected outbound request.");
+      }
+      requests.push(JSON.parse(String(init?.body)));
+      const turn = requests.length;
+      if (turn === 2 && scenario === "unavailable") return new Response(null, { status: 404 });
+      if (turn === 2 && scenario === "authorization") return new Response(null, { status: 401 });
+      if (turn === 2 && scenario === "ambiguous") return new Response(null, { status: 500 });
+      const output = turn === 1 ? [{
+        type: "function_call", call_id: "child", namespace: "workspace", name: "spawn_subagent",
+        arguments: JSON.stringify({ title: "Extract totals", task: "Extract exact totals from the supplied text.",
+          context: "Two items total $15.", fileAccess: "none" }),
+      }] : [{
+        type: "message", content: [{ type: "output_text", text: turn === 2 ? "The total is $15." : "Reviewed child outcome." }],
+      }];
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+        id: `luna-${turn}`, model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 }, output,
+      } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    });
+    try {
+      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+      privateWrite("chatgpt-session.json", JSON.stringify({
+        clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
+        refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3600_000, checkedAt: Date.now(),
+        refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+      }));
+      const directory = await initializeAgent("alpha", "Review ordinary business notes.");
+      const config = path.join(directory, "agent.json");
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), providerChain: ["openai", "chatgpt"] }));
+      setUnattended(directory, scenario === "exhausted"
+        ? { monthlyLimitNanos: 13_000, maxRequestNanos: 13_000 }
+        : scenario === "reservation-too-high" ? { monthlyLimitNanos: 1_030_000, maxRequestNanos: 1_029_000 }
+        : { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000 });
+      const chat = randomUUID();
+      updateAgentConversation("alpha", { id: chat });
+      submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Delegate the total extraction.", workMode: "files" });
+      expect(await dispatchAgentMessage("alpha")).toBe(true);
+      const message = agentConversation("alpha", chat).messages[0]!;
+      const child = message.subagents[0]!;
+      expect(child.selection).toMatchObject({
+        requiredCapabilities: ["text"],
+        candidate: {
+          provider: "openai", model: "gpt-6-luna", available: true,
+          priceNanosPerToken: { input: 125, output: 500 },
+          remainingAllowanceNanos: scenario === "exhausted" ? 5_500
+            : scenario === "reservation-too-high" ? 1_022_500 : 3_992_500,
+          reservation: "token-count",
+        },
+        excludedProviders: [{ provider: "chatgpt", reason: expect.stringContaining("cannot be reserved") }],
+      });
+      expect(unexpected).toEqual([]);
+      expect(requests.every(request => request.model === "gpt-6-luna")).toBe(true);
+      expect(estimates).toEqual(Array.from({ length: requests.length + (scenario === "reservation-too-high" ? 1 : 0) }, () => "gpt-6-luna"));
+      if (scenario === "exhausted") {
+        expect(message.state).toBe("needs_review");
+        expect(child).toMatchObject({
+          status: "blocked", selection: { status: "blocked", kind: "budget" },
+          selectedRunner: null, actualRunner: null, attempts: [],
+        });
+        expect(requests).toHaveLength(1);
+      } else if (scenario === "reservation-too-high") {
+        expect(message.state).toBe("needs_review");
+        expect(child).toMatchObject({
+          status: "blocked", selection: { status: "selected" },
+          selectedRunner: { provider: "openai", model: "gpt-6-luna" },
+          actualRunner: null, attempts: [], error: "OpenAI API monthly spending limit reached.",
+        });
+        expect(requests).toHaveLength(1);
+      } else {
+        expect(requests[1]?.input).toEqual(expect.arrayContaining([
+          { role: "user", content: "Extract exact totals from the supplied text." },
+        ]));
+        expect(child.selection?.status).toBe("selected");
+        expect(child.actualRunner).toMatchObject({ provider: "openai", model: "gpt-6-luna" });
+        if (scenario === "available") {
+          expect(message.state).toBe("succeeded");
+          expect(child).toMatchObject({
+            status: "succeeded", result: "The total is $15.", actualRunner: { reported: true },
+            attempts: [{ status: "actual", requestedModel: "gpt-6-luna", reportedModel: "gpt-6-luna", costNanos: 7500 }],
+          });
+          expect(message.attempts).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ costNanos: 7500, reservedCostNanos: 1_029_000 })));
+        } else if (scenario === "ambiguous") {
+          expect(message.state).toBe("needs_review");
+          expect(child).toMatchObject({
+            status: "blocked", actualRunner: { reported: false }, attempts: [{ status: "unresolved", costNanos: null }],
+          });
+          expect(requests).toHaveLength(2);
+        } else {
+          expect(message.state).toBe("succeeded");
+          expect(child).toMatchObject({
+            status: "blocked", actualRunner: { reported: false }, attempts: [{ status: "rejected", costNanos: null }],
+          });
+          expect(requests).toHaveLength(3);
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
 it("retains an interrupted child record when the parent claim is recovered", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "subagent-recovery-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
@@ -189,7 +338,6 @@ it("retains an interrupted child record when the parent claim is recovered", asy
     const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare notes.", openRouterKey: "fixture" });
     const db = new Database(stateFile(directory));
     try {
-      const { updateAgentConversation, submitAgentMessage } = await import("../dashboard/chief-service.js");
       const conversationId = randomUUID(), message = randomUUID();
       updateAgentConversation("alpha", { id: conversationId });
       submitAgentMessage("alpha", conversationId, { id: message, text: "Delegate work.", workMode: "files" });
@@ -199,10 +347,13 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       const child = randomUUID();
       startSubagent(db, { agentId: "alpha", conversationId, jobId: job.id }, child, "Child", "Exact task",
         { provider: "openrouter", model }, [{ role: "user", content: "Exact task" }]);
+      db.exec("ALTER TABLE conversation_subagents DROP COLUMN selection");
+      expect(subagentsForJob(db, job.id)).toMatchObject([{ id: child, selection: null }]);
+      initializeSubagents(db);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
       expect(subagentsForJob(db, job.id)).toMatchObject([{
         id: child, status: "interrupted", error: "Previous worker stopped before completing this job.",
-        messages: [{ role: "user", content: "Exact task" }], actualRunner: null,
+        messages: [{ role: "user", content: "Exact task" }], actualRunner: null, selection: null,
       }]);
     } finally { db.close(); }
   } finally {

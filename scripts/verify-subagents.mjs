@@ -27,7 +27,9 @@ const fixture = createServer(async (request, response) => {
   const chief = turn >= 5;
   const task = chief ? "Write the Chief's private report." : "Write the Worker's private note.";
   if (turn === 2) await wait;
-  const calls = turn === 1 || turn === 5 ? [tool("spawn_subagent", {
+  const calls = turn === 9 ? [tool("spawn_subagent", {
+    title: "Budget-limited review", task: "Review this note.", fileAccess: "none",
+  })] : turn === 1 || turn === 5 ? [tool("spawn_subagent", {
     title: chief ? "Chief report" : "Worker note", task, fileAccess: "write",
   })] : turn === 2 || turn === 6 ? [
     tool("write_file", { path: "child.txt", content: task }),
@@ -48,10 +50,13 @@ const listen = async server => {
 let server, browser;
 try {
   process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
-  const { createConfiguredAgent } = await import("../src/local-config.ts");
+  const { createConfiguredAgent, setUnattended } = await import("../src/local-config.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const worker = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Make notes.", openRouterKey: "fixture" });
   const chief = await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Make reports.", openRouterKey: "fixture" });
+  for (const directory of [worker, chief]) setUnattended(directory, {
+    dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000,
+  });
   server = createDashboardServer();
   const origin = await listen(server);
   const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
@@ -62,11 +67,11 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
 
-  const send = async (agent, name, message) => {
-    await page.goto(`${origin}/agents?bot=${agent}&new=1`);
-    await page.getByRole("textbox", { name }).fill(message);
-    await page.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
-    await page.getByRole("button", { name: "Send message" }).click();
+  const send = async (agent, name, message, target = page) => {
+    await target.goto(`${origin}/agents?bot=${agent}&new=1`);
+    await target.getByRole("textbox", { name }).fill(message);
+    await target.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
+    await target.getByRole("button", { name: "Send message" }).click();
   };
   const card = page.locator(".ws-subagent-card");
   const summary = card.locator("summary");
@@ -80,6 +85,9 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await card.getAttribute("open"), "");
   await card.getByText("Assigned task", { exact: true }).waitFor();
+  await card.getByText("Model selection", { exact: true }).waitFor();
+  await card.getByText(/The only authorized bounded model supports text and workspace write tools/).waitFor();
+  await card.getByText(/USD 0.0356 input \/ 0.0815 output per million tokens/).waitFor();
   await card.getByText("Write the Worker's private note.", { exact: true }).first().waitFor();
   release();
   await card.getByText("Completed", { exact: true }).first().waitFor();
@@ -121,8 +129,19 @@ try {
   assert.equal(requests[5].messages[1].content, "Write the Chief's private report.");
   assert.ok(requests[3].messages.some(message => message.role === "tool" && message.content.includes("Child result:")));
   assert.ok(requests[7].messages.some(message => message.role === "tool" && message.content.includes("Child result:")));
+  setUnattended(worker, { dailyLimitNanos: 1_006_600, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+  const limitedPage = await context.newPage();
+  limitedPage.on("pageerror", error => errors.push(error.message));
+  await send("alpha", "Message Alpha", "Try a review with limited allowance.", limitedPage);
+  const limitedCard = limitedPage.locator(".ws-subagent-card");
+  await limitedCard.getByText("Subagent · Budget-limited review", { exact: true }).waitFor();
+  await limitedCard.getByText("Blocked", { exact: true }).waitFor();
+  await limitedCard.getByText("No model selected", { exact: true }).waitFor();
+  await limitedCard.locator("summary").click();
+  await limitedCard.getByText("The remaining approved allowance cannot cover a bounded subagent request.", { exact: true }).first().waitFor();
+  assert.equal(requests.length, 9);
   assert.deepEqual(errors, []);
-  console.log("Subagents: real Worker and Chief child requests, live/settled provider identity, keyboard disclosure, focus, file evidence, reload and narrow layout passed.");
+  console.log("Subagents: real Worker and Chief child requests, model selection and budget blockers, live/settled provider identity, keyboard disclosure, focus, file evidence, reload and narrow layout passed.");
 } finally {
   release();
   await browser?.close();

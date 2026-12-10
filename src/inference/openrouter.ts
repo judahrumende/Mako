@@ -17,6 +17,8 @@ export class InferenceStop extends Error {
   }
 }
 
+export class ProviderUnavailable extends InferenceStop {}
+
 export interface OpenRouterOptions {
   db: Database.Database;
   apiKey?: string;
@@ -88,13 +90,17 @@ export interface UnattendedBudget {
   maxRequestNanos: number;
 }
 
-export function checkSpendingReservation(db: Database.Database, budget: UnattendedBudget): void {
-  const totals = db.prepare(`SELECT
+function spendingTotals(db: Database.Database, maximumRequest: number) {
+  return db.prepare(`SELECT
     COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos, ?)), 0) AS lifetime,
     COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(cost_nanos, reserved_cost_nanos, ?) ELSE 0 END), 0) AS daily
     FROM provider_usage WHERE status <> 'rejected'`)
-    .get(budget.maxRequestNanos, new Date().toISOString().slice(0, 10), budget.maxRequestNanos) as
+    .get(maximumRequest, new Date().toISOString().slice(0, 10), maximumRequest) as
     { daily: number; lifetime: number };
+}
+
+export function checkSpendingReservation(db: Database.Database, budget: UnattendedBudget): void {
+  const totals = spendingTotals(db, budget.maxRequestNanos);
   if (totals.daily + budget.maxRequestNanos > budget.dailyLimitNanos ||
       totals.lifetime + budget.maxRequestNanos > budget.lifetimeLimitNanos) {
     throw new InferenceStop("budget", "Unattended inference budget exhausted.");
@@ -107,13 +113,23 @@ export interface MonthlyBudget {
   approvedPlanLimitNanos?: number;
 }
 
-export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget): void {
+function monthlySpendingTotals(db: Database.Database, maximumRequest: number) {
   const monthStart = `${new Date().toISOString().slice(0, 7)}-01`;
-  const totals = db.prepare(`SELECT
+  return db.prepare(`SELECT
     COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos, ?)), 0) AS lifetime,
     COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(cost_nanos, reserved_cost_nanos, ?) ELSE 0 END), 0) AS monthly
     FROM provider_usage WHERE status <> 'rejected' AND provider = 'openai'`)
-    .get(budget.maxRequestNanos, monthStart, budget.maxRequestNanos) as { lifetime: number; monthly: number };
+    .get(maximumRequest, monthStart, maximumRequest) as { lifetime: number; monthly: number };
+}
+
+export function remainingMonthlyAllowance(db: Database.Database, budget: MonthlyBudget) {
+  const totals = monthlySpendingTotals(db, budget.maxRequestNanos);
+  return Math.max(0, Math.min(budget.monthlyLimitNanos - totals.monthly,
+    (budget.approvedPlanLimitNanos ?? Infinity) - totals.lifetime));
+}
+
+export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget): void {
+  const totals = monthlySpendingTotals(db, budget.maxRequestNanos);
   if (totals.monthly + budget.maxRequestNanos > budget.monthlyLimitNanos) {
     throw new InferenceStop("budget", "OpenAI API monthly spending limit reached.");
   }
@@ -199,8 +215,23 @@ function toolCalls(value: unknown): InferenceToolCall[] | undefined {
   });
 }
 
+export type SubagentCapability = "text" | "workspace-tools";
+export type BoundedModelOption = {
+  provider: "openrouter" | "openai";
+  model: string;
+  available: boolean;
+  capabilities: SubagentCapability[];
+  priceNanosPerToken: { input: number; output: number };
+  priceBasis: string;
+  requestCeilingNanos: number;
+  remainingAllowanceNanos: number;
+  minimumReservationNanos: number;
+  reservation: "request-ceiling" | "token-count";
+};
+
 export interface OpenRouterClient extends InferenceClient {
   chat(messages: ChatMessage[], options?: ChatOptions): Promise<InferenceResponse>;
+  boundedModel?: () => BoundedModelOption;
 }
 
 export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
@@ -245,6 +276,20 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
   return {
     getDefaultModel: () => OPENROUTER_MODEL,
     setLowComputeMode: () => {},
+    boundedModel: options.boundRequestCost && requestCeilingNanos !== undefined ? () => {
+      const totals = spendingTotals(db, requestCeilingNanos);
+      return {
+        provider: "openrouter", model: OPENROUTER_MODEL,
+        available: Boolean(apiKey) && (!options.verifyCap || checkedKey),
+        capabilities: ["text", "workspace-tools"],
+        priceNanosPerToken: { input: maxPrice.prompt * 1000, output: maxPrice.completion * 1000 },
+        priceBasis: "Pinned OpenRouter maximum input and output prices",
+        requestCeilingNanos,
+        remainingAllowanceNanos: Math.max(0, Math.min(dailyLimitNanos - totals.daily, lifetimeLimitNanos - totals.lifetime)),
+        minimumReservationNanos: requestCeilingNanos,
+        reservation: "request-ceiling",
+      };
+    } : undefined,
     async chat(messages, { maxTokens = 2048, temperature, tools, purpose = "agent_turn", toolChoice, responseFormat } = {}) {
       if (!apiKey) throw new InferenceStop("auth", "No OpenRouter key configured for this agent.");
       if (options.verifyCap && !checkedKey) {
@@ -297,6 +342,7 @@ export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
             : response.status === 402 ? "budget" : "transport";
           if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) mark.run("rejected", attempt);
           await response.body?.cancel();
+          if (response.status === 404) throw new ProviderUnavailable(kind, "OpenRouter returned HTTP 404.");
           throw new InferenceStop(kind, `OpenRouter returned HTTP ${response.status}.`);
         }
         const data = object(await response.json());

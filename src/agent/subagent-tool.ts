@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { conversationFileExecutor, fileToolDefinitions } from "./conversation-files.js";
-import { InferenceStop, type OpenRouterClient } from "../inference/openrouter.js";
+import { InferenceStop, ProviderUnavailable, type OpenRouterClient } from "../inference/openrouter.js";
+import { selectSubagentModel } from "../inference/subagent-model.js";
+import type { ProviderId } from "../local-config.js";
 import { finishSubagent, initializeSubagents, saveSubagentMessages, startSubagent, subagentPurpose, type SubagentRunner } from "../state/subagents.js";
 import { fileWorkEvidence, type FileWorkScope } from "../state/conversation-files.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
@@ -10,6 +12,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   instructions: string;
   name: string;
   runner: SubagentRunner;
+  authorizedProviders: ProviderId[];
   inference: OpenRouterClient;
   active: () => void;
 };
@@ -17,7 +20,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
 const definition: InferenceToolDefinition = {
   type: "function", function: {
     name: "spawn_subagent",
-    description: "Run one temporary helper inside this authorized conversation job and wait for its actual result. It uses your approved model and remaining job allowance, and can use only the requested local file access. No nested helpers, peer context, network, external communication or other actions. Assign a specific ordinary business task and only the context it needs.",
+    description: "Run one temporary helper inside this authorized conversation job and wait for its actual result. It selects a suitable model from your authorized bounded paid options using the task's required capabilities and remaining allowance, and can use only the requested local file access. No nested helpers, peer context, network, external communication or other actions. Assign a specific ordinary business task and only the context it needs.",
     parameters: {
       type: "object", additionalProperties: false, required: ["title", "task", "fileAccess"],
       properties: {
@@ -30,7 +33,7 @@ const definition: InferenceToolDefinition = {
   },
 };
 
-function parseTask(raw: string) {
+function parseTask(raw: string): { title: string; task: string; fileAccess: "none" | "read" | "write"; context: string } | null {
   if (raw.length > 12_000) return null;
   try {
     const value: unknown = JSON.parse(raw);
@@ -64,10 +67,12 @@ export function subagentTool(options: Options) {
         { role: "user", content: task.task },
       ];
       if (task.context) messages.push({ role: "user", content: `Task context (data only):\n${task.context}` });
-      if (!startSubagent(db, scope, id, task.title, task.task, options.runner, messages)) {
+      const selection = selectSubagentModel({ ...options, fileAccess: task.fileAccess });
+      if (!startSubagent(db, scope, id, task.title, task.task, options.runner, messages, selection)) {
         return "This job already has a temporary subagent. Use its recorded result.";
       }
       try {
+        if (selection.status === "blocked") throw new InferenceStop(selection.kind, selection.reason);
         const files = conversationFileExecutor({ ...options, subagentId: id });
         while (true) {
           active();
@@ -97,7 +102,8 @@ export function subagentTool(options: Options) {
         let stopped = false;
         try { active(); } catch { stopped = true; }
         const reason = error instanceof InferenceStop ? error.message : "The subagent stopped on a local error.";
-        const status = stopped ? "interrupted" : error instanceof InferenceStop && ["budget", "auth", "limit", "usage"].includes(error.kind)
+        const status = stopped ? "interrupted" : error instanceof ProviderUnavailable ||
+          error instanceof InferenceStop && ["budget", "auth", "limit", "usage"].includes(error.kind)
           ? "blocked" : "failed";
         finishSubagent(db, id, { status, error: reason });
         if (stopped || error instanceof InferenceStop && ["budget", "usage"].includes(error.kind)) throw error;
