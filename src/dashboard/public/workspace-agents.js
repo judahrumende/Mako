@@ -1,4 +1,4 @@
-import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, get, jobPath, link, localTime, readAgentJobDraft, saveAgentJobDraft } from "./workspace-ui.js";
+import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobPath, link, localTime, readAgentJobDraft, saveAgentJobDraft } from "./workspace-ui.js";
 import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
 import { confirmedRunning } from "./workspace-activity.js";
 import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
@@ -147,7 +147,8 @@ export async function mountAgents(root) {
     return label;
   }), el("span", "agents-host", "Local workspace · 1 host"));
   const preview = el("dialog", "ac-dialog agents-source-dialog"); preview.setAttribute("aria-label", "Source details");
-  let fleet, overview, selected, detail, run, stale = false, detailStale = false, runStale = false, currentContext = "Home";
+  let requestedFile = params.has("run") ? params.get("file") : null;
+  let fleet, overview, selected, detail, run, stale = false, detailStale = false, runStale = false, currentContext = requestedFile ? "Files" : "Home";
   let contextRead, contextRequest;
   let connections, connectionError = false, connectionsRequest;
   let initialized = false, chiefMounted = false, refreshing = false, previewOrigin;
@@ -514,12 +515,26 @@ export async function mountAgents(root) {
       case "Files": {
         const pendingOutput = data?.groups.some(item => ["active", "planned"].includes(item.name) && item.count > 0)
           || data?.pendingMessages.some(item => !item.dispatchError);
+        const linkedFile = requestedFile && work?.kind === "job" && data && !unavailable;
+        const exactFile = linkedFile && data.files?.some(file => file.path === requestedFile && file.jobId === work.id && file.operation === "write_file");
         files.update(selected.id, work, data?.files, work ? unavailable ? "File provenance unavailable for selected work."
           : !data ? "Checking file provenance…"
           : data.files?.length ? null
           : pendingOutput ? "Work is pending. No linked file output has been recorded."
-          : "No file provenance was recorded for this work." : null);
-        content = [files.element, group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded.")];
+          : "No file provenance was recorded for this work." : null, exactFile ? requestedFile : null);
+        content = [
+          ...(linkedFile && !exactFile ? [empty("This file reference is unavailable for the selected job.")] : []),
+          files.element,
+          ...(selected.id === "chief-of-staff" ? [group("Delegated Worker outputs", (data?.delegatedOutputs ?? []).map(output =>
+            key(el("div", "agents-research-row",
+              el("strong", "", output.workerName),
+              ...(output.files.length ? output.files.map(file => el("div", "agents-file-path", link(file.path, fileWorkPath(file)))) :
+                [empty(output.status === "unavailable" ? "Output references unavailable." : "No output file recorded.")]),
+              output.workerConversationId ? link("View Worker conversation", route(output.workerId, { chat: output.workerConversationId }), "ws-link") : null),
+            `delegated-files-${output.delegationId}`)),
+          unavailable || !data ? fallback : "No delegated output references recorded.")] : []),
+          group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded.")];
+        if (exactFile) requestedFile = null;
         break;
       }
       default: content = [group("Needs you", jobGroup("review", [
@@ -560,7 +575,7 @@ export async function mountAgents(root) {
     item.id = `agents-context-${name.toLowerCase()}`; item.setAttribute("role", "tab"); item.setAttribute("aria-controls", inspectorBody.id); item.setAttribute("aria-selected", String(name === currentContext)); item.tabIndex = name === currentContext ? 0 : -1;
     inspectorTabs.append(item);
   }
-  inspectorBody.setAttribute("aria-labelledby", "agents-context-home"); bindTabKeys(inspectorTabs, true);
+  inspectorBody.setAttribute("aria-labelledby", `agents-context-${currentContext.toLowerCase()}`); bindTabKeys(inspectorTabs, true);
   drawer.addEventListener("close", () => { if (drawer.open) return; layout.append(inspector); if (contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true }); });
   matchMedia("(min-width: 1200px)").addEventListener("change", event => { if (event.matches && drawer.open) drawer.close(); });
   function mountStage() {
@@ -661,6 +676,7 @@ export async function mountAgents(root) {
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
     root.setAttribute("aria-busy", "false");
     mountStage(); initialized = true;
+    if (requestedFile && !matchMedia("(min-width: 1200px)").matches) contextTrigger.click();
   }
   async function refreshContext() {
     const url = contextUrl();

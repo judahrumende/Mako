@@ -1,4 +1,4 @@
-import { el, link, button, get, jobPath, proposalPath, workspaceIcon as glyph } from "./workspace-ui.js";
+import { el, link, button, get, jobPath, proposalPath, fileWorkPath, workspaceIcon as glyph } from "./workspace-ui.js";
 import { renderJobDraft, copyJob } from "./job-export.js";
 import { confirmedRunning, dispatchLabel, teamStatus } from "./workspace-activity.js";
 import { createRunActivity } from "./workspace-run-activity.js";
@@ -722,9 +722,13 @@ function renderTurn(turn, message) {
     const details = el("details", "", el("summary", "chief-meta", "Assignment details"),
       el("p", "chief-meta", row.task), row.output ? el("p", "chief-meta", row.output) : null);
     details.dataset.chiefDetail = `delegation-details-${row.id}`;
+    const files = row.outputs?.files ?? [];
     return el("div", "chief-approval",
       el("div", "", el("strong", "", `${row.workerName} · ${labels[row.state] ?? "Status unavailable"}`),
-        row.error ? el("p", "chief-turn-error", row.error) : null, details),
+        row.error ? el("p", "chief-turn-error", row.error) : null, details,
+        files.length ? el("div", "chief-meta", "Worker workspace outputs · Current contents checked on open",
+          ...files.map(file => el("div", "", focusKey(link(file.path, fileWorkPath(file)), `delegated-file-${row.id}-${file.path}`))))
+          : row.outputs?.status === "unavailable" ? el("p", "chief-meta", "Worker output references unavailable.") : null),
       row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
         `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
   });

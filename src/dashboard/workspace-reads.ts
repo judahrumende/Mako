@@ -7,6 +7,7 @@ import { JobStore, chiefChatJobPrefix, workerChatJobPrefix, conversationJobPrefi
 import { dispatcherObservations, fleetPaused } from "../supervisor.js";
 import { chiefActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
 import { fileWorkEvidence, fileWorkScope } from "../state/conversation-files.js";
+import { delegatedOutputsForJobs } from "./delegated-files.js";
 import { researchEvidence, sourceEvidence } from "../state/conversation-research.js";
 import { mailEvidence } from "../state/conversation-mail.js";
 import { jobAttempts, usageToReview } from "../inference/openrouter.js";
@@ -336,6 +337,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
     }).length;
     return { checkedAt, available, work, groups, results, jobIds, historicalPartial, conversation,
       files: fileWorkEvidence(db, agentId, jobIds),
+      delegatedOutputs: agentId === "chief-of-staff" ? delegatedOutputsForJobs(db, jobIds) : [],
       research: researchEvidence(agentId, jobIds),
       mail: mailEvidence(db, agentId, jobIds),
       sourceEvidence: sourceEvidence(agentId, jobIds),

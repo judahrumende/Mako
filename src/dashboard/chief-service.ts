@@ -18,6 +18,7 @@ import { chiefModelCatalog, parseChiefModelSelection, requireChiefModel } from "
 import { conversationTitle, createWorkSession, decideWorkSession, initializeWorkSessions, workSessionEvidence, type SessionRoute } from "./work-sessions.js";
 import { conversationMemory } from "./conversation-memory.js";
 import { delegationsForJob, type Delegation, type DelegationResult } from "./delegation-service.js";
+import { delegatedOutputs } from "./delegated-files.js";
 import { subagentsForJob } from "../state/subagents.js";
 
 const chief = "chief-of-staff";
@@ -249,7 +250,7 @@ function publicJob(agentId: string, db: Database.Database, message: Message) {
     delegation: message.delegationId && message.originConversationId ? {
       id: message.delegationId, originConversationId: message.originConversationId, originJobId: message.originJobId,
     } : undefined,
-    delegations: agentId === chief ? delegationsForJob(db, id) : [],
+    delegations: agentId === chief ? delegationsForJob(db, id).map(row => ({ ...row, outputs: delegatedOutputs(row) })) : [],
     workMode: fileWorkScope(db, id) ? "files" : "text",
     state: job?.state ?? (message.dispatchError ? "failed" : "queued"),
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,

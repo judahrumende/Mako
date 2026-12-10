@@ -147,7 +147,8 @@ function agentExplorer(agentId, scoped) {
     provenance.dataset.signature = signature;
     provenance.replaceChildren(...(records.length ? records.slice(0, 5).map(record =>
       el("div", "", `${{ write_file: "Written", read_file: "Read", mkdir: "Folder created or observed" }[record.operation]} in `,
-        link("job record", jobPath(agentId, record.jobId), "ws-link")))
+        link("job record", jobPath(agentId, record.jobId), "ws-link"),
+        " · ", link("Conversation", `/agents?${new URLSearchParams({ bot: agentId, chat: record.conversationId })}`, "ws-link")))
       : [document.createTextNode(evidence ? "Originating work unknown." : "File provenance unavailable.")]));
   }
 
@@ -209,17 +210,20 @@ function agentExplorer(agentId, scoped) {
       }
       renderTree();
     } else {
-      if (selected !== path) {
-        selected = path;
-        filename.textContent = path;
-        renderProvenance();
-        preview.hidden = false;
-        previewState("Opening file…");
-        void loadPreview();
-        preview.scrollIntoView({ block: "nearest" });
-      }
+      selectPreview(path);
       renderTree();
     }
+  }
+
+  function selectPreview(path) {
+    if (selected === path) return;
+    selected = path;
+    filename.textContent = path;
+    renderProvenance();
+    preview.hidden = false;
+    previewState("Opening file…");
+    void loadPreview();
+    preview.scrollIntoView({ block: "nearest" });
   }
 
   function focusRow(path) {
@@ -278,6 +282,11 @@ function agentExplorer(agentId, scoped) {
   renderTree();
   return {
     root, refresh,
+    openReference(path) {
+      for (let folder = parent(path); folder !== "."; folder = parent(folder)) expanded.add(folder);
+      selectPreview(path);
+      renderTree();
+    },
     setEvidence(records) {
       evidence = records;
       associations = new Map();
@@ -309,7 +318,7 @@ export function createFileExplorer() {
   return {
     element,
     hide() { explorer?.hide(); },
-    update(agentId, work, records, message) {
+    update(agentId, work, records, message, requestedFile) {
       if (owner !== agentId) {
         owner = agentId;
         explorers.clear();
@@ -333,6 +342,7 @@ export function createFileExplorer() {
       }
       if (!element.contains(explorer.root)) element.replaceChildren(explorer.root);
       explorer.setEvidence(records);
+      if (requestedFile) explorer.openReference(requestedFile);
       void explorer.refresh();
     },
   };

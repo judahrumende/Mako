@@ -41,6 +41,7 @@ export function agentSetupEmpty() {
 
 export const agentPath = id => id === "new" ? "/agents?agent=new" : `/agents/${encodeURIComponent(id)}`;
 export const jobPath = (agent, id) => `/jobs/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`;
+export const fileWorkPath = file => `/agents?${new URLSearchParams({ bot: file.agentId, run: file.jobId, file: file.path })}`;
 export const proposalPath = id => `/inbox/worker-proposals/${encodeURIComponent(id)}`;
 
 export async function get(url, options = {}) {

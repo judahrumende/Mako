@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { fileWorkActivity, fileWorkScope } from "./conversation-files.js";
+import { delegatedFileReadActivity } from "./delegated-file-reads.js";
 import { researchEvidence, sourceEvidence } from "./conversation-research.js";
 import { mailEvidence } from "./conversation-mail.js";
 
@@ -113,7 +114,7 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
   }));
   const history: PublicActivity[] = [...lifecycle.filter(event => event.boundary === "start"), ...operations,
     ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
-  const files = fileWorkActivity(db, jobId);
+  const files = [...fileWorkActivity(db, jobId), ...delegatedFileReadActivity(db, jobId)];
   const scope = fileWorkScope(db, jobId);
   const research: PublicActivity[] = scope ? researchEvidence(scope.agentId, [jobId]).map(search => ({
     label: "Searched public web",

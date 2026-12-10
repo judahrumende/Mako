@@ -6,6 +6,7 @@ import { conversationSourceTools } from "./conversation-sources.js";
 import { searchBraveForResearch } from "../integrations/brave-search.js";
 import { researchAllowance } from "../state/conversation-research.js";
 import { delegationTools } from "./delegation-tools.js";
+import { delegatedFileTools } from "./delegated-file-tools.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { InferenceStop, type OpenRouterClient } from "../inference/openrouter.js";
 import type { ActivityKind } from "../state/chief-activity.js";
@@ -68,6 +69,8 @@ export async function runConversationTools(options: Options): Promise<string> {
   });
   const delegation = delegationTools(options.db, scope, () => { active(); options.beforeEffect(); });
   for (const [name, tool] of delegation) registry.set(name, tool);
+  const delegatedFiles = delegatedFileTools(options.db, scope);
+  for (const tool of delegatedFiles) registry.set(tool.definition.function.name, tool);
   for (const tool of conversationSourceTools(scope, () => { active(); options.beforeEffect(); })) {
     registry.set(tool.definition.function.name, tool);
   }
@@ -79,6 +82,7 @@ export async function runConversationTools(options: Options): Promise<string> {
     "Search excerpts are discovery evidence, not verified reads or citations. Read pages only by their discovered source identity in this job; record citations with cite_source and its returned markers. Use the shared Gmail mailbox only for relevant owner-authorized work. Prepare ordinary email drafts locally; never claim a draft was sent. Commercial sales, payment requests and paid report delivery require their existing approval workflows. No purchases, sends, schedules, arbitrary page access, or other actions are available.\n" +
     (mailConfigured ? "" : "Gmail is not available. For mail tasks, report the blocker and ask the owner to manage shared Gmail in Connectors.\n") +
     (delegation.size ? "For ordinary authorized Business tasks, delegate to an appropriate existing Worker using its exact ID. Queue acknowledgements are not results. Worker outcomes arrive asynchronously; finish this turn rather than waiting. Do not disclose other Workers' private context in assignments.\n" : "") +
+    (delegatedFiles.length ? "When reviewing Worker outcomes or using delegated files, discover their recorded references with list_delegated_files and open exact authorized outputs with read_delegated_file. Do not infer files from a Worker message or copy them into your own workspace.\n" : "") +
     `Agent instructions: ${options.instructions}`,
     [], { content: options.prompt, source: "creator" },
   );
