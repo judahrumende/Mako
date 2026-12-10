@@ -7,6 +7,7 @@ import { searchBraveForResearch } from "../integrations/brave-search.js";
 import { researchAllowance } from "../state/conversation-research.js";
 import { delegationTools } from "./delegation-tools.js";
 import { delegatedFileTools } from "./delegated-file-tools.js";
+import { growthStatusForAgent } from "../dashboard/growth-service.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { InferenceStop, type OpenRouterClient } from "../inference/openrouter.js";
 import type { ActivityKind } from "../state/chief-activity.js";
@@ -74,6 +75,20 @@ export async function runConversationTools(options: Options): Promise<string> {
   for (const [name, tool] of delegation) registry.set(name, tool);
   const delegatedFiles = delegatedFileTools(options.db, scope);
   for (const tool of delegatedFiles) registry.set(tool.definition.function.name, tool);
+  if (scope.agentId === "chief-of-staff") {
+    registry.set("growth_status", {
+      definition: { type: "function", function: {
+        name: "growth_status",
+        description: "Read actual funded work, business stage, verified receipts and available AUD capital for an owner-reviewed proposal.",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      } },
+      advertised: true,
+      run: () => {
+        try { return growthStatusForAgent(); }
+        catch { return "Growth status unavailable. Do not infer funding or demand."; }
+      },
+    });
+  }
   for (const tool of conversationSourceTools(scope, () => { active(); options.beforeEffect(); })) {
     registry.set(tool.definition.function.name, tool);
   }

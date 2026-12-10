@@ -94,6 +94,8 @@ it("delegates real routine work, links both chats and returns an actual Worker r
         originJobId: assigned.originJobId }), state: "running" }),
     ] });
     const workerRequest = requests.find(raw => raw.includes("You are Alpha."))!;
+    expect(requests[0]).toContain("worker-proposal");
+    expect(requests[0]).toContain('"name":"growth_status"');
     expect(JSON.parse(workerRequest).messages.at(-1).content).toContain(task);
     expect(workerRequest).not.toContain("Beta private role");
     expect(workerRequest).not.toContain('"name":"delegate_work"');

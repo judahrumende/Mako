@@ -182,6 +182,14 @@ export function growthSnapshot() {
   return withFinanceDatabase(inspectGrowth);
 }
 
+export function growthStatusForAgent() {
+  const { stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
+    growthAvailableCents, reconciled, methods, nextAction, orders } = growthSnapshot();
+  return JSON.stringify({ stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
+    growthAvailableCents, reconciled, methods, nextAction,
+    fundedReferences: orders.filter(order => order.paid && !order.deliveryReceipt).map(order => order.invoiceId).slice(0, 10) });
+}
+
 export function growthWorkerAuthority(snapshot: ReturnType<typeof growthSnapshot>) {
   const usedReferences = new Set(snapshot.workers.map(worker => worker.reference));
   const fundedReferences = [

@@ -222,7 +222,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (fileWork) {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: fileWork, name: config.name,
-            instructions: [config.instructions, config.businessAssignment?.procedure].filter(Boolean).join("\n\n"),
+            instructions: [
+              config.instructions,
+              id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
+              config.businessAssignment?.procedure,
+            ].filter(Boolean).join("\n\n"),
             prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },

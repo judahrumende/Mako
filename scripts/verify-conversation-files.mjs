@@ -24,7 +24,12 @@ const fixture = createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   const turn = ++turns;
-  assert.deepEqual(payload.tools.map(tool => tool.function.name).sort(), ["list_files", "mkdir", "read_file", "spawn_subagent", "write_file"]);
+  const fileTools = ["list_files", "mkdir", "read_file", "spawn_subagent", "write_file"];
+  const chiefTools = ["delegate_work", "growth_status", "list_delegated_files", "list_worker_conversations",
+    "read_delegated_file", "read_worker_conversation"];
+  assert.deepEqual(payload.tools.map(tool => tool.function.name).sort(), [
+    ...fileTools, ...(turn >= 4 ? chiefTools : []),
+  ].sort());
   if (turn === 2) await update;
   if (turn === 3) await answer;
   const calls = turn === 1 ? [

@@ -4,14 +4,18 @@
 
 **Blocked by:** 17: Real subagent spawning.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] A parent can initiate multiple independent Subagent tasks under one active top-level job.
-- [ ] At least two authorized Subagents can execute simultaneously, with independent actual states and results visible in the parent Conversation.
-- [ ] The parent can receive each result as it completes without serializing unrelated work or blocking the child execution resource.
-- [ ] Concurrent Subagents retain separate task identities, messages, activity, and file provenance. Concurrent output operations do not lose unrelated recorded results.
-- [ ] All children inherit parent authorization and share the parent's financial and execution limits. Their concurrent reservations cannot collectively exceed the available budget.
-- [ ] When execution capacity or authorization is exhausted, additional tasks remain queued or blocked with an accurate reason.
-- [ ] A failure or interruption in one Subagent does not fabricate success or duplicate the work of another. Parent progress and remaining work reflect the actual outcomes.
-- [ ] Preserve one active top-level job per permanent agent and independent Business accounting.
-- [ ] Use delayed provider fixtures to demonstrate actual overlapping child execution, parent result collection, simultaneous spending enforcement, and recovery of recorded activity.
+- [x] A parent can initiate multiple independent Subagent tasks under one active top-level job.
+- [x] At least two authorized Subagents can execute simultaneously, with independent actual states and results visible in the parent Conversation.
+- [x] The parent can receive each result as it completes without serializing unrelated work or blocking the child execution resource.
+- [x] Concurrent Subagents retain separate task identities, messages, activity, and file provenance. Concurrent output operations do not lose unrelated recorded results.
+- [x] All children inherit parent authorization and share the parent's financial and execution limits. Their concurrent reservations cannot collectively exceed the available budget.
+- [x] When execution capacity or authorization is exhausted, additional tasks remain queued or blocked with an accurate reason.
+- [x] A failure or interruption in one Subagent does not fabricate success or duplicate the work of another. Parent progress and remaining work reflect the actual outcomes.
+- [x] Preserve one active top-level job per permanent agent and independent Business accounting.
+- [x] Use delayed provider fixtures to demonstrate actual overlapping child execution, parent result collection, simultaneous spending enforcement, and recovery of recorded activity.
+
+## Comments
+
+Integrated in `abf1964`. Two active children per parent share atomic cost and token reservations. The combined 29-test provider and subagent regression run passed. The browser fixture verified completion of one child during sibling work, live cards and recovery.
