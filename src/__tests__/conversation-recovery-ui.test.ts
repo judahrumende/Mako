@@ -4,7 +4,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
-import { initializeAgent } from "../local-config.js";
+import { initializeAgent, setUnattended } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { saveResearchAllowance } from "../state/conversation-research.js";
 
@@ -54,6 +54,7 @@ it("keeps worker response links focused while streaming and preserves saved conv
         ...JSON.parse(fs.readFileSync(config, "utf8")),
         providerChain: ["openai", "chatgpt"], unattended: false,
       }));
+      setUnattended(directory, { monthlyLimitNanos: 100_000_000, maxRequestNanos: 2_000_000 });
     }
     privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
     saveResearchAllowance(false, 5);
@@ -69,7 +70,7 @@ it("keeps worker response links focused while streaming and preserves saved conv
     for (const width of [1268, 390]) {
       await page.setViewportSize({ width, height: 789 });
       await page.goto(`${origin}/agents?bot=alpha&new=1`);
-      await page.getByLabel("Conversation work mode").selectOption("text");
+      await page.getByLabel("Conversation work mode").selectOption(width === 1268 ? "files" : "text");
       await page.getByLabel("Message alpha", { exact: true }).fill(`Draft the ${width} checklist.`);
       await page.getByRole("button", { name: "Send message", exact: true }).click();
       const answer = page.locator(".worker-chat-turn .agents-job-answer");

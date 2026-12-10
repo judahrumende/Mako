@@ -96,6 +96,8 @@ function createSubagentCard(runKey, id) {
           attempt.failureReason].filter(Boolean).join(" · ")))) : null,
       child.activity.length ? section("Workspace activity", ...child.activity.map(event => el("p", "",
         [clock.format(new Date(event.at)), event.label, event.detail, event.status].filter(Boolean).join(" · ")))) : null,
+      child.connectorEvidenceUnavailable?.length ? section("Evidence unavailable",
+        el("p", "", child.connectorEvidenceUnavailable.join(" · "))) : null,
       child.files.length ? section("Associated files", ...child.files.map(file => el("p", "",
         `${file.path} · ${file.operation}`))) : null,
       child.result ? section("Result", el("p", "", child.result)) : null,

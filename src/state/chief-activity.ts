@@ -115,7 +115,7 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
   const history: PublicActivity[] = [...lifecycle.filter(event => event.boundary === "start"), ...operations,
     ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
   const files = [...fileWorkActivity(db, jobId), ...delegatedFileReadActivity(db, jobId)];
-  const connectors = connectorWorkActivity(db, jobId);
+  const { activity: connectors } = connectorWorkActivity(db, jobId);
   if (!files.length && !connectors.length) return history;
   return [...history.filter(event => event.boundary !== "finish"), ...files, ...connectors,
     ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
@@ -123,10 +123,15 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
 
 type ConnectorActivity = PublicActivity & { subagentId: string | null };
 
-export function connectorWorkActivity(db: Database.Database, jobId: string): ConnectorActivity[] {
+export function connectorWorkActivity(db: Database.Database, jobId: string) {
   const scope = fileWorkScope(db, jobId);
-  if (!scope) return [];
-  const research: ConnectorActivity[] = researchEvidence(scope.agentId, [jobId]).map(search => ({
+  const unavailable: string[] = [];
+  if (!scope) return { activity: [], unavailable };
+  function read<T>(name: string, action: () => T[]): T[] {
+    try { return action(); }
+    catch { unavailable.push(name); return []; }
+  }
+  const research: ConnectorActivity[] = read("Research searches", () => researchEvidence(scope.agentId, [jobId])).map(search => ({
     label: "Searched public web",
     subagentId: search.subagentId,
     at: search.at,
@@ -134,7 +139,7 @@ export function connectorWorkActivity(db: Database.Database, jobId: string): Con
     status: { succeeded: "Completed", failed: "Failed", reserved: "Outcome unconfirmed", blocked: "Blocked" }[search.status],
     detail: [search.query, search.detail].filter(Boolean).join(" · "),
   }));
-  const mail: ConnectorActivity[] = mailEvidence(db, scope.agentId, [jobId]).map(operation => ({
+  const mail: ConnectorActivity[] = read("Gmail operations", () => mailEvidence(db, scope.agentId, [jobId])).map(operation => ({
     label: operation.label, at: operation.at,
     subagentId: operation.subagentId,
     kind: operation.status === "failed" || operation.status === "blocked" ? "warning" : "tool",
@@ -142,11 +147,13 @@ export function connectorWorkActivity(db: Database.Database, jobId: string): Con
     detail: [operation.query, operation.threadId ? `Thread ${operation.threadId}` : null,
       operation.draft?.subject, operation.detail].filter(Boolean).join(" · "),
   }));
-  const pages = sourceEvidence(scope.agentId, [jobId]);
-  const pageActivity: ConnectorActivity[] = [
-    ...pages.sources.flatMap(source => source.attempts.map(attempt => ({ attempt, title: source.title }))),
-    ...pages.unassociated.map(attempt => ({ attempt, title: "Unassociated source" })),
-  ].map(({ attempt, title }) => ({
+  const pageActivity: ConnectorActivity[] = read("Source records", () => {
+    const pages = sourceEvidence(scope.agentId, [jobId]);
+    return [
+      ...pages.sources.flatMap(source => source.attempts.map(attempt => ({ attempt, title: source.title }))),
+      ...pages.unassociated.map(attempt => ({ attempt, title: "Unassociated source" })),
+    ];
+  }).map(({ attempt, title }) => ({
     label: attempt.operation === "cite" ? "Reference source" : "Access public page",
     subagentId: attempt.subagentId,
     at: attempt.at,
@@ -154,5 +161,5 @@ export function connectorWorkActivity(db: Database.Database, jobId: string): Con
     status: { pending: "Outcome unconfirmed", read: "Verified read", cited: "Explicit reference", blocked: "Blocked", failed: "Failed" }[attempt.status],
     detail: `${title} · ${attempt.detail}`,
   }));
-  return [...research, ...mail, ...pageActivity];
+  return { activity: [...research, ...mail, ...pageActivity], unavailable };
 }
