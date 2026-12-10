@@ -20,3 +20,7 @@
 ## Comments
 
 Integrated in `1346f7a`. Four concurrent workers share fleet capacity with one active top-level job per agent. Typecheck and 15 integrated job, activity, parallel execution, and report payment gate tests passed. Provider-managed account quotas remain provider-managed.
+
+Review fix `984afd2` defers a job while its provider key is busy instead of recording an authentication failure. Typecheck and 13 integrated regressions passed.
+
+Legacy manual OpenRouter jobs and model probes retain their existing key-cap and local spend preflight behavior. They do not have a per-request monetary reservation, so a request can exceed the remaining local budget. New automatic work must use an applicable approved spending ceiling.

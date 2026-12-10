@@ -19,3 +19,5 @@
 ## Comments
 
 Integrated in `da20132`. The real dashboard sidebar fixture and typecheck passed after integration.
+
+Review fixes in `18474e5` restore visible timing, retain last-confirmed blocked status, label stale chat history, and fetch detailed current job evidence. The expanded dashboard check passed.
