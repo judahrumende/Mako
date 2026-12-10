@@ -19,3 +19,5 @@
 ## Comments
 
 Integrated in `abbece7`. Typecheck, 27 integrated regressions, Worker conversation browser fixture, and updated sidebar fixture passed. Chief supervisory context includes bounded Worker conversation excerpts; cross-session memory retrieval is ticket 05.
+
+Review identified history pagination and ordering, definitive rejection recovery, and conversation controls that need correction. A focused fix is in progress. Targeted Chief access to older Worker conversation evidence must be completed with the tool-enabled delegation slice (ticket 08).
