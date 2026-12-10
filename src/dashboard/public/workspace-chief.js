@@ -879,7 +879,7 @@ function renderComposer() {
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
     active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
-      : $("work-mode").value === "files" ? "Authorized work, research and Worker assignments · Approved limits apply."
+      : $("work-mode").value === "files" ? "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;

@@ -332,17 +332,21 @@ async function requestSalesJson(saved: Session, url: string, init: RequestInit, 
     return await requestJson(url, init, limit);
   } catch (error) {
     if (error instanceof GmailRequestError && error.accessRejected) {
-      await withCredentials(async () => {
-        const current = session();
-        if (current && current.accessToken === saved.accessToken && current.refreshToken === saved.refreshToken &&
-            current.expiresAt === saved.expiresAt && current.clientId === saved.clientId &&
-            current.clientSecret === saved.clientSecret && current.email === saved.email) {
-          failedMailCheck(current, error);
-        }
-      }).catch(() => undefined);
+      await withCurrentMailSession(saved, current => failedMailCheck(current, error)).catch(() => undefined);
     }
     throw error;
   }
+}
+
+function withCurrentMailSession(saved: Session, update: (current: Session) => void) {
+  return withCredentials(async () => {
+    const current = session();
+    if (current && current.accessToken === saved.accessToken && current.refreshToken === saved.refreshToken &&
+        current.expiresAt === saved.expiresAt && current.clientId === saved.clientId &&
+        current.clientSecret === saved.clientSecret && current.email === saved.email) {
+      update(current);
+    }
+  });
 }
 
 function header(payload: Record<string, unknown>, name: string): string {
@@ -453,6 +457,64 @@ function fromAddress(payload: Record<string, unknown>): string {
   if (emailAddress(from)) return from;
   const address = /^[^<>]*<([^<>]+)>$/.exec(from)?.[1];
   return emailAddress(address) ? address : "";
+}
+
+export class OrdinaryMailAccessError extends Error {}
+
+async function readOrdinaryMail<T extends object>(read: (saved: Session, headers: HeadersInit) => Promise<T>) {
+  let saved: Session;
+  try {
+    saved = await access();
+  } catch {
+    throw new OrdinaryMailAccessError("Gmail access could not be confirmed. Connect or reconnect Gmail.");
+  }
+  try {
+    const result = await read(saved, { Authorization: `Bearer ${saved.accessToken}` });
+    await withCurrentMailSession(saved, current =>
+      privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session)));
+    return { mailbox: saved.email.toLowerCase(), ...result };
+  } catch (error) {
+    if (error instanceof GmailRequestError && error.accessRejected) {
+      throw new OrdinaryMailAccessError("Gmail rejected read access. Reconnect Gmail in Connectors.");
+    }
+    throw error;
+  }
+}
+
+export function searchOrdinaryMail(query: string) {
+  return readOrdinaryMail(async (saved, headers) => {
+    const params = new URLSearchParams({ q: query, maxResults: "5" });
+    const data = await requestSalesJson(saved, `${gmail}/threads?${params}`, { headers });
+    const found = data.threads ?? (data.resultSizeEstimate === 0 ? [] : null);
+    if (!Array.isArray(found)) throw new Error("Invalid Gmail search response.");
+    const threads = found.slice(0, 5).map(value => {
+      const thread = object(value);
+      if (!gmailId(thread.id)) throw new Error("Invalid Gmail thread reference.");
+      return { threadId: thread.id, snippet: typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "" };
+    });
+    return { threads, hasMore: typeof data.nextPageToken === "string" || found.length > threads.length };
+  });
+}
+
+export function readOrdinaryThread(threadId: string) {
+  const url = threadUrl(threadId, "full");
+  return readOrdinaryMail(async (saved, headers) => {
+    const data = await requestSalesJson(saved, url, { headers }, 1_000_000);
+    const found = threadMessages(data, threadId);
+    const messages = found.slice(-5).map(message => {
+      if (!gmailId(message.id) || message.threadId !== threadId) throw new Error("Invalid Gmail message reference.");
+      const payload = object(message.payload);
+      const text = plainText(payload, 1201);
+      const preview = typeof message.snippet === "string" ? message.snippet.slice(0, 300) : "";
+      return {
+        messageId: message.id, from: fromAddress(payload), subject: header(payload, "subject").slice(0, 300),
+        receivedAt: typeof message.internalDate === "string" && /^\d{1,15}$/.test(message.internalDate) ? Number(message.internalDate) : null,
+        text: text.slice(0, 1200) || preview,
+        previewOnly: !text || text.length > 1200,
+      };
+    });
+    return { threadId, messages, omittedMessages: found.length - messages.length };
+  });
 }
 
 export async function readSalesThread(threadId: string): Promise<SalesMessage[]> {

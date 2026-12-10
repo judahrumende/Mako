@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { fileWorkActivity, fileWorkScope } from "./conversation-files.js";
 import { researchEvidence } from "./conversation-research.js";
+import { mailEvidence } from "./conversation-mail.js";
 
 export interface PublicActivity {
   label: string;
@@ -121,7 +122,14 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
     status: { succeeded: "Completed", failed: "Failed", reserved: "Outcome unconfirmed", blocked: "Blocked" }[search.status],
     detail: [search.query, search.detail].filter(Boolean).join(" · "),
   })) : [];
-  if (!files.length && !research.length) return history;
-  return [...history.filter(event => event.boundary !== "finish"), ...files, ...research,
+  const mail: PublicActivity[] = scope ? mailEvidence(db, scope.agentId, [jobId]).map(operation => ({
+    label: operation.label, at: operation.at,
+    kind: operation.status === "failed" || operation.status === "blocked" ? "warning" : "tool",
+    status: { succeeded: "Completed", failed: "Failed", pending: "Outcome unconfirmed", blocked: "Blocked" }[operation.status],
+    detail: [operation.query, operation.threadId ? `Thread ${operation.threadId}` : null,
+      operation.draft?.subject, operation.detail].filter(Boolean).join(" · "),
+  })) : [];
+  if (!files.length && !research.length && !mail.length) return history;
+  return [...history.filter(event => event.boundary !== "finish"), ...files, ...research, ...mail,
     ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
 }

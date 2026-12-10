@@ -53,7 +53,7 @@ export function mountWorkerChat(stage, agent, changed) {
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
   mode.append(new Option("Authorized work", "files"), new Option("Text reply", "text"));
-  mode.title = "Use workspace files and enabled public research within approved limits.";
+  mode.title = "Use workspace files, enabled public research and shared Gmail within approved limits.";
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
     location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);
@@ -122,7 +122,7 @@ export function mountWorkerChat(stage, agent, changed) {
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
       : awaiting ? "Checking the saved message…" : active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Wait for the current response."
-      : mode.value === "files" ? "Authorized local work · Approved inference limits apply."
+      : mode.value === "files" ? "Workspace files, enabled research and Gmail read or local draft · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.";
   }
 

@@ -333,6 +333,21 @@ export async function mountAgents(root) {
       meta(search.detail),
       link("View originating job", route(search.agentId, { run: search.jobId }), "agents-task-row")), `research-search-${search.id}`);
   }
+  function mailRow(operation) {
+    const status = { pending: "Outcome unconfirmed", succeeded: "Completed", blocked: "Blocked", failed: "Failed" }[operation.status];
+    const draft = operation.draft;
+    return key(el("div", "agents-research-row",
+      el("strong", "", operation.label),
+      meta(`${status} · ${localTime(operation.at)} · ${operation.agentId}`),
+      ...(operation.mailbox ? [meta(operation.mailbox)] : []),
+      ...(operation.query ? [meta(operation.query)] : []),
+      ...(operation.threadId ? [meta(`Thread ${operation.threadId}`)] : []),
+      meta(operation.detail),
+      ...(operation.references.length ? [meta(`References: ${operation.references.join(", ")}`)] : []),
+      ...(draft ? [el("strong", "", draft.subject), meta(`To: ${draft.to}`),
+        el("details", "", el("summary", "", "View local draft"), el("div", "agents-mail-draft-body", draft.body))] : []),
+      link("View originating job", route(operation.agentId, { run: operation.jobId }), "agents-task-row")), `gmail-operation-${operation.id}`);
+  }
   function results() {
     const entry = contextSnapshot()?.data?.results;
     if (!entry) return [];
@@ -404,6 +419,8 @@ export async function mountAgents(root) {
       case "Connectors": {
         content = [group("Ordinary research usage", research().map(researchRow),
           unavailable || !data ? "Research usage unavailable." : "No research requests recorded in this context."),
+          group("Gmail usage", (data?.mail ?? []).map(mailRow),
+            unavailable || !data ? "Mail usage unavailable." : "No Gmail work recorded in this context."),
           empty("Fleet-wide connection settings."),
           ...(detail?.credentials ?? []).map(item => el("div", "agents-task-row",
           ph("plug"), providerLabel(item.provider), meta(item.configured ? "Configured" : "Not configured")))];

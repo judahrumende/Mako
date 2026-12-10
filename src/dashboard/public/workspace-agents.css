@@ -98,6 +98,7 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-empty { color: var(--ac-quiet); padding: 4px 8px; font-size: var(--ac-caption); }
 .agents-context-body .ac-source { margin: 6px 0; }
 .agents-research-row { display: grid; gap: 4px; padding: 8px 6px; overflow-wrap: anywhere; border-bottom: 1px solid var(--ac-line); }
+.agents-mail-draft-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agents-file-explorer { margin-bottom: 14px; min-width: 0; }
 .agents-file-heading { display: flex; align-items: center; gap: 6px; color: var(--ac-quiet); font-size: var(--ac-caption); padding: 4px; }
 .agents-file-heading strong { font-weight: 600; }

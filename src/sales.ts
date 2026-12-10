@@ -440,6 +440,17 @@ export function salesMailThread(id: string) {
   });
 }
 
+export function requiresCommercialMailReview(mailbox: string, recipient: string, threadId: string | null): boolean {
+  if (!fs.existsSync(path.join(fleetDirectory(), "sales.db"))) return false;
+  return withSales(db => Boolean(db.prepare(`
+    SELECT 1 FROM sales_leads WHERE lower(email)=@recipient OR lower(sourceUrl)='mailto:'||@recipient
+    UNION ALL SELECT 1 FROM sales_suppressed WHERE lower(email)=@recipient
+    UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient OR (lower(account)=@mailbox AND threadId=@threadId)
+    UNION ALL SELECT 1 FROM sales_messages WHERE lower(account)=@mailbox AND threadId=@threadId
+    LIMIT 1
+  `).get({ mailbox: mailbox.toLowerCase(), recipient: recipient.toLowerCase(), threadId })));
+}
+
 export function recordBusinessInbound(account: string, message: BusinessInbound) {
   let email: string;
   try { email = salesEmail(message.from); } catch { return; }
