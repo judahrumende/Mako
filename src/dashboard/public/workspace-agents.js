@@ -25,7 +25,7 @@ function stateOf(job, stale, pauseReason) {
     return stale || expired || !confirmedRunning(job) ? "unavailable" : job.activity === "Waiting for response" ? "waiting" : "running";
   }
   if (job.state === "queued" && new Date(job.dueAt).getTime() > Date.now()) return "planned";
-  if (job.state === "queued" && !stale && pauseReason) return "blocked";
+  if (job.state === "queued" && pauseReason) return "blocked";
   return { queued: "queued", succeeded: "done", failed: "failed", needs_review: "attention" }[job.state] ?? "unavailable";
 }
 
@@ -215,14 +215,20 @@ export async function mountAgents(root) {
     working(agent) ? el("span", "agents-avatar-badge", mark("running")) : null);
   const jobHref = job => route(job.agentId || selected.id, { run: job.id });
   const jobMeta = job => durationLabel(job.startedAt, job.finishedAt ?? job.lastObservedAt) || (job.dueAt ? new Date(job.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
+  const latestJob = () => {
+    const records = jobs(selected);
+    return records.find(job => job.state === "running") ?? records.find(job => job.state === "succeeded") ?? records[0];
+  };
   function jobRow(job, nested = false) {
     const snapshot = contextSnapshot();
     const state = nested ? stateOf(job, isStale({ id: job.agentId || selected.id }))
       : stateOf(job, snapshot?.error, snapshot?.data?.pauseReason);
     const attempt = job.attempts?.at(-1);
     const row = key(link("", jobHref(job), nested ? "agents-child" : "agents-task-row"), `job-${job.agentId}-${job.id}`);
-    const label = state === "blocked" ? "Blocked · Paused" : stateLabels[state];
-    row.append(...[mark(state), runnerMark(attempt?.runner ?? attempt?.provider ?? job.runner), el("span", "agents-truncate", title(job)), meta(nested ? jobMeta(job) : label)].filter(Boolean));
+    const label = stateLabels[state];
+    const timing = jobMeta(job);
+    const metadata = nested ? meta(timing) : el("span", "agents-task-metadata", meta(label), timing ? meta(timing) : null);
+    row.append(...[mark(state), runnerMark(attempt?.runner ?? attempt?.provider ?? job.runner), el("span", "agents-truncate", title(job)), metadata].filter(Boolean));
     if (job.id === runId) row.setAttribute("aria-current", "location");
     const timestamp = ["done", "failed"].includes(state) ? job.finishedAt : ["running", "waiting", "unavailable"].includes(state) ? job.lastObservedAt : job.dueAt;
     row.title = [title(job), label, timestamp != null ? localTime(new Date(timestamp)) : "",
@@ -397,7 +403,7 @@ export async function mountAgents(root) {
         content = selected.id === "chief-of-staff" ? [
           ...chats.map(chat => key(link(el("span", "agents-truncate", chat.title), route(selected.id, { chat: chat.id }), "agents-task-row"), `chat-${chat.id}`)),
           ...(chats.length ? [] : [empty(unavailable || (work ? !data : (!overview || overview.stale || overview.conversationsUnavailable)) ? "Chat status unavailable." : work ? "No conversation linked to this work." : "No conversations yet.")]),
-          ...(!work && overview?.conversationsUnavailable ? [empty("Some conversations unavailable.")] : []),
+          ...(!work && (overview?.stale || overview?.conversationsUnavailable) ? [empty("Last confirmed conversations. Current status unconfirmed.")] : []),
           link("New chat", route(selected.id, { new: true }), "ac-button"),
         ] : [empty("This agent has job runs. Conversations are not available."), detailLink("View job history", "?tab=jobs")];
         break;
@@ -494,7 +500,8 @@ export async function mountAgents(root) {
   }
   function renderRun() {
     if (chiefMounted || !jobTitle) return;
-    const job = runId ? run : jobs(selected).find(item => item.state === "running") ?? jobs(selected).find(item => item.state === "succeeded") ?? jobs(selected)[0];
+    const summary = latestJob();
+    const job = runId ? run : run?.id === summary?.id ? run : summary;
     if (!job) {
       jobTitle.textContent = runId ? "Selected job unavailable" : "No jobs recorded";
       jobActivity.element.hidden = true;
@@ -578,7 +585,7 @@ export async function mountAgents(root) {
       const next = await Promise.allSettled([get("/api/agents"), get("/api/chief/overview")]);
       stale = next[0].status === "rejected" || next[1].status === "rejected";
       if (next[0].status === "fulfilled") fleet = next[0].value;
-      if (next[1].status === "fulfilled") acceptOverview(next[1].value);
+      acceptOverview(next[1].status === "fulfilled" ? next[1].value : null);
       if (!fleet) { root.querySelector(".agents-loading")?.replaceChildren("Agent status unavailable. Retrying…"); return; }
       if (!fleet.agents.length) {
         if (!initialized) {
@@ -594,12 +601,19 @@ export async function mountAgents(root) {
       if (initialized && nextSelected.id !== selected.id) { location.assign(route(nextSelected.id)); return; }
       if (!initialized && params.has("bot") && params.get("bot") !== nextSelected.id) { location.replace(route(nextSelected.id)); return; }
       selected = nextSelected;
-      const records = await Promise.allSettled([get(`/api/agents/${encodeURIComponent(selected.id)}`), runId ? get(`/api${jobPath(selected.id, runId)}`) : Promise.resolve(null), refreshContext()]);
+      const records = await Promise.allSettled([get(`/api/agents/${encodeURIComponent(selected.id)}`), refreshContext()]);
       detailStale = records[0].status === "rejected";
-      runStale = records[1].status === "rejected";
       if (!detailStale) detail = records[0].value;
-      if (!runStale) run = records[1].value;
-      else if (records[1].reason?.status === 404) run = undefined;
+      const target = runId || (!chief() && latestJob()?.id);
+      runStale = false;
+      if (target) {
+        if (run?.id !== target) run = undefined;
+        try { run = await get(`/api${jobPath(selected.id, target)}`); }
+        catch (error) {
+          runStale = true;
+          if (error.status === 404) run = undefined;
+        }
+      } else run = undefined;
       if (!initialized) initialize();
       render();
       if (currentContext === "Connectors") void refreshConnections();

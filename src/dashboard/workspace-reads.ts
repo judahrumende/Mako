@@ -326,7 +326,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
     }).length;
     return { checkedAt, available, work, groups, results, jobIds, historicalPartial, conversation,
       schedules: work.kind === "agent" ? schedules : schedules.filter(row => row.id === scheduleId),
-      pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? null };
+      pendingMessages, chargeReviewCount, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? (jobs.reviews().length ? "Awaiting job review" : null) };
   });
 }
 

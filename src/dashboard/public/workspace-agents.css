@@ -61,6 +61,9 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 :is(.agents-child,.agents-task-row):hover, .agents-child[aria-current] { background: var(--ac-hover); color: var(--ac-ink); }
 .agents-child .ph { margin-inline-end: 4px; }
 .agents-task-row .agents-meta { margin-inline-start: auto; white-space: nowrap; max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
+.agents-task-metadata { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 48%; }
+.agents-task-metadata .agents-meta { margin-inline-start: 0; max-width: none; }
+.agents-task-metadata .agents-meta + .agents-meta { flex-shrink: 0; }
 .agents-layout { display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr); }
 .agents-center { display: grid; grid-template-rows: var(--ac-header) minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--ac-canvas); }
 .agents-work-header { display: flex; min-width: 0; background: var(--ac-tab-idle); border-bottom: 1px solid var(--ac-line); }

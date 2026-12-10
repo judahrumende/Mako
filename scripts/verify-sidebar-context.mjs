@@ -113,7 +113,9 @@ try {
   const run = await runRequest;
   const completed = group("Closed").getByRole("link", { name: /Live Alpha task/ });
   await completed.waitFor();
+  assert.match(await completed.innerText(), /\b\d+s\b/);
   assert.equal(await completed.evaluate(node => node === document.activeElement), true);
+  await page.locator(".agents-job-answer").getByText("Recorded result 1", { exact: true }).waitFor();
   withFinance(finance => {
     for (const [id, merchant] of [[run.id, "Live Alpha purchase"], [old, "Earlier Alpha purchase"]]) {
       finance.propose({ id: `alpha:${id}`, agent: "alpha", merchant, checkout: "https://example.invalid/checkout",
@@ -187,6 +189,17 @@ try {
   await group("Planned").getByText("Blocked Beta task", { exact: true }).waitFor();
   assert.match(await group("Planned").innerText(), /Blocked|Paused/);
   assert.doesNotMatch(await inspector.innerText(), /Earlier Alpha result/);
+  const file = stateFile(agentDirectory("beta"));
+  await rename(file, `${file}.hidden`);
+  await mkdir(file);
+  try {
+    await inspector.getByText(/current status unconfirmed/i).waitFor();
+    assert.match(await group("Planned").innerText(), /Blocked|Paused/);
+  } finally {
+    await rm(file, { recursive: true });
+    await rename(`${file}.hidden`, file);
+  }
+  await inspector.getByText(/current status unconfirmed/i).waitFor({ state: "hidden" });
   // Advance an actual, persisted claim beyond its observation window.
   await post("/api/agents/beta/resume", {});
   seed("beta", jobs => {
@@ -197,7 +210,6 @@ try {
   assert.match(await group("In progress").innerText(), /unavailable/i);
   assert.equal(await group("In progress").locator(".ac-spinner").count(), 0);
   // Cause a real failed read of the selected persisted state, not a mocked response.
-  const file = stateFile(agentDirectory("beta"));
   await rename(file, `${file}.hidden`);
   await mkdir(file);
   try {
@@ -240,6 +252,12 @@ try {
   await scope.selectOption("agent");
   await inspector.getByRole("link", { name: chats[1].title, exact: true }).waitFor();
   assert.equal(await page.locator("#chief-message").inputValue(), "Chief draft");
+  const overviewPath = `${origin}/api/chief/overview`;
+  await page.route(overviewPath, route => route.abort());
+  await inspector.getByText("Last confirmed conversations. Current status unconfirmed.").waitFor();
+  await inspector.getByRole("link", { name: chats[1].title, exact: true }).waitFor();
+  await page.unroute(overviewPath);
+  await inspector.getByText("Last confirmed conversations. Current status unconfirmed.").waitFor({ state: "hidden" });
   await inspector.getByRole("tab", { name: "Home", exact: true }).click();
   await group("Closed").getByText(chats[1].title, { exact: true }).waitFor({ timeout: 25000 });
   await capture("chief-wide");
@@ -248,6 +266,19 @@ try {
   assert.doesNotMatch(await inspector.innerText(), /Second Chief conversation/);
   assert.equal(await page.locator("#chief-message").inputValue(), "Chief draft");
   assert.equal((await get(`/api/jobs/alpha/${run.id}`)).output, "Recorded result 1");
+  seed("chief-of-staff", jobs => {
+    const id = jobs.enqueue("Chief review required");
+    const claim = jobs.claim(Date.now(), Date.now() + 300_000, false, id);
+    jobs.markEffect(claim);
+    jobs.interrupt(claim, "Review required", "retry");
+  });
+  const blockedChat = crypto.randomUUID();
+  await post("/api/chief/conversations", { id: blockedChat, title: "Blocked Chief request" });
+  await post(`/api/chief/conversations/${blockedChat}/messages`, { id: crypto.randomUUID(), text: "Blocked Chief request" });
+  await visit(`/agents?bot=chief-of-staff&chat=${blockedChat}`);
+  const blocked = group("Planned").getByRole("link", { name: /Blocked Chief request/ });
+  await blocked.waitFor();
+  assert.match(await blocked.innerText(), /Blocked/);
   assert.deepEqual(errors, []);
   console.log("Live sidebar context verified with real dashboard and job records.");
 } finally {
