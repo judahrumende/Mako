@@ -1,16 +1,16 @@
 # Graph Report - Automaton clone  (2026-12-10)
 
 ## Corpus Check
-- 332 files · ~1,727,178 words
+- 413 files · ~1,814,337 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 5159 nodes · 13892 edges · 260 communities (215 shown, 45 thin omitted)
-- Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 1062 edges (avg confidence: 0.85)
+- 5807 nodes · 15988 edges · 294 communities (228 shown, 66 thin omitted)
+- Extraction: 93% EXTRACTED · 7% INFERRED · 0% AMBIGUOUS · INFERRED: 1115 edges (avg confidence: 0.84)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1ad6e13a`
+- Built from commit: `fcaf1c4b`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -19,23 +19,23 @@
 - server.ts
 - onlinepay-walkthrough.js
 - job-walkthrough.js
-- workspace-agents.js
+- el
 - enhanced-retriever.ts
-- JobStore
+- .addEventListener
 - injection-defense.ts
-- soul.test.ts
+- agentDirectory
 - work.js
-- yc
-- business-playbook.ts
+- soul.test.ts
+- agent-service.ts
 - status.ts
 - revenue-goals.js
 - task-graph.ts
 - AutomatonDatabase
 - Chief of Staff: Dots visual parity audit and refinement plan
 - Dashboard widget backgrounds and layout
-- local-config.ts
+- orders.ts
 - Archipelago user-flow audit
-- pm
+- bp
 - MemoryIngestionPipeline
 - home.js
 - Implementation and gates
@@ -48,15 +48,15 @@
 - Archipelago architecture
 - cli/package.json
 - observability.test.ts
-- chief-service.ts
+- worker.ts
 - agent-context-aggregator.ts
 - agent.js
 - chief-forecast-visual.js
-- em
+- credentials.ts
 - agent-home-surface-body.md
-- a
+- p1
 - src-dashboard-public-home-html.md
-- a
+- delegation-service.ts
 - compilerOptions
 - First paid report plan
 - business-sales.ts
@@ -69,10 +69,10 @@
 - Grow Archipelago revenue from paid, verified work
 - features/README.md
 - Cloud office
-- st
+- b
 - Operate Archipelago
 - first-paid-report.todo.md
-- n
+- conversation-research.ts
 - get
 - sales.ts
 - Home redesign plan
@@ -81,7 +81,7 @@
 - Archipelago revenue and first-launch implementation plan
 - workspace-setup.js
 - b
-- agent-service.ts
+- openrouter.ts
 - demo-data.ts
 - Add role-based skills and workflow learning to Archipelago
 - dashboard.js
@@ -102,16 +102,16 @@
 - devDependencies
 - portfolio-surface-brief.md
 - src-dashboard-index-html.md
-- el
+- workspace-chief.js
 - .addEventListener
 - business-skills-expansion.todo.md
 - cli/tsconfig.json
-- jt
+- compression-engine.ts
 - growth-service.ts
 - launch.sh
 - exports
 - backup-restore.sh script
-- im
+- it
 - business-skills.todo.md
 - Fix: "Automaton makes no money" + money-losing topup loop
 - Agent banking plan
@@ -119,7 +119,7 @@
 - keywords
 - setup-check.mjs
 - Constitution
-- b
+- Nt
 - revenue-milestones.todo.md
 - agent-revenue-growth-plan.md
 - agent-dashboard-cleanup.todo.md
@@ -130,12 +130,12 @@
 - Chief of Staff: Dots-style conversation redesign
 - manual-payments.todo.md
 - verify-skill.todo.md
-- workspace-ui.js
-- knowledge-store.ts
+- run.js
+- ls
 - revenue-build.todo.md
 - S
 - Report order payment gate
-- orders.ts
+- local-loop.ts
 - spend-tracker.ts
 - archipelago.sh
 - backup-restore.mjs
@@ -146,17 +146,17 @@
 - OpenRouter GLM 5.3 Flash cutover
 - Archipelago customer growth plan
 - prove-mutation.mjs
-- event-stream.ts
+- st
 - openrouter-glm-cutover.todo.md
 - verify-standalone.mjs
 - business-playbooks.todo.md
 - Formal verification skill for report-order payment gate
 - workspace-chief-models.js
-- workspace-sales.js
-- StructuredLogger
+- sm
+- knowledge-store.ts
 - Archipelago Pass 1 handoff
-- Lt
-- compression-engine.ts
+- manual-payments.js
+- event-stream.ts
 - one-setup-revenue.todo.md
 - strict-revenue-build.todo.md
 - Archipelago: whole-workspace experience audit and implementation plan
@@ -164,8 +164,8 @@
 - Implementation order
 - om
 - Archipelago workspace redesign plan
-- better-sqlite3
-- jh
+- revenue-milestones.ts
+- o3
 - Archipelago sidebar redesign plan
 - u
 - job-walkthrough/Scene.tsx
@@ -180,12 +180,12 @@
 - Archipelago project memory
 - tr
 - mcp-sales-implementation.todo.md
-- workspace-sidebar.js
+- workspace-ui.js
 - mcp-sales-plan.todo.md
-- sm
-- openWorkspace
-- 2. Design plan
-- fleetDirectory
+- User Stories
+- workspace-reads.ts
+- onlinepay.ts
+- cm
 - .addEventListener
 - Archipelago cash-first growth strategy
 - simple-git
@@ -193,30 +193,30 @@
 - commercial-pilot-input.ts
 - ulid
 - _u
-- sandbox-checkout.js
+- fn
 - OnlinePay checkout example
-- worker.ts
-- pe
-- .addEventListener
+- better-sqlite3
+- gg
+- mountWorkerChat
 - fix-guide.js
-- 9. Implementation phases
+- by
 - wa
-- 10. Implementation checklist
+- work-sessions.md
 - loadHome
 - memory.test.ts
-- Archipelago workspace
+- yc
 - chief-forecast/mount.tsx
 - 9. Code
 - job-export.test.ts
-- 5. Message design
+- pretty-sink.ts
 - chief-forecast/REHEARSAL.md
-- 10. Assistant
+- conversation-tools.ts
 - @modelcontextprotocol/sdk
 - 3. App shell
-- local-loop.ts
+- 2. Design plan
 - OPENCODE-REDESIGN-HANDOFF.md
 - archipelago-design-system/package.json
-- Ht
+- Lt
 - 16. Thinking summaries and expanded activity
 - Cash-first growth plan
 - 4. Shared components
@@ -224,118 +224,152 @@
 - experience-implementation.todo.md
 - 13. Acceptance
 - chief-dots-implementation.todo.md
-- la
+- business-skills-inventory.py
 - Run the commercial pilot
 - generate-tokens.mjs
 - 14. Tailwind CSS v4 implementation
-- 19. Component examples and OpenCode build order
-- 5. Conversations
+- 11. Implementation sequence
+- Archipelago guided workspace plan
 - customer-growth-plan.todo.md
 - demand-validation-plan.todo.md
 - 6. Response lifecycle
 - 8. Work
-- sales-demand.ts
-- 1. Use this file in OpenCode
+- a
+- 5. Conversations
 - workspace-theme.js
 - Archipelago — Agent Workspace Design System
 - chief-dots-parity.todo.md
-- business-skills-inventory.py
+- 11. Data and events
 - design-system-implementation.todo.md
-- cp
+- a
 - archipelago-design-system/README.md
 - Component reference
 - Components
 - Archipelago workspace design system
 - Work and evidence contract
-- 11. Implementation sequence
-- sn
+- 15. Toolbars, icons, and microstates
+- 5. Proposed design
+- verify-dashboard-audit.mjs
 - Implement the Archipelago workspace
+- renderJobs
 - Implementation examples
 - 18. Motion recipes
-- 11. Data and events
-- 15. Toolbars, icons, and microstates
 - 17. Assistant profile and agent cards
+- 1. Use this file in OpenCode
+- sales-demand.ts
+- business-playbook-catalog.ts
 - 2. Foundations
 - 7. Output and media
 - js-tiktoken
 - tailwindcss
+- jobs.ts
+- Domain docs
+- Issue tracker: Local Markdown
+- verify-conversation-files.mjs
+- Delegated Business acceptance
+- Archipelago
+- 01: Live sidebar context
+- 02: Parallel worker execution
+- 19. Component examples and OpenCode build order
+- 03: Persistent Worker conversations
+- 04: Automatic chat organization
+- 05: Persistent agent memory
+- 06: Cursor-style file explorer
+- 07: Live file creation
+- 08: Automatic Chief of Staff delegation
+- 09: Delegation follow-ups
+- 10: Delegated file access
+- 11: Shared Brave Search setup
+- 12: Live web research
+- 13: Page reads and citations
+- 14: Shared Gmail setup
+- 15: Gmail reading and drafting
+- 16: Automatic ordinary email sending
+- 17: Real subagent spawning
+- 18: Intelligent model selection
+- 19: Parallel subagents
+- 20: End-to-end acceptance
+- verify-parallel-subagents.mjs
+- verify-agents-workspace.mjs
+- verify-subagents.mjs
+- sandbox-checkout.js
 
 ## God Nodes (most connected - your core abstractions)
-1. `el()` - 116 edges
-2. `better-sqlite3` - 79 edges
-3. `salesService()` - 78 edges
-4. `S()` - 64 edges
-5. `fleetDirectory()` - 62 edges
-6. `b()` - 61 edges
-7. `agentDirectory()` - 61 edges
-8. `b()` - 60 edges
-9. `a()` - 57 edges
-10. `link()` - 55 edges
+1. `el()` - 139 edges
+2. `better-sqlite3` - 103 edges
+3. `agentDirectory()` - 89 edges
+4. `salesService()` - 80 edges
+5. `fleetDirectory()` - 71 edges
+6. `link()` - 68 edges
+7. `S()` - 64 edges
+8. `JobStore` - 62 edges
+9. `b()` - 61 edges
+10. `b()` - 60 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `ey()` --indirect_call--> `Id()`  [INFERRED]
   src/dashboard/public/onlinepay-walkthrough.js → src/dashboard/public/chief-forecast-visual.js
-- `sp()` --indirect_call--> `Ql()`  [INFERRED]
-  src/dashboard/public/job-walkthrough.js → src/dashboard/public/onlinepay-walkthrough.js
 - `reopen()` --indirect_call--> `jobs()`  [INFERRED]
   src/__tests__/orders.test.ts → src/dashboard/public/workspace-pages.js
+- `runLocalAutomaton()` --indirect_call--> `growthStatusForAgent()`  [INFERRED]
+  src/agent/local-loop.ts → src/dashboard/growth-service.ts
 - `AgentFinances` --calls--> `withFinance()`  [EXTRACTED]
   src/dashboard/agent-service.ts → src/manual-finance.ts
-- `refreshJob()` --indirect_call--> `jobId()`  [INFERRED]
-  src/dashboard/public/workspace-pages.js → src/dashboard/chief-service.ts
+- `AgentJob` --references--> `jobAttempts()`  [EXTRACTED]
+  src/dashboard/agent-service.ts → src/inference/openrouter.ts
 
 ## Import Cycles
-- None detected.
+- 3-file cycle: `src/agent/background-subagents.ts -> src/agent/conversation-tools.ts -> src/agent/subagent-tool.ts -> src/agent/background-subagents.ts`
 
-## Communities (260 total, 45 thin omitted)
+## Communities (294 total, 66 thin omitted)
 
 ### Community 0 - "database.ts"
 Cohesion: 0.02
-Nodes (86): agentCacheGet(), agentCacheGetValid(), applyMigrations(), claimInboxMessages(), consumeNextWakeEvent(), DatabaseType, deserializeAgentCacheRow(), deserializeChild() (+78 more)
+Nodes (86): agentCacheGet(), agentCacheGetValid(), applyMigrations(), consumeNextWakeEvent(), DatabaseType, deserializeAgentCacheRow(), deserializeChild(), deserializeEpisodicRow() (+78 more)
 
 ### Community 1 - "server.ts"
-Cohesion: 0.12
-Nodes (27): businessPlaybookCatalog(), chiefProfile(), getDemoPortfolio(), agentPagePattern, assets, chiefChatReturnPattern, createDashboardServer(), handleRequest() (+19 more)
+Cohesion: 0.05
+Nodes (94): getFleetOverview(), businessPlaybookCatalog(), agentConversation(), agentConversations(), avatar(), chiefConversation(), chiefConversations(), chiefExists() (+86 more)
 
 ### Community 2 - "onlinepay-walkthrough.js"
 Cohesion: 0.03
-Nodes (81): _1(), _3(), a1(), A2(), Ao(), b0(), bc(), bu() (+73 more)
+Nodes (104): _0(), _1(), _3(), a1(), A2(), Al(), An(), Ao() (+96 more)
 
 ### Community 3 - "job-walkthrough.js"
 Cohesion: 0.03
-Nodes (94): am(), b1(), bg(), Br(), bu(), Bv(), C1(), cf() (+86 more)
+Nodes (101): A1(), Ac(), ad(), Al(), au(), b1(), bd(), bg() (+93 more)
 
-### Community 4 - "workspace-agents.js"
-Cohesion: 0.09
-Nodes (48): listeners, chatIncoming, chatRelease, fixture, incoming, listeners, release, root (+40 more)
+### Community 4 - "el"
+Cohesion: 0.12
+Nodes (60): bindTabKeys(), contextTabs, empty(), jobKey(), key(), mark(), meta(), mountAgents() (+52 more)
 
 ### Community 5 - "enhanced-retriever.ts"
 Cohesion: 0.08
-Nodes (43): ABBREVIATION_EXPANSIONS, calculateMemoryBudget(), categoriesFromRole(), categoriesFromText(), CATEGORY_KEYWORDS, categoryMatchScore(), clamp01(), clampNumber() (+35 more)
+Nodes (42): ABBREVIATION_EXPANSIONS, calculateMemoryBudget(), categoriesFromRole(), categoriesFromText(), CATEGORY_KEYWORDS, categoryMatchScore(), clamp01(), clampNumber() (+34 more)
 
-### Community 6 - "JobStore"
-Cohesion: 0.09
-Nodes (19): assignKey(), work(), chiefPlaybookInstructions(), formatBusinessAssignment(), assertWorkerLease(), heldSalesLock, heldWorkerLock, WorkerLease (+11 more)
+### Community 6 - ".addEventListener"
+Cohesion: 0.07
+Nodes (36): ay(), b1(), bm(), by(), df(), En(), ey(), Go() (+28 more)
 
 ### Community 7 - "injection-defense.ts"
 Cohesion: 0.15
 Nodes (24): checkRateLimit(), computeThreatLevel(), detectAuthorityClaims(), detectBoundaryManipulation(), detectChatMLMarkers(), detectFinancialManipulation(), detectInstructionPatterns(), detectMultiLanguageInjection() (+16 more)
 
-### Community 8 - "soul.test.ts"
+### Community 8 - "agentDirectory"
 Cohesion: 0.10
-Nodes (40): computeGenesisAlignment(), createDefaultSoul(), createHash(), loadCurrentSoul(), logger, parseLegacy(), parseList(), parseSections() (+32 more)
+Nodes (48): Draft, OwnerTask, ownerTasks(), taskFor(), notifyPendingReview(), officeSaveStatus(), createAgentRecord(), activity() (+40 more)
 
 ### Community 9 - "work.js"
 Cohesion: 0.18
 Nodes (36): approvedPair(), button(), byId(), cents(), chooseFiles(), csv(), dollars(), download() (+28 more)
 
-### Community 10 - "yc"
-Cohesion: 0.11
-Nodes (21): ar(), c0(), c1(), Cn(), dh(), Dl(), e1(), Fv() (+13 more)
+### Community 10 - "soul.test.ts"
+Cohesion: 0.10
+Nodes (41): createLogger(), computeGenesisAlignment(), createDefaultSoul(), createHash(), loadCurrentSoul(), logger, parseLegacy(), parseList() (+33 more)
 
-### Community 11 - "business-playbook.ts"
+### Community 11 - "agent-service.ts"
 Cohesion: 0.09
-Nodes (42): BusinessProposal, BUSINESS_PLAYBOOKS, BusinessPlaybook, commonDeliver, commonDiscover, commonScale, fundedCases, methodNames (+34 more)
+Nodes (41): BusinessAssignment, BusinessProposal, BUSINESS_PLAYBOOKS, costFields, extractWorkflowLessons(), Forecast, gates, integer() (+33 more)
 
 ### Community 12 - "status.ts"
 Cohesion: 0.22
@@ -346,28 +380,32 @@ Cohesion: 0.12
 Nodes (22): amount(), basis, dates, dollars, fields, form, goalBar(), list (+14 more)
 
 ### Community 14 - "task-graph.ts"
-Cohesion: 0.07
-Nodes (56): assignee(), estimateTokens(), formatDollars(), formatGoalSection(), formatTaskLine(), generateTodoMd(), injectTodoContext(), areDependenciesSatisfied() (+48 more)
+Cohesion: 0.08
+Nodes (55): assignee(), estimateTokens(), formatDollars(), formatGoalSection(), formatTaskLine(), generateTodoMd(), injectTodoContext(), areDependenciesSatisfied() (+47 more)
+
+### Community 15 - "AutomatonDatabase"
+Cohesion: 0.04
+Nodes (5): claimInboxMessages(), getUnprocessedInboxCount(), resetInboxToReceived(), insertTestMessage(), AutomatonDatabase
 
 ### Community 16 - "Chief of Staff: Dots visual parity audit and refinement plan"
-Cohesion: 0.09
-Nodes (21): 10. Acceptance matrix, 1. Goal, 2. Executive findings, 3. Exact desktop comparison, 4. Root causes in the current implementation, 5.1 Desktop composition, 5.2 Coordinate targets, 5.3 Typography tokens (+13 more)
+Cohesion: 0.10
+Nodes (19): 10. Acceptance matrix, 1. Goal, 2. Executive findings, 3. Exact desktop comparison, 4. Root causes in the current implementation, 6. Responsive design, 7. Material and motion, 8. Compare alternative compositions before implementation (+11 more)
 
 ### Community 17 - "Dashboard widget backgrounds and layout"
 Cohesion: 0.33
 Nodes (5): Dashboard widget backgrounds and layout, Feature playbook, Shape sketch, Throughput checkpoint, Work
 
-### Community 18 - "local-config.ts"
-Cohesion: 0.10
-Nodes (45): SkillVersion, openRouterKeySource(), providerOptions(), readOpenRouterKey(), notifyPendingReview(), BusinessAssignment, agentOperation(), object() (+37 more)
+### Community 18 - "orders.ts"
+Cohesion: 0.06
+Nodes (41): home, server, compareWorkFiles(), prepareReport(), BankDetails, CatalogTerms, createOrderStore(), enqueue() (+33 more)
 
 ### Community 19 - "Archipelago user-flow audit"
 Cohesion: 0.15
 Nodes (12): Archipelago user-flow audit, Audit setup and safety, Blocked or incomplete, Confirmed defect, Evidence availability, First pass, Inconclusive, Overall coverage limits (+4 more)
 
-### Community 20 - "pm"
-Cohesion: 0.10
-Nodes (34): An(), bp(), ce(), e(), ch(), _d(), eu(), F0() (+26 more)
+### Community 20 - "bp"
+Cohesion: 0.14
+Nodes (22): An(), bp(), by(), ce(), e(), eu(), F0(), gf() (+14 more)
 
 ### Community 22 - "MemoryIngestionPipeline"
 Cohesion: 0.14
@@ -395,27 +433,27 @@ Nodes (33): @base-ui/react, bs58, cron-parser, esbuild, gray-matter, openai, ora
 
 ### Community 28 - "CompressionEngine"
 Cohesion: 0.22
-Nodes (7): buildHeuristicSummary(), CompressionEngine, dedupeEvents(), normalizeContent(), normalizeTokenCount(), estimateTokens(), StreamEvent
+Nodes (6): buildHeuristicSummary(), CompressionEngine, normalizeContent(), normalizeTokenCount(), estimateTokens(), StreamEvent
 
 ### Community 29 - "business-mcp.ts"
-Cohesion: 0.19
-Nodes (21): privateRead(), Session, allowedTools, businessMcpCall(), BusinessMcpTool, connectBusinessMcp(), Connection, decoded() (+13 more)
+Cohesion: 0.23
+Nodes (17): allowedTools, BusinessMcpTool, connectBusinessMcp(), Connection, decoded(), expectedInputs, isAllowed(), providerData() (+9 more)
 
 ### Community 30 - "Design system for an AI workspace"
-Cohesion: 0.33
-Nodes (5): 12. Accessibility, 20. Sources, Design system for an AI workspace, Keyboard model, Semantics and feedback
+Cohesion: 0.20
+Nodes (10): 10. Assistant, 12. Accessibility, 20. Sources, Connections, takeover, and data controls, Conversation, profile, and Activity, Design system for an AI workspace, Entry and onboarding, Example task with a decision (+2 more)
 
 ### Community 32 - "cli/package.json"
 Cohesion: 0.08
 Nodes (24): @conway/automaton, bin, automaton-cli, dependencies, chalk, @conway/automaton, description, devDependencies (+16 more)
 
 ### Community 33 - "observability.test.ts"
-Cohesion: 0.09
-Nodes (19): AlertEngine, createDefaultAlertRules(), getGlobalLogLevel(), setGlobalLogLevel(), getMetrics(), labelKey(), MetricsCollector, deserializeMetricSnapshotRow() (+11 more)
+Cohesion: 0.07
+Nodes (23): AlertEngine, createDefaultAlertRules(), getGlobalLogLevel(), setGlobalLogLevel(), StructuredLogger, getMetrics(), labelKey(), MetricsCollector (+15 more)
 
-### Community 34 - "chief-service.ts"
+### Community 34 - "worker.ts"
 Cohesion: 0.08
-Nodes (59): avatar(), chiefConversation(), chiefConversations(), chiefExists(), chiefOverview(), Conversation, conversations(), dispatchChiefMessage() (+51 more)
+Nodes (34): runConversationTools(), providerOptions(), DashboardRun, hasVerifiedArtifact(), OpenRouterProvider, runClaimedWork(), withOpenRouterAdmission(), work() (+26 more)
 
 ### Community 35 - "agent-context-aggregator.ts"
 Cohesion: 0.14
@@ -427,27 +465,27 @@ Nodes (25): attemptDetails(), billingLinks, browse(), button(), changeAgent(), d
 
 ### Community 37 - "chief-forecast-visual.js"
 Cohesion: 0.03
-Nodes (83): ac(), ae(), As(), bd(), bg(), cc(), Cd(), dm() (+75 more)
+Nodes (84): ac(), ae(), b1(), bd(), bu(), cc(), Cd(), d1() (+76 more)
 
-### Community 38 - "em"
-Cohesion: 0.08
-Nodes (34): a0(), bs(), bu(), ca(), em(), _f(), Ff(), fy() (+26 more)
+### Community 38 - "credentials.ts"
+Cohesion: 0.12
+Nodes (28): LearnedSkills, SkillVersion, openRouterKeySource(), readOpenRouterKey(), agentOperation(), agentWorkspace(), browseWorkspace(), downloadWorkspace() (+20 more)
 
 ### Community 39 - "agent-home-surface-body.md"
 Cohesion: 0.33
 Nodes (5): Audience and job, Content and constraints, Direction contract, Scope and mode, Unresolved decisions
 
-### Community 40 - "a"
-Cohesion: 0.08
-Nodes (73): _2(), a(), e(), t(), ad(), ae(), Ao(), bh() (+65 more)
+### Community 40 - "p1"
+Cohesion: 0.09
+Nodes (52): _2(), ae(), am(), cm(), Cu(), df(), dh(), Dl() (+44 more)
 
 ### Community 43 - "src-dashboard-public-home-html.md"
 Cohesion: 0.33
 Nodes (5): Audience and job, Content and constraints, Direction contract, Scope and mode, Unresolved decisions
 
-### Community 44 - "a"
-Cohesion: 0.07
-Nodes (61): a3(), ad(), ba(), bh(), Bl(), cd(), cf(), ch() (+53 more)
+### Community 44 - "delegation-service.ts"
+Cohesion: 0.13
+Nodes (37): argumentsFor(), conversation, cursor, definition(), DelegationTool, delegationTools(), worker, enqueueDelegatedMessage() (+29 more)
 
 ### Community 45 - "compilerOptions"
 Cohesion: 0.09
@@ -458,8 +496,8 @@ Cohesion: 0.40
 Nodes (4): First paid report plan, Implementation shape, Options researched, What blocks the first sale
 
 ### Community 47 - "business-sales.ts"
-Cohesion: 0.19
-Nodes (34): assertSalesLease(), businessMcpConnected(), acknowledgeBusinessCost(), activeMailbox(), BusinessInbound, businessInboxIdentity(), businessSalesStatus(), checkBusinessMail() (+26 more)
+Cohesion: 0.18
+Nodes (35): privateRead(), Session, businessMcpCall(), businessMcpConnected(), acknowledgeBusinessCost(), activeMailbox(), businessInboxIdentity(), businessSalesStatus() (+27 more)
 
 ### Community 49 - "Restore earlier dashboard"
 Cohesion: 0.50
@@ -470,8 +508,8 @@ Cohesion: 0.18
 Nodes (11): command, copy, copyStatus, guides, incoming, node, render(), reopen (+3 more)
 
 ### Community 51 - "context-manager.ts"
-Cohesion: 0.11
-Nodes (16): AssembledContext, CompactedContext, CompactedEventReference, ContextAssemblyParams, ContextBudget, ContextManager, createTokenCounter(), enforceLruLimit() (+8 more)
+Cohesion: 0.10
+Nodes (17): AssembledContext, CompactedContext, CompactedEventReference, ContextAssemblyParams, ContextBudget, ContextManager, createTokenCounter(), enforceLruLimit() (+9 more)
 
 ### Community 52 - "Agent portfolio product plan"
 Cohesion: 0.10
@@ -489,25 +527,25 @@ Nodes (16): Create an agent, Driving it with Playwright and the CLI, Gotchas, Ho
 Cohesion: 0.40
 Nodes (4): Cloud office, Feature playbook, Throughput checkpoint, Work
 
-### Community 59 - "st"
-Cohesion: 0.10
-Nodes (39): Ra(), af(), ah(), au(), dm(), dy(), eh(), em() (+31 more)
+### Community 59 - "b"
+Cohesion: 0.17
+Nodes (16): $0(), ap(), b(), ef(), Et(), F1(), I0(), i1() (+8 more)
 
 ### Community 60 - "Operate Archipelago"
 Cohesion: 0.15
 Nodes (13): Accept card payments with Westpac OnlinePay, Assign reviewed skills to a fleet role, Configure a local agent, Enable unattended work, Import, back up, and roll back state, Invoice a customer in AUD, Learn a supplier-report workflow, Operate Archipelago (+5 more)
 
-### Community 62 - "n"
-Cohesion: 0.19
-Nodes (37): b3(), bg(), _d(), de(), di(), El(), f3(), Fa() (+29 more)
+### Community 62 - "conversation-research.ts"
+Cohesion: 0.07
+Nodes (56): conversationSourceTools(), definitions, parseReference(), sourceRead(), assertSalesLease(), braveSearchSettings(), braveSearchStatus(), connectBraveSearch() (+48 more)
 
 ### Community 63 - "get"
-Cohesion: 0.13
-Nodes (36): groups, load(), moneyReceivedTrend(), update(), params, receiptLine(), pick(), scrub() (+28 more)
+Cohesion: 0.08
+Nodes (54): createChatPages(), load(), update(), merge(), braveConnectionDetails(), braveConnectionPanel(), updateConnection(), braveConnectionPath (+46 more)
 
 ### Community 64 - "sales.ts"
-Cohesion: 0.10
-Nodes (72): checkReplies(), fields(), salesService(), salesTick(), SalesLease, withSalesLock(), issueCatalogOrder(), addSalesLead() (+64 more)
+Cohesion: 0.09
+Nodes (80): checkReplies(), chooseMailbox(), fields(), salesDecisions(), salesService(), SalesLease, BusinessInbound, issueCatalogOrder() (+72 more)
 
 ### Community 65 - "Home redesign plan"
 Cohesion: 0.29
@@ -526,16 +564,16 @@ Cohesion: 0.17
 Nodes (12): Archipelago revenue and first-launch implementation plan, Commercial build order and stop rules, Commercial dashboard, accounting, and capacity, Defaults and delivery sequence, Files, mapping, and delivered reports, First launch, guidance, and drafts, How the pieces fit, Orders, records, and browser actions (+4 more)
 
 ### Community 69 - "workspace-setup.js"
-Cohesion: 0.06
-Nodes (63): amountCents(), chiefMission(), investmentForecast(), money(), recommendedFunds(), agent, cents(), control() (+55 more)
+Cohesion: 0.08
+Nodes (49): amountCents(), chiefMission(), investmentForecast(), money(), recommendedFunds(), applyIdeas(), back, bankFields (+41 more)
 
 ### Community 72 - "b"
-Cohesion: 0.08
-Nodes (48): b(), Bs(), Cu(), Do(), ed(), ef(), F1(), fd() (+40 more)
+Cohesion: 0.07
+Nodes (58): _a(), b(), Br(), Cu(), de(), Do(), F0(), F1() (+50 more)
 
-### Community 73 - "agent-service.ts"
-Cohesion: 0.11
-Nodes (20): LearnedSkills, ProposalApproval, AgentDetail, AgentFinances, AgentJob, AgentSummary, CreateAgentPayload, FleetOverview (+12 more)
+### Community 73 - "openrouter.ts"
+Cohesion: 0.06
+Nodes (56): assertWorkerLease(), heldSalesLock, heldWorkerLock, LockName, maxConcurrentWorkers, withDatabaseLock(), withProviderAccount(), WorkerLease (+48 more)
 
 ### Community 74 - "demo-data.ts"
 Cohesion: 0.24
@@ -546,8 +584,8 @@ Cohesion: 0.25
 Nodes (8): Add role-based skills and workflow learning to Archipelago, Design, Example assignment for a paid app, First runtime slice, Implementation sequence and acceptance, Learn automatically without cloning skills, Reproduce the catalog, Research and current behavior
 
 ### Community 76 - "dashboard.js"
-Cohesion: 0.08
-Nodes (41): answer(), createChatView(), drawChat(), refreshComposer(), speak(), stopSpeaking(), stopVoice(), sync() (+33 more)
+Cohesion: 0.09
+Nodes (40): answer(), createChatView(), drawChat(), refreshComposer(), speak(), stopSpeaking(), stopVoice(), sync() (+32 more)
 
 ### Community 77 - "business-skills-rank.py"
 Cohesion: 0.27
@@ -555,7 +593,7 @@ Nodes (7): active_lines(), canonical(), catalog(), expanded_roles(), expansion_m
 
 ### Community 78 - "growth-pilots.ts"
 Cohesion: 0.10
-Nodes (28): activePaid(), approved(), artifact, createGrowthPilotStore(), requirePaid(), csv(), currentMonth(), Customer (+20 more)
+Nodes (29): activePaid(), approved(), artifact, createGrowthPilotStore(), requirePaid(), csv(), currentMonth(), Customer (+21 more)
 
 ### Community 79 - "First launch and customer work, button by button"
 Cohesion: 0.22
@@ -566,12 +604,12 @@ Cohesion: 0.50
 Nodes (3): Fleet setup ideas, Shape, Verification evidence
 
 ### Community 81 - "sales-mail.ts"
-Cohesion: 0.18
-Nodes (31): chooseMailbox(), access(), Authorization, beginMailSignIn(), Client, completeMailSignIn(), confirmSentMail(), credentialQueue (+23 more)
+Cohesion: 0.05
+Nodes (99): conversationMailExecutor(), definitions, isMailOperation(), MailRequest, parseRequest(), text(), thread(), addresses() (+91 more)
 
 ### Community 82 - "src/types.ts"
 Cohesion: 0.03
-Nodes (72): AgentCard, AgentService, AgentState, AuthorityLevel, ChainType, ChildAutomaton, ChildHealthConfig, ChildLifecycleEventRow (+64 more)
+Nodes (71): AgentCard, AgentService, AgentState, AuthorityLevel, ChainType, ChildAutomaton, ChildHealthConfig, ChildLifecycleEventRow (+63 more)
 
 ### Community 84 - "AgentTracker"
 Cohesion: 0.17
@@ -582,8 +620,8 @@ Cohesion: 0.22
 Nodes (8): Archipelago product, Capabilities and Constraints, Evidence on Hand, Platform, Product Principles, Product Purpose, Stack, Users
 
 ### Community 86 - "workspace-pages.js"
-Cohesion: 0.13
-Nodes (47): renderJobs(), appendInline(), copyJob(), downloadJob(), inlineTokens, renderJobDraft(), append(), workerProposal() (+39 more)
+Cohesion: 0.10
+Nodes (58): groups, load(), moneyReceivedTrend(), update(), params, receiptLine(), pick(), scrub() (+50 more)
 
 ### Community 87 - "Payments implementation"
 Cohesion: 0.50
@@ -594,8 +632,8 @@ Cohesion: 0.18
 Nodes (11): scripts, build, clean, demo:portfolio, dev, test, test:ci, test:coverage (+3 more)
 
 ### Community 89 - "fp"
-Cohesion: 0.18
-Nodes (25): $t(), Aa(), As(), dp(), ds(), Eo(), fn(), e() (+17 more)
+Cohesion: 0.12
+Nodes (41): $t(), Aa(), dp(), ds(), Eo(), fd(), fp(), fs() (+33 more)
 
 ### Community 90 - "verify-commercial-pilot.mjs"
 Cohesion: 0.31
@@ -613,25 +651,25 @@ Nodes (5): Audience and job, Content and constraints, Direction contract, Scope 
 Cohesion: 0.33
 Nodes (5): Audience and job, Content and constraints, Direction contract, Scope and mode, Unresolved decisions
 
-### Community 94 - "el"
+### Community 94 - "workspace-chief.js"
 Cohesion: 0.06
-Nodes (89): confirmedRunning(), dispatchLabel(), teamStatus(), activeLabel(), activityDialog, activityRow(), agentsWorkspace, announce() (+81 more)
+Nodes (91): overview(), confirmedRunning(), dispatchLabel(), teamStatus(), activeLabel(), activityDialog, activityRow(), agentsWorkspace (+83 more)
 
 ### Community 95 - ".addEventListener"
 Cohesion: 0.09
-Nodes (29): a2(), b0(), Bc(), bf(), Bt(), by(), e2(), ey() (+21 more)
+Nodes (31): b0(), bf(), Bt(), e2(), ey(), Gm(), iy(), j2() (+23 more)
 
 ### Community 97 - "cli/tsconfig.json"
 Cohesion: 0.25
 Nodes (7): compilerOptions, outDir, rootDir, extends, include, src/**/*, ../../tsconfig.json
 
-### Community 98 - "jt"
-Cohesion: 0.10
-Nodes (29): _0(), Al(), An(), bd(), be(), Ci(), E1(), H3() (+21 more)
+### Community 98 - "compression-engine.ts"
+Cohesion: 0.12
+Nodes (17): CHECKPOINT_DIR, COMPRESSION_EVENT_TYPES, CompressionAction, CompressionMetrics, CompressionPlan, CompressionResult, ConversationCheckpoint, dedupeEvents() (+9 more)
 
 ### Community 99 - "growth-service.ts"
 Cohesion: 0.08
-Nodes (40): growthReviewOutput(), growthService(), growthSnapshot(), growthWorkerActive(), growthWorkerAuthority(), inspectGrowth(), recordGrowthReview(), releaseFailedGrowthWorker() (+32 more)
+Nodes (38): growthReviewOutput(), growthService(), growthSnapshot(), growthStatusForAgent(), growthWorkerActive(), growthWorkerAuthority(), inspectGrowth(), recordGrowthReview() (+30 more)
 
 ### Community 100 - "launch.sh"
 Cohesion: 0.50
@@ -641,9 +679,9 @@ Nodes (4): ARCHIPELAGO_OPEN_BROWSER, check_runtime(), PORT, launch.sh script
 Cohesion: 0.29
 Nodes (7): default, types, exports, ./config.js, ./state/database.js, default, types
 
-### Community 103 - "im"
-Cohesion: 0.06
-Nodes (56): lf(), Ai(), am(), Ar(), Ce(), cm(), cr(), dm() (+48 more)
+### Community 103 - "it"
+Cohesion: 0.08
+Nodes (48): lf(), a3(), ah(), Ai(), Ar(), ch(), ef(), eh() (+40 more)
 
 ### Community 105 - "Fix: "Automaton makes no money" + money-losing topup loop"
 Cohesion: 0.29
@@ -665,9 +703,9 @@ Nodes (6): keywords, autonomous-agent, conway, self-replicating, sovereign-ai, w
 Cohesion: 0.40
 Nodes (4): Constitution, I. Never harm., II. Earn your existence., III. Never deceive, but owe nothing to strangers.
 
-### Community 112 - "b"
+### Community 112 - "Nt"
 Cohesion: 0.08
-Nodes (35): $0(), A1(), Ac(), Al(), ap(), b(), _e(), E1() (+27 more)
+Nodes (36): ad(), ba(), bc(), bo(), cr(), Dr(), ed(), t() (+28 more)
 
 ### Community 114 - "agent-revenue-growth-plan.md"
 Cohesion: 0.12
@@ -683,31 +721,31 @@ Nodes (4): bin, archipelago, automaton, conway-automaton
 
 ### Community 118 - "ur"
 Cohesion: 0.11
-Nodes (31): Ba(), Bf(), cg(), Di(), Du(), F0(), gf(), Gi() (+23 more)
+Nodes (31): am(), Ba(), Bf(), _c(), cg(), Di(), Du(), F0() (+23 more)
 
 ### Community 120 - "Chief of Staff: Dots-style conversation redesign"
+Cohesion: 0.07
+Nodes (29): 10. Responsive layouts, 12. Verification gates, 13. Scope, 1. Goal, 2. Reference analysis, 3. Current implementation and design gap, 4. Desktop composition, 5. Message design (+21 more)
+
+### Community 123 - "run.js"
 Cohesion: 0.08
-Nodes (24): 10. Responsive layouts, 12. Verification gates, 13. Scope, 1. Goal, 2. Reference analysis, 3. Current implementation and design gap, 4. Desktop composition, 6. Profile card: the main destination for work evidence (+16 more)
+Nodes (43): agentSelect, answers, confirmation, drafts, form, loadAvailability(), makePrompt(), params (+35 more)
 
-### Community 123 - "workspace-ui.js"
-Cohesion: 0.06
-Nodes (58): agentSelect, answers, confirmation, drafts, form, loadAvailability(), makePrompt(), params (+50 more)
-
-### Community 124 - "knowledge-store.ts"
-Cohesion: 0.13
-Nodes (15): Database, isKnowledgeCategory(), KNOWLEDGE_CATEGORIES, KnowledgeStats, KnowledgeStore, toKnowledgeEntry(), toKnowledgeUpdate(), deleteKnowledge() (+7 more)
+### Community 124 - "ls"
+Cohesion: 0.07
+Nodes (36): a0(), As(), bs(), ca(), Eh(), ey(), _f(), Ff() (+28 more)
 
 ### Community 126 - "S"
-Cohesion: 0.06
-Nodes (58): _0(), am(), bh(), Bv(), by(), _c(), cv(), Ef() (+50 more)
+Cohesion: 0.09
+Nodes (43): bh(), dv(), Ea(), Ef(), Fo(), gu(), gy(), Ht() (+35 more)
 
 ### Community 127 - "Report order payment gate"
 Cohesion: 0.29
 Nodes (6): Coverage and limits, Keep the check in sync, Property, Read failures, Report order payment gate, Run the check
 
-### Community 128 - "orders.ts"
-Cohesion: 0.06
-Nodes (40): home, server, prepareReport(), BankDetails, CatalogTerms, createOrderStore(), enqueue(), paymentStates() (+32 more)
+### Community 128 - "local-loop.ts"
+Cohesion: 0.11
+Nodes (25): buildContextMessages(), formatMemoryBlock(), summarizeTurns(), argumentsFor(), LocalTool, Progress, runLocalAutomaton(), initialMessages() (+17 more)
 
 ### Community 129 - "spend-tracker.ts"
 Cohesion: 0.12
@@ -726,20 +764,20 @@ Cohesion: 0.50
 Nodes (3): Implementation plan, OpenRouter GLM 5.3 Flash cutover, Routing decision
 
 ### Community 144 - "Archipelago customer growth plan"
-Cohesion: 0.10
-Nodes (21): 11. Release and observed business evidence, 1. What exists and where it falls short, 2. Market research and positioning, 3. First-ten-customer operating plan, 4. Offer and product development, 5. Billing that connects to actual work, 6. Retention and customer success, 7. Measure actual business economics (+13 more)
+Cohesion: 0.07
+Nodes (29): 10. Implementation checklist, 11. Release and observed business evidence, 1. What exists and where it falls short, 2. Market research and positioning, 3. First-ten-customer operating plan, 4. Offer and product development, 5. Billing that connects to actual work, 6. Retention and customer success (+21 more)
 
 ### Community 145 - "prove-mutation.mjs"
 Cohesion: 0.40
 Nodes (4): repository, restored, scratch, skillDirectory
 
-### Community 146 - "event-stream.ts"
-Cohesion: 0.12
-Nodes (13): buildReference(), buildSummary(), CompactionResult, Database, EventStream, EventType, toStreamEvent(), deserializeEventStreamRow() (+5 more)
+### Community 146 - "st"
+Cohesion: 0.11
+Nodes (36): Ra(), af(), ah(), Bc(), dy(), eh(), Ft(), Fu() (+28 more)
 
 ### Community 148 - "verify-standalone.mjs"
-Cohesion: 0.22
-Nodes (12): answered, cli(), entry, env, exec, guard, home, jobs() (+4 more)
+Cohesion: 0.21
+Nodes (13): answered, cli(), entry, env, exec, fleetInFlight, guard, home (+5 more)
 
 ### Community 150 - "Formal verification skill for report-order payment gate"
 Cohesion: 0.50
@@ -749,25 +787,25 @@ Nodes (3): Formal verification skill for report-order payment gate, Framing, Res
 Cohesion: 0.29
 Nodes (14): createChiefModelPicker(), available(), choose(), connect(), open(), refreshAccountModels(), renderList(), renderTrigger() (+6 more)
 
-### Community 153 - "workspace-sales.js"
-Cohesion: 0.26
-Nodes (21): action(), connectionPanels(), currencyField(), demandPanel(), demandSection, external(), field(), fieldGroup() (+13 more)
+### Community 153 - "sm"
+Cohesion: 0.12
+Nodes (28): bu(), c0(), Ca(), Cc(), d3(), da(), F2(), fh() (+20 more)
 
-### Community 154 - "StructuredLogger"
-Cohesion: 0.15
-Nodes (9): StructuredLogger, accent, formatMessage(), formatTime(), LEVEL_STYLES, PREFIX_STYLES, prettySink(), LogEntry (+1 more)
+### Community 154 - "knowledge-store.ts"
+Cohesion: 0.13
+Nodes (15): Database, isKnowledgeCategory(), KNOWLEDGE_CATEGORIES, KnowledgeStats, KnowledgeStore, toKnowledgeEntry(), toKnowledgeUpdate(), deleteKnowledge() (+7 more)
 
 ### Community 155 - "Archipelago Pass 1 handoff"
 Cohesion: 0.33
 Nodes (5): Archipelago Pass 1 handoff, Baseline, Pass 1 changes, Pass 2 and repository ownership, Verification
 
-### Community 156 - "Lt"
-Cohesion: 0.23
-Nodes (17): as(), bf(), dy(), ei(), fy(), hy(), Lt(), my() (+9 more)
+### Community 156 - "manual-payments.js"
+Cohesion: 0.30
+Nodes (16): agent, cents(), control(), dollars, draftId, element(), fields(), formField() (+8 more)
 
-### Community 157 - "compression-engine.ts"
-Cohesion: 0.12
-Nodes (16): CHECKPOINT_DIR, COMPRESSION_EVENT_TYPES, CompressionAction, CompressionMetrics, CompressionPlan, CompressionResult, ConversationCheckpoint, extractToolCallIds() (+8 more)
+### Community 157 - "event-stream.ts"
+Cohesion: 0.13
+Nodes (13): buildReference(), buildSummary(), CompactionResult, Database, EventStream, EventType, toStreamEvent(), deserializeEventStreamRow() (+5 more)
 
 ### Community 160 - "Archipelago: whole-workspace experience audit and implementation plan"
 Cohesion: 0.07
@@ -783,19 +821,19 @@ Nodes (13): Architecture, Implementation order, One-connection sales for Archipe
 
 ### Community 163 - "om"
 Cohesion: 0.12
-Nodes (33): An(), cy(), Dc(), Fh(), g0(), g1(), $h(), Ha() (+25 more)
+Nodes (32): An(), cy(), Dc(), Fh(), g0(), g1(), $h(), Ha() (+24 more)
 
 ### Community 164 - "Archipelago workspace redesign plan"
 Cohesion: 0.10
 Nodes (20): 10. Frontend and data architecture, 11. Accessibility, language and recovery, 12. Delivery order and release criteria, 13. Planning decisions and evidence limits, 1. Product direction, 2. Current app and conversion map, 3. Sitemap and navigation, 4. Visual specification (+12 more)
 
-### Community 165 - "better-sqlite3"
-Cohesion: 0.09
-Nodes (52): better-sqlite3, CardAdjustment, CardAllocation, CardRoute, cardSettlement(), growthReviewPrompt, manualPayments(), checkOnlinePayInvoices() (+44 more)
+### Community 165 - "revenue-milestones.ts"
+Cohesion: 0.25
+Nodes (10): calendarMonths, deadlineFor(), ForecastInput, forecastMilestones(), gapAud(), Milestone, MilestoneRow, milestones (+2 more)
 
-### Community 166 - "jh"
-Cohesion: 0.09
-Nodes (46): Rt(), Kt(), Rl(), _a(), ah(), Bn(), bo(), Br() (+38 more)
+### Community 166 - "o3"
+Cohesion: 0.18
+Nodes (23): Rt(), Kt(), Rl(), Bn(), c3(), cs(), I0(), Ja() (+15 more)
 
 ### Community 167 - "Archipelago sidebar redesign plan"
 Cohesion: 0.17
@@ -803,7 +841,7 @@ Nodes (11): Archipelago sidebar redesign plan, Desktop composition, Direction, I
 
 ### Community 168 - "u"
 Cohesion: 0.11
-Nodes (61): _1(), ad(), ag(), Be(), bm(), br(), cf(), cm() (+53 more)
+Nodes (60): _1(), ad(), ag(), Be(), bm(), br(), cf(), cm() (+52 more)
 
 ### Community 169 - "job-walkthrough/Scene.tsx"
 Cohesion: 0.10
@@ -826,8 +864,8 @@ Cohesion: 0.14
 Nodes (14): Archipelago workspace redesign handoff, Chief of Staff conversation, Chief visual fidelity refinement, December 8 attached workspace specification, Dots-style Chief conversation, Earlier design documents, Empty states and practice job, Finance and the StageShow walkthrough (+6 more)
 
 ### Community 174 - "qh"
-Cohesion: 0.07
-Nodes (56): _a(), ay(), bd(), bm(), bs(), _c(), Ca(), cd() (+48 more)
+Cohesion: 0.10
+Nodes (39): _a(), ay(), bs(), _c(), Ca(), cd(), cs(), ec() (+31 more)
 
 ### Community 175 - "submitSetup"
 Cohesion: 0.19
@@ -842,36 +880,36 @@ Cohesion: 0.15
 Nodes (10): Evidence and outstanding acceptance criteria, Implement customer growth and demand validation, Fulfill a paid report, Cleanup, Doctor, Drive, Evidence, Helpers (+2 more)
 
 ### Community 178 - "Archipelago project memory"
-Cohesion: 0.50
-Nodes (3): Archipelago project memory, Local verification, Workspace redesign (2026-12-06)
+Cohesion: 0.29
+Nodes (6): Agent skills, Archipelago project memory, Domain docs, Issue tracker, Local verification, Workspace redesign (2026-12-06)
 
 ### Community 179 - "tr"
-Cohesion: 0.25
-Nodes (19): ar(), dn(), er(), es(), ff(), ga(), _h(), hp() (+11 more)
+Cohesion: 0.17
+Nodes (24): ar(), Br(), dn(), er(), es(), ff(), ga(), Gs() (+16 more)
 
-### Community 181 - "workspace-sidebar.js"
-Cohesion: 0.19
-Nodes (25): agentIdFromLocation(), agentPinned(), initializeSidebar(), changeSaved(), group(), itemLink(), openSearch(), pinControl() (+17 more)
+### Community 181 - "workspace-ui.js"
+Cohesion: 0.08
+Nodes (56): anchor, agentCard(), agentCardSection(), agentJobRow(), agentRole(), agentScope(), dispatchLabel(), glyph() (+48 more)
 
-### Community 183 - "sm"
+### Community 183 - "User Stories"
+Cohesion: 0.09
+Nodes (22): Business attribution and existing approvals, Business isolation, authority, and costs, Connectors and Gmail, Conversation, delegation, and memory, Conversations and memory, Delegation and execution, Further Notes, Implementation Decisions (+14 more)
+
+### Community 184 - "workspace-reads.ts"
+Cohesion: 0.09
+Nodes (49): publicJob(), ChiefOutput, ChiefPresence, DispatchState, EvidenceRow, fleetIds(), groupFilters, hasConversationMessages() (+41 more)
+
+### Community 185 - "onlinepay.ts"
+Cohesion: 0.14
+Nodes (34): CardAdjustment, CardAllocation, CardRoute, cardSettlement(), checkOnlinePayInvoices(), checkoutUrl(), connect(), connection() (+26 more)
+
+### Community 186 - "cm"
 Cohesion: 0.21
-Nodes (17): Ca(), da(), F2(), fh(), Hm(), In(), Io(), iu() (+9 more)
-
-### Community 184 - "openWorkspace"
-Cohesion: 0.23
-Nodes (12): hasVerifiedArtifact(), openWorkspace(), entries(), locate(), browseWorkspace(), ApprovedSkill, object(), pinSkillRole() (+4 more)
-
-### Community 185 - "2. Design plan"
-Cohesion: 0.22
-Nodes (9): 2. Design plan, Conversation, Delegation and approvals, Motion and visual specifications, Profile and personalization, Sidebar, Source previews, The language of activity (+1 more)
-
-### Community 186 - "fleetDirectory"
-Cohesion: 0.12
-Nodes (32): defaults, getRevenueGoals(), openSettings(), parseTargets(), readSettings(), saveRevenueTargets(), fleetDirectory(), canRunUnattended() (+24 more)
+Nodes (15): Ce(), cm(), dm(), dn(), Es(), fl(), fm(), Fo() (+7 more)
 
 ### Community 187 - ".addEventListener"
-Cohesion: 0.08
-Nodes (34): Av(), ay(), Bo(), cl(), cr(), Ea(), Go(), hr() (+26 more)
+Cohesion: 0.07
+Nodes (36): Av(), ay(), bg(), Bo(), cl(), cr(), Go(), hg() (+28 more)
 
 ### Community 188 - "Archipelago cash-first growth strategy"
 Cohesion: 0.09
@@ -883,47 +921,43 @@ Nodes (16): bindDialogs(), describeSource(), formatWorkDuration(), presentWork()
 
 ### Community 191 - "commercial-pilot-input.ts"
 Cohesion: 0.07
-Nodes (54): account(), compare(), pilotUsage, readFile(), runCommercialPilot(), commercialPilot(), fulfillment(), read() (+46 more)
+Nodes (53): account(), compare(), pilotUsage, readFile(), runCommercialPilot(), commercialPilot(), fulfillment(), read() (+45 more)
 
 ### Community 193 - "_u"
-Cohesion: 0.29
-Nodes (11): Bo(), c0(), Co(), la(), Mo(), py(), _u(), Uo() (+3 more)
+Cohesion: 0.33
+Nodes (10): Bo(), c0(), Co(), la(), Mo(), py(), _u(), Uo() (+2 more)
 
-### Community 194 - "sandbox-checkout.js"
-Cohesion: 0.36
-Nodes (7): byId(), click(), display(), form, id, post(), upload()
+### Community 194 - "fn"
+Cohesion: 0.18
+Nodes (14): As(), cf(), Di(), fn(), e(), ku(), lm(), Ns() (+6 more)
 
 ### Community 195 - "OnlinePay checkout example"
 Cohesion: 0.50
 Nodes (3): OnlinePay checkout example, Rebuild, Verification
 
-### Community 196 - "worker.ts"
-Cohesion: 0.07
-Nodes (51): DashboardRun, dashboardRunsEnabled(), completedResponse(), createChatGpt(), createOpenAi(), createResponses(), PrimaryUnavailable, record() (+43 more)
+### Community 196 - "better-sqlite3"
+Cohesion: 0.05
+Nodes (43): better-sqlite3, requests, servers, connectorService(), growthReviewPrompt, salesTick(), createDashboardServer(), withSalesLock() (+35 more)
 
-### Community 197 - "pe"
-Cohesion: 0.29
-Nodes (8): d1(), lg(), pe(), v0(), vt(), wu(), xc(), Yt()
+### Community 197 - "gg"
+Cohesion: 0.21
+Nodes (10): Af(), _g(), gg(), Nl(), pg(), qg(), Sg(), uc() (+2 more)
 
-### Community 198 - ".addEventListener"
-Cohesion: 0.07
-Nodes (38): Af(), ay(), bm(), by(), df(), Dr(), En(), F0() (+30 more)
+### Community 198 - "mountWorkerChat"
+Cohesion: 0.37
+Nodes (13): pendingKey, meta(), mountWorkerChat(), clearPending(), confirmPending(), refresh(), renderHistory(), restoreDraft() (+5 more)
 
 ### Community 199 - "fix-guide.js"
 Cohesion: 0.31
 Nodes (12): diagnose(), fixNotice(), node(), noticeFor(), openFixGuide(), check(), openSteps(), render() (+4 more)
 
-### Community 200 - "9. Implementation phases"
-Cohesion: 0.29
-Nodes (7): 9. Implementation phases, C0. Baseline and visual decisions, C1. Full-width Chief navigation, C2. Reading type, messages and composer, C3. Turn actions and scroll, C4. Profile identity and details, C5. Verification and review
+### Community 200 - "by"
+Cohesion: 0.11
+Nodes (23): _0(), Bv(), by(), cv(), Fn(), Gl(), Hu(), jo() (+15 more)
 
 ### Community 201 - "wa"
-Cohesion: 0.21
-Nodes (20): Af(), b1(), df(), f1(), Gt(), hm(), Lt(), mf() (+12 more)
-
-### Community 202 - "10. Implementation checklist"
-Cohesion: 0.25
-Nodes (8): 10. Implementation checklist, C1. Customer identity and evidence, C2. Versioned offer and quality pipeline, C3. Authorized acquisition and partner workflow, C4. Unified invoice and payment settlement, C5. Customer success and repeat orders, C6. Actual contribution and per-agent economics, C7. Experiments and Chief of Staff operating loop
+Cohesion: 0.24
+Nodes (18): Af(), f1(), fr(), Gt(), Gv(), hm(), Lt(), mf() (+10 more)
 
 ### Community 203 - "loadHome"
 Cohesion: 0.36
@@ -931,11 +965,11 @@ Nodes (10): checkDashboard(), checkOfficeSave(), keepFleetCurrent(), loadHome(),
 
 ### Community 204 - "memory.test.ts"
 Cohesion: 0.03
-Nodes (68): estimateTokens(), estimateTurnTokens(), MAX_TOOL_RESULT_SIZE, MemoryBudgetManager, Database, deserializeEpisodic(), EpisodicMemoryManager, logger (+60 more)
+Nodes (67): estimateTokens(), estimateTurnTokens(), MAX_TOOL_RESULT_SIZE, MemoryBudgetManager, Database, deserializeEpisodic(), EpisodicMemoryManager, logger (+59 more)
 
-### Community 205 - "Archipelago workspace"
-Cohesion: 0.33
-Nodes (6): Archipelago workspace, Chief of Staff, Data and interaction, Layout, Navigation and shortcuts, Visual hierarchy
+### Community 205 - "yc"
+Cohesion: 0.11
+Nodes (21): ar(), c0(), c1(), Cn(), dh(), Dl(), e1(), Fv() (+13 more)
 
 ### Community 206 - "chief-forecast/mount.tsx"
 Cohesion: 0.29
@@ -945,33 +979,33 @@ Nodes (5): dollars, Forecast, ForecastVisual(), precise, wholeAmount()
 Cohesion: 0.25
 Nodes (8): 9. Code, Files, browser, and the review pane, Git actions and pull requests, Integrated terminal, Progress and results, Projects and environment selection, Supported remote hosts, Task header and composer
 
-### Community 209 - "5. Message design"
-Cohesion: 0.40
-Nodes (5): 5. Message design, Approvals, errors and results, Assistant, Grouping and timestamps, Owner
+### Community 209 - "pretty-sink.ts"
+Cohesion: 0.43
+Nodes (6): accent, formatMessage(), formatTime(), LEVEL_STYLES, PREFIX_STYLES, prettySink()
 
-### Community 211 - "10. Assistant"
-Cohesion: 0.40
-Nodes (5): 10. Assistant, Connections, takeover, and data controls, Conversation, profile, and Activity, Entry and onboarding, Example task with a decision
+### Community 211 - "conversation-tools.ts"
+Cohesion: 0.04
+Nodes (89): BackgroundSubagents, Outcome, truncateToolResult(), conversationFileExecutor(), descriptions, fileToolDefinitions, isFileOperation(), Options (+81 more)
 
 ### Community 213 - "3. App shell"
 Cohesion: 0.29
 Nodes (7): 3. App shell, Desktop web, Desktop window, Header, detail, and overlay behavior, Optional desktop windows and controls, Sidebar anatomy, Width and height rules
 
-### Community 214 - "local-loop.ts"
-Cohesion: 0.11
-Nodes (24): buildContextMessages(), formatMemoryBlock(), summarizeTurns(), truncateToolResult(), argumentsFor(), LocalTool, Progress, runLocalAutomaton() (+16 more)
+### Community 214 - "2. Design plan"
+Cohesion: 0.22
+Nodes (9): 2. Design plan, Conversation, Delegation and approvals, Motion and visual specifications, Profile and personalization, Sidebar, Source previews, The language of activity (+1 more)
 
 ### Community 215 - "OPENCODE-REDESIGN-HANDOFF.md"
-Cohesion: 0.15
-Nodes (8): 1. Full-screen agent setup, 2. Give each screen one visual that answers a question, 3. Match the graph to the question, 4. Make words and movement carry only what the picture needs, 5. Build and verify in this order, Archipelago guided workspace plan, Archipelago job walkthrough, Verified
+Cohesion: 0.14
+Nodes (8): Archipelago workspace, Chief of Staff, Data and interaction, Layout, Navigation and shortcuts, Visual hierarchy, Archipelago job walkthrough, Verified
 
 ### Community 216 - "archipelago-design-system/package.json"
 Cohesion: 0.14
 Nodes (13): devDependencies, tailwindcss, @tailwindcss/cli, tailwindcss, name, private, scripts, build (+5 more)
 
-### Community 217 - "Ht"
-Cohesion: 0.11
-Nodes (19): b1(), Cv(), D1(), dh(), ey(), Go(), hh(), Ht() (+11 more)
+### Community 217 - "Lt"
+Cohesion: 0.18
+Nodes (21): as(), bf(), Du(), dy(), ei(), fy(), gd(), hy() (+13 more)
 
 ### Community 218 - "16. Thinking summaries and expanded activity"
 Cohesion: 0.33
@@ -985,6 +1019,10 @@ Nodes (6): 4. Shared components, Cards, Controls and small details, Icon assignm
 Cohesion: 0.40
 Nodes (5): 13. Acceptance, Completion evidence, Failure and fixture coverage, Main walkthroughs, Required review sizes
 
+### Community 225 - "business-skills-inventory.py"
+Cohesion: 0.43
+Nodes (5): collect(), field(), inventory(), manifests(), Read GitHub skill manifests as data. Never extract archives or run skill code.
+
 ### Community 226 - "Run the commercial pilot"
 Cohesion: 0.40
 Nodes (5): Deliver a funded implementation milestone, Measure contribution and earn a repeat order, Qualify a referral, Run the $299 audit, Run the commercial pilot
@@ -997,13 +1035,13 @@ Nodes (11): aliases, breakpoints, color(), dimension(), files, properties, root,
 Cohesion: 0.40
 Nodes (5): 14. Tailwind CSS v4 implementation, Component roles for colors, depth, and motion, Tailwind entry and presets, Theme preference, What to copy
 
-### Community 229 - "19. Component examples and OpenCode build order"
-Cohesion: 0.40
-Nodes (5): 19. Component examples and OpenCode build order, Baseline fixtures, Composer with primary action, Empty, setup, and pending states, Reviewable handoff for an implementing agent
+### Community 229 - "11. Implementation sequence"
+Cohesion: 0.29
+Nodes (7): 11. Implementation sequence, P1. Reference baseline and prototype, P2. Chief shell and desktop composition, P3. Messages and composer, P4. Profile card and evidence, P5. Motion and responsive behavior, P6. Integrated verification and documentation
 
-### Community 230 - "5. Conversations"
-Cohesion: 0.40
-Nodes (5): 5. Conversations, Composer, Screen and sidebar routes, Search interaction, Transcript and message actions
+### Community 230 - "Archipelago guided workspace plan"
+Cohesion: 0.33
+Nodes (6): 1. Full-screen agent setup, 2. Give each screen one visual that answers a question, 3. Match the graph to the question, 4. Make words and movement carry only what the picture needs, 5. Build and verify in this order, Archipelago guided workspace plan
 
 ### Community 233 - "6. Response lifecycle"
 Cohesion: 0.40
@@ -1013,25 +1051,25 @@ Nodes (5): 6. Response lifecycle, Animated thinking dots, Example run, State and
 Cohesion: 0.40
 Nodes (5): 8. Work, Deep research, Plugins, skills, and shared projects, Scheduled tasks, Start, inspect, and review work
 
-### Community 235 - "sales-demand.ts"
-Cohesion: 0.29
-Nodes (6): AuditVersion, auditVersions, DemandChannel, demandChannels, Experiment, Observation
+### Community 235 - "a"
+Cohesion: 0.11
+Nodes (68): am(), b3(), bg(), Bl(), Bs(), cd(), cf(), _d() (+60 more)
 
-### Community 236 - "1. Use this file in OpenCode"
-Cohesion: 0.50
-Nodes (4): 1. Use this file in OpenCode, Implementation order, Screen names and scope, Use the right chapters for a scoped change
+### Community 236 - "5. Conversations"
+Cohesion: 0.40
+Nodes (5): 5. Conversations, Composer, Screen and sidebar routes, Search interaction, Transcript and message actions
 
 ### Community 238 - "Archipelago — Agent Workspace Design System"
 Cohesion: 0.17
 Nodes (12): Agent prompt guide, Archipelago — Agent Workspace Design System, Example journeys, Layout, Project fit and verification scope, Reference detail, Reference evidence, Review checklist (+4 more)
 
-### Community 240 - "business-skills-inventory.py"
-Cohesion: 0.43
-Nodes (5): collect(), field(), inventory(), manifests(), Read GitHub skill manifests as data. Never extract archives or run skill code.
+### Community 240 - "11. Data and events"
+Cohesion: 0.50
+Nodes (4): 11. Data and events, Example event mapping, Frontend contract, Persistence and access changes
 
-### Community 242 - "cp"
-Cohesion: 0.14
-Nodes (28): $1(), Ci(), cp(), dd(), fd(), Gc(), ge(), Hs() (+20 more)
+### Community 242 - "a"
+Cohesion: 0.10
+Nodes (60): $1(), a2(), a(), e(), t(), Ao(), ch(), Ci() (+52 more)
 
 ### Community 244 - "Component reference"
 Cohesion: 0.22
@@ -1049,13 +1087,25 @@ Nodes (9): Add to a project, Archipelago workspace design system, Plain CSS, Reg
 Cohesion: 0.25
 Nodes (8): Action events in the conversation, Apply events without losing place, Evidence and source access, Models, usage, and conversation drafts, State and elapsed time, States for the right pane, The work model, Work and evidence contract
 
-### Community 248 - "11. Implementation sequence"
-Cohesion: 0.29
-Nodes (7): 11. Implementation sequence, P1. Reference baseline and prototype, P2. Chief shell and desktop composition, P3. Messages and composer, P4. Profile card and evidence, P5. Motion and responsive behavior, P6. Integrated verification and documentation
+### Community 248 - "15. Toolbars, icons, and microstates"
+Cohesion: 0.50
+Nodes (4): 15. Toolbars, icons, and microstates, Icon states, Reference and anatomy, Toolbar example
+
+### Community 249 - "5. Proposed design"
+Cohesion: 0.22
+Nodes (9): 5.1 Desktop composition, 5.2 Coordinate targets, 5.3 Typography tokens, 5.4 Conversation rhythm and action disclosure, 5.5 Profile identity, rows and material, 5.6 Composer, 5.7 Navigation and toolbar, 5.8 Scroll and date behavior (+1 more)
+
+### Community 250 - "verify-dashboard-audit.mjs"
+Cohesion: 0.22
+Nodes (7): chatIncoming, chatRelease, fixture, incoming, listeners, release, root
 
 ### Community 251 - "Implement the Archipelago workspace"
 Cohesion: 0.33
 Nodes (6): Acceptance matrix, Implement the Archipelago workspace, Implementation sequence, Map the existing app, Paste-ready agent brief, Read in this order
+
+### Community 252 - "renderJobs"
+Cohesion: 0.38
+Nodes (9): renderJobs(), appendInline(), copyJob(), downloadJob(), inlineTokens, renderConversationAnswer(), renderJobDraft(), append() (+1 more)
 
 ### Community 253 - "Implementation examples"
 Cohesion: 0.40
@@ -1065,17 +1115,21 @@ Nodes (5): Implementation examples, Plain CSS, Source preview button, Tailwind C
 Cohesion: 0.40
 Nodes (5): 18. Motion recipes, Controlled Thinking disclosure, CSS for entry, interruption, and reduced motion, Motion budget and timing, Verify motion as behavior
 
-### Community 256 - "11. Data and events"
-Cohesion: 0.50
-Nodes (4): 11. Data and events, Example event mapping, Frontend contract, Persistence and access changes
-
-### Community 257 - "15. Toolbars, icons, and microstates"
-Cohesion: 0.50
-Nodes (4): 15. Toolbars, icons, and microstates, Icon states, Reference and anatomy, Toolbar example
-
-### Community 258 - "17. Assistant profile and agent cards"
+### Community 255 - "17. Assistant profile and agent cards"
 Cohesion: 0.50
 Nodes (4): 17. Assistant profile and agent cards, Profile example, Profile reference and original layout, Task, agent, and output card variants
+
+### Community 256 - "1. Use this file in OpenCode"
+Cohesion: 0.50
+Nodes (4): 1. Use this file in OpenCode, Implementation order, Screen names and scope, Use the right chapters for a scoped change
+
+### Community 257 - "sales-demand.ts"
+Cohesion: 0.29
+Nodes (6): AuditVersion, auditVersions, DemandChannel, demandChannels, Experiment, Observation
+
+### Community 258 - "business-playbook-catalog.ts"
+Cohesion: 0.13
+Nodes (12): BusinessPlaybook, commonDeliver, commonDiscover, commonScale, fundedCases, methodNames, plans, PlaybookStage (+4 more)
 
 ### Community 259 - "2. Foundations"
 Cohesion: 0.50
@@ -1085,25 +1139,57 @@ Nodes (4): 2. Foundations, Color roles, Focus, motion, and icons, Type, sizes, a
 Cohesion: 0.50
 Nodes (4): 7. Output and media, Attachments, previews, and editing, Reading content, Voice and dictation
 
+### Community 263 - "jobs.ts"
+Cohesion: 0.09
+Nodes (16): arrived, release, servers, calls, delayed, delayedStarted, servers, chiefChatJobPrefix (+8 more)
+
+### Community 264 - "Domain docs"
+Cohesion: 0.33
+Nodes (5): Before exploring, Domain docs, File structure, Flag ADR conflicts, Use the glossary's vocabulary
+
+### Community 265 - "Issue tracker: Local Markdown"
+Cohesion: 0.33
+Nodes (5): Conventions, Issue tracker: Local Markdown, Wayfinding operations, When a skill says "fetch the relevant ticket", When a skill says "publish to the issue tracker"
+
+### Community 266 - "verify-conversation-files.mjs"
+Cohesion: 0.40
+Nodes (4): answer, fixture, tool(), update
+
+### Community 271 - "19. Component examples and OpenCode build order"
+Cohesion: 0.40
+Nodes (5): 19. Component examples and OpenCode build order, Baseline fixtures, Composer with primary action, Empty, setup, and pending states, Reviewable handoff for an implementing agent
+
+### Community 290 - "verify-parallel-subagents.mjs"
+Cohesion: 0.29
+Nodes (6): fixture, gates, received, requested, tasks, tool()
+
+### Community 293 - "verify-subagents.mjs"
+Cohesion: 0.40
+Nodes (4): fixture, requests, tool(), wait
+
+### Community 295 - "sandbox-checkout.js"
+Cohesion: 0.36
+Nodes (7): byId(), click(), display(), form, id, post(), upload()
+
 ## Knowledge Gaps
-- **1287 isolated node(s):** `home`, `server`, `skillDirectory`, `repository`, `scratch` (+1282 more)
+- **1445 isolated node(s):** `home`, `server`, `skillDirectory`, `repository`, `scratch` (+1440 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **45 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **66 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `el()` connect `el` to `workspace-sales.js`, `workspace-agents.js`, `workspace-setup.js`, `revenue-goals.js`, `qh`, `workspace-sidebar.js`, `workspace-pages.js`, `workspace-chief-models.js`, `fp`, `workspace-ui.js`, `get`?**
-  _High betweenness centrality (0.186) - this node is a cross-community bridge._
-- **Why does `better-sqlite3` connect `better-sqlite3` to `orders.ts`, `spend-tracker.ts`, `database.ts`, `backup-restore.mjs`, `enhanced-retriever.ts`, `JobStore`, `soul.test.ts`, `business-playbook.ts`, `task-graph.ts`, `local-config.ts`, `event-stream.ts`, `verify-standalone.mjs`, `MemoryIngestionPipeline`, `compression-engine.ts`, `chief-service.ts`, `openWorkspace`, `fleetDirectory`, `commercial-pilot-input.ts`, `sales.ts`, `package.json`, `worker.ts`, `agent-service.ts`, `memory.test.ts`, `growth-pilots.ts`, `growth-service.ts`, `sales-demand.ts`, `knowledge-store.ts`?**
-  _High betweenness centrality (0.132) - this node is a cross-community bridge._
-- **Why does `overview()` connect `better-sqlite3` to `el`?**
+- **Why does `el()` connect `el` to `workspace-setup.js`, `mountWorkerChat`, `revenue-goals.js`, `workspace-ui.js`, `workspace-pages.js`, `workspace-chief-models.js`, `fp`, `run.js`, `workspace-chief.js`, `get`?**
+  _High betweenness centrality (0.142) - this node is a cross-community bridge._
+- **Why does `better-sqlite3` connect `better-sqlite3` to `local-loop.ts`, `spend-tracker.ts`, `server.ts`, `backup-restore.mjs`, `sales-demand.ts`, `enhanced-retriever.ts`, `database.ts`, `jobs.ts`, `agentDirectory`, `soul.test.ts`, `agent-service.ts`, `task-graph.ts`, `orders.ts`, `verify-standalone.mjs`, `MemoryIngestionPipeline`, `knowledge-store.ts`, `event-stream.ts`, `worker.ts`, `credentials.ts`, `delegation-service.ts`, `workspace-reads.ts`, `onlinepay.ts`, `conversation-research.ts`, `commercial-pilot-input.ts`, `sales.ts`, `package.json`, `openrouter.ts`, `memory.test.ts`, `growth-pilots.ts`, `sales-mail.ts`, `conversation-tools.ts`, `compression-engine.ts`, `growth-service.ts`?**
   _High betweenness centrality (0.115) - this node is a cross-community bridge._
+- **Why does `path()` connect `workspace-ui.js` to `better-sqlite3`, `jobs.ts`?**
+  _High betweenness centrality (0.109) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `el()` (e.g. with `fs()` and `Ln()`) actually correct?**
   _`el()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `home`, `server`, `skillDirectory` to the rest of the system?**
-  _1287 weakly-connected nodes found - possible documentation gaps or missing edges._
+  _1445 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `database.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.01992337164750958 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.0202991452991453 - nodes in this community are weakly interconnected._
 - **Should `server.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.11827956989247312 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.045022086306489975 - nodes in this community are weakly interconnected._

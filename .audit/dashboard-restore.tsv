@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+2026-12-02T19:30:00Z	restore	Use the earlier widget-layout snapshot as the restoration target	The user asked to replace the newer office redesign with the earlier dashboard	src/dashboard/public/home.html and dashboard.css in the existing widget-layout worktree	Restored matching markup and stylesheet; no JavaScript changed
+2026-12-02T19:31:00Z	verification	Check the restored page at desktop, tablet, and phone widths	Confirm the earlier hero-first grid and responsive behavior on the actual localhost page	http://127.0.0.1:4173 in Playwright	Desktop, tablet, and mobile assertions passed with no horizontal overflow

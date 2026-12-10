@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+2026-12-03T00:00:00Z	scope	Implement only a genuinely operable slice and make unsupported live flows explicit	No provider accounts, credentials, authenticated cloud session, or owner identity authorization are available	README.md; DESIGN.md; PRODUCT.md; .audit/agent-banking-plan.md	Research audit pending
+2026-12-03T00:00:00Z	security	Keep every live financial effect behind a verified owner boundary	Loopback dashboard has no user authentication and cannot receive authenticated provider callbacks	src/dashboard/server.ts	Do not add money-moving endpoints to the unauthenticated dashboard

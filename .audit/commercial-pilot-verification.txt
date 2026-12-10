@@ -1,0 +1,8 @@
+176a3805b1e45335d0ccbaf6c13fcbbe68e201ab336a99ea0fcba2b71935d791  src/commercial-pilot-cli.ts
+d1e6a9c13236c661ea411df442abbd4f74b211f6e0cc1f93ed4564a6afa15860  src/commercial-pilot-input.ts
+cbb96261215f69cbabdf82e49ad0c7ae0e9385ecad422fe8d398071aaa86cd1c  src/commercial-pilot.ts
+b06bb7a534320a13d1013e430ae6b55e0d250f8a172205ee2638eb273e2cb429  src/skills/catalog-report.ts
+d9f9b2055ce84e981b866c9db407728ac27be403d04ae6f92a34bc4a2bcdde7f  src/skills/supplier-export.ts
+f1f8b6db41a06fa397542a68e3de3a6b1c6f62302d70e7e918c94abc9ef1bed2  scripts/verify-commercial-pilot.mjs
+v22.23.5
+Commercial pilot CLI passed: card and bank reconciliation, linked repeat purchase, exact contribution, and funded CSV handoff with separate escrow release.

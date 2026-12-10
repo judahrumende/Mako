@@ -1,0 +1,170 @@
+# Ordered candidate pools. Each role adds eight specialist and six supporting skills.
+# Under each method number, rows follow the five roles in business-skills-roles.txt.
+# Format: pool name = skill IDs; role row = specialist pools | supporting pools.
+
+demand = me:biz-segmentation me:biz-market-sizing m:marketing-plan m:signup me:res-survey-design m:competitors boot:offer-portfolio-review m:offers m:product-marketing m:customer-research m:marketing-psychology m:marketing-ideas zk:primary-research me:res-customer-research m:content-strategy
+saas = rc:rc-catalog-management rc:rc-plan-changes rc:rc-price-changes rc:rc-payment-recovery rc:rc-subscription-states rc:rc-cancellations-pauses-winback rc:revenuecat-entitlements-gate rc:revenuecat-paywall rc:revenuecat-experiment-analysis rc:revenuecat-customer-center p:monthly-to-annual boot:customer-retention-review p:understanding-billing-usage zk:saas-pricing boot:pricing-decision
+measurement = p:instrument-product-analytics p:modeling-conversion-metrics p:modeling-product-usage-metrics p:analyzing-funnel-correlation p:investigating-metric-anomalies p:assessing-heatmaps p:creating-surveys p:managing-experiment-lifecycle p:choosing-trend-or-slope-view p:querying-posthog-data m:analytics m:ab-testing m:attribution m:conversion-tracking
+billing = st:stripe-docs rc:rc-webhooks rc:rc-security rc:rc-error-handling rc:rc-testing boot:accounts-receivable-control boot:unit-economics-diagnostic me:biz-unit-economics rc:rc-one-time-products p:modeling-revenue-metrics p:understanding-billing-usage st:stripe-implementation-planner boot:monthly-budget-variance-review boot:working-capital-cycle-review st:stripe-best-practices
+api = zk:api-design zk:api-versioning-strategist zk:api-client-generator ap:apollo-connectors ap:apollo-mcp-server ap:apollo-router ap:apollo-federation h:fastmcp p:creating-an-endpoint p:managing-endpoint-versions p:consuming-endpoints-from-client-code p:diagnosing-endpoint-performance s:document-api-endpoint aws:api-gateway-authorizer-security a:mcp-builder o:cli-creator
+agenttools = p:exploring-mcp-tool-usage p:exploring-mcp-tool-quality p:exploring-mcp-intent-clusters p:exploring-llm-costs p:exploring-llm-traces p:analyzing-offline-evaluations p:creating-online-evaluations h:mcporter h:mcp-oauth-remote-gateway aws:agentcore-mcp-oauth-facade b:webmcp-gen b:verified-eval g:devex-review p:working-with-skills h:hermes-agent-skill-authoring
+ux = o:figma-use o:figma-generate-design o:figma-generate-library o:figma-create-design-system-rules o:figma-code-connect-components v:vercel-react-view-transitions c:web-perf me:design-design-system me:design-ui-audit zk:accessibility-audit zk:ux-writing-audit zk:component-api-design zk:design-qa-checklist g:design-consultation h:impeccable h:design-md
+app = rc:create-revenuecat-project rc:integrate-revenuecat rc:revenuecat-sdk-compatibility rc:revenuecat-store-state rc:revenuecat-testing-setup ex:expo-router ex:expo-native-ui ex:expo-data-fetching ex:expo-design-system ex:expo-dev-client ex:eas-app-stores ex:eas-update ex:eas-observe ex:eas-simulator o:figma-implement-design
+backend = ap:apollo-client ap:apollo-router ap:graphql-operations ap:apollo-federation su:supabase c:cloudflare-app-bootstrap c:workers-development c:nextjs-on-cloudflare c:frameworks-on-cloudflare c:cloudflare-email-service aws:aws-cdk-development me:dev-architecture mp:domain-modeling s:django-perf-review o:aspnet-core
+quality = aws:end-to-end-testing b:ui-test o:playwright-interactive pw:playwright-cli sp:systematic-debugging sp:requesting-code-review g:test-audit g:build-check p:investigating-error-issue p:diagnosing-ci-and-merge-bottlenecks s:find-bugs me:dev-test-design s:code-review zk:design-qa-checklist sp:verification-before-completion
+release = zk:launch-day-runbook g:document-release o:gh-fix-ci c:wrangler v:vercel-optimize o:render-deploy v:deploy-to-vercel o:netlify-deploy g:canary ex:eas-workflows p:checking-deploy-timing p:configuring-experiment-rollout p:cleaning-up-stale-feature-flags p:instrument-feature-flags s:pr-writer
+cloud = aws:aws-agentic-ai aws:aws-mcp-setup aws:aws-cdk-development aws:aws-cost-operations aws:cost-estimator aws:strands-context-manager h:modal h:lambda-labs c:sandbox-stable c:gateway-workers c:workers-profiling c:flagship c:durable-objects h:docker-management h:hermes-s6-container-supervision c:workers-development
+ops = zk:error-budget-policy zk:runbook-writer p:authoring-log-alerts p:authoring-error-tracking-alerts p:instrument-tracing p:linking-errors-to-traces p:grouping-noisy-errors p:suppressing-noisy-errors p:exploring-apm-traces p:instrument-logs p:exploring-live-traffic s:triage-frontend-issues p:investigating-web-vitals boot:business-continuity-check g:health gs:recipe-post-mortem-setup
+controls = aws:agentic-responsible-ai-assessment aws:api-gateway-authorizer-security aws:security-scan o:security-threat-model o:security-best-practices o:security-ownership-map s:secret-serialization s:security-review s:security-model s:gha-security-review boot:security-questionnaire-readiness me:ops-compliance-checklist p:checking-member-access s:skill-scanner zk:dependency-risk-audit
+media = h:ai-presenter-video h:kanban-video-orchestrator h:baoyu-infographic h:comfyui h:segment-anything-model h:manim-video h:hyperframes h:heartmula h:creative-ideation m:image ad:video-generation ad:ad-creative-generation zk:image-license-rights zk:stock-photo-api o:imagegen o:speech
+maker = s:skill-writer g:write-skill a:skill-creator sp:writing-skills o:skill-installer o:plugin-creator mp:writing-for-agents mp:perfect-docs h:code-wiki s:agents-md p:working-with-skills g:learn h:llm-wiki gs:recipe-create-doc-from-template h:hermes-agent-skill-authoring
+evaluation = p:exploring-llm-evaluations p:exploring-ai-failures p:exploring-mcp-tool-quality p:review-hog-perspective-logic-correctness p:review-hog-validation-criteria h:evaluating-llms-harness ex:expo-skill-eval g:benchmark-models g:eval-plan b:verified-eval zk:skill-auditor a:discernment-nudge h:adversarial-ux-test s:skill-scanner me:dev-test-design
+enablement = gs:recipe-create-feedback-form gs:recipe-create-task-list gs:gws-workflow-meeting-prep gs:gws-workflow-email-to-task gs:gws-workflow-standup-report gs:recipe-post-mortem-setup mp:handoff h:document-to-action-items h:meeting-action-items h:weekly-review-planning me:ops-sop-builder me:ops-knowledge-ops me:ops-process-mapper boot:capacity-and-backlog-plan boot:process-bottleneck-audit
+retention = zk:churn-reduction zk:client-churn-save zk:agency-qbr-upsell m:community-marketing m:emails m:referrals m:marketing-loops p:measuring-email-performance p:designing-email-templates p:creating-surveys p:creating-experiments r:email-best-practices r:react-email boot:customer-concentration-risk m:churn-prevention m:onboarding
+sales = boot:founder-led-sales-review boot:sales-forecast-confidence boot:sales-deal-qualification zk:sales-proposal-writer zk:retainer-pricing-calculator zk:raise-your-rates-playbook me:fin-negotiation me:fin-sales-pipeline m:sales-enablement m:offers m:revops at:sales-ops gs:recipe-log-deal-update m:pricing zk:freelance-positioning
+docs = gs:recipe-create-doc-from-template gs:recipe-create-presentation gs:gws-docs-write gs:gws-slides gs:gws-drive-upload gs:gws-workflow-weekly-digest a:pptx a:docx a:pdf a:doc-coauthoring h:concept-diagrams h:grounded-citations h:simple-english h:pretext g:make-pdf mp:perfect-docs
+seo = me:seo-technical-audit me:seo-local me:seo-content-eeat m:link-building p:setting-up-ai-visibility p:analyzing-ai-citations f:firecrawl-crawl f:firecrawl-search f:firecrawl-monitor f:firecrawl-parse m:ai-seo m:seo-audit m:programmatic-seo m:schema m:site-architecture ad:seo-research
+creative = m:ad-creative me:copy-brand-voice me:copy-content-brief m:social m:video m:image me:video-packaging me:video-shorts me:video-script a:brand-guidelines m:copywriting m:copy-editing h:social-media-content-calendar h:youtube-content ad:blog-generation ad:ad-creative-generation
+distribution = m:launch m:public-relations m:directory-submissions m:lead-magnets m:co-marketing m:influencer-marketing m:community-marketing m:events m:emails m:sms m:referrals m:ads r:email-best-practices gs:recipe-draft-email-from-doc zk:launch-day-runbook
+education = zk:course-outline-architect ib:course-description-analyzer ib:learning-graph-generator ib:chapter-content-generator ib:book-chapter-generator ib:quiz-generator ib:glossary-generator ib:microsim-generator ib:causal-loop-diagram-generator ib:faq-generator ib:textbook-to-presentation-generator mp:scaffold-exercises h:memento-flashcards gs:recipe-create-classroom-course
+publishing = bp:book-publisher kd:kindlepub story:publishing story:submission ib:docx-to-web-publisher ib:marp-generator ib:book-media-generator ib:chapter-image-enhancer ib:text-to-speech zk:book-proposal story:editorial-review story:line-editing story:voice-style story:reader-panel ib:reference-generator h:baoyu-article-illustrator
+research = t:tavily-monitor t:tavily-search t:tavily-research t:tavily-list f:firecrawl-research-index f:firecrawl-download f:firecrawl-scrape h:blogwatcher h:competitor-news-monitor h:parallel-cli h:rss-feeds b:competitor-analysis me:res-research-brief me:res-deep-research zk:research-synthesis zk:public-data-api-picker me:res-dossier
+data = p:auditing-warehouse-source-health p:auditing-warehouse-view-health p:diagnosing-failed-warehouse-syncs p:modeling-warehouse-foundations p:modeling-dimension-tables p:setting-up-data-catalog p:downloading-batch-export-files p:tuning-incremental-sync-config p:setting-up-a-custom-rest-source q:ml4t-canonical-schema q:ml4t-polars-patterns q:ml4t-data-export p:authoring-data-quality-checks p:debugging-failed-data-quality-checks o:jupyter-notebook a:xlsx
+reporting = zk:research-readout h:baoyu-infographic h:live-dashboard p:composing-grid-canvases p:formatting-insight-axes p:building-a-dashboard p:authoring-insight-alerts gs:recipe-compare-sheet-tabs gs:recipe-generate-report-from-sheet gs:recipe-backup-sheet-as-csv gs:gws-sheets-read gs:gws-workflow-weekly-digest h:excel-author a:xlsx fin:deep-dive
+commerce-demand = ec:market-gap-analysis ec:ecommerce-competitor-analysis ec:competitor-price-tracker ec:dynamic-pricing-ecommerce ec:product-differentiation-amazon ec:product-differentiation-ebay ec:dropshipping-product-research ec:tiktok-shop-product-research ec:etsy-pricing-strategy ec:ecommerce-business-plan ec:product-review-analysis ec:product-launch-strategy ec:brand-monitoring ec:competitive-pricing-strategy
+commerce-platform = sh:shopify-hydrogen sh:shopify-dev sh:shopify-polaris-admin-extensions sh:shopify-polaris-app-home sh:shopify-polaris-customer-account-extensions ec:shopify-theme-optimization ec:shopify-migration ec:shopify-checkout-customization ec:shopify-international ec:shopify-wholesale-channel ec:etsy-shop-setup ec:walmart-listing-optimization wc:abilities-api-implement ec:shopify-subscription-setup
+commerce-conversion = ec:shopify-cart-abandonment ec:shopify-upsell-cross-sell ec:google-shopping-optimization ec:tiktok-shop-listing-optimization ec:etsy-listing-photography ec:product-title-optimization ec:product-description-generator ec:product-page-seo ec:shopify-product-photography-guide ec:ecommerce-email-marketing-builder ec:ecommerce-ppc-strategy-planner ec:ecommerce-personalization ec:etsy-seo-tags ec:tiktok-shop-content-strategy
+fulfillment = ec:shopify-inventory-management ec:warehouse-optimization ec:supply-chain-optimization-amazon-lite ec:ecommerce-returns-management ec:etsy-custom-orders ec:tiktok-shop-fulfillment ec:tiktok-shop-customer-service ec:tiktok-shop-reviews ec:ecommerce-shipping-rates ec:shopify-loyalty-program ec:tiktok-shop-returns ec:supply-chain-optimization-shopify ec:brand-protection-ebay ec:tiktok-shop-inventory
+commerce-books = ec:shopify-tax-compliance ec:profit-margin-calculator-amazon ec:profit-margin-calculator-shopify ec:profit-margin-calculator-tiktok ec:profit-margin-calculator-walmart ec:etsy-shop-analytics ec:tiktok-shop-analytics ec:sales-tracking-tool ec:ecommerce-checkout-optimization sh:shopify-payments-apps ec:tiktok-shop-conversion ec:shopify-speed-optimization
+sponsors = np:nonprofit-corporate-sponsorships np:nonprofit-arts-season-sponsorship np:nonprofit-arts-membership-program np:nonprofit-media-relations np:nonprofit-storytelling zk:referral-and-affiliate-system ec:tiktok-creator-marketplace ec:tiktok-shop-affiliate-program ec:tiktok-influencer-marketing m:co-marketing m:influencer-marketing m:public-relations ib:press-release-generator m:sales-enablement
+inbox = h:email-inbox-triage gs:gws-gmail-read gs:gws-gmail-watch gs:recipe-label-and-archive-emails gs:recipe-save-email-to-doc gs:recipe-create-gmail-filter gs:recipe-save-email-attachments gs:recipe-sync-contacts-to-sheet p:prioritizing-my-inbox p:inbox-exploration p:posthog-inbound-leads p:posthog-onboarding-lead-research me:fin-revops me:fin-sales-pipeline at:sales-ops
+game-design = gd:procedural-gen gd:game-ai gd:dialogue-systems gd:visual-novel gd:puzzle gd:card-game gd:platformer gd:roguelike gd:ai-behavior-trees-utility-ai gd:level-design gd:game-ui-ux gd:router h:creative-ideation g:design-motion
+game-engines = gd:pixijs-rendering gd:threejs-scene-setup gd:threejs-materials-lighting gd:threejs-gltf-loading gd:godot-nodes-scenes gd:godot-signals-groups gd:godot-2d-movement gd:godot-ui-control gd:godot-gdscript gd:unity-input-system gd:unity-csharp-scripting h:p5js gd:defold-core gd:love2d-core
+game-assets = gd:shader-programming gd:godot-shaders gd:unreal-niagara gd:unity-animation gd:godot-animation h:heartmula h:comfyui h:ascii-art h:draw-your-font h:baoyu-comic h:songwriting-and-ai-music o:imagegen zk:image-license-rights gd:godot-audio
+game-perf = gd:godot-gdscript-headless-testing gd:performance-optimization gd:unity-build-size gd:godot-physics gd:unity-physics gd:godot-export gd:unity-build-pipeline gd:unreal-packaging gd:godot-multiplayer gd:unity-navmesh g:benchmark-models c:web-perf g:test-audit o:playwright-interactive
+freelance = zk:freelance-positioning zk:rfp-response-writer zk:sales-proposal-writer zk:retainer-pricing-calculator zk:raise-your-rates-playbook boot:contractor-or-employment-structuring boot:customer-contract-terms-review boot:vendor-selection-review boot:accounts-receivable-control boot:customer-concentration-risk me:fin-negotiation me:ops-procurement me:ops-project-planning me:ops-vendor-management
+chain = aw:x402 aw:query-onchain-data aw:search-for-service aw:pay-for-service cb:coinbase-cli cb:coinbase-mcp x:contributing h:stripe-link-cli h:stripe-projects st:stripe-pay h:evm h:solana bs:build-on-base c:workers-development
+accounts = boot:cash-runway-planner boot:monthly-budget-variance-review boot:expense-and-saas-audit boot:working-capital-cycle-review boot:quarterly-capital-allocation boot:accounts-receivable-control zk:budget-builder zk:budget-vs-actual zk:financial-statement-builder me:fin-forecast h:3-statement-model h:excel-author gs:recipe-create-expense-tracker p:modeling-revenue-metrics fin:credit-analysis
+quant-data = q:ml4t-continuous-futures q:ml4t-data-export q:ml4t-canonical-schema q:ml4t-polars-patterns q:ml4t-feature-store q:ml4t-horizon-design q:ml4t-feature-families q:ml4t-compute-features q:ml4t-stationarity-tests q:ml4t-registry-system fin:sec-filing-analysis fin:earnings-call-analysis
+quant-research = q:ml4t-factor-research q:ml4t-latent-factors q:ml4t-regime-features q:ml4t-feature-selection q:ml4t-meta-labels q:ml4t-triple-barrier q:ml4t-non-stationarity q:ml4t-evaluate-factor fin:macro-environment fin:thesis-gen fin:comparable-company-analysis fin:technical-analysis
+quant-eval = q:ml4t-cpcv q:ml4t-shap-analysis q:ml4t-data-leakage q:ml4t-case-study-pipeline q:ml4t-case-study-development q:ml4t-research-operator q:ml4t-multi-agent-forecasting q:ml4t-agent-tool-contracts p:analyzing-offline-evaluations g:eval-plan h:evaluating-llms-harness fin:deep-dive
+quant-risk = q:ml4t-position-sizing q:ml4t-kill-switch q:ml4t-production-readiness fin:options-derivatives fin:fixed-income fin:credit-analysis fin:esg-screening fin:dcf-valuation h:comps-analysis h:dcf-model fin:earnings-review fin:comp-analysis
+grants = ng:grant-prospect-researcher ng:grant-loi-writer ng:grant-proposal-writer boot:grant-application-readiness boot:grant-subsidy-fit np:nonprofit-arts-grant-writing np:nonprofit-grant-research np:nonprofit-grant-writing np:nonprofit-needs-assessment np:nonprofit-program-design np:nonprofit-mergers-fiscal-sponsorship np:nonprofit-policy-analysis
+donors = ng:donor-communications np:nonprofit-major-gifts np:nonprofit-donor-crm np:nonprofit-donor-pipeline np:nonprofit-donor-retention np:nonprofit-in-kind-gift-acceptance np:nonprofit-donation-intake-grading np:nonprofit-donation-page-copy np:nonprofit-charitable-registration np:nonprofit-digital-fundraising-tools np:nonprofit-fundraising-events np:nonprofit-annual-appeals np:nonprofit-peer-to-peer-fundraising
+nonprofit-books = np:nonprofit-budgeting np:nonprofit-financial-controls np:nonprofit-financial-statements np:nonprofit-cost-allocation np:nonprofit-reserves-cash-flow np:nonprofit-revenue-diversification np:nonprofit-form-990 np:nonprofit-bylaws-policy np:nonprofit-risk-management np:nonprofit-data-privacy np:nonprofit-board-governance ng:nonprofit-board-pack
+impact = ng:impact-report-builder boot:grant-execution-and-reporting np:nonprofit-outcomes-measurement np:nonprofit-executive-dashboard np:nonprofit-annual-report np:nonprofit-program-scaling np:nonprofit-strategic-planning np:nonprofit-brand-messaging np:nonprofit-social-media np:nonprofit-email-newsletter np:nonprofit-executive-communications np:nonprofit-storytelling
+packaging = boot:pricing-decision boot:unit-economics-diagnostic boot:offer-portfolio-review me:biz-pricing-strategy me:biz-segmentation me:biz-market-sizing zk:saas-pricing m:paywalls ec:price-optimization-tool m:marketing-psychology m:marketing-plan m:pricing m:offers m:product-marketing
+metering = p:understanding-billing-usage p:managing-self-driving-spend p:exploring-llm-costs aws:aws-cost-operations aws:cost-estimator p:analyzing-expensive-users p:instrument-llm-analytics p:modeling-product-usage-metrics p:authoring-insight-alerts p:llm-analytics-setup rc:revenuecat-forecasting st:stripe-docs rc:rc-webhooks boot:monthly-budget-variance-review boot:working-capital-cycle-review
+access = aws:agentcore-mcp-oauth-facade aws:api-gateway-authorizer-security c:turnstile-spin s:secret-serialization h:1password p:checking-member-access c:gateway-workers c:cloudflare-one-migrations h:mcporter aws:aws-mcp-setup h:mcp-oauth-remote-gateway c:wrangler aws:create-install-scripts o:security-ownership-map
+seller = st:stripe-apps st:stripe-directory st:stripe-docs boot:accounts-receivable-control boot:customer-contract-terms-review boot:working-capital-cycle-review me:ops-vendor-management me:ops-compliance-checklist ec:etsy-shop-setup sh:shopify-partner p:setting-up-supabase-auth-emails p:sending-transactional-emails at:sales-ops p:checking-member-access
+editorial = story:premise-workshop story:discovery-drafting story:editorial-review story:line-editing story:revision-continuity story:reader-panel story:voice-style ib:reference-generator h:research-paper-writing mp:writing-fragments mp:writing-shape a:doc-coauthoring me:copy-content-brief h:grounded-citations
+book-sales = zk:course-sales-page ec:etsy-digital-products ec:etsy-product-description ec:etsy-pricing-strategy ec:ecommerce-landing-page ec:ecommerce-checkout-optimization m:lead-magnets m:signup p:assessing-heatmaps r:react-email zk:saas-pricing boot:pricing-decision ec:product-page-seo
+research-intake = me:res-survey-design me:res-customer-research me:res-dossier zk:primary-research me:biz-market-sizing me:biz-segmentation f:firecrawl-map ec:competitor-price-tracker ec:product-review-analysis gs:recipe-collect-form-responses gs:recipe-watch-drive-changes t:tavily-entity h:decision-questionnaire
+publication = r:resend r:email-best-practices p:setting-up-an-email-domain p:designing-email-templates p:sending-transactional-emails p:measuring-email-performance gs:persona-content-creator np:nonprofit-email-newsletter h:agentmail h:email-inbox-triage m:emails ib:press-release-generator h:social-media-content-calendar
+game-release = gd:steam-publish gd:godot-export gd:unity-build-pipeline gd:unreal-packaging g:document-release zk:launch-day-runbook zk:image-license-rights h:ai-presenter-video o:screenshot h:publish-site h:hyperframes g:landing-report m:public-relations gd:game-docs
+payments-ops = aw:query-onchain-data h:solana st:stripe-docs h:stripe-link-cli boot:accounts-receivable-control boot:working-capital-cycle-review boot:monthly-budget-variance-review p:understanding-billing-usage p:investigating-metric-anomalies p:authoring-data-quality-checks gs:recipe-backup-sheet-as-csv gs:recipe-compare-sheet-tabs a:xlsx h:excel-author
+treasury = aw:query-onchain-data cb:coinbase-cli boot:cash-runway-planner boot:monthly-budget-variance-review boot:quarterly-capital-allocation gs:gws-sheets-append gs:recipe-backup-sheet-as-csv gs:recipe-compare-sheet-tabs p:authoring-data-quality-checks np:nonprofit-in-kind-gift-acceptance np:nonprofit-donation-intake-grading a:xlsx h:excel-author
+paper-report = q:ml4t-agent-state-memory q:ml4t-registry-system fin:earnings-review fin:deep-dive h:live-dashboard h:excel-author zk:research-readout p:formatting-insight-axes p:creating-box-plot-insights p:building-a-dashboard gs:recipe-backup-sheet-as-csv gs:recipe-compare-sheet-tabs a:xlsx
+
+1.
+demand saas | distribution sales
+agenttools api | maker docs
+backend api | cloud ux
+saas billing | measurement accounts
+ops quality | release controls
+2.
+demand sales | distribution retention
+ux app | creative media
+app backend billing | api cloud
+quality evaluation | controls ops
+release saas | measurement retention
+3.
+packaging demand | sales distribution
+api cloud | backend agenttools
+media creative | docs publishing
+metering billing | accounts measurement
+ops evaluation | quality controls
+4.
+demand retention | sales distribution
+cloud backend | api ops
+access controls | release enablement
+metering accounts | data measurement
+ops quality | controls enablement
+5.
+maker publishing | docs education
+evaluation controls | quality ops
+ux demand | api distribution
+seller payments-ops | enablement sales
+retention distribution | measurement sponsors
+6.
+seo research | data demand
+creative seo | publishing docs
+measurement seo | quality ux
+ux release | creative media
+reporting sales | retention accounts
+7.
+freelance demand | sales enablement
+agenttools api | backend controls
+cloud enablement | docs release
+quality evaluation | controls ops
+freelance sales | billing accounts
+8.
+education demand | research enablement
+editorial research | creative docs
+publishing media | ux docs
+book-sales demand | billing ux
+distribution retention | measurement creative
+9.
+research-intake research | demand enablement
+research data | agenttools api
+data quant-eval | quality reporting
+reporting research | docs publishing
+retention billing | measurement sales
+10.
+commerce-demand | demand research
+commerce-platform | backend ux
+commerce-conversion | creative seo
+fulfillment | enablement retention
+commerce-books | billing accounts
+11.
+creative research | distribution docs
+sponsors sales | demand freelance
+ux creative | commerce-conversion seo
+publication inbox | publishing distribution
+measurement sponsors | reporting accounts
+12.
+research sales | demand data
+inbox | enablement controls
+freelance sales | docs creative
+sponsors distribution | retention demand
+measurement payments-ops | accounts reporting
+13.
+game-design | demand enablement
+game-engines | backend api
+game-assets | media ux
+game-perf | quality ops
+game-release release | distribution docs
+14.
+freelance sales | distribution demand
+freelance enablement | docs research
+api research | media ux
+quality docs | enablement publishing
+payments-ops accounts | reporting controls
+15.
+chain api | maker docs
+api backend | cloud agenttools
+metering packaging | demand accounts
+payments-ops accounts | data controls
+quality ops | controls evaluation
+16.
+quant-data | data research
+quant-research | research demand
+quant-eval | data evaluation
+quant-risk | controls ops
+paper-report reporting | docs measurement
+17.
+grants | research docs
+donors sponsors | distribution creative
+treasury donors | data reporting
+nonprofit-books accounts | controls billing
+impact | reporting docs

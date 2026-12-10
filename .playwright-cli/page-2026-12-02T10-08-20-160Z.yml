@@ -1,0 +1,228 @@
+- generic [active] [ref=f11e1]:
+  - generic [ref=f11e2]:
+    - banner [ref=f11e3]:
+      - link "Archipelago home" [ref=f11e4] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f11e5]: Archipelago
+      - button "Create agent" [ref=f11e6] [cursor=pointer]
+    - main [ref=f11e9]:
+      - status [ref=f11e10]
+      - generic [ref=f11e11]:
+        - region [ref=f11e12]:
+          - generic [ref=f11e13]:
+            - generic [ref=f11e14]:
+              - heading "Your cloud office" [level=1] [ref=f11e15]
+              - paragraph [ref=f11e16]: A quiet place for your local agents
+            - button "Create agent" [ref=f11e17] [cursor=pointer]
+          - generic "Cloud office" [ref=f11e18]:
+            - list "Agents in this office" [ref=f11e19]:
+              - listitem [ref=f11e20]:
+                - link "Cloud check 1, Sleeping. Open agent" [ref=f11e21] [cursor=pointer]:
+                  - /url: /agents?agent=cloud-check-1
+                  - generic [ref=f11e22]:
+                    - strong [ref=f11e23]: Cloud check 1
+                    - generic [ref=f11e24]: Sleeping
+                  - generic [ref=f11e28]: z
+              - listitem [ref=f11e31]:
+                - link "Cloud check 2, Sleeping. Open agent" [ref=f11e32] [cursor=pointer]:
+                  - /url: /agents?agent=cloud-check-2
+                  - generic [ref=f11e33]:
+                    - strong [ref=f11e34]: Cloud check 2
+                    - generic [ref=f11e35]: Sleeping
+                  - generic [ref=f11e39]: z
+              - listitem [ref=f11e42]:
+                - link "Cloud check 3, Sleeping. Open agent" [ref=f11e43] [cursor=pointer]:
+                  - /url: /agents?agent=cloud-check-3
+                  - generic [ref=f11e44]:
+                    - strong [ref=f11e45]: Cloud check 3
+                    - generic [ref=f11e46]: Sleeping
+                  - generic [ref=f11e50]: z
+              - listitem [ref=f11e53]:
+                - link "Cloud check 4, Sleeping. Open agent" [ref=f11e54] [cursor=pointer]:
+                  - /url: /agents?agent=cloud-check-4
+                  - generic [ref=f11e55]:
+                    - strong [ref=f11e56]: Cloud check 4
+                    - generic [ref=f11e57]: Sleeping
+                  - generic [ref=f11e61]: z
+              - listitem [ref=f11e64]:
+                - link "Cloud check 5, Sleeping. Open agent" [ref=f11e65] [cursor=pointer]:
+                  - /url: /agents?agent=cloud-check-5
+                  - generic [ref=f11e66]:
+                    - strong [ref=f11e67]: Cloud check 5
+                    - generic [ref=f11e68]: Sleeping
+                  - generic [ref=f11e72]: z
+            - navigation "Office pages" [ref=f11e75]:
+              - generic [ref=f11e76]: Office 1 of 2
+              - button "Next office page" [ref=f11e77] [cursor=pointer]: →
+        - region [ref=f11e78]:
+          - generic [ref=f11e79]:
+            - heading "Fleet radar" [level=2] [ref=f11e80]
+            - link "Open fleet directory" [ref=f11e85] [cursor=pointer]:
+              - /url: "#agents"
+          - paragraph [ref=f11e88]: Local agents
+          - generic [ref=f11e90]:
+            - generic [ref=f11e91]:
+              - term [ref=f11e92]: Agents
+              - definition [ref=f11e93]: "6"
+            - generic [ref=f11e94]:
+              - term [ref=f11e95]: Running now
+              - definition [ref=f11e96]: "0"
+            - generic [ref=f11e97]:
+              - term [ref=f11e98]: In queue
+              - definition [ref=f11e99]: "0"
+            - generic [ref=f11e100]:
+              - term [ref=f11e101]: Tokens this month
+              - definition [ref=f11e102]: "0"
+        - region [ref=f11e115]:
+          - heading "Earnings" [level=2] [ref=f11e116]
+          - paragraph [ref=f11e120]: Verified invoice payments · Lifetime
+          - paragraph [ref=f11e121]: —
+          - paragraph [ref=f11e122]: No verified payments
+        - region [ref=f11e123]:
+          - heading "Profit & loss" [level=2] [ref=f11e124]
+          - paragraph [ref=f11e127]: Earnings less tracked inference · Lifetime
+          - paragraph [ref=f11e128]: —
+          - paragraph [ref=f11e129]: No income or costs recorded
+        - region [ref=f11e130]:
+          - generic [ref=f11e131]:
+            - heading "Profit & loss calendar" [level=2] [ref=f11e132]
+            - generic [ref=f11e136]:
+              - button "Previous month" [ref=f11e137] [cursor=pointer]
+              - button "Next month" [ref=f11e140] [cursor=pointer]
+          - paragraph [ref=f11e143]: December 2026
+          - generic [ref=f11e144]:
+            - generic [ref=f11e145]:
+              - generic [aria-hidden] [ref=f11e146]:
+                - generic [ref=f11e147]: Mon
+                - generic [ref=f11e148]: Tue
+                - generic [ref=f11e149]: Wed
+                - generic [ref=f11e150]: Thu
+                - generic [ref=f11e151]: Fri
+                - generic [ref=f11e152]: Sat
+                - generic [ref=f11e153]: Sun
+              - generic [aria-hidden] [ref=f11e154]:
+                - generic [ref=f11e155]: "30"
+                - generic [ref=f11e156]: "1"
+                - generic [ref=f11e157]: "2"
+                - generic [ref=f11e158]: "3"
+                - generic [ref=f11e159]: "4"
+                - generic [ref=f11e160]: "5"
+                - generic [ref=f11e161]: "6"
+                - generic [ref=f11e162]: "7"
+                - generic [ref=f11e163]: "8"
+                - generic [ref=f11e164]: "9"
+                - generic [ref=f11e165]: "10"
+                - generic [ref=f11e166]: "11"
+                - generic [ref=f11e167]: "12"
+                - generic [ref=f11e168]: "13"
+                - generic [ref=f11e169]: "14"
+                - generic [ref=f11e170]: "15"
+                - generic [ref=f11e171]: "16"
+                - generic [ref=f11e172]: "17"
+                - generic [ref=f11e173]: "18"
+                - generic [ref=f11e174]: "19"
+                - generic [ref=f11e175]: "20"
+                - generic [ref=f11e176]: "21"
+                - generic [ref=f11e177]: "22"
+                - generic [ref=f11e178]: "23"
+                - generic [ref=f11e179]: "24"
+                - generic [ref=f11e180]: "25"
+                - generic [ref=f11e181]: "26"
+                - generic [ref=f11e182]: "27"
+                - generic [ref=f11e183]: "28"
+                - generic [ref=f11e184]: "29"
+                - generic [ref=f11e185]: "30"
+                - generic [ref=f11e186]: "31"
+                - generic [ref=f11e187]: "1"
+                - generic [ref=f11e188]: "2"
+                - generic [ref=f11e189]: "3"
+                - generic [ref=f11e190]: "4"
+                - generic [ref=f11e191]: "5"
+                - generic [ref=f11e192]: "6"
+                - generic [ref=f11e193]: "7"
+                - generic [ref=f11e194]: "8"
+                - generic [ref=f11e195]: "9"
+                - generic [ref=f11e196]: "10"
+            - paragraph [ref=f11e198]: No dated financial records
+        - region [ref=f11e199]:
+          - heading "Outlook" [level=2] [ref=f11e200]
+          - paragraph [ref=f11e203]: —
+          - paragraph [ref=f11e204]: Forecasts need earnings and cost history
+        - region [ref=f11e205]:
+          - generic [ref=f11e207]:
+            - heading "Your agents" [level=2] [ref=f11e208]
+            - paragraph [ref=f11e212]: "6"
+          - list [ref=f11e213]:
+            - listitem [ref=f11e214]:
+              - link "Cloud check 1 cloud-check-1 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e215] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-1
+                - generic [ref=f11e216]:
+                  - strong [ref=f11e217]: Cloud check 1
+                  - generic [ref=f11e218]: cloud-check-1
+                - generic [ref=f11e219]: Sleeping
+                - generic [ref=f11e220]: Groq · Google · NVIDIA
+                - generic [ref=f11e221]:
+                  - generic [ref=f11e222]: Tokens this month
+                  - strong [ref=f11e223]: "0"
+                - generic [ref=f11e224]: No jobs queued
+            - listitem [ref=f11e225]:
+              - link "Cloud check 2 cloud-check-2 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e226] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-2
+                - generic [ref=f11e227]:
+                  - strong [ref=f11e228]: Cloud check 2
+                  - generic [ref=f11e229]: cloud-check-2
+                - generic [ref=f11e230]: Sleeping
+                - generic [ref=f11e231]: Groq · Google · NVIDIA
+                - generic [ref=f11e232]:
+                  - generic [ref=f11e233]: Tokens this month
+                  - strong [ref=f11e234]: "0"
+                - generic [ref=f11e235]: No jobs queued
+            - listitem [ref=f11e236]:
+              - link "Cloud check 3 cloud-check-3 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e237] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-3
+                - generic [ref=f11e238]:
+                  - strong [ref=f11e239]: Cloud check 3
+                  - generic [ref=f11e240]: cloud-check-3
+                - generic [ref=f11e241]: Sleeping
+                - generic [ref=f11e242]: Groq · Google · NVIDIA
+                - generic [ref=f11e243]:
+                  - generic [ref=f11e244]: Tokens this month
+                  - strong [ref=f11e245]: "0"
+                - generic [ref=f11e246]: No jobs queued
+            - listitem [ref=f11e247]:
+              - link "Cloud check 4 cloud-check-4 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e248] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-4
+                - generic [ref=f11e249]:
+                  - strong [ref=f11e250]: Cloud check 4
+                  - generic [ref=f11e251]: cloud-check-4
+                - generic [ref=f11e252]: Sleeping
+                - generic [ref=f11e253]: Groq · Google · NVIDIA
+                - generic [ref=f11e254]:
+                  - generic [ref=f11e255]: Tokens this month
+                  - strong [ref=f11e256]: "0"
+                - generic [ref=f11e257]: No jobs queued
+            - listitem [ref=f11e258]:
+              - link "Cloud check 5 cloud-check-5 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e259] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-5
+                - generic [ref=f11e260]:
+                  - strong [ref=f11e261]: Cloud check 5
+                  - generic [ref=f11e262]: cloud-check-5
+                - generic [ref=f11e263]: Sleeping
+                - generic [ref=f11e264]: Groq · Google · NVIDIA
+                - generic [ref=f11e265]:
+                  - generic [ref=f11e266]: Tokens this month
+                  - strong [ref=f11e267]: "0"
+                - generic [ref=f11e268]: No jobs queued
+            - listitem [ref=f11e269]:
+              - link "Cloud check 6 cloud-check-6 Sleeping Groq · Google · NVIDIA Tokens this month 0 No jobs queued" [ref=f11e270] [cursor=pointer]:
+                - /url: /agents?agent=cloud-check-6
+                - generic [ref=f11e271]:
+                  - strong [ref=f11e272]: Cloud check 6
+                  - generic [ref=f11e273]: cloud-check-6
+                - generic [ref=f11e274]: Sleeping
+                - generic [ref=f11e275]: Groq · Google · NVIDIA
+                - generic [ref=f11e276]:
+                  - generic [ref=f11e277]: Tokens this month
+                  - strong [ref=f11e278]: "0"
+                - generic [ref=f11e279]: No jobs queued
+  - button "Agents" [ref=f11e280] [cursor=pointer]

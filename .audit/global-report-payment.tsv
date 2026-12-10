@@ -1,0 +1,5 @@
+ts	phase	hypothesis	evidence	result
+2026-12-02T14:10:00Z	frame	Separate per-agent ledgers can accept the same transfer unless the fleet claims each verified hash once	`src/revenue.ts` enforces UNIQUE only inside each ledger; the reviewer found separate agent databases	Confirmed by source inspection
+2026-12-02T14:10:00Z	design	A fleet-wide unique claim keyed by transaction hash can block duplicates without moving report order state	Option A centralizes and migrates all report orders; option B adds one fleet registry	Choose option B; same-owner retries remain idempotent
+2026-12-02T14:18:00Z	verify	The registry rejects concurrent claims from separate agent ledgers and backfills old paid invoices	`src/__tests__/orders.test.ts` uses separate revenue databases and claim-registry connections	9 order and revenue tests pass
+2026-12-02T14:21:00Z	verify	The full product remains runnable without any live accounts or external actions	Build and 613 tests pass; standalone supervisor uses loopback mock inference; local dashboard shows two temporary agents	Verified at `http://127.0.0.1:43188/`; no provider, Base, customer, or delivery calls

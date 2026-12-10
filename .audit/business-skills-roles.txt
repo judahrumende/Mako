@@ -1,0 +1,120 @@
+# Methods match the money-making research. Each role owns its six skills.
+# The first skill in each role is the default. The other five are selected only when the task needs them.
+1. Agent-ready subscription tool
+Product and renewals | m:customer-research m:pricing m:product-marketing m:onboarding m:churn-prevention m:launch
+Agent interface | a:mcp-builder o:cli-creator s:document-api-endpoint g:devex-review a:doc-coauthoring b:agent-experience
+Application and data | c:workers-best-practices su:supabase-postgres-best-practices ap:graphql-schema ap:graphql-operations v:vercel-react-best-practices c:durable-objects
+Billing and measurement | st:stripe-best-practices st:stripe-implementation-planner p:modeling-revenue-metrics p:modeling-activation-metrics m:conversion-tracking p:building-a-dashboard
+Verification and operations | sp:verification-before-completion pw:playwright-cli s:triage-frontend-issues s:code-review o:gh-fix-ci g:canary
+
+2. Paid app or SaaS
+Product and launch | m:customer-research m:competitors g:office-hours m:pricing m:launch m:onboarding
+Design and frontend | a:frontend-design v:vercel-react-best-practices v:vercel-composition-patterns v:web-design-guidelines g:design-review o:figma-implement-design
+Backend and billing | su:supabase-postgres-best-practices ap:graphql-schema ap:apollo-server c:workers-best-practices st:stripe-best-practices st:stripe-implementation-planner
+Testing and verification | sp:test-driven-development pw:playwright-cli sp:verification-before-completion s:code-review o:security-threat-model g:test-audit
+Release and retention | v:deploy-to-vercel o:gh-fix-ci s:triage-frontend-issues m:analytics m:churn-prevention p:modeling-activation-metrics
+
+3. Usage credits, renders, or API calls
+Offer and packaging | m:pricing m:offers m:competitors m:product-marketing m:signup m:paywalls
+API and compute | c:workers-best-practices c:durable-objects ap:graphql-schema a:mcp-builder o:cli-creator h:fastmcp
+Media and delivery | o:imagegen a:canvas-design h:hyperframes h:auteur m:video s:document-api-endpoint
+Metering and billing | st:metronome st:stripe-best-practices st:stripe-implementation-planner p:instrument-metrics p:modeling-revenue-metrics gs:recipe-create-expense-tracker
+Performance and tests | c:workers-profiling sp:test-driven-development sp:verification-before-completion g:benchmark o:security-threat-model s:code-review
+
+4. Managed agent hosting
+Offer and retention | m:customer-research m:pricing m:onboarding m:churn-prevention m:community-marketing r:email-best-practices
+Runtime and tenancy | h:docker-management h:hermes-s6-container-supervision h:actual-setup c:agents-sdk su:supabase-postgres-best-practices c:durable-objects
+Provisioning and access | h:setup-wizard-generator h:mcp-oauth-remote-gateway c:wrangler o:security-threat-model s:secret-serialization c:cloudflare-one
+Billing and usage | st:stripe-best-practices st:metronome p:instrument-metrics p:modeling-revenue-metrics p:authoring-insight-alerts gs:recipe-create-expense-tracker
+Reliability and support | p:investigating-logs h:watchers g:canary s:triage-frontend-issues sp:verification-before-completion gs:recipe-post-mortem-setup
+
+5. Skills, templates, and marketplace access
+Authoring and examples | h:hermes-agent-skill-authoring g:skillify a:doc-coauthoring mp:writing-for-agents h:design-md a:theme-factory
+Review and evaluation | s:skill-scanner h:evaluating-llms-harness b:verified-eval g:eval-plan sp:verification-before-completion o:security-ownership-map
+Catalog and storefront | a:frontend-design v:web-design-guidelines su:supabase m:site-architecture m:directory-submissions m:signup
+Seller onboarding and payments | st:connect-recommend st:connect-required-verification-information st:stripe-best-practices m:onboarding m:pricing gs:recipe-create-feedback-form
+Launch and creator retention | m:launch m:community-marketing m:referrals m:emails m:churn-prevention p:modeling-revenue-metrics
+
+6. Managed marketing, SEO, and local-business services
+Audit and diagnosis | m:seo-audit m:ai-seo m:customer-research f:firecrawl-map f:firecrawl-scrape m:competitor-profiling
+Content and search | m:content-strategy m:programmatic-seo m:schema m:copywriting m:copy-editing m:site-architecture
+Conversion and testing | m:cro m:ab-testing m:conversion-tracking p:configuring-experiment-analytics v:web-design-guidelines pw:playwright-cli
+Local site and assets | a:frontend-design g:design-html h:publish-site a:brand-guidelines o:imagegen v:deploy-to-vercel
+Account reporting and renewals | m:analytics m:attribution m:sales-enablement gs:recipe-generate-report-from-sheet gs:gws-slides m:churn-prevention
+
+7. Agent setup and custom implementations
+Discovery and scoping | m:customer-research h:decision-questionnaire g:office-hours mp:to-spec mp:to-tickets m:offers
+Integration engineering | a:mcp-builder h:mcp-oauth-remote-gateway h:mcporter o:cli-creator ap:apollo-connectors c:workers-best-practices
+Configuration and delivery | h:setup-wizard-generator h:actual-setup h:docker-management r:react-email gs:recipe-create-doc-from-template s:document-api-endpoint
+QA and acceptance | pw:playwright-cli sp:test-driven-development sp:verification-before-completion g:qa-only o:security-threat-model s:code-review
+Commercial and handoff | m:pricing st:stripe-best-practices m:onboarding gs:gws-workflow-meeting-prep mp:handoff gs:recipe-create-feedback-form
+
+8. Guides, books, and training
+Audience and curriculum | m:customer-research m:content-strategy mp:scaffold-exercises mp:teach h:memento-flashcards gs:gws-classroom
+Writing and evidence | a:doc-coauthoring h:grounded-citations h:simple-english m:copy-editing mp:writing-beats mp:writing-shape
+Layout and media | a:docx a:pdf a:pptx h:baoyu-article-illustrator o:transcribe h:manim-video
+Storefront and pricing | m:pricing m:offers m:copywriting m:paywalls st:stripe-best-practices g:build-check
+Distribution and improvement | m:launch m:emails m:community-marketing m:referrals gs:recipe-create-feedback-form m:analytics
+
+9. Research, audits, alerts, and recurring intelligence
+Baseline and intake | m:customer-research m:competitor-profiling h:decision-questionnaire gs:gws-forms gs:gws-sheets-read gs:recipe-compare-sheet-tabs
+Collection and monitoring | f:firecrawl-monitor f:firecrawl-parse t:tavily-research h:product-price-monitor h:competitor-news-monitor h:rss-feeds
+Analysis and checks | a:xlsx o:jupyter-notebook p:authoring-data-quality-checks p:debugging-failed-data-quality-checks h:grounded-citations sp:verification-before-completion
+Report and handoff | gs:recipe-generate-report-from-sheet a:doc-coauthoring a:pdf gs:gws-slides gs:gws-workflow-weekly-digest h:live-dashboard
+Recurring service | m:pricing m:offers st:stripe-best-practices r:react-email p:authoring-insight-alerts m:churn-prevention
+
+10. Agent-assisted online store
+Assortment and positioning | h:product-price-monitor m:customer-research m:competitors m:pricing m:product-marketing m:offers
+Store and catalog | sh:shopify-admin sh:shopify-liquid sh:shopify-custom-data sh:shopify-storefront-graphql sh:shopify-functions sh:shopify-polaris-checkout-extensions
+Creative and acquisition | m:ad-creative ad:meta-ads-library o:imagegen m:seo-audit m:copywriting m:launch
+Operations and customer care | sh:shopify-customer sh:shopify-onboarding-merchant gs:persona-customer-support r:email-best-practices m:emails m:churn-prevention
+Conversion and accounting | sh:shopify-shopifyql m:attribution m:conversion-tracking p:modeling-revenue-metrics gs:recipe-create-expense-tracker pw:playwright-cli
+
+11. Sponsorships, ads, and featured listings
+Audience and editorial | m:customer-research m:content-strategy h:youtube-content h:social-media-content-calendar h:rss-feeds m:social
+Sponsorship offer | m:offers m:pricing m:sales-enablement m:co-marketing m:influencer-marketing a:pptx
+Listing and ad experience | m:site-architecture m:schema a:frontend-design v:web-design-guidelines m:ad-creative m:directory-submissions
+Publishing and sales support | r:react-email r:email-best-practices m:copy-editing m:emails gs:recipe-draft-email-from-doc gs:recipe-log-deal-update
+Proof and renewals | m:analytics m:attribution m:conversion-tracking p:building-a-dashboard st:stripe-best-practices gs:gws-workflow-weekly-digest
+
+12. Leads, negotiation support, and referral fees
+Research and qualification | m:prospecting b:company-research b:event-prospecting m:competitor-profiling t:tavily-entity m:customer-research
+Inbound and triage | gs:gws-gmail-triage m:revops at:sales-ops h:meeting-action-items gs:gws-workflow-meeting-prep gs:gws-calendar-agenda
+Offers and replies | m:sales-enablement m:offers m:pricing gs:recipe-draft-email-from-doc m:copy-editing r:email-best-practices
+Referrals and partnerships | m:referrals m:co-marketing m:marketing-loops m:influencer-marketing gs:recipe-log-deal-update at:airtable-filters
+Attribution and cash | m:attribution p:modeling-conversion-metrics p:modeling-revenue-metrics st:stripe-best-practices gs:recipe-generate-report-from-sheet a:xlsx
+
+13. Game jams and other project prizes
+Rules and scope | gd:game-jam gd:prototype-fast gd:game-docs m:competitor-profiling mp:to-spec mp:to-tickets
+Web game engine | gd:phaser-core gd:phaser-arcade-physics gd:input-systems gd:physics-tuning gd:save-systems gd:camera-systems
+Design and assets | gd:game-feel gd:game-ui-ux gd:level-design gd:create-game-assets gd:audio-design h:pixel-art
+Playtesting and performance | pw:playwright-cli g:benchmark o:screenshot sp:test-driven-development sp:verification-before-completion g:qa-only
+Submission and demo | gd:itch-publish o:netlify-deploy m:copywriting m:video a:pptx m:launch
+
+14. Freelance jobs and escrowed tasks
+Marketplace and portfolio | up:upwork-workflows up:write-proposal m:product-marketing m:offers m:pricing h:popular-web-designs
+Scope and milestones | h:decision-questionnaire mp:to-spec mp:to-tickets o:linear gs:recipe-create-task-list m:sales-enablement
+Deliverable production | a:doc-coauthoring a:xlsx a:pdf f:firecrawl-research-index a:frontend-design a:mcp-builder
+Acceptance and handoff | sp:verification-before-completion g:qa-only s:code-review h:grounded-citations mp:handoff gs:recipe-create-feedback-form
+Evidence and accounting | st:stripe-best-practices h:evm gs:recipe-create-expense-tracker gs:recipe-log-deal-update gs:gws-drive-upload p:modeling-revenue-metrics
+
+15. x402 paid endpoints
+Paid endpoint and protocol | aw:monetize-service cb:coinbase bs:build-on-base x:authoring-specs o:cli-creator s:document-api-endpoint
+Service implementation | c:workers-best-practices c:durable-objects ap:graphql-schema su:supabase-postgres-best-practices a:mcp-builder c:wrangler
+Offer and metering | m:customer-research m:pricing m:offers st:metronome p:instrument-metrics p:modeling-revenue-metrics
+Settlement and accounting | cb:wallet-mcp h:evm a:xlsx gs:recipe-create-expense-tracker p:authoring-data-quality-checks p:authoring-insight-alerts
+Reliability and negative tests | sp:test-driven-development sp:verification-before-completion o:security-threat-model s:secret-serialization g:canary c:workers-profiling
+
+16. Market research and simulated trading
+Market data | q:ml4t-define-universe q:ml4t-fetch-data q:ml4t-point-in-time q:ml4t-build-bars q:ml4t-calendar-ops q:ml4t-validate-data
+Strategy research | q:ml4t-strategy-workflow q:ml4t-feature-validation q:ml4t-information-coefficient q:ml4t-regime-awareness q:ml4t-causal-identification q:ml4t-lookahead-bias
+Backtest and friction | q:ml4t-run-backtest q:ml4t-transaction-costs q:ml4t-walk-forward-cv q:ml4t-purging-embargo q:ml4t-backtest-overfitting q:ml4t-survivorship-bias
+Risk and evaluation | q:ml4t-risk-metrics q:ml4t-exposure-analysis q:ml4t-stress-test q:ml4t-deflated-sharpe q:ml4t-drift-detection q:ml4t-model-validation
+Paper reconciliation and reporting | q:ml4t-tearsheet q:ml4t-cost-model q:ml4t-sensitivity-analysis q:ml4t-agent-governance q:ml4t-monitoring-alerting a:xlsx
+
+17. Grants, gifts, and token treasury receipts
+Grant discovery and proposals | t:tavily-research f:firecrawl-research-index h:grounded-citations a:doc-coauthoring a:pptx gs:recipe-create-doc-from-template
+Community and disclosures | m:community-marketing m:public-relations m:co-marketing a:internal-comms m:copy-editing gs:gws-workflow-weekly-digest
+Treasury observation | h:evm h:solana cb:wallet-mcp h:excel-author gs:gws-sheets-read p:authoring-data-quality-checks
+Accounting and controls | a:xlsx gs:recipe-create-expense-tracker h:3-statement-model o:security-ownership-map s:secret-serialization sp:verification-before-completion
+Impact and follow-up | m:analytics m:attribution p:building-a-dashboard p:authoring-insight-alerts gs:recipe-generate-report-from-sheet gs:recipe-create-feedback-form

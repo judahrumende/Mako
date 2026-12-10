@@ -1,0 +1,7 @@
+decision	evidence	result
+Keep existing skill as starting point	`.claude/skills/verify/SKILL.md` already exists and has launch, doctor, drive, evidence, cleanup, and helper sections	No overwrite until runtime checks show a gap
+Use the dashboard create-agent journey	`features/create-agent.md` describes a real browser flow with persistence checks	Chosen as the one required live journey
+Skip Opening a PR	Worktree contains extensive unrelated user changes and request is local skill creation	No branch or PR operations
+Keep the checked-in tree intact	`./scripts/archipelago.sh` built successfully and the existing skill passed structural checks	No changes needed to `.claude/skills/verify/`
+Accept the generated skill after live proof	Doctor found zero agents, browser wizard created an idle agent with private fixture credentials, and API/CLI confirmed persisted state	Passed; browser and dashboard were stopped and scratch state removed
+Retain proof outside scratch state	`/var/folders/22/jsxqq4c945zb3crhsxz334d00000gp/T/archipelago-proof.gorAiS` remained after cleanup	Doctor log, browser snapshots, screenshot, API response, CLI result, and persistence proof remain

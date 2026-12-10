@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-07T16:19:36Z	start	Use the nine-phase audit as implementation checklist	Existing screenshots and source audit establish baseline	ARCHIPELAGO-EXPERIENCE-AUDIT-AND-PLAN.md	open
+2026-12-07T21:26:16Z	backend	Store transitions and claim-scoped activity observations	Due dates and deadlines cannot prove actual execution or finish time	src/state/jobs.ts	fixture and activity tests passed
+2026-12-07T21:26:16Z	chief	Use a beside-chat inspector and full-screen mobile view	Preserve the reading column and composer	/private/var/folders/22/jsxqq4c945zb3crhsxz334d00000gp/T/opencode/experience-final-proof.bRzs24	verified in Chromium
+2026-12-07T21:26:16Z	pages	Lead operational pages with work and actual financial position	Move configuration and diagnostics behind owner actions	src/dashboard/public/workspace-pages.js	Chrome and WebKit audit passed
+2026-12-07T21:26:16Z	review	Correct four execution read consistency findings	Independent review found snapshot races and manual-chat misclassification	src/dashboard/workspace-reads.ts	targeted tests passed
+2026-12-07T21:26:16Z	review	Separate a fresh provider request from charges requiring review	Live demo displayed a false accounting decision while the request was pending	src/inference/openrouter.ts	fixture assertion passed
+2026-12-07T21:26:16Z	verify	Run typecheck, all tests and both browser engines	Verify actual local flows and preserve settlement gates	/private/var/folders/22/jsxqq4c945zb3crhsxz334d00000gp/T/opencode/experience-final-tests.log	658 tests passed; Chrome and WebKit audit passed

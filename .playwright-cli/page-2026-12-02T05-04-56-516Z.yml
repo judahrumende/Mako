@@ -1,0 +1,90 @@
+- generic [ref=e1]:
+  - generic [ref=e2]:
+    - banner [ref=e3]:
+      - link "Archipelago home" [ref=e4] [cursor=pointer]:
+        - /url: /
+        - generic [ref=e5]: Archipelago
+      - navigation "Main navigation" [ref=e6]:
+        - link "Home" [ref=e7] [cursor=pointer]:
+          - /url: /
+        - link "Agents" [ref=e8] [cursor=pointer]:
+          - /url: "#agents"
+      - button "Create agent" [ref=e9] [cursor=pointer]
+    - main [ref=e10]:
+      - generic [ref=e11]:
+        - generic [ref=e12]:
+          - heading "Agent fleet" [level=1] [ref=e13]
+          - paragraph [ref=e14]: Local workspaces, job state, and provider usage.
+        - generic [ref=e15]: Stored on this Mac
+      - status [ref=e17]
+      - generic [ref=e18]:
+        - region "Fleet activity" [ref=e19]:
+          - generic [ref=e20]:
+            - generic [ref=e21]: Agents
+            - strong [ref=e22]: "0"
+          - generic [ref=e23]:
+            - generic [ref=e24]: Running
+            - strong [ref=e25]: "0"
+          - generic [ref=e26]:
+            - generic [ref=e27]: Waiting
+            - strong [ref=e28]: "0"
+          - generic [ref=e29]:
+            - generic [ref=e30]: Tokens this month
+            - strong [ref=e31]: "0"
+        - complementary "Provider terms" [ref=e32]:
+          - generic [aria-hidden] [ref=e33]: i
+          - paragraph [ref=e34]:
+            - strong [ref=e35]: NVIDIA hosted access is for evaluation.
+            - text: Requests are paced to respect provider limits. Free-tier quotas vary and do not guarantee monthly capacity.
+        - region [ref=e36]:
+          - generic [ref=e37]:
+            - generic [ref=e38]:
+              - heading "Your agents" [level=2] [ref=e39]
+              - paragraph [ref=e40]: 0 agents
+            - button "Create agent" [ref=e41] [cursor=pointer]
+          - generic [ref=e42]:
+            - heading "No agents yet" [level=3] [ref=e46]
+            - paragraph [ref=e47]: Create a local workspace, add your provider keys, and review the setup before saving.
+            - button "Set up your first agent" [ref=e48] [cursor=pointer]
+  - dialog [ref=e49]:
+    - generic [ref=e50]:
+      - banner [ref=e51]:
+        - generic [ref=e52]:
+          - heading "Set up an agent" [level=2] [ref=e53]
+          - paragraph [ref=e54]: Provider accounts and keys
+        - button "Close setup" [ref=e55] [cursor=pointer]
+      - list "Setup progress" [ref=e58]:
+        - listitem [ref=e59]:
+          - generic [ref=e60]: "1"
+          - generic [ref=e61]: Agent
+        - listitem [ref=e62]:
+          - generic [ref=e63]: "2"
+          - generic [ref=e64]: Providers
+        - listitem [ref=e65]:
+          - generic [ref=e66]: "3"
+          - generic [ref=e67]: Review
+      - generic [ref=e81]:
+        - generic [ref=e82]:
+          - generic [ref=e83]:
+            - generic [ref=e84]: NVIDIA API key Primary
+            - generic [ref=e85]: GLM-5.3-Flash
+          - textbox "NVIDIA API key Primary" [ref=e86]
+          - paragraph [ref=e87]: Hosted free access is for evaluation. This app waits at least two seconds between NVIDIA requests per agent.
+        - generic [ref=e88]:
+          - generic [ref=e89]:
+            - generic [ref=e90]: Google AI Studio API key Fallback
+            - generic [ref=e91]: Gemini Flash-Lite
+          - textbox "Google AI Studio API key Fallback" [ref=e92]
+          - paragraph [ref=e93]: Create a separate Google AI Studio project for this agent. Project quotas are controlled by Google.
+        - group [ref=e94]:
+          - generic [ref=e95] [cursor=pointer]:
+            - checkbox "Add Groq as a third fallback GPT-OSS-120B · paid provider · uses your Groq billing limits" [ref=e96]
+            - generic [ref=e97]:
+              - strong [ref=e98]: Add Groq as a third fallback
+              - generic [ref=e99]: GPT-OSS-120B · paid provider · uses your Groq billing limits
+        - paragraph [ref=e100]: Keys are written to private files inside this agent’s local workspace. They are not stored in the browser or agent configuration.
+      - generic [ref=e77]:
+        - button "Cancel" [ref=e78] [cursor=pointer]
+        - button "Back" [ref=e101] [cursor=pointer]
+        - button "Continue" [active] [ref=e79] [cursor=pointer]
+      - status [ref=e80]

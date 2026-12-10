@@ -1,0 +1,161 @@
+- generic [ref=e2]:
+  - banner [ref=e3]:
+    - link "Archipelago home" [ref=e4] [cursor=pointer]:
+      - /url: /
+      - generic [ref=e5]: Archipelago
+    - navigation "Main navigation" [ref=e6]:
+      - link "Home" [ref=e7] [cursor=pointer]:
+        - /url: /
+      - link "Agents" [ref=e8] [cursor=pointer]:
+        - /url: "#agents"
+  - main [ref=e9]:
+    - generic [ref=e10]:
+      - heading "Portfolio" [level=1] [ref=e11]
+      - generic [ref=e12]: Sample data · USD
+    - generic [ref=e13]:
+      - region "All-time portfolio totals" [ref=e14]:
+        - generic [ref=e15]:
+          - generic [ref=e16]: Total profit
+          - strong [ref=e17]: $10.76
+        - generic [ref=e18]:
+          - generic [ref=e19]: Total revenue
+          - strong [ref=e20]: $40.00
+        - generic [ref=e21]:
+          - generic [ref=e22]: Total spent
+          - strong [ref=e23]: $29.24
+      - generic [ref=e24]:
+        - region [ref=e25]:
+          - generic [ref=e26]:
+            - heading "Portfolio trend" [level=2] [ref=e27]
+            - group "Chart period" [ref=e28]:
+              - button "7D" [ref=e29] [cursor=pointer]
+              - button "30D" [pressed] [ref=e30] [cursor=pointer]
+              - button "90D" [ref=e31] [cursor=pointer]
+              - button "12M" [ref=e32] [cursor=pointer]
+          - generic [ref=e33]:
+            - generic [ref=e34]: Revenue
+            - generic [ref=e35]: Spent
+            - generic [ref=e36]: Profit
+          - generic [ref=e37]:
+            - generic [ref=e38]:
+              - generic [aria-hidden] [ref=e39]:
+                - generic [ref=e40]: $40
+                - generic [ref=e41]: $29
+                - generic [ref=e42]: $18
+                - generic [ref=e43]: $7
+                - generic [ref=e44]: "-$4"
+              - img "Cumulative portfolio finances over the last 30 days. Ends at $40.00 revenue, $29.24 spent, and $10.76 profit." [ref=e45]
+            - generic [aria-hidden] [ref=e50]:
+              - generic [ref=e51]: 2 Nov
+              - generic [ref=e52]: 16 Nov
+              - generic [ref=e53]: 1 Dec
+        - region [ref=e54]:
+          - generic [ref=e55]:
+            - generic [ref=e56]:
+              - heading "Finance calendar" [level=2] [ref=e57]
+              - paragraph [ref=e58]: December 2026
+            - group "Calendar month" [ref=e59]:
+              - button "Previous month" [ref=e60] [cursor=pointer]: ‹
+              - button "Next month" [ref=e61] [cursor=pointer]: ›
+          - generic [ref=e62]:
+            - generic [ref=e63]:
+              - generic [aria-hidden] [ref=e64]:
+                - generic [ref=e65]: M
+                - generic [ref=e66]: T
+                - generic [ref=e67]: W
+                - generic [ref=e68]: T
+                - generic [ref=e69]: F
+                - generic [ref=e70]: S
+                - generic [ref=e71]: S
+              - group "Finance by date" [ref=e72]:
+                - button "Monday 30 Nov 2026, day net $15.50, running total $13.30" [ref=e73] [cursor=pointer]: "30"
+                - button "Tuesday 1 Dec 2026, day net -$2.54, running total $10.76" [pressed] [ref=e74] [cursor=pointer]: "1"
+                - button "Wednesday 2 Dec 2026, no sample data" [ref=e75] [cursor=pointer]: "2"
+                - button "Thursday 3 Dec 2026, no sample data" [ref=e76] [cursor=pointer]: "3"
+                - button "Friday 4 Dec 2026, no sample data" [ref=e77] [cursor=pointer]: "4"
+                - button "Saturday 5 Dec 2026, no sample data" [ref=e78] [cursor=pointer]: "5"
+                - button "Sunday 6 Dec 2026, no sample data" [ref=e79] [cursor=pointer]: "6"
+                - button "Monday 7 Dec 2026, no sample data" [ref=e80] [cursor=pointer]: "7"
+                - button "Tuesday 8 Dec 2026, no sample data" [ref=e81] [cursor=pointer]: "8"
+                - button "Wednesday 9 Dec 2026, no sample data" [ref=e82] [cursor=pointer]: "9"
+                - button "Thursday 10 Dec 2026, no sample data" [ref=e83] [cursor=pointer]: "10"
+                - button "Friday 11 Dec 2026, no sample data" [ref=e84] [cursor=pointer]: "11"
+                - button "Saturday 12 Dec 2026, no sample data" [ref=e85] [cursor=pointer]: "12"
+                - button "Sunday 13 Dec 2026, no sample data" [ref=e86] [cursor=pointer]: "13"
+                - button "Monday 14 Dec 2026, no sample data" [ref=e87] [cursor=pointer]: "14"
+                - button "Tuesday 15 Dec 2026, no sample data" [ref=e88] [cursor=pointer]: "15"
+                - button "Wednesday 16 Dec 2026, no sample data" [ref=e89] [cursor=pointer]: "16"
+                - button "Thursday 17 Dec 2026, no sample data" [ref=e90] [cursor=pointer]: "17"
+                - button "Friday 18 Dec 2026, no sample data" [ref=e91] [cursor=pointer]: "18"
+                - button "Saturday 19 Dec 2026, no sample data" [ref=e92] [cursor=pointer]: "19"
+                - button "Sunday 20 Dec 2026, no sample data" [ref=e93] [cursor=pointer]: "20"
+                - button "Monday 21 Dec 2026, no sample data" [ref=e94] [cursor=pointer]: "21"
+                - button "Tuesday 22 Dec 2026, no sample data" [ref=e95] [cursor=pointer]: "22"
+                - button "Wednesday 23 Dec 2026, no sample data" [ref=e96] [cursor=pointer]: "23"
+                - button "Thursday 24 Dec 2026, no sample data" [ref=e97] [cursor=pointer]: "24"
+                - button "Friday 25 Dec 2026, no sample data" [ref=e98] [cursor=pointer]: "25"
+                - button "Saturday 26 Dec 2026, no sample data" [ref=e99] [cursor=pointer]: "26"
+                - button "Sunday 27 Dec 2026, no sample data" [ref=e100] [cursor=pointer]: "27"
+                - button "Monday 28 Dec 2026, no sample data" [ref=e101] [cursor=pointer]: "28"
+                - button "Tuesday 29 Dec 2026, no sample data" [ref=e102] [cursor=pointer]: "29"
+                - button "Wednesday 30 Dec 2026, no sample data" [ref=e103] [cursor=pointer]: "30"
+                - button "Thursday 31 Dec 2026, no sample data" [ref=e104] [cursor=pointer]: "31"
+                - button "Friday 1 Jan 2027, no sample data" [ref=e105] [cursor=pointer]: "1"
+                - button "Saturday 2 Jan 2027, no sample data" [ref=e106] [cursor=pointer]: "2"
+                - button "Sunday 3 Jan 2027, no sample data" [ref=e107] [cursor=pointer]: "3"
+              - generic [ref=e108]:
+                - generic [ref=e109]: Profit
+                - generic [ref=e110]: Loss
+                - generic [ref=e111]: Even
+            - generic [ref=e112]:
+              - heading "Tuesday 1 Dec 2026" [level=3] [ref=e113]
+              - generic [ref=e114]:
+                - generic [ref=e115]:
+                  - term [ref=e116]: Revenue
+                  - definition [ref=e117]: $18.00
+                - generic [ref=e118]:
+                  - term [ref=e119]: Spent
+                  - definition [ref=e120]: $20.54
+                - generic [ref=e121]:
+                  - term [ref=e122]: Day profit
+                  - definition [ref=e123]: "-$2.54"
+                - generic [ref=e124]:
+                  - term [ref=e125]: Total profit
+                  - definition [ref=e126]: $10.76
+      - region [ref=e127]:
+        - generic [ref=e128]:
+          - generic [ref=e129]:
+            - heading "Agents" [level=2] [ref=e130]
+            - text: 3 agents
+          - button "Add demo agent" [ref=e131] [cursor=pointer]
+        - list [ref=e132]:
+          - listitem [ref=e133]:
+            - link "Fieldnotes Studio Research briefs Working Profit -$4.40" [ref=e134] [cursor=pointer]:
+              - /url: /agents?agent=fieldnotes
+              - generic [ref=e135]:
+                - strong [ref=e136]: Fieldnotes Studio
+                - generic [ref=e137]: Research briefs
+              - generic [ref=e138]: Working
+              - generic [ref=e139]:
+                - generic [ref=e140]: Profit
+                - strong [ref=e141]: "-$4.40"
+          - listitem [ref=e144]:
+            - link "Tidepool Goods Product descriptions Working Profit $19.36" [ref=e145] [cursor=pointer]:
+              - /url: /agents?agent=tidepool
+              - generic [ref=e146]:
+                - strong [ref=e147]: Tidepool Goods
+                - generic [ref=e148]: Product descriptions
+              - generic [ref=e149]: Working
+              - generic [ref=e150]:
+                - generic [ref=e151]: Profit
+                - strong [ref=e152]: $19.36
+          - listitem [ref=e155]:
+            - link "Quiet Current Workflow templates Paused Profit -$4.20" [ref=e156] [cursor=pointer]:
+              - /url: /agents?agent=quietcurrent
+              - generic [ref=e157]:
+                - strong [ref=e158]: Quiet Current
+                - generic [ref=e159]: Workflow templates
+              - generic [ref=e160]: Paused
+              - generic [ref=e161]:
+                - generic [ref=e162]: Profit
+                - strong [ref=e163]: "-$4.20"

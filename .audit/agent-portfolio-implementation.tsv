@@ -1,0 +1,11 @@
+decision	evidence	result
+Use a local-only demo with synthetic data	User approved implementing the portfolio plan and opening a localhost demo; the plan requires separate approval for funding and production exposure	No Conway provisioning, payments, or persistent real-agent state
+Use dependency-free HTML served by the existing TypeScript runtime	User selected plain HTML/CSS/JS	No frontend framework or package install
+Build code-first	User selected code-first and supplied the island dashboard as the visual reference	Visual ambition expressed in the island map and agent detail interaction
+Keep demo routes read-only	Feature tests prove that only GET is accepted by the local demo server	No funding, persistence, or mutation API is exposed
+Add sample workspaces in browser memory	Browser interaction showed the new marker and an explicit no-agent-created message	Synthetic records reset on reload
+Improve accessibility	Lighthouse identified low-contrast labels and map marker accessible-name mismatch	Contrast was increased; marker names now use visible labels
+Keep the demo read-only on the server	Unit tests rejected POST and unknown routes; browser actions stayed in client memory	No server-side agent, wallet, or ledger mutations are available
+Confirm local UI behavior	Browser clicks switched workspaces and added a sample; Lighthouse reported 1.00 accessibility, best-practices, and SEO scores	No browser console errors after favicon was added
+Do not claim complete agent product	Provider billing isolation is unverified and no independent visual finish reviewer is available	Local demo is not production-ready
+Record UI audit limits	Detector reported missing HTML/CSS parser modules and advisory token drift; Lighthouse passed accessibility, best-practices, and SEO	Visual token audit remains incomplete

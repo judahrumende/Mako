@@ -1,0 +1,124 @@
+- generic [ref=f4e2]:
+  - banner [ref=f4e3]:
+    - button "Agents" [ref=f4e4] [cursor=pointer]
+    - link "Archipelago home" [ref=f4e7] [cursor=pointer]:
+      - /url: /
+      - generic [ref=f4e8]: Archipelago
+    - navigation "Main navigation" [ref=f4e9]:
+      - link "Office" [ref=f4e10] [cursor=pointer]:
+        - /url: "#fleet-title"
+      - link "Directory" [ref=f4e11] [cursor=pointer]:
+        - /url: "#agents"
+      - link "Finances" [ref=f4e12] [cursor=pointer]:
+        - /url: "#finances"
+    - button "Create agent" [ref=f4e13] [cursor=pointer]
+  - main [ref=f4e16]:
+    - status [ref=f4e17]
+    - generic [ref=f4e18]:
+      - region [ref=f4e19]:
+        - generic [ref=f4e20]:
+          - heading "Cloud office" [level=1] [ref=f4e21]
+          - paragraph [ref=f4e22]: See what your local agents are working on.
+        - generic "Cloud office" [ref=f4e23]:
+          - generic [ref=f4e24]:
+            - paragraph [ref=f4e25]: No agents in the office yet.
+            - button "Create your first agent" [ref=f4e26] [cursor=pointer]
+      - generic [ref=f4e29]:
+        - region [ref=f4e30]:
+          - heading "Fleet radar" [level=2] [ref=f4e42]
+          - generic [ref=f4e43]:
+            - generic [ref=f4e44]:
+              - term [ref=f4e45]: Agents
+              - definition [ref=f4e46]: "0"
+            - generic [ref=f4e47]:
+              - term [ref=f4e48]: Running now
+              - definition [ref=f4e49]: "0"
+            - generic [ref=f4e50]:
+              - term [ref=f4e51]: In queue
+              - definition [ref=f4e52]: "0"
+            - generic [ref=f4e53]:
+              - term [ref=f4e54]: Tokens this month
+              - definition [ref=f4e55]: "0"
+        - region [ref=f4e56]:
+          - generic [ref=f4e57]:
+            - heading "Agent directory" [level=2] [ref=f4e58]
+            - paragraph [ref=f4e59]: 0 agents
+          - paragraph [ref=f4e60]: New agents will appear here with their status, providers, and usage.
+        - region [ref=f4e61]:
+          - heading "Finances" [level=2] [ref=f4e62]
+          - generic [ref=f4e63]:
+            - generic [ref=f4e64]:
+              - region [ref=f4e65]:
+                - heading "Earnings" [level=3] [ref=f4e66]
+                - paragraph [ref=f4e67]: Verified invoice payments · Lifetime
+                - paragraph [ref=f4e68]: —
+                - paragraph [ref=f4e69]: No verified payments
+              - region [ref=f4e70]:
+                - heading "Profit & loss" [level=3] [ref=f4e71]
+                - paragraph [ref=f4e72]: Earnings less tracked inference · Lifetime
+                - paragraph [ref=f4e73]: —
+                - paragraph [ref=f4e74]: No income or costs recorded
+              - region [ref=f4e75]:
+                - heading "Outlook" [level=3] [ref=f4e76]
+                - paragraph [ref=f4e77]: Forecasts need earnings and cost history.
+            - region [ref=f4e78]:
+              - generic [ref=f4e79]:
+                - heading "Profit & loss calendar" [level=3] [ref=f4e80]
+                - generic [ref=f4e81]:
+                  - button "Previous month" [ref=f4e82] [cursor=pointer]
+                  - button "Next month" [ref=f4e85] [cursor=pointer]
+              - paragraph [ref=f4e88]: December 2026
+              - generic [ref=f4e89]:
+                - generic [ref=f4e90]:
+                  - generic [aria-hidden] [ref=f4e91]:
+                    - generic [ref=f4e92]: Mon
+                    - generic [ref=f4e93]: Tue
+                    - generic [ref=f4e94]: Wed
+                    - generic [ref=f4e95]: Thu
+                    - generic [ref=f4e96]: Fri
+                    - generic [ref=f4e97]: Sat
+                    - generic [ref=f4e98]: Sun
+                  - generic [aria-hidden] [ref=f4e99]:
+                    - generic [ref=f4e100]: "30"
+                    - generic [ref=f4e101]: "1"
+                    - generic [ref=f4e102]: "2"
+                    - generic [ref=f4e103]: "3"
+                    - generic [ref=f4e104]: "4"
+                    - generic [ref=f4e105]: "5"
+                    - generic [ref=f4e106]: "6"
+                    - generic [ref=f4e107]: "7"
+                    - generic [ref=f4e108]: "8"
+                    - generic [ref=f4e109]: "9"
+                    - generic [ref=f4e110]: "10"
+                    - generic [ref=f4e111]: "11"
+                    - generic [ref=f4e112]: "12"
+                    - generic [ref=f4e113]: "13"
+                    - generic [ref=f4e114]: "14"
+                    - generic [ref=f4e115]: "15"
+                    - generic [ref=f4e116]: "16"
+                    - generic [ref=f4e117]: "17"
+                    - generic [ref=f4e118]: "18"
+                    - generic [ref=f4e119]: "19"
+                    - generic [ref=f4e120]: "20"
+                    - generic [ref=f4e121]: "21"
+                    - generic [ref=f4e122]: "22"
+                    - generic [ref=f4e123]: "23"
+                    - generic [ref=f4e124]: "24"
+                    - generic [ref=f4e125]: "25"
+                    - generic [ref=f4e126]: "26"
+                    - generic [ref=f4e127]: "27"
+                    - generic [ref=f4e128]: "28"
+                    - generic [ref=f4e129]: "29"
+                    - generic [ref=f4e130]: "30"
+                    - generic [ref=f4e131]: "31"
+                    - generic [ref=f4e132]: "1"
+                    - generic [ref=f4e133]: "2"
+                    - generic [ref=f4e134]: "3"
+                    - generic [ref=f4e135]: "4"
+                    - generic [ref=f4e136]: "5"
+                    - generic [ref=f4e137]: "6"
+                    - generic [ref=f4e138]: "7"
+                    - generic [ref=f4e139]: "8"
+                    - generic [ref=f4e140]: "9"
+                    - generic [ref=f4e141]: "10"
+                - paragraph [ref=f4e145]: No dated financial records
