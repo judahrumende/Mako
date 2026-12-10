@@ -28,6 +28,9 @@ export function initializeConversationFiles(db: Database.Database) {
     if (!columns.some(column => column.name === "subagentId")) {
       db.exec("ALTER TABLE conversation_file_operations ADD COLUMN subagentId TEXT");
     }
+    if (!columns.some(column => column.name === "contentSha256")) {
+      db.exec("ALTER TABLE conversation_file_operations ADD COLUMN contentSha256 TEXT");
+    }
   }).immediate();
 }
 
@@ -51,8 +54,24 @@ export function beginFileOperation(db: Database.Database, jobId: string, operati
     .run(jobId, operation, path, Date.now(), subagentId ?? null).lastInsertRowid;
 }
 
-export function finishFileOperation(db: Database.Database, id: number | bigint, status: "succeeded" | "failed", detail: string) {
-  db.prepare("UPDATE conversation_file_operations SET status=?,detail=? WHERE id=?").run(status, detail, id);
+export function finishFileOperation(db: Database.Database, id: number | bigint, status: "succeeded" | "failed", detail: string, contentSha256: string | null = null) {
+  db.prepare("UPDATE conversation_file_operations SET status=?,detail=?,contentSha256=? WHERE id=?").run(status, detail, contentSha256, id);
+}
+
+export function currentFileWrite(db: Database.Database, file: FileWorkScope & { path: string }):
+  { status: "recorded"; digest: string } | { status: "unavailable" | "restricted" } {
+  if (!db.prepare<[], { name: string }>("PRAGMA table_info(conversation_file_operations)").all()
+    .some(column => column.name === "contentSha256")) return { status: "unavailable" };
+  const last = db.prepare<[string, string], FileWorkScope & { status: string; contentSha256: string | null }>(`
+    SELECT w.agentId,w.jobId,w.conversationId,o.status,o.contentSha256
+    FROM conversation_file_operations o JOIN conversation_file_work w ON w.jobId=o.jobId
+    WHERE w.agentId=? AND o.path=? AND o.operation='write_file' AND o.status IN ('pending','succeeded')
+    ORDER BY o.id DESC LIMIT 1
+  `).get(file.agentId, file.path);
+  if (!last || last.status !== "succeeded") return { status: "unavailable" };
+  if (last.jobId !== file.jobId || last.conversationId !== file.conversationId) return { status: "restricted" };
+  if (!last.contentSha256) return { status: "unavailable" };
+  return { status: "recorded", digest: last.contentSha256 };
 }
 
 export function hasSiblingOutput(db: Database.Database, jobId: string, childId: string, path: string) {

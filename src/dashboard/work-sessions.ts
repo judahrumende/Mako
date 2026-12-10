@@ -85,28 +85,35 @@ function subject(text: string) {
     .join(" ");
 }
 
+function workTopic(text: string) {
+  const reference = /^(?:please\s+)?(?:add|include|append|change|remove)\s+.+?\s+(?:to|in|from)\s+(.+)$/iu.exec(text.trim());
+  return subject(reference?.[1] ?? text);
+}
+
+export function relatedWorkTopic(earlier: string, current: string, contextual = false): boolean {
+  const previous = subject(earlier);
+  const topic = workTopic(current);
+  if (!previous || !topic) return false;
+  if (previous === topic) return true;
+  if (!contextual) return false;
+  const before = previous.split(" ");
+  const after = topic.split(" ");
+  const [shorter, longer] = before.length <= after.length ? [before, after] : [after, before];
+  return longer.length - shorter.length <= 2 && shorter.every(word => longer.includes(word));
+}
+
 function relatedSessions(db: Database.Database, candidates: Session[], route: Extract<SessionRoute, { kind: "automatic" }>, text: string) {
   if (route.workIdentity !== undefined) return candidates.filter(session => session.workIdentity === route.workIdentity);
   const unkeyed = candidates.filter(session => session.workIdentity === null);
   if (/^(?:please\s+|(?:can|could) you\s+)?(?:continue(?:\s+(?:this|that|the)\s+work)?|make\s+(?:it|that)\s+(?:shorter|longer|clearer)|revise\s+(?:it|that|the above)|try again|what did you find)[.!?]?$/iu.test(text.trim())) {
     return unkeyed.filter(session => session.conversationId === route.contextConversationId && session.lastActivityAt !== null);
   }
-  const reference = /^(?:please\s+)?(?:add|include|append|change|remove)\s+.+?\s+(?:to|in|from)\s+(.+)$/iu.exec(text.trim());
-  const topic = subject(reference?.[1] ?? text);
-  if (!topic) return [];
+  if (!workTopic(text)) return [];
   const matches = new Set<string>();
   for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages").iterate()) {
     if (matches.has(row.conversationId)) continue;
-    const earlier = subject(row.text);
-    if (earlier === topic) {
+    if (relatedWorkTopic(row.text, text, row.conversationId === route.contextConversationId)) {
       matches.add(row.conversationId);
-      continue;
-    }
-    if (row.conversationId === route.contextConversationId && earlier) {
-      const previous = earlier.split(" ");
-      const current = topic.split(" ");
-      const [shorter, longer] = previous.length <= current.length ? [previous, current] : [current, previous];
-      if (longer.length - shorter.length <= 2 && shorter.every(word => longer.includes(word))) matches.add(row.conversationId);
     }
   }
   return unkeyed.filter(session => matches.has(session.conversationId));

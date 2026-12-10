@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { truncateToolResult } from "./context.js";
 import { openWorkspace, validateWorkspacePath, WorkspaceReadError } from "./workspace.js";
 import { beginFileOperation, finishFileOperation, hasSiblingOutput, type FileOperation } from "../state/conversation-files.js";
@@ -57,6 +58,7 @@ export function conversationFileExecutor(options: Options) {
       return reason;
     }
     let result: string, detail: string;
+    let contentSha256: string | null = null;
     try {
       if (operation === "unavailable" || !input) throw new Error("Unavailable tool or invalid arguments.");
       const file = input.path;
@@ -76,6 +78,7 @@ export function conversationFileExecutor(options: Options) {
           if (options.readOnlyFiles.includes(file.toLowerCase())) throw new WorkspaceReadError("restricted", "Read-only input.");
           if (typeof input.content !== "string") throw new Error("Expected text content.");
           result = workspace.write(file, input.content, beforeEffect);
+          contentSha256 = createHash("sha256").update(input.content, "utf8").digest("hex");
           detail = `Saved ${Buffer.byteLength(input.content)} bytes.`;
           break;
         }
@@ -91,7 +94,7 @@ export function conversationFileExecutor(options: Options) {
       finishFileOperation(db, id, "failed", reason);
       return reason;
     }
-    finishFileOperation(db, id, "succeeded", detail);
+    finishFileOperation(db, id, "succeeded", detail, contentSha256);
     return truncateToolResult(result, 2_500);
   };
 }

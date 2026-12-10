@@ -1,8 +1,9 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { openWorkspace, WorkspaceReadError } from "../agent/workspace.js";
-import { fileWorkEvidence, fileWorkScope } from "../state/conversation-files.js";
+import { currentFileWrite, fileWorkEvidence, fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { delegatedFileReadReferences } from "../state/delegated-file-reads.js";
 import type { Delegation } from "./delegation-service.js";
 
@@ -92,15 +93,31 @@ export function inspectDelegatedFile(db: Database.Database, delegationId: string
   if (association.status === "unavailable") return { status: "unavailable" as const, reference: null };
   const file = files.find(file => file.path === filename);
   if (!file) return { status: "restricted" as const, reference: null };
-  return { reference: { ...association, file }, ...readDelegatedOutput(file) };
+  const reference = { ...association, file };
+  const result = readCurrentWorkOutput(file);
+  return result.status === "read" ? { reference, status: result.status, text: result.bytes.toString("utf8") }
+    : { reference, status: result.status };
 }
 
-function readDelegatedOutput(file: OutputFile) {
+export function readCurrentWorkOutput(file: Pick<FileWorkScope, "agentId" | "jobId"> & { path: string; conversationId?: string }) {
   try {
     const directory = agentDirectory(file.agentId);
     loadAgent(directory);
-    const workspace = openWorkspace(path.join(directory, "workspace"));
-    return { status: "read" as const, text: workspace.read(file.path) };
+    const db = new Database(stateFile(directory), { readonly: true, fileMustExist: true, timeout: 100 });
+    try {
+      const scope = fileWorkScope(db, file.jobId);
+      if (!scope || scope.agentId !== file.agentId || (file.conversationId !== undefined && scope.conversationId !== file.conversationId)) {
+        return { status: "restricted" as const };
+      }
+      const workspace = openWorkspace(path.join(directory, "workspace"));
+      const bytes = workspace.readBytes(file.path);
+      const evidence = currentFileWrite(db, { ...scope, path: file.path });
+      if (evidence.status !== "recorded") return { status: evidence.status };
+      if (createHash("sha256").update(bytes).digest("hex") !== evidence.digest) return { status: "restricted" as const };
+      return { status: "read" as const, bytes };
+    } finally {
+      db.close();
+    }
   } catch (error) {
     if (error instanceof WorkspaceReadError) return { status: error.reason };
     const code = error instanceof Error && "code" in error ? error.code : undefined;

@@ -51,6 +51,11 @@ interface JobUsage {
 const fields = `id, trigger, prompt, due_at AS dueAt, state, attempts, claim,
   lease_until AS leaseUntil, effect_started AS effectStarted, inbox_id AS inboxId, output, error`;
 export const executionFreshMs = 20_000;
+const operatorResolution = "Resolved by operator.";
+
+export function jobResolvedByOwner(job: Pick<Job, "state" | "error">): boolean {
+  return (job.state === "succeeded" || job.state === "failed") && job.error === operatorResolution;
+}
 
 export function jobEvidenceFields(db: Database.Database): string {
   const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(agent_jobs)").all().map(column => column.name));
@@ -420,7 +425,7 @@ export class JobStore {
       const job = this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ? AND state = 'needs_review'`).get(id) as Job | undefined;
       if (!job) throw new Error("No job with that ID needs review.");
       const now = Date.now();
-      this.db.prepare("UPDATE agent_jobs SET state = ?, error = 'Resolved by operator.', finished_at = ?, transition_at = ? WHERE id = ?").run(state, now, now, id);
+      this.db.prepare("UPDATE agent_jobs SET state = ?, error = ?, finished_at = ?, transition_at = ? WHERE id = ?").run(state, operatorResolution, now, now, id);
       this.recordTransition(id, null, "reviewResolved", state, now);
       this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(id);
       if (job.inboxId) {

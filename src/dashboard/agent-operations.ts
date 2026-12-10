@@ -1,12 +1,14 @@
 import Database from "better-sqlite3";
 import path from "node:path";
-import { openWorkspace } from "../agent/workspace.js";
+import { Readable } from "node:stream";
+import { openWorkspace, WorkspaceReadError } from "../agent/workspace.js";
 import { LearnedSkills } from "../agent/learned-skills.js";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { checkCredential, keyForTest, probeModel, recordConnectionCheck, replaceCredential } from "../inference/credentials.js";
 import { reconcileUsage } from "../inference/openrouter.js";
+import { readCurrentWorkOutput } from "./delegated-files.js";
 
 function agentWorkspace(id: string) {
   const directory = agentDirectory(id);
@@ -14,10 +16,16 @@ function agentWorkspace(id: string) {
   return openWorkspace(path.join(directory, "workspace"));
 }
 
-export function browseWorkspace(id: string, name: string, preview: boolean) {
-  const workspace = agentWorkspace(id);
-  if (!preview) return { entries: workspace.entries(name, Infinity) };
-  const bytes = workspace.readBytes(name);
+function verifiedOutputBytes(id: string, name: string, jobId: string) {
+  const result = readCurrentWorkOutput({ agentId: id, jobId, path: name });
+  if (result.status === "read") return result.bytes;
+  if (result.status === "unavailable") throw new Error("Output provenance is unavailable.");
+  throw new WorkspaceReadError(result.status, "Output contents could not be verified.");
+}
+
+export function browseWorkspace(id: string, name: string, preview: boolean, outputJob?: string) {
+  if (!preview) return { entries: agentWorkspace(id).entries(name, Infinity) };
+  const bytes = outputJob === undefined ? agentWorkspace(id).readBytes(name) : verifiedOutputBytes(id, name, outputJob);
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     return /[\x00-\x08\x0b\x0e-\x1f\x7f]/u.test(text) ? { unsupported: true } : { text };
@@ -27,8 +35,9 @@ export function browseWorkspace(id: string, name: string, preview: boolean) {
   }
 }
 
-export function downloadWorkspace(id: string, name: string) {
-  return { filename: path.basename(name), stream: agentWorkspace(id).download(name) };
+export function downloadWorkspace(id: string, name: string, outputJob?: string) {
+  const stream = outputJob === undefined ? agentWorkspace(id).download(name) : Readable.from([verifiedOutputBytes(id, name, outputJob)]);
+  return { filename: path.basename(name), stream };
 }
 
 export function officeSaveStatus(agentId: string, action: string, target: string, expected: string) {

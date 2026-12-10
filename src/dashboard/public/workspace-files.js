@@ -25,7 +25,8 @@ function itemError(error, type) {
   return `${type} status unavailable. Retrying…`;
 }
 
-function agentExplorer(agentId, scoped) {
+function agentExplorer(agentId, work) {
+  const scoped = Boolean(work);
   const root = el("section", "agents-file-explorer");
   const tree = el("div", "agents-file-tree");
   tree.setAttribute("role", "tree");
@@ -61,10 +62,13 @@ function agentExplorer(agentId, scoped) {
   const directories = new Map();
   const requests = new Map();
   const rows = new Map();
-  let selected = null, focused = null, previewRequest = null, refreshing = false;
+  let selected = null, focused = null, previewRequest = null, refreshing = false, outputPath = null;
   let evidence, associations = new Map(), included = new Set();
   let visible = [];
-  const url = (path, mode) => `/api/agents/${encodeURIComponent(agentId)}/workspace?${new URLSearchParams({ path, ...(mode ? { [mode]: "1" } : {}) })}`;
+  const url = (path, mode) => `/api/agents/${encodeURIComponent(agentId)}/workspace?${new URLSearchParams({
+    path, ...(mode ? { [mode]: "1" } : {}),
+    ...(mode && path === outputPath && work?.kind === "job" ? { job: work.id } : {}),
+  })}`;
 
   function renderTree() {
     const items = [], messages = [];
@@ -190,7 +194,9 @@ function agentExplorer(agentId, scoped) {
       if (previewRequest === request && selected === path) previewState(data.text ? "" : "Empty file.", true, data.text);
     } catch (error) {
       if (previewRequest !== request || selected !== path) return;
-      if (error.status === 415 || error.status === 413) {
+      if (path === outputPath && [403, 413, 503].includes(error.status)) {
+        previewState("Recorded output contents could not be verified. Browse All agent work to inspect current workspace files.");
+      } else if (error.status === 415 || error.status === 413) {
         previewState(error.status === 415 ? "Preview unavailable for this file type." : "File exceeds the preview size limit.", true);
       } else previewState(itemError(error, "File"));
     } finally {
@@ -283,6 +289,7 @@ function agentExplorer(agentId, scoped) {
   return {
     root, refresh,
     openReference(path) {
+      outputPath = path;
       for (let folder = parent(path); folder !== "."; folder = parent(folder)) expanded.add(folder);
       selectPreview(path);
       renderTree();
@@ -325,7 +332,7 @@ export function createFileExplorer() {
         contextNotice = null;
       }
       const key = work ? `${work.kind}:${work.id}` : "agent";
-      if (!explorers.has(key)) explorers.set(key, agentExplorer(agentId, Boolean(work)));
+      if (!explorers.has(key)) explorers.set(key, agentExplorer(agentId, work));
       const next = explorers.get(key);
       if (explorer !== next) {
         explorer?.hide();

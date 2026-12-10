@@ -7,12 +7,13 @@ import { agentIds, fleetPaused } from "../supervisor.js";
 import { readOpenRouterKey } from "../agent/provider.js";
 import { checkMonthlySpendingReservation, checkSpendingReservation, InferenceStop, readUsage } from "../inference/openrouter.js";
 import { openAiStatus } from "../inference/openai-session.js";
-import { executionStatus, JobStore } from "../state/jobs.js";
+import { executionStatus, jobResolvedByOwner, JobStore } from "../state/jobs.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { recordChiefActivity } from "../state/chief-activity.js";
 import { growthWorkerActive } from "./growth-service.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { enqueueDelegatedMessage, enqueueDelegationResult, withConversationAgent } from "./chief-service.js";
+import { relatedWorkTopic } from "./work-sessions.js";
 
 const chief = "chief-of-staff";
 const maximumAssignments = 4;
@@ -280,6 +281,16 @@ export function revisionBlock(db: Database.Database, row: Delegation, parent: De
   }
 }
 
+function assignmentWorkIdentity(db: Database.Database, originSessionId: string, workerId: string, task: string, id: string) {
+  const prior = db.prepare<[string, string], Pick<Delegation, "task" | "workIdentity">>(
+    `SELECT task,workIdentity FROM chief_delegations WHERE originSessionId=? AND workerId=? AND parentId IS NULL
+     AND (workerConversationId IS NOT NULL OR state='pending') ORDER BY rowid DESC`,
+  ).all(originSessionId, workerId);
+  const [matching, ...ambiguous] = new Set(prior.filter(row => row.task === task ||
+    relatedWorkTopic(row.task, task, row.workIdentity === prior[0]?.workIdentity)).map(row => row.workIdentity));
+  return matching && !ambiguous.length ? matching : stableId([id, "work"]);
+}
+
 export function delegateWork(db: Database.Database, scope: FileWorkScope, workerId: string, task: string, beforeEffect: () => void) {
   if (!authorizedDelegationOrigin(db, scope) || new JobStore(db, false).get(scope.jobId)?.state !== "running") {
     throw new Error("Only the active Chief of Staff conversation may delegate work.");
@@ -302,7 +313,7 @@ export function delegateWork(db: Database.Database, scope: FileWorkScope, worker
        workerMessageId,workerJobId,resultMessageId,state,createdAt,updatedAt)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`).run(
       id, scope.conversationId, scope.jobId, session.id, workerId, name, task,
-      stableId([session.id, workerId, task]), id, `worker-chat-${id}`, stableId([id, "result"]), now, now);
+      assignmentWorkIdentity(db, session.id, workerId, task, id), id, `worker-chat-${id}`, stableId([id, "result"]), now, now);
     return find(db, id)!;
   }).immediate();
   // Intent is committed before writing to the other agent's database. Reconciliation uses
@@ -337,8 +348,9 @@ export function delegationsForJob(db: Database.Database, originJobId: string) {
       const reviewJobId = jobs.get(reviewId) ? reviewId : null;
       try {
         const current = observe(row);
-        return { ...row, ...current, reviewJobId, state: current.state === "running" && !current.fresh ? "unconfirmed" : current.state,
-          recovery: current.error ? delegationRecovery(row.workerId, current.error, row.workerConversationId) : undefined };
+        const ownerResolved = (current.state === "succeeded" || current.state === "failed") && jobResolvedByOwner({ state: current.state, error: current.error });
+        return { ...row, ...current, reviewJobId, ownerResolved, state: current.state === "running" && !current.fresh ? "unconfirmed" : current.state,
+          recovery: current.error && !ownerResolved ? delegationRecovery(row.workerId, current.error, row.workerConversationId) : undefined };
       } catch { return { ...row, reviewJobId, state: "unconfirmed" }; }
     });
 }

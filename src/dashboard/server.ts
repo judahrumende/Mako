@@ -579,8 +579,9 @@ async function handleRequest(
     try {
       const { browseWorkspace, downloadWorkspace } = await import("./agent-operations.js");
       const name = searchParams.get("path") ?? ".";
+      const outputJob = searchParams.get("job") ?? undefined;
       if (searchParams.has("download")) {
-        const { filename, stream } = downloadWorkspace(workspace[1], name);
+        const { filename, stream } = downloadWorkspace(workspace[1], name, outputJob);
         response.writeHead(200, {
           "Content-Type": "application/octet-stream",
           "Content-Disposition": `attachment; filename="${filename}"`,
@@ -591,7 +592,7 @@ async function handleRequest(
         await pipeline(stream, response);
         return;
       }
-      const data = browseWorkspace(workspace[1], name, searchParams.has("preview"));
+      const data = browseWorkspace(workspace[1], name, searchParams.has("preview"), outputJob);
       if (data.unsupported) return sendJson(response, 415, { error: "Preview unavailable for this file type." });
       sendJson(response, 200, data);
     } catch (error) {

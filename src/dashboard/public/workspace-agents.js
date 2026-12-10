@@ -302,10 +302,14 @@ export async function mountAgents(root) {
   }
   function openSource(source, origin) {
     previewOrigin = origin;
-    const external = link("Open website", source.url, "ac-button"); external.target = "_blank"; external.rel = "noopener noreferrer"; external.referrerPolicy = "no-referrer";
     const discovery = source.discoveries?.[0];
     const attempts = source.attempts ?? [];
-    const linkAllowed = !attempts.some(attempt => attempt.operation === "read" && attempt.status === "blocked");
+    const lastVerified = attempts.findLast(attempt => attempt.status === "read");
+    const lastRead = attempts.findLast(attempt => attempt.operation === "read");
+    const verifiedUrl = lastVerified && safeSource({ url: lastVerified.accessedUrl })?.url;
+    const external = link("Open website", verifiedUrl ?? source.url, "ac-button"); external.target = "_blank"; external.rel = "noopener noreferrer"; external.referrerPolicy = "no-referrer";
+    const blocked = attempts.some(attempt => attempt.operation === "read" && attempt.status === "blocked");
+    const linkAllowed = Boolean(lastVerified) || !blocked;
     preview.replaceChildren(el("header", "agents-drawer-head", el("strong", "", "Source details"), button("Close", () => preview.close(), "ac-button")),
       el("div", "agents-source-detail", el("h2", "", source.title || source.domain), meta(`${source.domain} · ${sourceStatus(source)}${(discovery ? contextSnapshot()?.error : overview?.searchUnavailable || stale) ? " · Last confirmed" : ""}`),
         ...(discovery ? [
@@ -323,6 +327,7 @@ export async function mountAgents(root) {
           attempt.reference ? el("p", "", attempt.reference) : null,
           attempt.readId ? meta(`Agent reference to page read #${attempt.readId}; claim not independently verified.`) : null,
           attempt.status === "read" ? meta(`Page read #${attempt.id}`) : null)),
+        lastVerified && lastRead?.status === "blocked" ? meta("Link from an earlier verified read. Latest access was blocked.") : null,
         linkAllowed ? external : empty("Website link unavailable after blocked access.")));
     preview.showModal();
   }
@@ -528,7 +533,8 @@ export async function mountAgents(root) {
           ...(selected.id === "chief-of-staff" ? [group("Delegated Worker outputs", (data?.delegatedOutputs ?? []).map(output =>
             key(el("div", "agents-research-row",
               el("strong", "", output.workerName),
-              ...(output.files.length ? output.files.map(file => el("div", "agents-file-path", link(file.path, fileWorkPath(file)))) :
+              ...(output.files.length ? [meta("Recorded writes · Contents verified when opened"),
+                ...output.files.map(file => el("div", "agents-file-path", link(file.path, fileWorkPath(file))))] :
                 [empty(output.status === "unavailable" ? "Output references unavailable." : "No output file recorded.")]),
               output.workerConversationId ? link("View Worker conversation", route(output.workerId, { chat: output.workerConversationId }), "ws-link") : null),
             `delegated-files-${output.delegationId}`)),

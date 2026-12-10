@@ -147,6 +147,7 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     expect(await (await fetch(new URL(download!, origin))).text()).toBe(actual);
     expect(page.url()).toContain(`bot=alpha`);
     expect(page.url()).toContain(assignment.workerJobId);
+    const outputPreview = page.url();
     await page.getByRole("link", { name: "Conversation", exact: true }).click();
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();
     await outputLink.waitFor();
@@ -154,6 +155,14 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     await page.getByRole("tab", { name: "Files", exact: true }).click();
     await page.getByLabel("Agent context", { exact: true }).getByRole("link", { name: filename, exact: true }).click();
     await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(actual);
+    writeFileSync(workerFile, "Stocktake notes revised by owner.");
+    await page.goto(outputPreview);
+    await page.getByText("Recorded output contents could not be verified. Browse All agent work to inspect current workspace files.", { exact: true }).waitFor();
+    expect(await page.getByRole("link", { name: "Download file" }).isVisible()).toBe(false);
+    expect((await fetch(new URL(download!, origin))).status).toBe(403);
+    expect(await read(`/api/agents/alpha/workspace?${new URLSearchParams({ path: filename, preview: "1" })}`))
+      .toMatchObject({ text: "Stocktake notes revised by owner." });
+    writeFileSync(workerFile, actual);
 
     const peerChat = randomUUID();
     await post("/api/agents/beta/conversations", { id: peerChat }, 200);
