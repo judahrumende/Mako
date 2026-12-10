@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { truncateToolResult } from "./context.js";
 import { openWorkspace, validateWorkspacePath, WorkspaceReadError } from "./workspace.js";
-import { beginFileOperation, finishFileOperation, hasSiblingOutput, type FileOperation } from "../state/conversation-files.js";
+import { beginFileOperation, finishFileOperation, hasConflictingOutput, type FileOperation } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
 const descriptions = {
@@ -41,6 +41,7 @@ type Options = {
   readOnlyFiles: readonly string[];
   beforeEffect: () => void;
   subagentId?: string;
+  separateParentOutputs?: () => boolean;
 };
 
 export function conversationFileExecutor(options: Options) {
@@ -51,9 +52,10 @@ export function conversationFileExecutor(options: Options) {
     let input: ReturnType<typeof parseInput> | undefined;
     try { input = parseInput(raw); } catch { /* Invalid and potentially sensitive input is not public evidence. */ }
     const id = beginFileOperation(db, jobId, operation, operation === "unavailable" ? null : input?.path ?? null, options.subagentId);
-    if (input && options.subagentId && (operation === "write_file" || operation === "mkdir") &&
-        hasSiblingOutput(db, jobId, options.subagentId, input.path)) {
-      const reason = "Another subagent owns this output path. Choose a separate workspace path.";
+    const separateParentOutputs = options.separateParentOutputs?.() ?? false;
+    if (input && (options.subagentId || separateParentOutputs) && (operation === "write_file" || operation === "mkdir") &&
+        hasConflictingOutput(db, jobId, options.subagentId, input.path, separateParentOutputs)) {
+      const reason = "Another actor owns this output path. Choose a separate workspace path.";
       finishFileOperation(db, id, "failed", reason);
       return reason;
     }

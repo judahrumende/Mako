@@ -84,7 +84,7 @@ it("records actual conversation file operations and exposes their provenance bef
       });
     }, { timeout: 7000 });
     const names = (requests[0] as { tools: { function: { name: string } }[] }).tools.map(tool => tool.function.name);
-    expect(names.sort()).toEqual(["list_files", "mkdir", "read_file", "spawn_subagent", "write_file"]);
+    expect(names.sort()).toEqual(["collect_subagent", "list_files", "mkdir", "read_file", "spawn_subagent", "write_file"]);
     const scoped = await read(`/api/agents/alpha/context?conversation=${chat}`);
     expect(scoped.files).toEqual(expect.arrayContaining([expect.objectContaining({
       path: "reports/2026/summary.md", agentId: "alpha", conversationId: chat, jobId: job, operation: "write_file",

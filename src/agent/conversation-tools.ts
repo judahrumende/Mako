@@ -16,6 +16,7 @@ import type { InferenceToolDefinition } from "../types.js";
 import type { ProviderId } from "../local-config.js";
 import { subagentTool } from "./subagent-tool.js";
 import { subagentCheckpointRequest, type SubagentRunner } from "../state/subagents.js";
+import { BackgroundSubagents } from "./background-subagents.js";
 
 export type ConversationTool = {
   definition: InferenceToolDefinition;
@@ -51,8 +52,18 @@ function publicQuery(raw: string): string | null {
 }
 
 export async function runConversationTools(options: Options): Promise<string> {
+  const background = new BackgroundSubagents();
+  try {
+    return await runConversation(options, background);
+  } finally {
+    await background.drain();
+  }
+}
+
+async function runConversation(options: Options, background: BackgroundSubagents): Promise<string> {
   const { active, scope } = options;
-  const files = conversationFileExecutor(options);
+  const separateParentOutputs = () => background.hasUncollected;
+  const files = conversationFileExecutor({ ...options, separateParentOutputs });
   const mail = conversationMailExecutor({ ...options, beforeEffect: () => { active(); options.beforeEffect(); } });
   const mailConfigured = sharedMailConnection().configured;
   const researchConnected = () => researchAllowance().enabled && braveSearchStatus().configured;
@@ -97,7 +108,8 @@ export async function runConversationTools(options: Options): Promise<string> {
   for (const tool of conversationSourceTools(scope, () => { active(); options.beforeEffect(); })) {
     registry.set(tool.definition.function.name, { ...tool, inheritable: researchConnected });
   }
-  registry.set("spawn_subagent", subagentTool({ ...options, registry }));
+  registry.set("spawn_subagent", subagentTool({ ...options, registry, background, separateParentOutputs }));
+  registry.set("collect_subagent", background.collectTool);
   const tools = [...registry.values()].filter(tool => tool.advertised).map(tool => tool.definition);
   const messages = buildContextMessages(
     `You are ${options.name}. Complete the current conversation task using only permitted tools. ` +
@@ -114,15 +126,18 @@ export async function runConversationTools(options: Options): Promise<string> {
   );
   while (true) {
     active();
+    background.throwIfFailed();
     options.activity("prepare");
     const response = await options.inference.chat(messages, { tools });
     active();
+    background.throwIfFailed();
     options.activity("respond");
     if (response.finishReason === "length" || response.finishReason === "content_filter") {
       throw new InferenceStop("limit", "The model could not finish this turn.");
     }
     const calls = response.toolCalls ?? [];
     if (!calls.length) {
+      if (background.hasUncollected) throw new InferenceStop("limit", "The parent finished without collecting every accepted background subagent.");
       if (!response.message.content.trim()) throw new InferenceStop("limit", "The model returned no final response.");
       return response.message.content;
     }
@@ -130,6 +145,7 @@ export async function runConversationTools(options: Options): Promise<string> {
     messages.push({ ...response.message, tool_calls: calls });
     for (let index = 0; index < calls.length;) {
       active();
+      background.throwIfFailed();
       const { id, function: call } = calls[index]!;
       if (call.name === "spawn_subagent") {
         const batch = [];
@@ -152,6 +168,7 @@ export async function runConversationTools(options: Options): Promise<string> {
       messages.push({ role: "tool", tool_call_id: id, content });
       index++;
     }
-    options.checkpoint(subagentCheckpointRequest(options.db, scope.jobId, response.id), { messages });
+    background.throwIfFailed();
+    if (!background.hasUncollected) options.checkpoint(subagentCheckpointRequest(options.db, scope.jobId, response.id), { messages });
   }
 }

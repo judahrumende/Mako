@@ -7,6 +7,7 @@ import type { ProviderId } from "../local-config.js";
 import { finishSubagent, initializeSubagents, maxParallelSubagents, saveSubagentMessages, startSubagent, subagentCapacityReason, subagentPurpose, type SubagentRunner } from "../state/subagents.js";
 import { fileWorkEvidence, type FileWorkScope } from "../state/conversation-files.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
+import type { BackgroundSubagents } from "./background-subagents.js";
 
 type Options = Parameters<typeof conversationFileExecutor>[0] & {
   scope: FileWorkScope;
@@ -17,12 +18,13 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   inference: OpenRouterClient;
   active: () => void;
   registry: ReadonlyMap<string, ConversationTool>;
+  background: BackgroundSubagents;
 };
 
 const definition: InferenceToolDefinition = {
   type: "function", function: {
     name: "spawn_subagent",
-    description: `Run a temporary helper inside this authorized conversation job. For independent ordinary business tasks, issue up to ${maxParallelSubagents} consecutive spawn_subagent calls in one turn to run simultaneously. Give each helper separate output paths and only its own task context. Request public research or ordinary Gmail only when needed for this task and already authorized for the parent. For mailAccess=send the assigned task must explicitly authorize an ordinary send to its specific recipient or thread; the durable owner task must also authorize it. Otherwise select draft or none. Omitted researchAccess and mailAccess grant no access. Results are recorded independently as each finishes. Each selects an authorized bounded paid model and shares the parent's limits. No nested helpers, peer context, arbitrary network access or commands, purchases, delegation, offensive security work or other actions.`,
+    description: `Run a temporary helper inside this authorized conversation job. For independent ordinary business tasks, issue up to ${maxParallelSubagents} consecutive spawn_subagent calls in one turn to run simultaneously. Default: wait for the actual result. Use background=true to receive only an accepted subagentId immediately and do other authorized work while helpers run. Collect every accepted background result with collect_subagent before finishing. Give each helper separate output paths and only its own task context. Request public research or ordinary Gmail only when needed for this task and already authorized for the parent. For mailAccess=send the assigned task must explicitly authorize an ordinary send to its specific recipient or thread; the durable owner task must also authorize it. Otherwise select draft or none. Omitted researchAccess and mailAccess grant no access. Results are recorded independently as each finishes. Each selects an authorized bounded paid model and shares the parent's limits. No nested helpers, peer context, arbitrary network access or commands, purchases, delegation, offensive security work or other actions.`,
     parameters: {
       type: "object", additionalProperties: false, required: ["title", "task", "fileAccess"],
       properties: {
@@ -32,12 +34,13 @@ const definition: InferenceToolDefinition = {
         fileAccess: { type: "string", enum: ["none", "read", "write"] },
         researchAccess: { type: "string", enum: ["none", "public"] },
         mailAccess: { type: "string", enum: ["none", "draft", "send"] },
+        background: { type: "boolean" },
       },
     },
   },
 };
 
-function parseTask(raw: string): { title: string; task: string; access: SubagentTaskAccess; context: string } | null {
+function parseTask(raw: string): { title: string; task: string; access: SubagentTaskAccess; context: string; background: boolean } | null {
   if (raw.length > 12_000) return null;
   try {
     const value: unknown = JSON.parse(raw);
@@ -48,13 +51,15 @@ function parseTask(raw: string): { title: string; task: string; access: Subagent
         ("context" in value && (typeof value.context !== "string" || value.context.length > 6000)) ||
         ("researchAccess" in value && value.researchAccess !== "none" && value.researchAccess !== "public") ||
         ("mailAccess" in value && value.mailAccess !== "none" && value.mailAccess !== "draft" && value.mailAccess !== "send") ||
-        Object.keys(value).some(key => !["title", "task", "context", "fileAccess", "researchAccess", "mailAccess"].includes(key))) return null;
+        ("background" in value && typeof value.background !== "boolean") ||
+        Object.keys(value).some(key => !["title", "task", "context", "fileAccess", "researchAccess", "mailAccess", "background"].includes(key))) return null;
     return { title: value.title, task: value.task, access: {
       fileAccess: value.fileAccess,
       researchAccess: "researchAccess" in value && value.researchAccess === "public" ? "public" : "none",
       mailAccess: "mailAccess" in value && (value.mailAccess === "draft" || value.mailAccess === "send") ? value.mailAccess : "none",
     },
-      context: "context" in value && typeof value.context === "string" ? value.context : "" };
+      context: "context" in value && typeof value.context === "string" ? value.context : "",
+      background: "background" in value && value.background === true };
   } catch { return null; }
 }
 
@@ -103,47 +108,50 @@ export function subagentTool(options: Options) {
       if (!startSubagent(db, scope, id, task.title, task.task, options.runner, messages, selection)) {
         return JSON.stringify({ subagentId: id, status: "blocked", error: subagentCapacityReason, files: [] });
       }
-      try {
-        if (selection.status === "blocked") throw new InferenceStop(selection.kind, selection.reason);
-        const files = conversationFileExecutor({ ...options, subagentId: id });
-        const child: ChildToolScope = { subagentId: id, task: task.task, draftIds: new Set() };
-        while (true) {
-          active();
-          const response = await inference.chat(messages, { tools, purpose: subagentPurpose(id) });
-          const calls = response.toolCalls ?? [];
-          messages.push({ ...response.message, ...(calls.length ? { tool_calls: calls } : {}) });
-          saveSubagentMessages(db, id, messages, allowed);
-          if (response.finishReason === "length" || response.finishReason === "content_filter") {
-            throw new InferenceStop("limit", "The subagent could not finish this turn.");
-          }
-          if (!calls.length) {
-            if (!response.message.content.trim()) throw new InferenceStop("limit", "The subagent returned no final response.");
-            const result = response.message.content;
-            finishSubagent(db, id, { status: "succeeded", result });
-            return JSON.stringify({ subagentId: id, status: "succeeded", result,
-              files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) });
-          }
-          for (const { id: callId, function: call } of calls) {
+      const execute = async () => {
+        try {
+          if (selection.status === "blocked") throw new InferenceStop(selection.kind, selection.reason);
+          const files = conversationFileExecutor({ ...options, subagentId: id });
+          const child: ChildToolScope = { subagentId: id, task: task.task, draftIds: new Set() };
+          while (true) {
             active();
-            const inherited = external.get(call.name);
-            const content = inherited?.inheritable?.() ? await inherited.run(call.arguments, child)
-              : files(allowed.has(call.name) && !inherited ? call.name : "unavailable", call.arguments);
-            messages.push({ role: "tool", tool_call_id: callId, content });
+            const response = await inference.chat(messages, { tools, purpose: subagentPurpose(id) });
+            const calls = response.toolCalls ?? [];
+            messages.push({ ...response.message, ...(calls.length ? { tool_calls: calls } : {}) });
             saveSubagentMessages(db, id, messages, allowed);
+            if (response.finishReason === "length" || response.finishReason === "content_filter") {
+              throw new InferenceStop("limit", "The subagent could not finish this turn.");
+            }
+            if (!calls.length) {
+              if (!response.message.content.trim()) throw new InferenceStop("limit", "The subagent returned no final response.");
+              const result = response.message.content;
+              finishSubagent(db, id, { status: "succeeded", result });
+              return JSON.stringify({ subagentId: id, status: "succeeded", result,
+                files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) });
+            }
+            for (const { id: callId, function: call } of calls) {
+              active();
+              const inherited = external.get(call.name);
+              const content = inherited?.inheritable?.() ? await inherited.run(call.arguments, child)
+                : files(allowed.has(call.name) && !inherited ? call.name : "unavailable", call.arguments);
+              messages.push({ role: "tool", tool_call_id: callId, content });
+              saveSubagentMessages(db, id, messages, allowed);
+            }
           }
+        } catch (error) {
+          let stopped = false;
+          try { active(); } catch { stopped = true; }
+          const reason = error instanceof InferenceStop ? error.message : "The subagent stopped on a local error.";
+          const status = stopped ? "interrupted" : error instanceof ProviderUnavailable ||
+            error instanceof InferenceStop && ["budget", "auth", "limit", "usage"].includes(error.kind)
+            ? "blocked" : "failed";
+          finishSubagent(db, id, { status, error: reason });
+          if (stopped || error instanceof InferenceStop && ["budget", "usage"].includes(error.kind)) throw error;
+          return JSON.stringify({ subagentId: id, status, error: reason,
+            files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) });
         }
-      } catch (error) {
-        let stopped = false;
-        try { active(); } catch { stopped = true; }
-        const reason = error instanceof InferenceStop ? error.message : "The subagent stopped on a local error.";
-        const status = stopped ? "interrupted" : error instanceof ProviderUnavailable ||
-          error instanceof InferenceStop && ["budget", "auth", "limit", "usage"].includes(error.kind)
-          ? "blocked" : "failed";
-        finishSubagent(db, id, { status, error: reason });
-        if (stopped || error instanceof InferenceStop && ["budget", "usage"].includes(error.kind)) throw error;
-        return JSON.stringify({ subagentId: id, status, error: reason,
-          files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) });
-      }
+      };
+      return task.background ? options.background.start(id, execute) : execute();
     },
   };
 }

@@ -74,11 +74,12 @@ export function currentFileWrite(db: Database.Database, file: FileWorkScope & { 
   return { status: "recorded", digest: last.contentSha256 };
 }
 
-export function hasSiblingOutput(db: Database.Database, jobId: string, childId: string, path: string) {
+export function hasConflictingOutput(db: Database.Database, jobId: string, childId: string | undefined, path: string, includeParent: boolean) {
   return Boolean(db.prepare(`SELECT 1 FROM conversation_file_operations
-    WHERE jobId=? AND subagentId<>? AND lower(path)=lower(?)
+    WHERE jobId=? AND subagentId IS NOT ? AND lower(path)=lower(?)
+    AND (? OR subagentId IS NOT NULL)
     AND operation IN ('write_file','mkdir') AND status IN ('pending','succeeded') LIMIT 1`)
-    .get(jobId, childId, path));
+    .get(jobId, childId ?? null, path, includeParent ? 1 : 0));
 }
 
 export function fileWorkActivity(db: Database.Database, jobId: string, subagentId?: string): PublicActivity[] {
