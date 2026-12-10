@@ -57,12 +57,13 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
       const data = JSON.parse(String(init?.body));
       const prompt = data.messages.find((message: { role: string }) => message.role === "user").content;
       const current = prompt.replace(/^\[creator\]\s*/, "").split(/Current owner message:|Current task assigned by Chief of Staff:/).at(-1).trim();
-      const reviewTask = current.startsWith("The Worker ")
+      const review = current.includes("Review the recorded outcome for the owner.") && /Delegation ID: [a-f0-9-]+/.test(current);
+      const reviewTask = review
         ? [...reviewScenarios.keys()].find(task => current.includes(`Direct owner instruction:\n${task}\n`))
         : undefined;
       const text = reviewTask ? `${reviewTask} [review]`
         : current;
-      const scenario = current.startsWith("The Worker ") ? (reviewTask ? reviewScenarios.get(reviewTask) : {}) : scenarios.get(text);
+      const scenario = review ? (reviewTask ? reviewScenarios.get(reviewTask) : {}) : scenarios.get(text);
       if (!scenario) throw new Error(`No model fixture for ${text}`);
       expect(data.tools.map((item: { function: { name: string } }) => item.function.name)).toContain("gmail_send");
       expect(String(init?.body)).not.toContain(secret);
