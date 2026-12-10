@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+
+const fleet = await mkdtemp(join(tmpdir(), "archipelago-agents-fleet-"));
+const evidence = await mkdtemp(join(tmpdir(), "archipelago-agents-proof-"));
+console.log(`Evidence: ${evidence}`);
+process.env.ARCHIPELAGO_HOME = fleet;
+process.env.ARCHIPELAGO_ALLOW_PAID = "1";
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.href === "https://openrouter.ai/api/v1/key") return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
+  assert.equal(url.hostname, "127.0.0.1");
+  return realFetch(input, { ...init, redirect: "error" });
+};
+const listeners = [];
+const listen = async server => {
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  listeners.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+};
+let browser;
+let page;
+let calls = 0;
+try {
+  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+      id: `workspace-visual-fixture-${++calls}`, model: "z-ai/glm-5.3-flash", usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
+      choices: [{ finish_reason: "stop", message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." } }],
+    }));
+  }));
+  const { createDashboardServer } = await import("../src/dashboard/server.ts");
+  const origin = await listen(createDashboardServer());
+  const post = async (path, body) => {
+    const response = await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert.ok(response.ok, `${path} ${response.status}: ${await response.clone().text()}`);
+    return response.json();
+  };
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
+  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+  await context.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
+  page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const capture = async name => { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: join(evidence, `${name}.png`) }); };
+  await page.goto(origin + "/agents");
+  await page.locator("main").getByText("You don’t have any agents yet.", { exact: true }).waitFor();
+  assert.equal(await page.locator("main").getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
+  await capture("agents-empty");
+  const agents = [["chief-of-staff", "Coral"], ["supplier-scout", "Supplier Scout"], ["review-buddy", "Review buddy"], ["ledger", "Ledger"], ["daily-brief", "Daily brief"], ["docs-helper", "Docs helper"]];
+  for (const [id, name] of agents) await post("/api/agents", { id, name, instructions: "Use plain language.", openRouterKey: `${id}-fixture` });
+  const avatar = await readFile(resolve("design-reference/archipelago-design-system/assets/coral.png"));
+  await post("/api/chief/profile", { name: "Coral", avatar: `data:image/png;base64,${avatar.toString("base64")}`, description: "Chief of Staff", preference: "" });
+  await page.goto(origin + "/agents");
+  await page.locator("#chief-message").waitFor();
+  await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.locator("#chief-history").getByText(/I reviewed the owner’s requested comparison/).waitFor({ timeout: 20000 });
+  await page.locator("#chief-message").fill("Keep the surcharge separate until I've checked it.");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.locator("#chief-history .chief-answer").nth(1).getByText(/Keep/).waitFor({ timeout: 20000 });
+  await page.locator("#chief-message").fill("Unsaved follow-up");
+  const receipt = page.locator("#chief-history .ws-run-disclosure").last();
+  await receipt.locator("summary").click();
+  await receipt.getByText(/glm-5.3-flash/).waitFor();
+  await page.getByRole("tab", { name: "Sources" }).click();
+  await page.getByText("No sources recorded.", { exact: true }).waitFor();
+  assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
+  assert.equal(await receipt.evaluate(el => el.open), true);
+  await page.getByRole("tab", { name: "Sources" }).press("Home");
+  assert.equal(await page.getByRole("tab", { name: "Home", exact: true }).getAttribute("aria-selected"), "true");
+  const profile = page.getByRole("button", { name: "Edit Chief profile" });
+  await profile.click();
+  await page.getByRole("dialog", { name: "Chief of Staff profile" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement.id === "chief-profile-open");
+  const manageChats = page.getByRole("button", { name: "Manage chats" });
+  await manageChats.click();
+  await page.getByRole("button", { name: "Archived", exact: true }).click();
+  await page.getByText("No archived conversations.", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement.id === "chief-conversations-open");
+  const needs = page.locator('.agents-group[data-agents-key="Needs you"]');
+  await needs.locator("summary").click();
+  await page.getByRole("tab", { name: "Connectors", exact: true }).click();
+  await page.locator(".agents-context-body").getByRole("link", { name: /Business tools.*Not configured/ }).waitFor();
+  await page.getByRole("tab", { name: "Home", exact: true }).click();
+  assert.equal(await needs.evaluate(node => node.open), false);
+  await needs.locator("summary").click();
+  const geometry = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
+    const w = selector => Math.round(rect(selector).width);
+    const h = selector => Math.round(rect(selector).height);
+    const tokens = getComputedStyle(document.documentElement);
+    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
+  });
+  console.log("Geometry", geometry);
+  assert.deepEqual([geometry.left, geometry.center, geometry.inspector, geometry.tabs, geometry.footer], [272, 610, 386, 36, 24]);
+  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], ["rgb(21, 21, 21)", "rgb(42, 42, 42)", "rgb(23, 23, 23)", "rgb(30, 30, 30)", "rgb(57, 57, 57)"]);
+  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(64, 63, 63)", "#e2b53e", "#e87b35"]);
+  assert.ok(geometry.font.includes("Geist") && geometry.geistLoaded);
+  assert.equal(await page.locator('.agents-work-tab[aria-selected="true"]').evaluate(node => getComputedStyle(node, "::after").backgroundColor), "rgb(240, 240, 240)");
+  assert.equal(await page.locator(".agents-statusbar .ac-runner-icon").first().evaluate(node => node.getBoundingClientRect().width), 14);
+  await capture("agents-receipt-1268");
+  await receipt.locator("summary").click();
+  await capture("agents-1268");
+  const picker = page.locator("#chief-model-trigger");
+  const modelDialog = page.getByRole("dialog", { name: "Choose model" });
+  await picker.click();
+  const glm = modelDialog.getByRole("radio", { name: "GLM 5.3 Flash · OpenRouter · None" });
+  assert.equal(await glm.getAttribute("aria-checked"), "true");
+  await capture("agents-model-picker-1268");
+  await glm.click();
+  await picker.click();
+  const poll = page.waitForResponse(response => response.url() === `${origin}/api/chief/overview`, { timeout: 12000 });
+  await poll;
+  assert.equal(await glm.getAttribute("aria-checked"), "true");
+  assert.equal(await glm.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await picker.evaluate(node => node === document.activeElement), true);
+  assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
+  for (const width of [1440, 1000, 390, 320]) {
+    await page.setViewportSize({ width, height: 789 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth + 1);
+    if (width === 1000) assert.equal(await page.locator("#ws-rail").evaluate(node => node.getBoundingClientRect().width), 64);
+    await capture(`agents-${width}`);
+    await picker.click();
+    const bounds = await modelDialog.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= 790);
+    assert.equal(await glm.getAttribute("aria-checked"), "true");
+    await capture(`agents-model-picker-${width}`);
+    await page.keyboard.press("Escape");
+    if (width < 1200) {
+      const trigger = page.getByRole("button", { name: "Open agent context" });
+      await trigger.click();
+      await page.getByRole("tab", { name: "Files", exact: true }).click();
+      await capture(`agents-context-${width}`);
+      await page.keyboard.press("Escape");
+      assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+      assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+  await page.setViewportSize({ width: 390, height: 789 });
+  await page.locator("#ws-menu").click();
+  await page.locator("#ws-agent-tree").getByText("Supplier Scout", { exact: true }).waitFor();
+  await capture("agents-navigation-390");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement.id === "ws-menu");
+  // Visual-only adapter records exercise presentations the current host cannot
+  // produce (parallel external runners and their local discovery previews).
+  await page.setViewportSize({ width: 1268, height: 789 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let stale = false;
+  await page.route("**/api/chief/overview", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const now = Date.now();
+    const record = (id, title, state, runner, minutes) => ({
+      id, title, state, runner, agentId: "chief-of-staff", agentName: "Coral",
+      startedAt: now - minutes * 60_000, lastObservedAt: now, fresh: !stale && state === "running",
+      activity: state === "running" ? "Preparing response" : undefined,
+      finishedAt: state === "succeeded" ? now : null, dueAt: now,
+    });
+    data.active = [
+      record("visual-claude-run", "Review freight quote", "running", "claude-code", 6),
+      record("visual-codex-run", "Compare landed costs", "running", "codex", 2),
+      { ...record("visual-codex-wait", "Refresh freight rates", "running", "codex", 12), activity: "Waiting for response" },
+      ...data.active,
+    ];
+    data.recent = [record("visual-codex-closed", "Normalise CSV rows", "succeeded", "codex", 3), ...data.recent];
+    data.scheduled = [{ ...record("visual-plan", "Verify currency rounding", "queued", null, 0),
+      startedAt: null, lastObservedAt: null, dueAt: now + 86_400_000 }, ...data.scheduled];
+    data.sources = [{ title: "Freight rates · November", url: "https://example.com/freight", snippet: "Public search excerpt; full page not verified." }];
+    data.searchUnavailable = stale;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(origin + "/agents");
+  const live = page.locator("#ws-agent-tree").getByRole("link", { name: /Review freight quote/ });
+  await live.waitFor();
+  await page.locator(".agents-context-identity").getByText("2 working", { exact: true }).waitFor();
+  assert.equal(await live.locator("img").getAttribute("alt"), "Claude Code");
+  await page.waitForFunction(() => {
+    const ring = document.querySelector('[data-agents-key="job-chief-of-staff-visual-claude-run"] .ac-spinner');
+    return ring && getComputedStyle(ring).animationName === "ac-spin";
+  });
+  const liveNode = await live.elementHandle();
+  const closed = page.locator("#ws-agent-tree").getByRole("link", { name: /Normalise CSV rows/ });
+  assert.equal(await closed.locator("img").getAttribute("alt"), "Codex");
+  assert.equal(await closed.locator('[data-state="done"]').count(), 1);
+  const waiting = page.locator("#ws-agent-tree").getByRole("link", { name: /Refresh freight rates/ });
+  assert.equal(await waiting.locator(".ac-spinner").count(), 0);
+  await page.getByRole("tab", { name: "Sources" }).click();
+  const source = page.locator(".agents-context-body").getByRole("button", { name: /Freight rates/ });
+  await source.click();
+  await page.getByRole("dialog", { name: "Source details" }).getByText(/No verified page read/).waitFor();
+  await capture("agents-source-preview-fixture");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement.classList.contains("ac-source"));
+  await page.getByRole("tab", { name: "Home", exact: true }).click();
+  await capture("agents-concurrent-visual-fixture");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await live.locator(".ac-spinner").evaluate(node => getComputedStyle(node).animationName), "none");
+  stale = true;
+  await live.locator('[data-state="unavailable"]').waitFor();
+  assert.equal(await live.locator(".ac-spinner").count(), 0);
+  assert.equal(await live.evaluate((node, original) => node === original, liveNode), true);
+  await capture("agents-stale-visual-fixture");
+  await page.unroute("**/api/chief/overview");
+  await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
+  await page.goto(origin + "/agents?bot=supplier-scout");
+  await page.locator(".agents-job-answer").getByText(/I reviewed/).waitFor();
+  await capture("agents-worker-run");
+  await page.getByRole("textbox", { name: "Draft a job for Supplier Scout" }).fill("Review the next quote before dispatch.");
+  await page.getByRole("button", { name: "Review job draft" }).click();
+  const task = page.getByLabel("What should the agent do?");
+  await task.waitFor();
+  assert.equal(await task.inputValue(), "Review the next quote before dispatch.");
+  await page.getByRole("button", { name: "Review job" }).click();
+  assert.equal(await page.locator("#run-preview").textContent(), "Review the next quote before dispatch.");
+  assert.equal(await page.getByRole("button", { name: "Start job" }).isVisible(), true);
+  await capture("agents-worker-review");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/work", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/work?view=sample", "/classic"]) {
+    await page.goto(origin + route);
+    await page.evaluate(() => document.fonts.ready);
+    const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));
+    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#151515"], route);
+    assert.match(theme.font, /Geist/, route);
+    console.log("Theme verified", route);
+  }
+  await page.goto(origin + "/settings");
+  await page.getByRole("radio", { name: "Light", exact: true }).check();
+  await page.goto(origin + "/agents");
+  await page.locator(".agents-inspector").waitFor();
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim()), "#fafafa");
+  await capture("agents-light");
+  await page.goto(origin + "/settings");
+  await page.getByRole("radio", { name: "System", exact: true }).check();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(origin + "/agents");
+  await page.locator(".agents-inspector").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
+  assert.deepEqual(errors, []);
+  console.log("Agents route, model picker, receipts, draft, inspector, responsive layouts, and sitewide theme verified.");
+} catch (error) {
+  await page?.screenshot({ path: join(evidence, "failure.png") });
+  console.error(await page?.locator("main").innerText());
+  throw error;
+} finally {
+  await browser?.close();
+  await Promise.all(listeners.map(server => new Promise(resolve => server.close(resolve))));
+  await rm(fleet, { recursive: true, force: true });
+}

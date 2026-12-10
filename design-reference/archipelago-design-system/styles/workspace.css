@@ -1,0 +1,1011 @@
+/* Frame and layout. Add .ac-workspace to the app root. */
+.ac-workspace {
+  height: var(--ac-shell-height, 100dvh);
+  overflow: hidden;
+  letter-spacing: var(--ac-heading-track);
+  -webkit-font-smoothing: antialiased;
+}
+:where(.ac-workspace) button:enabled, :where(.ac-workspace) summary {
+  cursor: pointer;
+}
+:where(.ac-workspace) i.ph {
+  display: inline-flex;
+  flex: none;
+  font-size: var(--ac-icon);
+  line-height: 1;
+}
+:where(.ac-workspace) [hidden] {
+  display: none !important;
+}
+:where(.ac-workspace) .skip-link:focus-visible {
+  position: fixed;
+  top: 7px;
+  left: 13px;
+  z-index: 3;
+  padding: 7px 10px;
+  background: var(--ac-canvas);
+  border-radius: var(--ac-r-control);
+}
+:where(.ac-workspace) .shell {
+  height: 100%;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) var(--ac-statusbar);
+}
+:where(.ac-workspace) .topbar {
+  display: none;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  border-bottom: 1px solid var(--ac-line);
+  padding: 0 8px;
+  background: var(--ac-tab-idle);
+}
+:where(.ac-workspace) .brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+:where(.ac-workspace) .brand-mark {
+  display: none;
+}
+:where(.ac-workspace) .topbar .ac-button {
+  min-height: 28px;
+  font-size: var(--ac-caption);
+}
+:where(.ac-workspace) .grid-shell {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+:where(.ac-workspace) .sidebar-slot, :where(.ac-workspace) .inspector-slot {
+  min-height: 0;
+  min-width: 0;
+  display: none;
+}
+@media (max-width: 74.999rem) {
+  :where(.ac-workspace) .shell {
+    grid-template-rows: var(--ac-header) minmax(0, 1fr) var(--ac-statusbar);
+  }
+  :where(.ac-workspace) .topbar {
+    display: flex;
+  }
+}
+@media (min-width: 48rem) {
+  :where(.ac-workspace) .grid-shell {
+    grid-template-columns: var(--ac-rail) minmax(0, 1fr);
+  }
+  :where(.ac-workspace) .sidebar-slot {
+    display: block;
+  }
+  :where(.ac-workspace) #browse {
+    display: none;
+  }
+}
+@media (min-width: 68.75rem) {
+  :where(.ac-workspace) .grid-shell {
+    grid-template-columns: var(--ac-nav) minmax(0, 1fr);
+  }
+}
+@media (min-width: 75rem) {
+  :where(.ac-workspace) .grid-shell {
+    grid-template-columns: clamp(var(--ac-nav-min), var(--ac-nav-share), var(--ac-nav-max)) minmax(0, 1fr) clamp(var(--ac-context-min), var(--ac-context-share), var(--ac-context-max));
+  }
+  :where(.ac-workspace) .inspector-slot {
+    display: block;
+  }
+}
+@media (min-width: 68.75rem) {
+  :where(.ac-workspace) .grid-shell.nav-condensed {
+    grid-template-columns: var(--ac-rail) minmax(0, 1fr);
+  }
+}
+@media (min-width: 75rem) {
+  :where(.ac-workspace) .grid-shell.nav-condensed {
+    grid-template-columns: var(--ac-rail) minmax(0, 1fr) clamp(var(--ac-context-min), var(--ac-context-share), var(--ac-context-max));
+  }
+}
+
+:where(.ac-workspace) .icon-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  min-height: 27px;
+  border-radius: 6px;
+  color: var(--ac-muted);
+}
+:where(.ac-workspace) .icon-button:hover:not(:disabled) {
+  background: var(--ac-hover);
+  color: var(--ac-ink);
+}
+:where(.ac-workspace) .icon-button:disabled {
+  color: var(--ac-quiet);
+  opacity: 0.5;
+  cursor: default;
+}
+:where(.ac-workspace) .avatar {
+  position: relative;
+  display: inline-flex;
+  width: var(--ac-avatar);
+  height: var(--ac-avatar);
+  flex: none;
+  vertical-align: middle;
+}
+:where(.ac-workspace) .avatar-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  background: center / cover no-repeat;
+}
+:where(.ac-workspace) .avatar-lg {
+  width: var(--ac-avatar-lg);
+  height: var(--ac-avatar-lg);
+}
+:where(.ac-workspace) .avatar-lg .avatar-art {
+  border-radius: 9px;
+}
+:where(.ac-workspace) .avatar-badge {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ac-avatar-badge);
+}
+:where(.ac-workspace) .avatar-badge .ac-mark {
+  width: 8px;
+  height: 8px;
+  border-width: 1.5px;
+}
+:where(.ac-workspace) .runner-logo {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+:where(.ac-workspace) .runner-stack {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+:where(.ac-workspace) .runner-stack .runner-logo {
+  width: 15px;
+  height: 15px;
+}
+:where(.ac-workspace) .runner-stack .ac-status {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  border-radius: 50%;
+  background: var(--ac-canvas);
+  padding: 1px;
+}
+:where(.ac-workspace) .runner-stack .ac-mark {
+  width: 7px;
+  height: 7px;
+  border-width: 1.5px;
+}
+:where(.ac-workspace) .label-primary {
+  display: block;
+  font-weight: 620;
+  color: var(--ac-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where(.ac-workspace) .caption {
+  color: var(--ac-muted);
+  font-size: var(--ac-caption);
+  line-height: var(--ac-caption-line);
+}
+:where(.ac-workspace) .time {
+  flex: none;
+  color: var(--ac-muted);
+  font-size: var(--ac-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:where(.ac-workspace) .row {
+  display: flex;
+  width: 100%;
+  min-height: var(--ac-row);
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  text-align: start;
+  color: var(--ac-body);
+  border-radius: 6px;
+}
+:where(.ac-workspace) .row:hover {
+  background: var(--ac-hover);
+}
+:where(.ac-workspace) .row .row-copy {
+  flex: 1;
+  min-width: 0;
+}
+:where(.ac-workspace) .row .row-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where(.ac-workspace) .row[aria-current="true"] {
+  color: var(--ac-ink);
+}
+:where(.ac-workspace) .disclose {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  min-height: 26px;
+  padding: 2px 3px;
+  border-radius: 5px;
+}
+:where(.ac-workspace) .disclose:hover {
+  background: var(--ac-hover);
+}
+:where(.ac-workspace) .disclose::-webkit-details-marker {
+  display: none;
+}
+:where(.ac-workspace) .disclose .ph-caret-right, :where(.ac-workspace) .disclose .ph-caret-down {
+  font-size: 10px;
+}
+:where(.ac-workspace) details[open] > .disclose .ph-caret-right {
+  transform: rotate(90deg);
+}
+
+:where(.ac-workspace) .sidebar {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--ac-sidebar);
+  border-right: 1px solid var(--ac-nav-line);
+}
+:where(.ac-workspace) .desktop-chrome {
+  display: none;
+  flex: none;
+  height: var(--ac-header);
+  padding: 0 8px;
+  align-items: center;
+  gap: 8px;
+}
+:where(.ac-workspace) .traffic-lights {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+}
+:where(.ac-workspace) .traffic-lights i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ac-window-close);
+}
+:where(.ac-workspace) .traffic-lights i:nth-child(2) {
+  background: var(--ac-window-minimize);
+}
+:where(.ac-workspace) .traffic-lights i:nth-child(3) {
+  background: var(--ac-window-zoom);
+}
+:where(.ac-workspace) .desktop-brand {
+  font-size: 12px;
+  font-weight: 650;
+}
+:where(.ac-workspace) .chrome-history {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+:where(.ac-workspace) .sidebar-main {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 4px 12px;
+}
+:where(.ac-workspace) .search-trigger {
+  min-height: 32px;
+  background: var(--ac-raised);
+  margin: 0 4px 4px;
+  width: calc(100% - 8px);
+  color: var(--ac-muted);
+  padding-inline: 8px;
+}
+:where(.ac-workspace) .search-trigger i.ph {
+  font-size: 16px;
+}
+:where(.ac-workspace) .search-trigger kbd {
+  opacity: 0.7;
+}
+:where(.ac-workspace) .sidebar-main > .row:not(.search-trigger) {
+  padding-inline: 12px;
+  color: var(--ac-muted);
+  min-height: 34px;
+}
+:where(.ac-workspace) .section-title {
+  display: flex;
+  min-height: 31px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding: 0 4px 0 7px;
+  color: var(--ac-quiet);
+  font-size: 12px;
+  font-weight: 600;
+}
+:where(.ac-workspace) .section-title > span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+:where(.ac-workspace) .section-title > span .ph {
+  font-size: 9px;
+}
+:where(.ac-workspace) .section-actions {
+  display: flex;
+}
+:where(.ac-workspace) .section-actions .icon-button {
+  width: 24px;
+  color: var(--ac-quiet);
+}
+:where(.ac-workspace) .bot-row {
+  min-height: 48px;
+  padding: 4px 5px;
+  border: 1px solid transparent;
+  gap: 8px;
+}
+:where(.ac-workspace) .bot-row:not([aria-current]) .label-primary {
+  color: var(--ac-body);
+  font-weight: 480;
+}
+:where(.ac-workspace) .bot-row[aria-current="true"] {
+  border-color: var(--ac-control);
+  background: var(--ac-selected);
+  border-radius: 10px;
+}
+:where(.ac-workspace) .bot-end {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 3px;
+  color: var(--ac-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+:where(.ac-workspace) .bot-end i.ph {
+  font-size: 10px;
+}
+:where(.ac-workspace) .bot-children {
+  margin: 2px 0 8px 16px;
+}
+:where(.ac-workspace) .bot-children .row {
+  min-height: 25px;
+  font-size: 12px;
+  padding-right: 7px;
+  color: var(--ac-ink);
+}
+:where(.ac-workspace) .bot-children .worker-row {
+  padding-left: 18px;
+  gap: 6px;
+  font-size: 11px;
+}
+:where(.ac-workspace) .worker-row .runner-logo {
+  width: 12px;
+  height: 12px;
+}
+:where(.ac-workspace) .worker-row .time {
+  color: var(--ac-quiet);
+  font-size: 10px;
+  font-family: var(--ac-mono);
+}
+:where(.ac-workspace) .bot-children .row:first-child {
+  margin-bottom: 1px;
+}
+:where(.ac-workspace) .bot-children .row:last-child {
+  margin-top: 1px;
+}
+:where(.ac-workspace) .bot-children [aria-current="true"]:hover {
+  background: var(--ac-hover);
+}
+:where(.ac-workspace) .sidebar-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--ac-nav-line);
+  color: var(--ac-quiet);
+}
+:where(.ac-workspace) .sidebar-foot details {
+  padding: 4px 9px;
+}
+:where(.ac-workspace) .sidebar-foot summary {
+  min-height: 24px;
+  font-weight: 600;
+  font-size: 12px;
+}
+:where(.ac-workspace) .sidebar-utilities {
+  display: flex;
+  padding: 3px 6px;
+  border-top: 1px solid var(--ac-nav-line);
+}
+:where(.ac-workspace) .utility-fill {
+  flex: 1;
+}
+@media (min-width: 75rem) {
+  :where(.ac-workspace) .desktop-chrome {
+    display: flex;
+  }
+}
+@media (min-width: 48rem) and (max-width: 68.749rem) {
+  :where(.ac-workspace) .sidebar-slot :is(.section-title, .bot-children, .rail-hide, .sidebar-foot) {
+    display: none;
+  }
+  :where(.ac-workspace) .sidebar-slot .row {
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+:where(.ac-workspace) .nav-condensed .sidebar-slot :is(.traffic-lights, .desktop-brand, .chrome-history, .section-title, .bot-children, .rail-hide, .sidebar-foot) {
+  display: none;
+}
+:where(.ac-workspace) .nav-condensed .sidebar-slot .row {
+  justify-content: center;
+  padding-inline: 0;
+}
+:where(.ac-workspace) .nav-condensed .sidebar-slot .desktop-chrome {
+  justify-content: center;
+}
+
+:where(.ac-workspace) .stage {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: var(--ac-header) minmax(0, 1fr) auto;
+}
+:where(.ac-workspace) .work-tabsbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  border-bottom: 1px solid var(--ac-line);
+  background: var(--ac-tab-idle);
+}
+:where(.ac-workspace) .work-tabsbar > .icon-button {
+  margin: 0 2px 0 6px;
+}
+:where(.ac-workspace) .run-tabs {
+  min-width: 0;
+  display: flex;
+  height: 100%;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+:where(.ac-workspace) .run-tabs .ac-tab {
+  padding-inline: 7px;
+  height: 100%;
+  min-width: clamp(75px, 11.3vw, 144px);
+  max-width: 15rem;
+  border-right: 1px solid var(--ac-line);
+}
+:where(.ac-workspace) .run-tabs .ac-tab[aria-selected="true"] {
+  background: var(--ac-tab);
+  font-weight: 500;
+}
+:where(.ac-workspace) .run-tabs .ac-tab[aria-selected="true"]::after {
+  inset-inline: 0;
+}
+:where(.ac-workspace) .run-tabs .avatar {
+  width: 12px;
+  height: 12px;
+}
+:where(.ac-workspace) .run-tabs .avatar-art {
+  border-radius: 3px;
+}
+:where(.ac-workspace) .run-tabs .tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:where(.ac-workspace) .scroll-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ac-edge) transparent;
+}
+:where(.ac-workspace) .reading {
+  width: min(100%, var(--ac-reading));
+  margin-inline: auto;
+  padding-inline: clamp(16px, 1.9vw, 30px);
+}
+:where(.ac-workspace) .composer-region {
+  padding-inline: clamp(12px, 1.25vw, 20px);
+}
+:where(.ac-workspace) .transcript {
+  padding-top: 10px;
+  padding-bottom: 11px;
+}
+:where(.ac-workspace) .transcript > * + * {
+  margin-top: clamp(7px, 1.25dvh, 13px);
+}
+:where(.ac-workspace) .transcript p.prose-text {
+  font-size: var(--ac-prose);
+  line-height: var(--ac-prose-line);
+  color: var(--ac-body);
+  overflow-wrap: anywhere;
+}
+:where(.ac-workspace) .transcript p.prose-text strong {
+  color: var(--ac-code-ink);
+}
+:where(.ac-workspace) .origin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ac-quiet);
+  font-size: 11px;
+}
+:where(.ac-workspace) .origin + p {
+  margin-top: 4px;
+}
+:where(.ac-workspace) .origin i.ph {
+  font-size: 12px;
+}
+:where(.ac-workspace) .run-log {
+  margin-left: 0;
+}
+:where(.ac-workspace) .event {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: clamp(23px, 3.48dvh, 28px);
+  padding: 2px 0;
+  color: var(--ac-quiet);
+}
+:where(.ac-workspace) .event > i.ph, :where(.ac-workspace) .event > .runner-stack {
+  margin-top: 2px;
+}
+:where(.ac-workspace) .event-copy {
+  display: flex;
+  align-items: center;
+  gap: 3px 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+:where(.ac-workspace) .event-engine {
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--ac-quiet);
+  margin-left: 5px;
+}
+:where(.ac-workspace) .inline-run {
+  color: var(--ac-body);
+}
+:where(.ac-workspace) .inline-run:hover {
+  color: var(--ac-ink);
+  text-decoration: underline;
+}
+:where(.ac-workspace) .result-log {
+  margin-top: clamp(6px, 1.15dvh, 10px);
+}
+:where(.ac-workspace) .worked {
+  border-bottom: 1px solid var(--ac-line);
+  padding-bottom: 5px;
+  color: var(--ac-quiet);
+}
+:where(.ac-workspace) .worked .disclose {
+  width: fit-content;
+  padding-left: 0;
+}
+:where(.ac-workspace) .worked ol {
+  padding: 5px 8px 9px 23px;
+  list-style: decimal;
+  color: var(--ac-body);
+  font-size: 12px;
+}
+:where(.ac-workspace) .worker-receipt {
+  display: grid;
+  gap: 3px;
+  padding: 2px 0 6px;
+}
+:where(.ac-workspace) .worker-receipt .row, :where(.ac-workspace) .model-option {
+  min-height: 42px;
+  background: var(--ac-chip);
+  border: 1px solid var(--ac-edge);
+  padding: 6px 8px;
+}
+:where(.ac-workspace) .worker-receipt .row:hover, :where(.ac-workspace) .model-option:hover {
+  background: var(--ac-hover);
+}
+:where(.ac-workspace) .worker-receipt .caption, :where(.ac-workspace) .model-option .caption {
+  display: block;
+}
+:where(.ac-workspace) .run-metadata {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--ac-muted);
+  font-size: 11px;
+}
+:where(.ac-workspace) code.inline-code {
+  display: inline;
+  padding: 1px 4px;
+  border: 1px solid var(--ac-edge);
+  border-radius: 5px;
+  color: var(--ac-code-ink);
+  background: var(--ac-code);
+  font: 0.89em var(--ac-mono);
+  overflow-wrap: anywhere;
+}
+:where(.ac-workspace) .owner-message {
+  width: fit-content;
+  max-width: 88%;
+  margin-left: auto;
+  padding: 10px 14px;
+  background: var(--ac-owner);
+  border: 1px solid var(--ac-edge);
+  border-radius: 14px;
+  color: var(--ac-code-ink);
+  overflow-wrap: anywhere;
+}
+:where(.ac-workspace) .owner-message .ac-chip {
+  background: var(--ac-chip-owner);
+}
+:where(.ac-workspace) .owner-message p {
+  margin-top: 4px;
+}
+:where(.ac-workspace) .source-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+:where(.ac-workspace) .transcript .source-strip {
+  margin-top: 7px;
+}
+:where(.ac-workspace) .follow-up {
+  margin-top: 5px;
+}
+:where(.ac-workspace) .composer {
+  border: 1px solid var(--ac-edge);
+  background: var(--ac-surface);
+  border-radius: var(--ac-r-composer);
+  padding: 10px 7px 6px 9px;
+}
+:where(.ac-workspace) .composer textarea {
+  display: block;
+  width: 100%;
+  height: 40px;
+  max-height: 9rem;
+  resize: vertical;
+  border: 0;
+  padding: 2px 5px;
+  background: transparent;
+  color: var(--ac-ink);
+  font: inherit;
+}
+:where(.ac-workspace) .composer textarea::placeholder {
+  color: var(--ac-quiet);
+}
+:where(.ac-workspace) .composer-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+:where(.ac-workspace) .model-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 4px;
+  min-height: 27px;
+  border-radius: 6px;
+  color: var(--ac-muted);
+  font-size: 12px;
+}
+:where(.ac-workspace) .model-control small {
+  color: var(--ac-quiet);
+  font-size: inherit;
+}
+:where(.ac-workspace) .model-control:hover, :where(.ac-workspace) .send-note:hover {
+  background: var(--ac-send-hover);
+}
+:where(.ac-workspace) .model-control .ph-caret-down {
+  font-size: 9px;
+}
+:where(.ac-workspace) .model-control .runner-logo {
+  width: 12px;
+  height: 12px;
+}
+:where(.ac-workspace) .send-note {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ac-send);
+  color: var(--ac-send-ink);
+}
+:where(.ac-workspace) .send-note i.ph {
+  font-size: 15px;
+}
+:where(.ac-workspace) .stage-context {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 4px 9px;
+  color: var(--ac-quiet);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+:where(.ac-workspace) .inspector {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ac-inspector);
+  border-left: 1px solid var(--ac-line);
+}
+:where(.ac-workspace) .inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 16px 12px;
+}
+:where(.ac-workspace) .inspector-head .avatar {
+  margin-right: 6px;
+}
+:where(.ac-workspace) .inspector-head .icon-button {
+  width: 32px;
+}
+:where(.ac-workspace) .inspector-tabs {
+  display: flex;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  align-items: center;
+  height: var(--ac-header);
+  flex: none;
+  padding-inline: 7px;
+  gap: 1px;
+}
+:where(.ac-workspace) .inspector-tabs .ac-tab {
+  min-height: 28px;
+  padding-inline: 6px;
+  gap: 4px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+:where(.ac-workspace) .inspector-tabs .ac-tab i.ph {
+  font-size: 13px;
+}
+:where(.ac-workspace) .inspector-tabs .ac-tab[aria-selected="true"] {
+  background: var(--ac-sidebar);
+  font-weight: 550;
+}
+:where(.ac-workspace) .inspector-tabs .ac-tab[aria-selected="true"]::after {
+  display: none;
+}
+:where(.ac-workspace) .inspect-panel {
+  min-height: 0;
+  padding: 4px 14px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ac-edge) transparent;
+}
+:where(.ac-workspace) .inspect-group + .inspect-group {
+  margin-top: 10px;
+}
+:where(.ac-workspace) .inspect-group > summary {
+  color: var(--ac-quiet);
+  font-weight: 625;
+  font-size: 12px;
+}
+:where(.ac-workspace) .inspect-group .row {
+  padding-inline: 5px;
+  min-height: 29px;
+  color: var(--ac-ink);
+}
+:where(.ac-workspace) .inspect-group:last-child .row > i.ph {
+  color: var(--ac-muted);
+}
+:where(.ac-workspace) .inspect-group .ac-status {
+  width: 14px;
+  justify-content: center;
+}
+:where(.ac-workspace) .inspect-closed .row-title {
+  color: var(--ac-muted);
+}
+:where(.ac-workspace) .inspect-group .show-closed {
+  padding-left: 25px;
+  min-height: 23px;
+  color: var(--ac-muted);
+  font-size: 12px;
+}
+:where(.ac-workspace) .ticket-id {
+  color: var(--ac-muted);
+  margin-right: 2px;
+  font-size: 12px;
+}
+:where(.ac-workspace) .stack {
+  display: grid;
+  gap: 7px;
+}
+:where(.ac-workspace) .statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 11px;
+  font-size: 11px;
+  border-top: 1px solid var(--ac-line);
+  color: var(--ac-muted);
+  background: var(--ac-tab-idle);
+}
+:where(.ac-workspace) .statusbar > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+:where(.ac-workspace) .provider-usage {
+  min-height: 19px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+:where(.ac-workspace) .host-control:hover, :where(.ac-workspace) .provider-usage:hover {
+  color: var(--ac-ink);
+}
+:where(.ac-workspace) meter {
+  width: 40px;
+  height: 4px;
+  appearance: none;
+}
+:where(.ac-workspace) meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: 4px;
+  background: var(--ac-meter-track);
+}
+:where(.ac-workspace) meter::-webkit-meter-optimum-value {
+  border-radius: 4px;
+  background: var(--ac-meter);
+}
+:where(.ac-workspace) meter::-moz-meter-bar {
+  border-radius: 4px;
+  background: var(--ac-meter);
+}
+:where(.ac-workspace) .usage-detail {
+  margin-block: 3px;
+}
+:where(.ac-workspace) .model-option {
+  margin-bottom: 5px;
+}
+:where(.ac-workspace) .model-option[aria-pressed="true"] {
+  border-color: var(--ac-control);
+}
+
+:where(.ac-workspace) dialog {
+  color: var(--ac-ink);
+  background: var(--ac-inspector);
+  border: 1px solid var(--ac-control);
+  border-radius: var(--ac-r-panel);
+  box-shadow: var(--ac-float);
+  padding: 0;
+  max-height: 92dvh;
+  width: min(calc(100% - 24px), 35rem);
+  margin: auto;
+}
+:where(.ac-workspace) dialog::backdrop {
+  background: var(--ac-scrim);
+}
+:where(.ac-workspace) .dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--ac-edge);
+}
+:where(.ac-workspace) .dialog-body {
+  padding: 13px 14px;
+}
+:where(.ac-workspace) dialog.drawer {
+  max-height: 100dvh;
+  height: 100dvh;
+  width: min(100vw, 25rem);
+  max-width: 100vw;
+  border-radius: 0;
+  margin: 0;
+}
+:where(.ac-workspace) dialog.drawer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+:where(.ac-workspace) dialog.drawer.right {
+  margin-left: auto;
+}
+:where(.ac-workspace) .drawer-body {
+  min-height: 0;
+}
+:where(.ac-workspace) .search-input {
+  width: 100%;
+  padding: 9px 10px;
+  background: var(--ac-surface);
+  border: 1px solid var(--ac-control);
+  border-radius: var(--ac-r-control);
+}
+:where(.ac-workspace) .swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 7px;
+}
+:where(.ac-workspace) .swatch {
+  padding: 6px;
+  border: 1px solid var(--ac-edge);
+  border-radius: 7px;
+}
+:where(.ac-workspace) .swatch > span {
+  display: block;
+  height: 15px;
+  border: 1px solid var(--ac-line);
+  border-radius: 4px;
+  margin-bottom: 4px;
+}
+:where(.ac-workspace) .examples-avatars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+:where(.ac-workspace) .examples-avatars .runner-logo {
+  width: 20px;
+  height: 20px;
+}
+@media (max-width: 47.999rem) {
+  :where(.ac-workspace) .stage-context {
+    flex-wrap: wrap;
+    font-size: 10px;
+  }
+  :where(.ac-workspace) .topbar .brand {
+    font-size: 12px;
+  }
+  :where(.ac-workspace) .usage-host {
+    display: none;
+  }
+  :where(.ac-workspace) .composer .voice-control {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  :where(.ac-workspace) .topbar {
+    min-height: var(--ac-touch);
+  }
+  :where(.ac-workspace) .shell {
+    --ac-header: var(--ac-touch);
+    --ac-statusbar: var(--ac-touch);
+  }
+  :where(.ac-workspace) .row, :where(.ac-workspace) .send-note, :where(.ac-workspace) .model-control, :where(.ac-workspace) .provider-usage, :where(.ac-workspace) .host-control, :where(.ac-workspace) .icon-button, :where(.ac-workspace) .topbar .ac-button, :where(.ac-workspace) .disclose, :where(.ac-workspace) .bot-children .row {
+    min-height: var(--ac-touch);
+  }
+  :where(.ac-workspace) .send-note, :where(.ac-workspace) .icon-button {
+    width: var(--ac-touch);
+  }
+  :where(.ac-workspace) .inspector-tabs .ac-tab {
+    min-height: var(--ac-touch);
+  }
+}

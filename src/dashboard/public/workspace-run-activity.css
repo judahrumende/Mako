@@ -1,0 +1,51 @@
+.ws-run-activity { width: 100%; min-width: 0; color: var(--text-muted); font: 500 .875rem/1.25rem var(--font-ui); }
+.ws-run-toggle, .ws-run-plain { display: flex; align-items: center; gap: var(--space-2); min-height: var(--activity-row); padding: 6px 8px; border-radius: var(--radius-control); }
+.ws-run-plain { min-height: 24px; padding-block: 2px; }
+.ws-run-toggle { cursor: pointer; list-style: none; transition: background-color var(--motion-fast); }
+.workspace-ui main .ws-run-toggle { min-height: var(--activity-row); }
+.ws-run-toggle::-webkit-details-marker { display: none; }
+.ws-run-toggle::marker { content: ""; }
+.ws-run-toggle:hover { background: var(--hover); }
+.ws-run-disclosure[open] > .ws-run-toggle { background: var(--selected); }
+.ws-run-label { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-run-meta, .ws-run-event-state { color: var(--text-subtle); font-size: .75rem; white-space: nowrap; }
+.ws-run-activity svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.ws-run-icon { color: var(--icon-quiet); }
+.ws-run-activity[data-state="succeeded"] .ws-run-icon { color: var(--icon-success); }
+.ws-run-activity[data-state="failed"] .ws-run-icon { color: var(--icon-error); }
+.ws-run-activity:is([data-state="needs_review"],[data-state="unconfirmed"]) .ws-run-icon { color: var(--icon-warning); }
+.ws-run-chevron { color: var(--icon-action); transition: transform var(--motion-tab) var(--ease-out); }
+.ws-run-disclosure[open] .ws-run-chevron { transform: rotate(90deg); }
+.ws-run-body { margin: 6px 4px 12px 8px; padding: 4px 12px 4px 14px; border-inline-start: 2px solid var(--accent); overflow-wrap: anywhere; }
+.ws-run-disclosure[open] > .ws-run-body { animation: ws-activity-enter var(--motion-expand) var(--ease-out) both; }
+@keyframes ws-activity-enter { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.ws-run-section + .ws-run-section { margin-block-start: var(--space-3); }
+.workspace-ui .ws-run-section h3 { color: var(--text); font-size: .875rem; font-weight: 650; margin: 0 0 4px; }
+.ws-run-timeline { position: relative; display: grid; gap: 2px; list-style: none; padding: 0; margin: 0; }
+.ws-run-timeline li { display: grid; grid-template-columns: 10ch 16px minmax(0,1fr) auto; align-items: start; gap: 8px; min-height: 28px; padding: 4px 0; }
+.ws-run-timeline time { color: var(--text-subtle); font: .75rem/1.125rem var(--font-code); font-variant-numeric: tabular-nums; }
+.ws-run-timeline .ws-run-event-icon { width: 16px; height: 16px; margin-top: 2px; color: var(--icon-quiet); }
+.ws-run-event-text { min-width: 0; overflow-wrap: anywhere; }
+.ws-run-event-text p { color: var(--text-muted); font-weight: 400; font-size: .8125rem; margin-block: 4px; }
+.ws-waiting-dots { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 28px; height: 18px; flex: none; color: var(--text-muted); }
+.ws-waiting-dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: ws-dot-wait 900ms ease-in-out infinite; }
+.ws-waiting-dots i:nth-child(2) { animation-delay: 120ms; }
+.ws-waiting-dots i:nth-child(3) { animation-delay: 240ms; }
+@keyframes ws-dot-wait { 0%, 64%, 100% { transform: translateY(0); opacity: .5; } 32% { transform: translateY(-3px); opacity: 1; } }
+@media (pointer: coarse), (max-width: 430px) {
+  .workspace-ui main .ws-run-toggle { min-height: 44px; }
+}
+@media (max-width: 430px) {
+  .ws-run-timeline li { grid-template-columns: 16px minmax(0,1fr) auto; }
+  .ws-run-timeline time { grid-column: 1 / -1; }
+  .ws-run-toggle .ws-run-meta { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-run-disclosure[open] > .ws-run-body, .ws-waiting-dots i { animation: none; }
+  .ws-waiting-dots i { opacity: .85; }
+}
+
+.ws-waiting-dots i { animation: none; opacity: .65; }
+.ws-run-activity[data-waiting="true"] .ws-run-icon { color: var(--ac-waiting); }
+.ws-run-activity[data-state="needs_review"] .ws-run-icon { color: var(--ac-attention); }
+.ws-run-activity .ac-status .ac-spinner { width: 12px; height: 12px; }

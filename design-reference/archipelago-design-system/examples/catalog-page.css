@@ -1,0 +1,27 @@
+body { margin: 0; min-height: 100dvh; }
+.catalog { max-width: 1080px; margin-inline: auto; padding: clamp(16px, 4vw, 48px); }
+.catalog-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-block-end: 20px; }
+.catalog-head h1 { font-size: 22px; font-weight: var(--ac-weight-semibold); line-height: 1.2; margin-block-end: 4px; }
+.catalog-head a { text-decoration: none; }
+.catalog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 365px), 1fr)); gap: 12px; align-items: start; }
+.catalog-panel > h2 { font-size: var(--ac-heading); font-weight: var(--ac-weight-semibold); }
+.catalog-panel > * + * { margin-block-start: 12px; }
+.catalog-states, .catalog-file-list { list-style: none; padding: 0; }
+.catalog-states { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.catalog-run { background: var(--ac-surface); border-color: var(--ac-line); }
+.catalog-file-list li { padding-block: 3px; color: var(--ac-body); }
+.catalog-palette { display: grid; margin-bottom: 0; grid-template-columns: repeat(auto-fit, minmax(5.6rem, 1fr)); gap: 8px; }
+.catalog-palette > div { border: 1px solid var(--ac-edge); border-radius: 6px; overflow: hidden; }
+.catalog-palette dt { color: var(--ac-ink); padding: 7px; font-size: 11px; }
+.catalog-palette dd { margin: 0; padding: 5px 7px; color: var(--ac-muted); font-size: 11px; }
+.catalog-palette .bg-canvas { background: var(--ac-canvas); }
+.catalog-palette .bg-sidebar { background: var(--ac-sidebar); }
+.catalog-palette .bg-context { background: var(--ac-inspector); }
+.catalog-palette .bg-selected { background: var(--ac-selected); }
+.catalog-palette .bg-accent { background: var(--ac-accent); color: var(--ac-on-accent); }
+.catalog-palette .bg-working { background: var(--ac-working); color: var(--ac-on-accent); }
+.catalog-palette .bg-attention { background: var(--ac-attention); color: var(--ac-on-accent); }
+.catalog-palette .bg-done { background: var(--ac-success); color: var(--ac-on-accent); }
+.catalog-skip:focus { clip-path: none; width: auto; height: auto; inset: 4px auto auto 4px; padding: 8px; background: var(--ac-canvas); z-index: 1; color: var(--ac-ink); }
+#sandbox-run-state { text-align: end; }
+#catalog-note-output:empty { display: none; }

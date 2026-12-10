@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Run a job · Archipelago</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script type="module" src="/run.js"></script>
+</head>
+<body class="portfolio-page agent-dashboard">
+  <div class="dashboard-shell">
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <header class="topbar home-topbar">
+      <a class="brand" href="/" aria-label="Archipelago home"><img class="brand-mark" src="/favicon.svg" alt="">Archipelago</a>
+      <nav class="top-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
+        <a class="nav-link" href="/#agents"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</a>
+        <a class="nav-link" href="/run" aria-current="page">Run a job</a>
+      </nav>
+    </header>
+    <main class="run-page" id="main-content" tabindex="-1">
+      <header class="agent-page-heading"><h1>Run a job</h1></header>
+      <section class="fleet-card run-sheet" aria-label="Job setup and result">
+        <form id="run-form" class="run-stack">
+          <p class="ws-meta" id="run-step-caption" hidden></p>
+          <p id="run-mode-hint" class="finance-muted" role="status">Checking job availability…</p>
+          <div class="agent-action" id="run-readiness-actions" hidden>
+            <button id="run-reload" class="button button-quiet" type="button" hidden>Check again</button>
+            <a id="run-create" class="button button-primary" href="/agents/new" hidden>Set up an agent</a>
+            <a id="run-enable" class="ws-link" href="/help#runtime" hidden>How to enable real jobs</a>
+          </div>
+          <div id="run-agent-row" class="run-field" hidden>
+            <label for="run-agent">Agent</label>
+            <select id="run-agent" aria-describedby="run-agent-status"></select>
+            <p id="run-agent-status" class="finance-muted" role="status"></p>
+          </div>
+          <div id="run-task-heading" class="ws-section-head" hidden>
+            <h2 tabindex="-1">Describe the job</h2>
+            <button type="button" class="button button-quiet" id="run-change-agent">Change agent</button>
+          </div>
+          <details id="run-template" hidden>
+            <summary>Choose a task template</summary>
+            <div class="run-field">
+            <label for="run-workflow">Workflow</label>
+            <select id="run-workflow" aria-describedby="run-description">
+              <option value="custom" selected>Write my own task</option>
+              <option value="research">Product research brief</option>
+              <option value="critique">Landing page critique</option>
+              <option value="proposal">Client proposal draft</option>
+              <option id="run-first-option" value="chief" hidden>First Chief of Staff job</option>
+            </select>
+            <p id="run-description" class="finance-muted"></p>
+            </div>
+          </details>
+          <div id="run-answers" class="run-stack" hidden></div>
+          <button id="run-review" class="button button-primary" type="submit" hidden>Continue to task</button>
+        </form>
+        <section id="run-confirm" class="run-stack" aria-labelledby="run-confirm-title" hidden>
+          <p class="ws-meta">Step 3 of 3 · Review and start</p>
+          <h2 id="run-confirm-title" tabindex="-1">Review your job</h2>
+          <p id="run-confirm-summary"></p>
+          <pre id="run-preview" class="workspace-preview"></pre>
+          <p class="finance-muted" id="run-cost-note">This sends your answers and agent instructions to your model provider, which may charge. Nothing is published or scheduled.</p>
+          <div class="agent-action">
+            <button id="run-back" class="button button-quiet" type="button">Back</button>
+            <button id="run-send" class="button button-primary" type="button">Start job</button>
+          </div>
+        </section>
+        <section id="run-result" class="run-stack" aria-labelledby="run-result-title" hidden>
+          <h2 id="run-result-title" tabindex="-1">Job result</h2>
+          <p id="run-status" role="status"></p>
+          <div id="run-help" hidden></div>
+          <div class="agent-action">
+            <button id="run-check" class="button button-quiet" type="button" hidden>Check status</button>
+            <a id="run-history" class="button button-quiet" hidden>Open job details</a>
+            <button id="run-new" class="button button-quiet" type="button" hidden>Back to setup</button>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

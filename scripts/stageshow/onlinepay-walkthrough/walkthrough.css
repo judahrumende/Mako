@@ -1,0 +1,31 @@
+.ap-checkout-stage .ss-stage {
+  background: transparent;
+  overflow: hidden;
+}
+.ap-checkout-stage .ap-checkout-card {
+  position: absolute;
+  inset: 0;
+}
+.ap-checkout-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ap-checkout-title { font-size: 14px; font-weight: 500; }
+.ap-checkout-amount { font-size: 34px; font-weight: 400; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.ap-checkout-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ap-checkout-actions .ss-button[data-variant="primary"] { color: var(--on-accent, #fff); }
+.ap-checkout-result {
+  display: grid;
+  min-height: 48px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel, #f9fbfc);
+  color: var(--ss-text-strong);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+.ap-checkout-result > .ss-states { margin-block: 4px; }
+.ap-checkout-result[data-verified] { background: var(--success-fill, #e3f4ea); color: var(--success, #166049); }
+.ap-checkout-stage [data-layout="compact"] .ap-checkout-heading { flex-wrap: wrap; }
+.ap-checkout-stage [data-layout="compact"] .ap-checkout-amount { font-size: 29px; }
+@media (prefers-reduced-motion: reduce) {
+  .ap-checkout-result { transition: none; }
+}

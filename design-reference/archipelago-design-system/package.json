@@ -1,0 +1,15 @@
+{
+  "name": "archipelago-design-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tokens": "node scripts/generate-tokens.mjs",
+    "check": "node scripts/generate-tokens.mjs --check && node scripts/check.mjs",
+    "build": "npm run tokens && tailwindcss -i styles/tailwind.css -o dist/workspace.css --minify"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

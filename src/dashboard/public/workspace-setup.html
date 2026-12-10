@@ -1,0 +1,217 @@
+<header class="ws-guide-header">
+  <a class="ws-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="">Archipelago</a>
+  <h1 id="setup-title">Create agent</h1>
+  <a class="button button-quiet" id="setup-back-link" href="/agents">Exit setup</a>
+</header>
+<p id="setup-loading" class="ws-guide-content" role="status">Checking workspace…</p>
+<div class="ws-guide-layout" id="setup-layout" hidden>
+  <form id="agent-form" class="ws-guide-form">
+    <div class="ws-guide-content ws-form">
+      <section class="setup-page" data-step="task">
+        <h2 tabindex="-1">What should your agent do?</h2>
+        <fieldset id="setup-task" class="ws-choice-list">
+          <legend class="visually-hidden">Choose a job</legend>
+          <label><input type="radio" name="task" value="prices" checked><span><strong>Compare supplier prices</strong><small>See what changed between two price lists.</small></span></label>
+          <label><input type="radio" name="task" value="planning"><span><strong>Plan my work</strong><small>Turn a goal into a short list of next steps.</small></span></label>
+          <label><input type="radio" name="task" value="custom"><span><strong>Write my own task</strong><small>Tell the agent exactly what to do.</small></span></label>
+        </fieldset>
+        <p><a class="ws-link" data-setup-practice href="/work?view=sample&amp;from=setup">Try a practice job</a></p>
+      </section>
+      <section class="setup-page" data-step="proposal" hidden>
+        <h2 tabindex="-1">Review the suggested plan</h2>
+        <p id="proposal-task"></p>
+        <section id="business-plan-review" class="business-plan-review" aria-labelledby="business-plan-heading" hidden>
+              <h3 id="business-plan-heading">Choose a business plan</h3>
+              <p id="business-plan-summary"></p>
+              <label for="business-plan-choice">Eligible plan</label>
+              <select id="business-plan-choice"></select>
+              <p id="business-plan-details" role="status"></p>
+              <ul id="business-plan-sources"></ul>
+              <fieldset>
+                <legend>Lessons from earlier agents using this method</legend>
+                <div id="business-plan-lessons"></div>
+              </fieldset>
+              <p>These are estimates, not guaranteed earnings. This choice does not queue work or authorize payments.</p>
+            </section>
+
+        <p id="proposal-job-link" hidden></p>
+      </section>
+      <section class="setup-page" data-step="investment" hidden>
+        <h2 tabindex="-1">Plan your investment</h2>
+        <p>Choose starting funds. See what a 90-day pilot could bring in.</p>
+        <div class="ws-investment-input">
+          <div class="setup-field">
+            <label for="chief-investment">Starting investment (AUD)</label>
+            <input id="chief-investment" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" aria-describedby="chief-recommended" required autocomplete="off">
+            <div class="ws-review-row">
+              <p class="ws-meta" id="chief-recommended"></p>
+              <button type="button" class="button button-quiet" id="chief-use-recommendation">Use recommendation</button>
+            </div>
+          </div>
+          <input type="range" id="chief-investment-slider" min="0" max="50" step="1" aria-label="Adjust starting investment">
+          <div class="ws-investment-scale"><span>AUD $0</span><span id="chief-investment-max">AUD $50</span></div>
+        </div>
+        <div class="ws-investment-preview">
+          <div id="chief-forecast-visual" aria-hidden="true"></div>
+          <div id="chief-forecast-fallback">
+            <p class="ws-meta">Potential 90-day receipts (illustrative)</p>
+            <p id="chief-forecast-total" class="ws-investment-total"></p>
+            <p id="chief-forecast-costs" class="ws-meta"></p>
+          </div>
+          <p id="chief-forecast-summary" role="status" class="ws-meta"></p>
+          <details class="ws-investment-assumptions">
+            <summary>How this is estimated</summary>
+            <p>A hypothetical AUD $299 supplier audit, with an AUD $10 operating contingency per audit. File comparisons run locally. OpenAI API usage is billed separately and capped in the next step; ChatGPT plan usage is the fallback. The scenario assumes up to one paid audit per month, for three months, within your starting funds after the cash reserve. No demand has been verified. Additional costs and taxes are excluded.</p>
+          </details>
+        </div>
+      </section>
+      <section class="setup-page" data-step="instructions" hidden>
+        <h2 tabindex="-1">What should it do?</h2>
+        <div id="mission-fields" class="setup-field">
+          <label for="agent-instructions">Instructions</label>
+          <textarea id="agent-instructions" name="instructions" placeholder="For example, make a plan for the next week." maxlength="8000" rows="5" required></textarea>
+        </div>
+        <details id="setup-advanced" class="ws-panel">
+          <summary>Business ideas and planning budget</summary>
+          <label for="planning-budget">Planning budget (USD)</label>
+          <p class="ws-meta">Used to match ideas. Set actual spending limits with your provider.</p>
+          <input id="planning-budget" inputmode="decimal" value="0" pattern="[0-9]+(\.[0-9]{1,2})?" maxlength="12">
+          <div class="setup-ideas" role="group" aria-labelledby="ideas-heading">
+              <h3 id="ideas-heading">Supplier catalog ideas</h3>
+              <p id="ideas-hint"></p>
+              <div id="idea-chips" class="setup-idea-chips"></div>
+              <p id="idea-error" role="status" hidden></p>
+              <span id="idea-announcement" class="visually-hidden" role="status"></span>
+              <details id="idea-assumptions">
+                <summary>Cost allowances and test quotes</summary>
+                <ul id="idea-costs"></ul>
+                <p>Paid ideas assume 35% of one test quote for direct costs. These are planning figures, not measured costs or promised earnings.</p>
+              </details>
+            </div>
+        </details>
+
+      </section>
+      <section class="setup-page" data-step="name" hidden>
+        <h2 tabindex="-1">Name your agent</h2>
+        <p id="chief-mission" hidden>Compare business plans and explain the evidence and costs.</p>
+        <div class="setup-field">
+          <label for="agent-name">Agent name</label>
+          <input id="agent-name" name="name" maxlength="120" autocomplete="off" required>
+        </div>
+      </section>
+      <section class="setup-page" data-step="bank" hidden>
+        <h2 tabindex="-1">Set up your banking</h2>
+        <p>Customers can pay AUD invoices by transfer to your Westpac account. You confirm each deposit after checking your bank.</p>
+        <p>For card payments, <a class="ws-link" href="/finance?tab=checkout" target="_blank" rel="noopener noreferrer">set up Westpac OnlinePay</a> in a separate tab. Your agent setup stays here.</p>
+        <div class="setup-field">
+          <label for="setup-bank-name">Account name</label>
+          <input id="setup-bank-name" maxlength="120" autocomplete="off" aria-describedby="setup-bank-hint">
+        </div>
+        <div class="setup-field">
+          <label for="setup-bank-bsb">BSB</label>
+          <input id="setup-bank-bsb" inputmode="numeric" maxlength="7" pattern="[0-9]{3}-?[0-9]{3}" placeholder="000-000" autocomplete="off">
+        </div>
+        <div class="setup-field">
+          <label for="setup-bank-number">Account number</label>
+          <input id="setup-bank-number" inputmode="numeric" maxlength="10" pattern="[0-9]{5,10}" autocomplete="off">
+        </div>
+        <p class="ws-meta" id="setup-bank-hint">Enter only receiving details. Leave all three blank to set up banking later. These details are saved when you continue, even if you exit agent setup. This does not connect to your bank or move money.</p>
+      </section>
+      <section class="setup-page" data-step="spending" hidden>
+        <h2 tabindex="-1">Set spending limits</h2>
+        <p>Choose how much of your available money to allocate to business expenses. Purchase requests still require your approval.</p>
+        <div class="setup-field">
+          <label for="setup-seed">Starting funds (AUD)</label>
+          <input id="setup-seed" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" aria-describedby="setup-seed-hint" required>
+          <p id="setup-seed-hint" class="ws-meta" hidden></p>
+        </div>
+        <div class="setup-field">
+          <label for="setup-reserve">Cash reserve (AUD)</label>
+          <input id="setup-reserve" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" required>
+        </div>
+        <div class="setup-field">
+          <label for="setup-reinvest">Revenue available to reinvest (%)</label>
+          <input id="setup-reinvest" type="number" min="0" max="100" step="1" required>
+        </div>
+        <div class="setup-field">
+          <label for="setup-return">Minimum estimated revenue (% of cost)</label>
+          <input id="setup-return" type="number" min="101" max="10000" step="1" required>
+        </div>
+        <p class="ws-meta">These limits are saved when you continue and apply across the workspace. OpenAI API billing and ChatGPT plan usage are separate.</p>
+      </section>
+      <section class="setup-page" data-step="connection" hidden>
+        <h2 tabindex="-1" id="connection-title">Connect your AI providers</h2>
+        <div id="openai-connection" class="ws-panel ws-stack-small">
+          <strong>Primary · GPT-6 Luna</strong>
+          <p>Use the OpenAI API for automatic work. Each agent has a US$10 budget that renews every calendar month (UTC), with at most US$0.02 per request.</p>
+          <p><a class="ws-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Create an OpenAI API key</a></p>
+          <div class="setup-field">
+            <label for="openai-key">OpenAI API key</label>
+            <input id="openai-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openai-connection-status">
+            <p id="openai-connection-status" class="ws-meta" role="status">Not connected</p>
+          </div>
+          <button class="button button-primary" id="openai-save-key" type="button">Check and save API key</button>
+        </div>
+        <div id="chatgpt-connection" class="ws-panel ws-stack-small">
+          <strong>Backup · ChatGPT plan</strong>
+          <p>Use your existing ChatGPT plan when the primary API is unavailable or its local spending limit is reached.</p>
+          <p id="chatgpt-connection-status" role="status">Checking your connection…</p>
+          <button class="button button-primary" id="chatgpt-sign-in" type="button">Continue with ChatGPT</button>
+          <p class="ws-meta">Your plan has usage limits. In ChatGPT usage settings, turn off extra credit use and automatic credit purchases to stay within the included allowance.</p>
+          <p><a class="ws-link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage ChatGPT usage</a></p>
+        </div>
+        <div id="legacy-connection" class="ws-stack-small" hidden>
+        <p id="openrouter-key-hint">This agent uses GLM 5.3 Flash. Create a standard OpenRouter key with a non-resetting cap of US$1 or less.</p>
+        <p><a class="ws-link" href="https://openrouter.ai/settings/credits" target="_blank" rel="noopener noreferrer">Manage OpenRouter credits</a></p>
+        <p><a class="ws-link" href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">Create an OpenRouter key</a></p>
+        <div class="ws-field-row">
+          <label for="openrouter-key">OpenRouter API key
+            <input id="openrouter-key" name="openRouterKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openrouter-key-hint openrouter-key-error" required>
+          </label>
+          <button type="button" class="button button-quiet" id="show-key" aria-controls="openrouter-key" aria-pressed="false">Show key</button>
+        </div>
+        <p id="openrouter-key-error" role="status" hidden></p>
+        </div>
+
+        <p><a class="ws-link" data-setup-practice href="/work?view=sample&amp;from=setup">Try a practice job</a></p>
+      </section>
+      <section class="setup-page" data-step="review" hidden>
+        <h2 tabindex="-1">Review your agent</h2>
+        <div class="ws-review-row"><strong id="review-name"></strong><button type="button" class="button button-quiet" id="review-edit-name">Edit name</button></div>
+        <p id="review-task" class="ws-meta"></p>
+        <p id="review-mission"></p>
+        <details id="review-full-instructions" class="ws-panel">
+          <summary>View full instructions</summary>
+          <p id="review-instructions" class="ws-instructions"></p>
+        </details>
+        <button type="button" class="button button-quiet" id="review-edit-instructions">Edit instructions</button>
+        <div id="review-money" class="ws-stack-small" hidden>
+          <div class="ws-review-row"><p id="review-investment"></p><button type="button" class="button button-quiet" id="review-edit-investment">Edit investment</button></div>
+          <div class="ws-review-row"><p id="review-bank"></p><button type="button" class="button button-quiet" id="review-edit-bank">Edit banking</button></div>
+          <div class="ws-review-row"><p id="review-spending"></p><button type="button" class="button button-quiet" id="review-edit-spending">Edit spending</button></div>
+        </div>
+        <div class="ws-review-row"><p id="review-connection">ChatGPT connected</p><button type="button" class="button button-quiet" id="review-edit-key">Edit connection</button></div>
+        <p id="review-start">Creating the agent saves its setup and queues its first job to start automatically. Purchases and external actions still require your approval.</p>
+        <details id="setup-id-options">
+          <summary>Workspace ID</summary>
+          <label for="agent-id">Local workspace ID</label>
+          <input id="agent-id" name="id" maxlength="32" pattern="[a-z][a-z0-9\-]{0,31}" autocomplete="off" title="Start with a lowercase letter. Use lowercase letters, digits, and hyphens." required>
+        </details>
+
+      </section>
+      <div id="agent-form-error" class="ws-form-error" role="alert" hidden></div>
+      <p id="create-status" class="ws-meta" role="status"></p>
+      <button class="button button-quiet" id="discard-setup-draft" type="button" hidden>Discard setup draft</button>
+    </div>
+    <footer class="ws-guide-footer">
+      <div class="ws-guide-controls">
+        <button class="button button-quiet" id="previous-step" type="button" hidden>Back</button>
+        <div class="ws-guide-progress">
+          <p id="step-caption" class="ws-meta"></p>
+          <progress id="setup-progress" aria-label="Agent setup steps completed" value="0" max="4"></progress>
+        </div>
+        <button class="button button-primary" id="next-step" type="submit">Use this job</button>
+      </div>
+    </footer>
+  </form>
+</div>

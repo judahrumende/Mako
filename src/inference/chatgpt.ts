@@ -1,0 +1,216 @@
+import { randomUUID } from "node:crypto";
+import type { ChatMessage, InferenceToolCall } from "../types.js";
+import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
+import { OPENAI_MODEL, openAiKey } from "./openai-session.js";
+import { InferenceStop, initializeUsage, readUsage, checkMonthlySpendingReservation, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
+
+export class PrimaryUnavailable extends InferenceStop {}
+
+// Luna Standard rates, using the higher cache-write input rate as a
+// conservative upper bound. This excludes taxes and other account charges.
+const inputNanos = 125;
+const outputNanos = 500;
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function count(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new InferenceStop("usage", "ChatGPT did not report token usage.");
+  }
+  return value;
+}
+
+function responseInput(messages: ChatMessage[]) {
+  const input: Record<string, unknown>[] = [];
+  for (const message of messages) {
+    if (message.role === "tool") {
+      input.push({ type: "function_call_output", call_id: message.tool_call_id, output: message.content });
+      continue;
+    }
+    if (message.content) input.push({ role: message.role === "system" ? "developer" : message.role, content: message.content });
+    for (const call of message.tool_calls ?? []) {
+      input.push({ type: "function_call", call_id: call.id, name: call.function.name,
+        namespace: "workspace", arguments: call.function.arguments });
+    }
+  }
+  return input;
+}
+
+async function completedResponse(response: Response, onText?: (delta: string) => void) {
+  if (!response.body) throw new InferenceStop("transport", "ChatGPT returned no response stream.");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      if (buffer.length > 2_000_000) throw new InferenceStop("limit", "ChatGPT stream exceeded the local response limit.");
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        const event = record(JSON.parse(data));
+        if (event.type === "response.output_text.delta" && typeof event.delta === "string") onText?.(event.delta);
+        if (event.type === "response.completed" || event.type === "response.incomplete") return record(event.response);
+        if (event.type === "response.failed" || event.type === "error") {
+          const error = record(record(event.response).error);
+          throw new InferenceStop(
+            String(error.code).startsWith("subscription_sharing_usage_") ? "budget" : "transport",
+            "ChatGPT did not complete the request. Check your plan usage before retrying.",
+          );
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  throw new InferenceStop("transport", "ChatGPT response ended before completion.");
+}
+
+type ResponseOptions = Pick<OpenRouterOptions, "db" | "jobId" | "jobBudget" | "signal" | "transport"> & {
+  onText?: (delta: string) => void;
+  requestedModel?: string;
+};
+
+export function createChatGpt(options: ResponseOptions, fallbackReason?: string): OpenRouterClient {
+  return createResponses(options, undefined, fallbackReason);
+}
+
+export function createOpenAi(options: ResponseOptions, budget: MonthlyBudget): OpenRouterClient {
+  return createResponses(options, budget);
+}
+
+function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbackReason?: string): OpenRouterClient {
+  const { db, jobBudget, jobId, signal, transport = fetch } = options;
+  const provider = paid ? "openai" : "chatgpt";
+  const label = paid ? "OpenAI API" : "ChatGPT";
+  initializeUsage(db);
+  return {
+    getDefaultModel: () => paid ? OPENAI_MODEL : options.requestedModel ?? chatGptStatus().model ?? "ChatGPT",
+    setLowComputeMode: () => {},
+    async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
+      if (readUsage(db).unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
+      const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel);
+      const { accessToken, model } = credential;
+      if (options.requestedModel && options.requestedModel !== model) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
+      if (!accessToken) throw new PrimaryUnavailable("auth", "OpenAI API key is not connected.");
+      const functions = (tools ?? []).map(tool => ({ type: "function", ...record(record(tool).function), strict: false }));
+      const input = {
+        model, input: responseInput(messages),
+        ...(functions.length ? { tools: [{ type: "namespace", name: "workspace", description: "Approved local workspace tools", tools: functions }] } : {}),
+      };
+      const inputBytes = Buffer.byteLength(JSON.stringify(input));
+      const used = jobBudget?.used();
+      if (inputBytes > 80_000 || jobBudget && used &&
+          (used.calls >= jobBudget.maxCalls || used.tokens + inputBytes >= jobBudget.maxTokens)) {
+        throw new InferenceStop("limit", "Job chain inference limit reached.");
+      }
+      const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
+      let reserved: number | null = null;
+      let outputLimit = Math.max(1, Math.min(2048, maxTokens));
+      if (paid) {
+        // The token-count endpoint measures the same input and tools before
+        // generation. It does not run a model completion.
+        const timeout = AbortSignal.timeout(15_000);
+        const estimate = await transport("https://api.openai.com/v1/responses/input_tokens", {
+          method: "POST", redirect: "error", headers, body: JSON.stringify(input),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        }).catch(() => { throw new PrimaryUnavailable("transport", "OpenAI API token count is unavailable."); });
+        if (!estimate.ok) {
+          await estimate.body?.cancel();
+          if ([401, 402, 403, 404, 429, 503].includes(estimate.status)) {
+            throw new PrimaryUnavailable("budget", `OpenAI API token count returned HTTP ${estimate.status}.`);
+          }
+          throw new InferenceStop("transport", `OpenAI API token count returned HTTP ${estimate.status}.`);
+        }
+        const estimatedInput = count(record(await estimate.json()).input_tokens);
+        if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
+        if (jobBudget && used) {
+          outputLimit = Math.min(outputLimit, jobBudget.maxTokens - used.tokens - estimatedInput);
+          if (outputLimit < 16) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
+        }
+        outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
+        if (outputLimit < 16) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
+        reserved = estimatedInput * inputNanos + outputLimit * outputNanos;
+      }
+      const attempt = randomUUID();
+      db.transaction(() => {
+        if (paid && reserved !== null) {
+          try {
+            checkMonthlySpendingReservation(db, { ...paid, maxRequestNanos: reserved });
+          } catch (error) {
+            if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
+            throw error;
+          }
+        }
+        db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, fallback_reason)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)`).run(attempt, new Date().toISOString(), jobId ?? null, purpose, provider, model, model, reserved, fallbackReason ?? null);
+      }).immediate();
+      const mark = db.prepare("UPDATE provider_usage SET status = ? WHERE attempt_id = ? AND status = 'pending'");
+      try {
+        const timeout = AbortSignal.timeout(90_000);
+        const response = await transport("https://api.openai.com/v1/responses", {
+          method: "POST", redirect: "error", headers,
+          body: JSON.stringify({ ...input, store: false, stream: true, ...(paid ? { max_output_tokens: outputLimit, service_tier: "default", reasoning: { effort: "none" } } : {}) }),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        if (!response.ok) {
+          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) mark.run("rejected", attempt);
+          await response.body?.cancel();
+          const kind = response.status === 401 || response.status === 403 ? "auth" :
+            response.status === 402 || response.status === 429 ? "budget" : "transport";
+          if (paid && [401, 402, 403, 404, 429].includes(response.status)) {
+            throw new PrimaryUnavailable(kind, `${label} returned HTTP ${response.status}.`);
+          }
+          throw new InferenceStop(kind, `${label} returned HTTP ${response.status}.`);
+        }
+        const data = await completedResponse(response, options.onText);
+        const usage = record(data.usage);
+        const inputTokens = count(usage.input_tokens);
+        const output = count(usage.output_tokens);
+        if (typeof data.id !== "string" || typeof data.model !== "string") throw new InferenceStop("usage", "ChatGPT response identity was missing.");
+        if (paid && data.model !== OPENAI_MODEL) {
+          throw new InferenceStop("usage", "OpenAI API returned an unexpected model.");
+        }
+        const cost = paid ? inputTokens * inputNanos + output * outputNanos : null;
+        db.prepare(`UPDATE provider_usage SET status = 'actual', request_id = ?, reported_request_id = ?, model = ?, reported_model = ?,
+          input_tokens = ?, output_tokens = ?, cached_tokens = ?, reasoning_tokens = ?, reported_total_tokens = ?, cost_nanos = ? WHERE attempt_id = ?`)
+          .run(data.id, data.id, data.model, data.model, inputTokens, output,
+            record(usage.input_tokens_details).cached_tokens ?? null, record(usage.output_tokens_details).reasoning_tokens ?? null, inputTokens + output, cost, attempt);
+        if (paid && (cost === null || reserved === null || cost > reserved)) {
+          throw new InferenceStop("usage", "OpenAI API exceeded its reservation or returned an unexpected model. Review billing before continuing.");
+        }
+        if (data.status === "incomplete") throw new InferenceStop("limit", `${label} reached its response limit.`);
+        if (jobBudget && jobBudget.used().tokens > jobBudget.maxTokens) throw new InferenceStop("limit", "ChatGPT exceeded the job token limit.");
+        const calls: InferenceToolCall[] = [];
+        const text: string[] = [];
+        for (const item of Array.isArray(data.output) ? data.output.map(record) : []) {
+          if (item.type === "message" && Array.isArray(item.content)) {
+            for (const part of item.content.map(record)) {
+              if (part.type === "output_text" && typeof part.text === "string") text.push(part.text);
+            }
+          }
+          if (item.type === "function_call" && typeof item.call_id === "string" &&
+              typeof item.name === "string" && typeof item.arguments === "string" && item.namespace === "workspace") {
+            calls.push({ id: item.call_id, type: "function", function: { name: item.name, arguments: item.arguments } });
+          }
+        }
+        if (!text.length && !calls.length || calls.length > 10) throw new InferenceStop("transport", "ChatGPT did not return a usable answer.");
+        db.prepare("UPDATE provider_usage SET answered = 1 WHERE attempt_id = ?").run(attempt);
+        return { id: data.id, model: data.model, message: { role: "assistant", content: text.join("\n") },
+          toolCalls: calls, usage: { promptTokens: inputTokens, completionTokens: output, totalTokens: inputTokens + output }, finishReason: "stop" };
+      } catch (error) {
+        const unresolved = mark.run("unresolved", attempt).changes > 0;
+        const message = error instanceof InferenceStop ? error.message : `${label} request failed.`;
+        db.prepare("UPDATE provider_usage SET failure_reason = ? WHERE attempt_id = ?").run(message, attempt);
+        if (unresolved) throw new InferenceStop("usage", `${label} request outcome needs reconciliation.`);
+        throw error instanceof InferenceStop ? error : new InferenceStop("transport", message);
+      }
+    },
+  };
+}

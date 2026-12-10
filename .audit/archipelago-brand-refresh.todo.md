@@ -1,0 +1,9 @@
+- [x] Trace the affected subsystem.
+- [x] Design the shape: existing HTML sections and demo records, shared CSS tokens, and existing browser-only interaction state.
+- [x] Blocking first steps: inspect the existing desktop screenshot, live demo data, and Nummi reference before editing.
+- [x] Independent workstreams: n/a, the typography, map frame, and markup must fit together.
+- [x] Shared mutable state: n/a, one owner for the HTML, CSS, and copy.
+- [x] Smallest safe decomposition: one interface pass and one browser verification pass.
+- [x] Apply the approved reference across the dashboard and update its design tokens.
+- [x] Verify on the matching surface: desktop and mobile layouts, keyboard map selection, pause/resume, navigation, and demo workspace creation and reset. Dashboard tests, typecheck, and Lighthouse passed.
+- skip: rebasing, opening a PR, and shipping are outside the local demo request.

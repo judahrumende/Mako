@@ -1,0 +1,11 @@
+- [x] Read the Poteto principles and trace the affected systems.
+- [x] Choose the data shapes and module boundaries.
+- [x] Blocking first steps: preserve the dirty checkout and its verified baseline.
+- [x] Independent workstreams: delegate the order store in an exclusive source snapshot; implement runtime and dashboard here.
+- [x] Shared mutable state: use the agent database for jobs and attempts; serialize credential publication against worker startup.
+- [x] Smallest safe decomposition: one runtime owner and one order-store owner.
+- [x] Verify each slice on its normal entry point.
+- [x] Verify migration, recovery, and integrated fixture behavior.
+- skip: opening a PR and rewriting history; the checkout contains existing uncommitted work.
+- Hold: expanding paid reports beyond one agent until Base transaction hashes are unique across agent ledgers.
+- Hold: unattended paid rollout until an operator approves the provider limits, customer, delivery connector, and recovery process.

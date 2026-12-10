@@ -1,0 +1,10 @@
+- [x] Read the Poteto principles, Pass 1 handoff, and both deployment plans.
+- [x] Frame the four gates. Each stage must build and pass its local verification before the next.
+- [x] Choose per-agent SQLite jobs over a shared queue. Keep a single fleet dispatch lock with no model access. Reuse the turn loop's SQLite and memory contracts; retire managed execution and in-process delegated agents.
+- [x] Route main turns and retained inference callers through one OpenRouter accounting boundary. Node 22 build and 32 focused tests passed.
+- [x] Remove the old live bootstrap and managed tools. A loopback-only CLI fixture completed a tool round trip. Node 22 build, typecheck, and 586 tests passed.
+- [x] Persist job claims, messages, completion, continuation, and recovery. The built CLI passed the loopback fixture, including forced process death with a pending request.
+- [x] Add the supervisor, operator controls, launchd template, and two-agent pilot instructions. The fixture queued 20 jobs and observed one worker at a time.
+- [x] Verify build, all active tests, live dashboard, WAL backup/restore, original license, and packed source. Write the compatibility and rollback notes.
+- [x] Audit the decision trail against the evidence. The independent reviewer used the session model. The review prompted tighter live key-cap and returned-model checks, backed by the final replay.
+- skip: paid requests, launchd installation, physical restart, and measured device capacity need the operator's approval and device.

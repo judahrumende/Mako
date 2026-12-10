@@ -1,0 +1,98 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
+import { agentIds } from "../supervisor.js";
+import { withFinance } from "../manual-finance.js";
+import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
+
+const [week, month, halfYear, year] = milestones;
+const defaults: RevenueTargets = {
+  week: week.targetAud, month: month.targetAud, halfYear: halfYear.targetAud, year: year.targetAud,
+};
+
+function parseTargets(value: unknown): RevenueTargets {
+  if (!value || typeof value !== "object") throw new Error("Enter all four revenue targets.");
+  const targets = { ...defaults };
+  let previous = 0;
+  for (const { id } of milestones) {
+    const target = Object.getOwnPropertyDescriptor(value, id)?.value;
+    if (typeof target !== "number" || !Number.isSafeInteger(target) || target <= 0 || target > 1_000_000_000) {
+      throw new Error("Enter whole dollar amounts between $1 and $1 billion.");
+    }
+    if (target < previous) throw new Error("Each target must be at least as high as the previous one.");
+    targets[id] = target;
+    previous = target;
+  }
+  return targets;
+}
+
+function openSettings() {
+  const directory = fleetDirectory();
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, "revenue-goals.db");
+  fs.closeSync(fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600));
+  const db = new Database(file);
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function saveRevenueTargets(input: unknown): void {
+  const targets = parseTargets(input);
+  const db = openSettings();
+  try {
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('targetsAud', ?)").run(JSON.stringify(targets));
+  } finally {
+    db.close();
+  }
+}
+
+function readSettings(firstAgentAt: number | null) {
+  if (firstAgentAt === null && !fs.existsSync(path.join(fleetDirectory(), "revenue-goals.db"))) {
+    return { startedAt: null, targets: defaults };
+  }
+  const db = openSettings();
+  try {
+    if (firstAgentAt !== null) {
+      db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('startedAt', ?)").run(String(firstAgentAt));
+    }
+    const read = db.prepare<[string], { value: string }>("SELECT value FROM settings WHERE key = ?");
+    const start = read.get("startedAt");
+    const targets = read.get("targetsAud");
+    return { startedAt: start ? Number(start.value) : null, targets: targets ? parseTargets(JSON.parse(targets.value)) : defaults };
+  } finally {
+    db.close();
+  }
+}
+
+export function getRevenueGoals(now = Date.now()) {
+  let firstAgentAt: number | null = null;
+  let historyComplete = true;
+  const agents = agentIds().map(id => {
+    const directory = agentDirectory(id);
+    const collected: { settledAt: number; amountCents: bigint }[] = [];
+    try {
+      const config = loadAgent(directory);
+      const createdAt = config.createdAt ?? Math.floor(fs.statSync(directory).birthtimeMs);
+      if (createdAt > 0 && createdAt <= now) firstAgentAt = Math.min(firstAgentAt ?? createdAt, createdAt);
+      else historyComplete = false;
+      for (const invoice of withFinance(finance => finance.receipts(id))) {
+        if (invoice.receivedAt > now) continue;
+        collected.push({ settledAt: Math.max(createdAt, invoice.receivedAt), amountCents: BigInt(invoice.amountCents) });
+      }
+    } catch {
+      historyComplete = false;
+    }
+    return { id, collected };
+  });
+  const { startedAt, targets } = readSettings(firstAgentAt);
+  return {
+    startedAt, targets, historyComplete,
+    milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }),
+  };
+}

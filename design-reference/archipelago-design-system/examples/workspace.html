@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en" class="demo-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archipelago workspace example</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../dist/workspace.css">
+  <link rel="stylesheet" href="workspace-page.css">
+</head>
+<body class="ac-workspace ac-scope bg-ac-canvas text-ac-ink font-ac-ui">
+<a class="sr-only focus:not-sr-only skip-link" href="#run-content">Skip to conversation</a>
+<div class="shell">
+  <header class="topbar">
+    <button id="browse" type="button" class="icon-button" aria-label="Open workspace navigation"><i class="ph ph-sidebar-simple" aria-hidden="true"></i></button>
+    <div class="brand"><span class="brand-mark"><i class="ph ph-wave-sine" aria-hidden="true"></i></span> Archipelago</div>
+    
+    <div class="ml-auto flex items-center gap-2">
+      <button id="inspect" type="button" class="icon-button rail-hide" aria-label="Open context panel"><i class="ph ph-sidebar" aria-hidden="true"></i></button>
+      <button data-action="examples" type="button" class="ac-button">Examples</button>
+    </div>
+  </header>
+
+  <div class="grid-shell">
+    <div class="sidebar-slot" id="sidebar-slot">
+      <nav class="sidebar" aria-label="Workspace navigation" id="sidebar">
+        <header class="desktop-chrome">
+          <span class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="desktop-brand">Archipelago</span>
+          <button class="icon-button desktop-rail-toggle" type="button" data-action="nav-collapse" aria-label="Toggle navigation width" aria-pressed="false"><i class="ph ph-sidebar-simple" aria-hidden="true"></i></button>
+          <div class="chrome-history">
+            <button class="icon-button" type="button" data-action="previous-tab" aria-label="Previous work tab"><i class="ph ph-arrow-left" aria-hidden="true"></i></button>
+            <button class="icon-button" type="button" data-action="next-tab" aria-label="Next work tab"><i class="ph ph-arrow-right" aria-hidden="true"></i></button>
+          </div>
+        </header>
+        <div class="sidebar-main">
+          <button type="button" class="row search-trigger" data-action="search" aria-label="Search workspace">
+            <i class="ph ph-magnifying-glass" aria-hidden="true"></i><span class="row-copy rail-hide">Search</span><kbd class="caption rail-hide">⌘ K</kbd>
+          </button>
+          <button type="button" class="row" data-panel="home" aria-label="Tasks"><i class="ph ph-list-checks" aria-hidden="true"></i><span class="rail-hide">Tasks</span></button>
+          <button type="button" class="row" data-action="automations" aria-label="Automations"><i class="ph ph-calendar-dots" aria-hidden="true"></i><span class="rail-hide">Automations</span></button>
+          <div class="section-title">
+            <span><i class="ph ph-caret-down" aria-hidden="true"></i> Bots</span>
+            <div class="section-actions">
+              <button class="icon-button" type="button" data-action="search" aria-label="Find an agent"><i class="ph ph-magnifying-glass" aria-hidden="true"></i></button>
+              <button class="icon-button" type="button" data-action="agent-details" aria-label="Workspace details"><i class="ph ph-sliders-horizontal" aria-hidden="true"></i></button>
+              <button class="icon-button" type="button" data-action="examples" aria-label="Component examples"><i class="ph ph-squares-four" aria-hidden="true"></i></button>
+            </div>
+          </div>
+          <div id="agent-list"></div>
+        </div>
+        <div class="sidebar-foot">
+          <details>
+            <summary class="disclose"><i class="ph ph-caret-right" aria-hidden="true"></i> Projects</summary>
+            <button type="button" class="row" data-action="project"><i class="ph ph-folder-simple" aria-hidden="true"></i> Supplier comparisons</button>
+          </details>
+          <div class="sidebar-utilities">
+            <button class="icon-button" type="button" data-action="workspace-info" aria-label="Workspace settings"><i class="ph ph-gear" aria-hidden="true"></i></button>
+            <button class="icon-button" type="button" data-action="examples" aria-label="Examples"><i class="ph ph-question" aria-hidden="true"></i></button>
+            <span class="utility-fill"></span>
+            <button class="icon-button" type="button" data-panel="sources" aria-label="Open sources"><i class="ph ph-crosshair" aria-hidden="true"></i></button>
+            <button class="icon-button" type="button" data-panel="home" aria-label="Open work context"><i class="ph ph-kanban" aria-hidden="true"></i></button>
+          </div>
+        </div>
+      </nav>
+    </div>
+
+    <main class="stage" aria-label="Agent workspace">
+      <div class="work-tabsbar">
+        <div class="run-tabs" role="tablist" aria-label="Open work" id="run-tabs"></div>
+        <button class="icon-button" type="button" data-panel="chats" aria-label="Browse more chats"><i class="ph ph-plus" aria-hidden="true"></i></button>
+      </div>
+      <div class="scroll-pane" id="transcript-scroll">
+        <section class="reading transcript" id="run-content" role="tabpanel" tabindex="0"></section>
+      </div>
+      <div class="reading composer-region">
+        <form class="composer" id="composer">
+          <label class="sr-only" for="note">Add a local note to this chat</label>
+          <textarea id="note" placeholder="Ask Coral or add a note…" required></textarea>
+          <div class="composer-footer">
+            <button type="button" class="icon-button" data-panel="files" aria-label="Reference files"><i class="ph ph-plus" aria-hidden="true"></i></button>
+            <span class="utility-fill"></span>
+            <button type="button" class="model-control" id="model-control" data-action="models" aria-haspopup="dialog"></button>
+            <button type="button" class="icon-button voice-control" data-action="voice" aria-label="Voice input details"><i class="ph ph-microphone" aria-hidden="true"></i></button>
+            <button type="submit" class="send-note" aria-label="Add note"><i class="ph ph-arrow-up" aria-hidden="true"></i></button>
+          </div>
+        </form>
+        <div class="stage-context"><span id="composer-context">MacBook Pro · Supplier comparisons</span><span>Local preview</span></div>
+      </div>
+    </main>
+
+    <div class="inspector-slot" id="inspector-slot">
+      <aside class="inspector" id="inspector" aria-label="Work context">
+        <div class="inspector-tabs" role="tablist" aria-label="Work context tabs" id="inspect-tabs"></div>
+        <header class="inspector-head" id="inspector-head"></header>
+        <section id="inspect-content" class="inspect-panel" role="tabpanel" tabindex="0"></section>
+      </aside>
+    </div>
+  </div>
+
+  <footer class="statusbar">
+    <span class="usage-meters">
+      <button type="button" data-action="usage" class="provider-usage" aria-label="Claude Code usage, 38 percent, example">
+        <span class="runner-logo runner-claude" aria-hidden="true"></span><meter aria-label="Claude Code example usage" min="0" max="100" value="38"></meter> 38%
+      </button>
+      <button type="button" data-action="usage" class="provider-usage" aria-label="Codex usage, 12 percent, example">
+        <span class="runner-logo runner-codex" aria-hidden="true"></span><meter aria-label="Codex example usage" min="0" max="100" value="12"></meter> 12%
+      </button>
+    </span>
+    <span><span class="usage-host">maya-mbp</span><button class="host-control" type="button" data-action="workspace-info">2 hosts</button></span>
+  </footer>
+</div>
+
+<dialog id="detail-dialog" aria-labelledby="detail-title">
+  <header class="dialog-head"><h2 id="detail-title" class="font-semibold"></h2><button class="icon-button" type="button" data-close aria-label="Close"><i class="ph ph-x" aria-hidden="true"></i></button></header>
+  <div class="dialog-body" id="detail-body"></div>
+</dialog>
+<dialog id="context-drawer" class="drawer right" aria-labelledby="context-title">
+  <header class="dialog-head"><h2 id="context-title" class="font-semibold">Work context</h2><button class="icon-button" type="button" data-close aria-label="Close work context"><i class="ph ph-x" aria-hidden="true"></i></button></header>
+  <div class="drawer-body"></div>
+</dialog>
+<dialog id="nav-drawer" class="drawer" aria-labelledby="nav-title">
+  <header class="dialog-head"><h2 id="nav-title" class="font-semibold">Workspace</h2><button class="icon-button" type="button" data-close aria-label="Close workspace navigation"><i class="ph ph-x" aria-hidden="true"></i></button></header>
+  <div class="drawer-body"></div>
+</dialog>
+<div class="sr-only" role="status" id="announcement"></div>
+
+<script defer src="workspace.js"></script>
+</body>
+</html>

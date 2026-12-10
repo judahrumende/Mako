@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#91bdeb">
+    <title>Archipelago · Agent fleet</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/dashboard.css">
+    <script type="module" src="/home.js"></script>
+  </head>
+  <body class="portfolio-page">
+    <div class="dashboard-shell">
+      <a class="skip-link" href="#main-content">Skip to content</a>
+      <header class="topbar home-topbar">
+        <a class="brand" href="/" aria-label="Archipelago home">
+          <img class="brand-mark" src="/favicon.svg" alt="">
+          <span>Archipelago</span>
+        </a>
+        <nav class="top-nav" aria-label="Main navigation">
+          <a class="nav-link" href="/" aria-current="page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
+          <a class="nav-link" href="#agents"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</a>
+          <a class="nav-link" href="/work">Work</a>
+          <a class="nav-link" href="#revenue-goals" aria-label="Revenue goals">Goals</a>
+        </nav>
+        <button class="button button-primary topbar-action" id="add-agent" data-action="setup" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#plus"/></svg>Create agent</button>
+      </header>
+
+      <main class="home fleet-home" id="main-content" tabindex="-1">
+        <section class="fleet-card" id="first-audit" aria-labelledby="first-audit-title" hidden>
+          <h2 id="first-audit-title">You don’t have any agents yet.</h2>
+          <a class="button button-primary" href="/agents/new">Set up an agent</a>
+        </section>
+        <div id="portfolio-status" class="detail-loading" role="status">Loading local agents…</div>
+        <p id="fleet-freshness" class="detail-loading finance-muted" role="status" hidden></p>
+        <p id="home-announcement" class="visually-hidden" role="status" aria-live="polite"></p>
+        <div id="portfolio-content" class="fleet-board" hidden>
+          <div class="fleet-lead">
+            <section class="fleet-hero" aria-labelledby="fleet-title">
+              <div class="office-heading">
+                <h1 id="fleet-title">Cloud office</h1>
+                <a class="button button-quiet" href="/run">Run a job</a>
+              </div>
+              <div id="workspace-scene" class="office-scene" aria-label="Cloud office">
+                <div class="office-room">
+                  <svg class="office-plan" viewBox="0 0 548 326" aria-hidden="true" shape-rendering="crispEdges">
+                    <defs>
+                      <pattern id="office-tiles" width="20" height="20" patternUnits="userSpaceOnUse">
+                        <path fill="none" stroke="#789cc4" stroke-opacity=".22" stroke-width=".5" d="M0 0h20M0 0v20"/>
+                        <path fill="#789cc4" opacity=".2" d="M0 0h2v1H1v1H0z"/>
+                      </pattern>
+                      <linearGradient id="office-window-blue" x2="0" y2="1">
+                        <stop stop-color="#6daadd"/><stop offset="1" stop-color="#ccecf9"/>
+                      </linearGradient>
+                      <linearGradient id="office-planks" x2="0" y2="1">
+                        <stop stop-color="#efc28e"/><stop offset="1" stop-color="#c08a61"/>
+                      </linearGradient>
+                      <g id="office-cloudlet">
+                        <path fill="#b2dbfa" d="M0 15h4v-4h5V7h5V3h5V0h6v3h5v4h4v4h5v4h7v5H0z"/>
+                        <path fill="#eff8ff" d="M2 15h4v-4h5V8h5V4h5V2h5v3h4v4h3v4h4v3h-9v2H2z"/>
+                        <path fill="#fff" d="M13 9h5V5h4V3h4v3h4v3h-4v3h-4v-1h-9z"/>
+                      </g>
+                      <g id="office-window">
+                        <path fill="#a1b8d8" opacity=".7" d="M2 3h116v34H2z"/>
+                        <path fill="#607c9d" d="M0 0h117v35H0z"/>
+                        <path fill="#81a7c7" d="M2 2h113v31H2z"/>
+                        <path fill="url(#office-window-blue)" d="M4 4h53v28H4zm57 0h52v28H61z"/>
+                        <use href="#office-cloudlet" x="5" y="9"/>
+                        <use href="#office-cloudlet" x="63" y="10"/>
+                        <path fill="#95c6f0" d="M4 3h53v1H4zm57 0h52v1H61zM4 31h53v1H4zm57 0h52v1H61z"/>
+                        <path fill="#577aa1" d="M57 2h3v31h-3z"/>
+                      </g>
+                      <g id="office-books">
+                        <path fill="#b86e94" d="M0 1h3v9H0zM24 1h3v9h-3z"/>
+                        <path fill="#75adbb" d="M4 0h3v10H4zM16 1h3v9h-3z"/>
+                        <path fill="#8199c9" d="M8 2h3v8H8zM20 0h3v10h-3z"/>
+                        <path fill="#91b878" d="M12 0h3v10h-3z"/>
+                        <path fill="#f2dcad" opacity=".9" d="M1 3h1v4H1zm4-1h1v5H5zm4 2h1v3H9zm4-2h1v5h-1zm4 1h1v4h-1zm4-1h1v5h-1zm4 1h1v4h-1z"/>
+                      </g>
+                      <g id="office-shelf">
+                        <path fill="#b2a5a0" opacity=".55" d="M3 3h75v42H3z"/>
+                        <path fill="#805c55" d="M0 0h77v44h-4v-3H4v3H0z"/>
+                        <path fill="#b87e62" d="M2 2h73v38H2z"/>
+                        <path fill="#8a645a" d="M6 8h65v14H6zm0 17h65v12H6z"/>
+                        <path fill="#9c725e" d="M6 10h65v4H6zm0 17h65v4H6z"/>
+                        <use href="#office-books" x="7" y="11"/>
+                        <use href="#office-books" x="43" y="26"/>
+                        <path fill="#f8c483" d="M3 2h71v5H3zm3 19h65v3H6zm0 15h65v3H6z"/>
+                        <path fill="#fff0ba" d="M4 3h69v1H4zm3 18h62v1H7zm0 15h62v1H7z"/>
+                        <path fill="#c99376" d="M2 2h3v39H2zm70 0h3v39h-3z"/>
+                      </g>
+                      <g id="office-plant">
+                        <path fill="#536e57" d="M13 1h5v3h3v10h3v-3h6v3h2v4h-4v4h-5v6h5v13h-3v7H10v-3H7V33h3v-6H7v-5H3v-4H1v-5h6v2h4V5h2z"/>
+                        <path fill="#74a572" d="M14 3h4v4h2v11h-3v13h-4V16H9v-3h4V7h1zm12 10h4v4h-4v4h-5v7h-3v-7h3v-4h5zM3 15h5v4h4v9H9v-6H5v-3H3z"/>
+                        <path fill="#b4ce8d" d="M15 4h3v10h-3zm11 11h4v2h-4zm-3 4h4v2h-4zM5 16h3v2H5z"/>
+                        <path fill="#ce7b4b" d="M8 33h18v5h-2v7H11v-3H9v-4H8z"/>
+                        <path fill="#fdb67d" d="M9 33h16v2H9zm2 6h4v4h-3z"/>
+                      </g>
+                      <g id="office-box">
+                        <path fill="#594335" d="M0 0h23v19H0z"/>
+                        <path fill="#e9a563" d="M1 1h21v17H1z"/>
+                        <path fill="#ffda9a" d="M2 2h19v2H2zm0 3h2v12H2z"/>
+                        <path fill="#ffebbb" d="M9 1h5v8H9zm6 11h5v4h-5z"/>
+                      </g>
+                      <g id="office-chair">
+                        <path fill="#795d56" d="M5 0h17v3h4v13h-3v5h-3v3h-3v-3H9v3H6v-3H3v-5H0V3h5z"/>
+                        <path fill="#cf6637" d="M4 3h18v2h2v10h-3v4H5v-4H2V5h2z"/>
+                        <path fill="#ffb970" d="M5 5h16v11H5z"/>
+                        <path fill="#ffebad" d="M7 5h12v3H7zm-2 4h3v6H5z"/>
+                      </g>
+                      <g id="office-table">
+                        <path fill="#5e719a" opacity=".35" d="M4 3h76v37H4z"/>
+                        <path fill="#7b5d54" d="M0 0h78v32h-3v7h-8v-7H11v7H3v-7H0z"/>
+                        <path fill="url(#office-planks)" d="M2 2h74v27H2z"/>
+                        <path fill="#ffbc72" d="M2 2h74v2H2zm3 8h16v1H5zm26 9h30v1H31zm24-9h15v1H55z"/>
+                        <path fill="#9c6f53" opacity=".65" d="M3 12h72v1H3zm0 10h72v1H3zm3 3h18v1H6zm43-19h20v1H49z"/>
+                        <path fill="#916655" d="M2 29h74v2H2zm3 3h4v5H5zm64 0h4v5h-4z"/>
+                      </g>
+                      <g id="office-monitor">
+                        <path fill="#625d7b" d="M13 20h6v3h6v2H7v-2h6zM0 0h31v21H0z"/>
+                        <path fill="#aebabd" d="M1 1h29v19H1z"/>
+                        <path fill="#665981" d="M3 3h25v15H3z"/>
+                        <path fill="#84749b" d="m4 15 9-10h7L8 17H4zm19 0 4-5v7h-6z"/>
+                        <path fill="#ddd3eb" d="M5 5h2v1h1v2H7V7H6V6H5zm3 3h1v1H8z"/>
+                        <path fill="#f2f0f9" d="M2 1h27v1H2z"/>
+                      </g>
+                      <g id="office-workstation">
+                        <use href="#office-chair" x="26" y="40"/>
+                        <use href="#office-table" y="11"/>
+                        <use href="#office-monitor" x="24"/>
+                        <path fill="#e1e8f0" stroke="#395071" d="M4 16h13v12H4z"/>
+                        <path fill="#6793d4" d="M6 18h3v7H6zm5 1h3v2h-3zm0 4h3v2h-3z"/>
+                        <path fill="#3a3a2f" d="M58 11h11v3h3v5h-3v5H58z"/>
+                        <path fill="#f8d77e" d="M59 12h8v10h-8zm8 3h4v3h-4z"/>
+                        <path fill="#90cce6" d="M60 12h6v3h-6z"/>
+                      </g>
+                      <g id="office-laptop">
+                        <path fill="#263663" d="M0 0h22v2h2v15h-2v2H0v-2h-2V2h2z"/>
+                        <path fill="#3978d5" d="M0 2h22v13H0z"/>
+                        <path fill="#a4e6ff" d="M2 3h18v10H2z"/>
+                        <path fill="#e6f9fa" d="M3 4h12l-5 7H3z"/>
+                        <path fill="#244587" d="M0 15h22v2H0z"/>
+                      </g>
+                      <g id="office-agent-body">
+                        <path fill="#3f4257" d="M8 15h8v4h4v2h2v7h-3v3H5v-3H2v-7h2v-2h4z"/>
+                        <path fill="currentColor" d="M7 19h10v2h3v5h-2v3H6v-3H4v-5h3z"/>
+                        <path fill="#f4ebdf" opacity=".28" d="M7 20h10v1H7zM5 22h2v2H5zm12 0h2v2h-2z"/>
+                        <path d="M9 15h6v4h-2v2h-2v-2H9zM3 25h3v3H3zm15 0h3v3h-3z"/>
+                        <path fill="#584d5b" d="M6 29h12v2H6z"/>
+                      </g>
+                      <g id="office-agent-0">
+                        <use href="#office-agent-body" color="#67908b" fill="#bd845f"/>
+                        <path fill="#3e3948" d="M7 2h10v2h3v3h2v6h-2v4h-4v2H8v-2H4v-4H2V7h2V4h3z"/>
+                        <path fill="#5a4b55" d="M7 4h10v2h2v5H5V7h2z"/>
+                        <path fill="#77626a" d="M8 5h8v2H8z"/>
+                      </g>
+                      <g id="office-agent-1">
+                        <use href="#office-agent-body" color="#b47f94" fill="#e1b697"/>
+                        <path fill="#70514d" d="M8 1h8v2h3v3h2v9h-3v3h-4v2h-4v-2H6v-3H3V6h2V3h3z"/>
+                        <path fill="#ad795c" d="M8 3h8v2h3v7h-3v5H8v-4H5V6h3z"/>
+                        <path fill="#d09a71" d="M8 5h8v2H8zm5 3h4v2h-4z"/>
+                      </g>
+                      <g id="office-agent-2">
+                        <use href="#office-agent-body" color="#bc965b" fill="#946955"/>
+                        <path fill="#403a45" d="M6 3h3V1h6v2h4v2h2v3h1v6h-3v4h-4v1H9v-1H5v-4H2V8h1V5h3z"/>
+                        <path fill="#5b4c58" d="M7 5h3V3h4v2h4v2h2v4h-3v2H6v-3H4V7h3z"/>
+                        <path fill="#746172" d="M8 5h3v2H8zm5 1h4v2h-4z"/>
+                      </g>
+                      <g id="office-agent-3">
+                        <use href="#office-agent-body" color="#8c80ad" fill="#d3a080"/>
+                        <path fill="#695754" d="M7 2h11v2h3v3h2v6h-2v4h-4v2H7v-2H4v-4H2V7h2V4h3z"/>
+                        <path fill="#bc9b73" d="M7 4h11v2h3v4h-2v4h-3v3H8v-3H5V7h2z"/>
+                        <path fill="#dcc19b" d="M8 5h9v2H8zm1 3h5v2H9z"/>
+                      </g>
+                      <g id="office-agent-4">
+                        <use href="#office-agent-body" color="#7397b3" fill="#c38b65"/>
+                        <path fill="#4b4257" d="M8 2h9v3h3v3h2v6h-2v4h-4v2H8v-2H4v-4H2V8h2V5h4z"/>
+                        <path fill="#838399" d="M6 6h3V4h8v2h2v3h2v3H4V9h2z"/>
+                        <path fill="#aba9b7" d="M9 5h7v2H9zm-3 3h6v2H6z"/>
+                      </g>
+                    </defs>
+                    <rect x="6" y="8" width="536" height="310" fill="#edf7ff" fill-opacity=".19" stroke="#f4fbff" stroke-opacity=".78"/>
+                    <rect x="12" y="15" width="524" height="295" fill="#eff8ff" fill-opacity=".75" stroke="#729ac3" stroke-opacity=".38"/>
+                    <path fill="#98ccf0" fill-opacity=".61" stroke="#729ac3" stroke-opacity=".36" d="M358 160h40v-3h138v153H358z"/>
+                    <path fill="url(#office-tiles)" d="M12 15h524v295H12z"/>
+                    <use href="#office-window" x="102" y="17"/>
+                    <use href="#office-window" x="299" y="17"/>
+                    <use href="#office-shelf" x="69" y="60"/>
+                    <use href="#office-shelf" x="151" y="60"/>
+                    <g transform="translate(289 60) scale(.79 1)"><use href="#office-shelf"/></g>
+                    <g transform="translate(351 60) scale(.83 1)"><use href="#office-shelf"/></g>
+                    <use href="#office-plant" x="30" y="79"/>
+                    <use href="#office-box" x="80" y="112"/>
+                    <use href="#office-box" x="104" y="112"/>
+                    <use href="#office-box" x="89" y="101"/>
+                    <g transform="translate(423 47)">
+                      <path fill="#667c98" d="M0 0h42v59H0z"/><path fill="#e3eef7" d="M2 2h38v55H2z"/>
+                      <path fill="#899ab7" d="M3 12h36v2H3zm0 40h36v3H3z"/><path fill="#354463" d="M4 15h21v28H4zm23 0h10v25H27z"/>
+                      <path fill="#a9d4ed" d="M5 17h18v12H5zm0 14h18v10H5z"/>
+                      <path fill="#d96985" d="M6 19h3v9H6zm12 14h3v8h-3z"/><path fill="#3169b5" d="M11 20h3v8h-3zm0 13h3v8h-3z"/>
+                      <path fill="#83d5cd" d="M17 18h4v10h-4zM6 33h3v8H6z"/><path fill="#96d99c" d="M28 18h8v4h-8z"/>
+                      <path fill="#3b4160" d="M7 46h19v6H7z"/>
+                    </g>
+                    <g transform="translate(479 50)">
+                      <path fill="#617894" d="M7 0h12v3h3v15h-2v5h3v4h2v28H0V27h2v-5h4v-5H3V5h4z"/>
+                      <path fill="#a7ddfa" d="M7 2h11v3h2v10h-3v2H7v-2H5V6h2zm0 16h12v5h-3v2H9v-2H7z"/>
+                      <path fill="#f1f8fb" d="M8 3h9v3H8zm-2 5h3v5H6z"/>
+                      <path fill="#a1b9db" d="M3 26h19v25H3z"/><path fill="#e2effb" d="M4 27h17v5H4zm1 15h16v6H5z"/>
+                      <path fill="#263554" d="M6 34h13v7H6z"/><path fill="#fae9a1" d="M8 36h2v3H8zm3 0h2v3h-2zm3 0h2v3h-2z"/>
+                    </g>
+                    <use href="#office-workstation" x="94" y="164"/>
+                    <use href="#office-workstation" x="229" y="164"/>
+                    <g transform="translate(379 165) scale(.73 1)"><use href="#office-workstation"/></g>
+                    <use href="#office-chair" x="121" y="249"/><use href="#office-table" x="93" y="259"/><use href="#office-laptop" x="122" y="264"/>
+                    <use href="#office-chair" x="256" y="249"/><use href="#office-table" x="229" y="259"/><use href="#office-laptop" x="257" y="264"/>
+                    <g transform="translate(446 170) scale(.59 .9)"><use href="#office-shelf"/></g>
+                    <g transform="translate(500 176)"><path fill="#794129" d="M0 0h34v26H0z"/><path fill="#f9ca8d" d="M1 1h32v24H1z"/><path fill="#2080bd" d="M3 3h28v19H3z"/><g transform="translate(4 9) scale(.55)"><use href="#office-cloudlet"/></g></g>
+                    <g transform="translate(488 214)"><path fill="#906a80" d="M3 0h22v4h2v50h-3v4H3v-3H0V3h3z"/><path fill="#bc839b" d="M3 3h21v51H3z"/><path fill="#f2afc4" d="M5 7h17v43H5z"/><path fill="#f9c7d3" d="M5 5h17v3H5zm0 44h17v3H5z"/><path fill="#f7d4dd" d="M6 10h2v31H6z"/></g>
+                    <g transform="translate(517 217)"><path fill="#707a92" d="M2 0h13v10h4v28h-3v3h-3v-3H5v3H2v-3H0V10h2z"/><path fill="#fff5e1" d="M4 1h10v10H4z"/><path fill="#c0d3ed" d="M2 12h15v24H2z"/><path fill="#e9edf9" d="M4 13h11v12H4z"/><path fill="#7b89ae" d="M5 17h9v1H5zm0 3h7v1H5z"/></g>
+                    <g transform="translate(365 226)"><path fill="#6d7398" d="M3 0h12v4h2v15h-4v5H5v-5H0V3h3z"/><path fill="#a5c2de" d="M2 3h5v13H2zm7-1h5v14H9z"/><path fill="#f0f4ff" d="M3 4h3v11H3zm7 0h3v4h-3z"/></g>
+                    <g transform="translate(65 271)"><path fill="#697d96" d="M3 0h13v33h-3v2H1V3h2z"/><path fill="#c1d8e9" d="M3 2h11v30H3z"/><path fill="#e9f7fa" d="M4 3h9v12H4z"/><path fill="#4e5587" d="M5 20h7v8H5z"/></g>
+                    <g transform="translate(29 257) scale(.95 1.02)"><use href="#office-plant"/></g>
+                    <g transform="translate(332 267) scale(.79 .85)"><use href="#office-plant"/></g>
+                    <g transform="translate(451 258) scale(.81 .86)"><use href="#office-plant"/></g>
+                    <g transform="translate(490 124) scale(1.37 .9)"><use href="#office-plant"/></g>
+                  </svg>
+                  <ul id="workspace-agents" class="office-occupants" aria-label="Agents in this office"></ul>
+                </div>
+                <p id="office-empty" class="office-empty" hidden>
+                  <span>No agents in the office yet</span>
+                  <button class="button button-primary" data-action="setup" type="button">Create agent</button>
+                </p>
+                <nav id="office-pages" class="office-pages" aria-label="Office pages" hidden>
+                  <button id="workspace-prev" class="office-page-button" type="button" aria-label="Previous office page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#previous"/></svg></button>
+                  <span id="workspace-page-status" aria-live="polite" aria-atomic="true"></span>
+                  <button id="workspace-next" class="office-page-button" type="button" aria-label="Next office page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#next"/></svg></button>
+                </nav>
+                <div id="office-connection" class="office-connection" role="status" hidden></div>
+              </div>
+            </section>
+
+            <section class="fleet-card fleet-activity" aria-labelledby="activity-title">
+              <div class="fleet-card-heading">
+                <h2 id="activity-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#activity"/></svg>Activity</h2>
+                <a class="fleet-icon-button" href="#agents" aria-label="View agents"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+              </div>
+              <dl class="fleet-readings">
+                <div><dt>Total agents</dt><dd id="total-agents">0</dd></div>
+                <div><dt>Running</dt><dd id="total-running">0</dd></div>
+                <div><dt>Queued</dt><dd id="total-queued">0</dd></div>
+                <div><dt>Tokens this month</dt><dd id="total-tokens">0</dd></div>
+              </dl>
+            </section>
+          </div>
+
+          <section class="fleet-card finance-stat" id="earnings" aria-labelledby="earnings-title">
+            <h2 id="earnings-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="10" cy="6" rx="7" ry="3"/><path d="M3 6v8c0 1.7 3.1 3 7 3M3 10c0 1.7 3.1 3 7 3m7-7v4m0 3v8m-4-4h8"/></svg>Earnings</h2>
+            <p class="finance-amount" id="earnings-amount">—</p>
+            <p class="finance-muted finance-caption" id="earnings-caption">No verified payments</p>
+          </section>
+
+          <section class="fleet-card finance-stat" id="profits" aria-labelledby="profit-title">
+            <h2 id="profit-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v14h18M6 14l4-4 4 3 6-7m-4 0h4v4"/></svg>Receipts less purchases</h2>
+            <p class="finance-amount" id="profit-amount">—</p>
+            <p class="finance-muted finance-caption" id="profit-caption">No income or costs recorded</p>
+          </section>
+
+          <section class="fleet-card fleet-outlook" aria-labelledby="forecast-title">
+            <h2 id="forecast-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18M4 14l4-4 4 2m3-2 2-2m3-2 1-1"/></svg>Outlook</h2>
+            <p class="finance-muted finance-caption">Track projected revenue against your first year of goals.</p>
+            <p><a class="button button-quiet" href="#revenue-goals">View revenue goals</a></p>
+          </section>
+
+          <section class="fleet-card revenue-goals" id="revenue-goals" aria-labelledby="revenue-goals-title">
+            <h2 id="revenue-goals-title">Revenue goals</h2>
+            <section aria-labelledby="usd-goals-title">
+              <h3 id="usd-goals-title">Locked USD goals</h3>
+              <p>Count confirmed USD customer receipts less refunds and reversals. AUD bank receipts and checkout practice stay separate.</p>
+              <p id="usd-goal-status" role="status">Loading USD goals…</p>
+              <ol class="revenue-milestones" id="usd-goal-list"></ol>
+              <p id="usd-goal-pipeline" class="finance-muted"></p>
+              <form id="usd-goal-start" hidden>
+                <label><input type="checkbox" required> I’m ready to start the fixed deadlines. Starting the clock does not publish an offer or connect a bank.</label>
+                <button class="button button-primary" type="submit">Start USD revenue tracking</button>
+              </form>
+            </section>
+            <h3>AUD bank goals</h3>
+            <p class="finance-muted" id="revenue-status" role="status">Loading revenue goals…</p>
+            <ol id="revenue-milestones" class="revenue-milestones" hidden></ol>
+            <p id="revenue-basis" class="finance-muted" hidden>Targets are in AUD and cumulative. Only bank deposits you confirm count toward revenue. Forecasts estimate receipts before costs.</p>
+            <details id="revenue-settings" hidden>
+              <summary>Revenue goal settings</summary>
+              <form id="revenue-settings-form">
+                <fieldset>
+                  <legend>Cumulative targets in AUD</legend>
+                  <div class="revenue-targets">
+                    <label>1 week <input name="week" type="number" min="1" max="1000000000" step="1" required></label>
+                    <label>1 month <input name="month" type="number" min="1" max="1000000000" step="1" required></label>
+                    <label>6 months <input name="halfYear" type="number" min="1" max="1000000000" step="1" required></label>
+                    <label>1 year <input name="year" type="number" min="1" max="1000000000" step="1" required></label>
+                  </div>
+                </fieldset>
+                <button class="button button-primary" type="submit">Save targets</button>
+                <p class="finance-muted" id="revenue-save-status" role="status"></p>
+              </form>
+            </details>
+          </section>
+
+          <section class="fleet-card agent-directory" id="agents" aria-labelledby="agents-title">
+            <div class="section-heading">
+              <div>
+                <h2 id="agents-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</h2>
+                <p id="agent-count" class="finance-muted"></p>
+              </div>
+            </div>
+            <ul class="agent-list" id="agent-list"></ul>
+            <section id="empty-state" class="fleet-empty" hidden>
+              <h3>No agents yet</h3>
+              <button id="directory-create" class="button button-primary" data-action="setup" type="button">Create agent</button>
+            </section>
+          </section>
+
+          <section class="fleet-card finance-calendar-card" id="calendar" aria-labelledby="finance-calendar-title">
+            <div class="fleet-card-heading">
+              <h2 id="finance-calendar-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#calendar"/></svg>Calendar</h2>
+              <div class="fleet-month-controls">
+                <button class="fleet-icon-button" id="finance-prev" type="button" aria-label="Previous month"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#previous"/></svg></button>
+                <button class="fleet-icon-button" id="finance-next" type="button" aria-label="Next month"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#next"/></svg></button>
+              </div>
+            </div>
+            <p id="finance-month" class="finance-muted" aria-live="polite"></p>
+            <div class="calendar-body">
+              <div>
+                <div class="finance-weekdays" aria-hidden="true">
+                  <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+                </div>
+                <div class="finance-calendar-days" id="finance-calendar-days" aria-hidden="true"></div>
+              </div>
+              <div class="calendar-empty">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V6a2 2 0 0 1 2-2h12v16H7a2 2 0 1 1 0-4h12M9 8h6m-6 4h4"/></svg>
+                <p>No dated records</p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <dialog class="fleet-sidebar" id="agent-sidebar" aria-labelledby="sidebar-title">
+      <div class="fleet-card-heading">
+        <h2 id="sidebar-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</h2>
+        <button class="fleet-icon-button" id="close-sidebar" type="button" aria-label="Close agents"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#close"/></svg></button>
+      </div>
+      <div id="sidebar-status" class="finance-muted" role="status">Loading agents…</div>
+      <ul id="sidebar-agents" class="sidebar-agents"></ul>
+      <button class="button button-primary" data-action="setup" type="button">Create agent</button>
+    </dialog>
+    <button type="button" class="button button-quiet fleet-launcher" id="open-sidebar" aria-controls="agent-sidebar" aria-haspopup="dialog" aria-expanded="false">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg> Agents
+    </button>
+
+    <dialog id="office-task" class="office-task fleet-card" aria-labelledby="office-task-title">
+      <div class="fleet-card-heading">
+        <h2 id="office-task-title"></h2>
+        <button id="office-task-close" class="button" type="button">Close</button>
+      </div>
+      <div id="office-task-items"></div>
+      <p id="office-task-status" role="status"></p>
+      <button id="office-task-retry" class="button button-quiet" type="button" hidden>Try again</button>
+      <div id="office-task-save" class="agent-action" hidden><p id="office-task-save-status" role="status"></p><button id="office-task-check" class="button button-quiet" type="button">Check status</button></div>
+      <a id="office-task-agent" class="agent-text-link">Open agent</a>
+    </dialog>
+
+    <dialog id="agent-dialog" class="agent-dialog cloud-scene" aria-labelledby="dialog-title">
+      <div class="setup-pane">
+        <header class="setup-header">
+          <span class="brand" id="dialog-title"><img class="brand-mark" src="/favicon.svg" alt=""><span id="setup-title">Create agent</span></span>
+          <button class="setup-quiet" id="close-dialog" type="button">Cancel</button>
+        </header>
+        <form id="agent-form" novalidate>
+          <section class="setup-page">
+            <h2><label for="agent-name">Agent name</label></h2>
+            <p id="name-hint">Choose a name for this workspace</p>
+            <input id="agent-name" name="name" maxlength="120" autocomplete="off" aria-describedby="name-hint" required autofocus>
+          </section>
+
+          <section class="setup-page" hidden>
+            <h2><label for="planning-budget">How much do you want to invest?</label></h2>
+            <p id="budget-hint">Enter a planning budget in USD, or enter 0 to start without spending. This only matches ideas. It doesn’t set spending limits or move money.</p>
+            <div class="setup-budget">
+              <span aria-hidden="true">$</span>
+              <input id="planning-budget" type="text" inputmode="decimal" pattern="(?:[0-9]+(?:[.][0-9]{1,2})?|[.][0-9]{1,2})" placeholder="0.00" autocomplete="off" aria-describedby="budget-hint" required>
+            </div>
+          </section>
+
+          <section class="setup-page setup-mission" hidden>
+            <h2 tabindex="-1"><label for="agent-instructions">What should it do?</label></h2>
+            <p id="instructions-hint">Describe its work and when it should ask you first</p>
+            <textarea id="agent-instructions" name="instructions" maxlength="8000" rows="4" aria-describedby="instructions-hint" required></textarea>
+            <div class="setup-ideas" role="group" aria-labelledby="ideas-heading">
+              <h3 id="ideas-heading">Supplier catalog ideas</h3>
+              <p id="ideas-hint"></p>
+              <div id="idea-chips" class="setup-idea-chips"></div>
+              <p id="idea-error" role="status" hidden></p>
+              <span id="idea-announcement" class="visually-hidden" role="status"></span>
+              <details id="idea-assumptions">
+                <summary>Cost allowances and test quotes</summary>
+                <ul id="idea-costs"></ul>
+                <p>Paid ideas assume 35% of one test quote for direct costs. These are planning figures, not measured costs or promised earnings.</p>
+              </details>
+            </div>
+            <section id="business-plan-review" class="business-plan-review" aria-labelledby="business-plan-heading" hidden>
+              <h3 id="business-plan-heading">Choose a business plan</h3>
+              <p id="business-plan-summary"></p>
+              <label for="business-plan-choice">Eligible plan</label>
+              <select id="business-plan-choice"></select>
+              <p id="business-plan-details" role="status"></p>
+              <ul id="business-plan-sources"></ul>
+              <fieldset>
+                <legend>Lessons from earlier agents using this method</legend>
+                <div id="business-plan-lessons"></div>
+              </fieldset>
+              <p>These are estimates, not guaranteed earnings. This choice does not queue work or authorize payments.</p>
+            </section>
+          </section>
+
+          <section class="setup-page setup-money" hidden>
+            <h2 tabindex="-1">Set up money</h2>
+            <div class="money-item">
+              <h3>Pay for the agent’s work</h3>
+              <p>Add credits to OpenRouter and create a key with a spending cap of 1 USD or less for this agent.</p>
+              <ul class="money-links">
+                <li><a href="https://openrouter.ai/settings/credits" target="_blank" rel="noopener noreferrer">OpenRouter credits</a></li>
+              </ul>
+            </div>
+            <div class="money-item">
+              <h3>Get paid by customers</h3>
+              <p>Create an AUD invoice in the agent’s Money section. Customers transfer to your Westpac account and you confirm the deposit.</p>
+            </div>
+            <p>Creating the agent does not charge you or move money.</p>
+          </section>
+
+          <section class="setup-page" hidden>
+            <h2><label for="openrouter-key">OpenRouter API key</label></h2>
+            <p id="openrouter-hint">Use a standard OpenRouter key capped at 1 USD or less. The agent uses GLM 5.3 Flash.</p>
+            <p class="money-links"><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">Create an OpenRouter key</a></p>
+            <input id="openrouter-key" name="openRouterKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openrouter-hint" required>
+          </section>
+
+          <section class="setup-page" hidden>
+            <h2 tabindex="-1">Review your agent</h2>
+            <p id="review-name"></p>
+            <p>GLM 5.3 Flash via OpenRouter</p>
+            <label class="setup-id-label" for="agent-id">Local workspace ID</label>
+            <input id="agent-id" name="id" maxlength="32" pattern="[a-z][a-z0-9\-]{0,31}" autocomplete="off" title="Start with a lowercase letter. Use lowercase letters, digits, and hyphens." required>
+            <p>Your key is saved in a private local file. Archipelago checks it when you test the connection or run a job with paid inference enabled.</p>
+          </section>
+
+          <div id="agent-form-error" role="alert" hidden></div>
+          <div class="setup-actions">
+            <button class="button button-primary" id="next-step" type="submit">Continue</button>
+            <button class="setup-quiet" id="previous-step" type="button" hidden>Back</button>
+          </div>
+          <p id="create-status" class="setup-status" role="status"></p>
+        </form>
+        <div class="setup-progress">
+          <p id="step-caption" aria-live="polite"></p>
+          <progress id="setup-progress" value="1" max="6" aria-label="Agent setup step"></progress>
+        </div>
+      </div>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.archipelago.supervisor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/TO/node</string>
+    <string>/ABSOLUTE/PATH/TO/Archipelago/dist/index.js</string>
+    <string>supervise</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ARCHIPELAGO_HOME</key>
+    <string>/ABSOLUTE/PATH/TO/PRIVATE/archipelago</string>
+    <key>ARCHIPELAGO_SECRETS_DIR</key>
+    <string>/ABSOLUTE/PATH/TO/PRIVATE/keys</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/ABSOLUTE/PATH/TO/PRIVATE/logs/archipelago.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/ABSOLUTE/PATH/TO/PRIVATE/logs/archipelago.err.log</string>
+</dict>
+</plist>

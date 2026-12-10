@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#91bdeb">
+    <title>Agent · Archipelago</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/dashboard.css">
+    <script type="module" src="/agent.js"></script>
+    <script type="module" src="/workspace-agent.js"></script>
+    <script type="module" src="/manual-payments.js"></script>
+  </head>
+  <body class="portfolio-page agent-dashboard">
+    <div class="dashboard-shell">
+      <a class="skip-link" href="#main-content">Skip to content</a>
+      <header class="topbar home-topbar">
+        <a class="brand" href="/" aria-label="Archipelago home">
+          <img class="brand-mark" src="/favicon.svg" alt="">
+          <span>Archipelago</span>
+        </a>
+        <nav class="top-nav" aria-label="Main navigation">
+          <a class="nav-link" href="/"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
+          <a class="nav-link" href="/#agents" aria-current="location"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</a>
+        </nav>
+        <button type="button" class="button button-quiet topbar-action" id="agent-pause" hidden>Pause agent</button>
+      </header>
+      <main class="home fleet-home" id="main-content" tabindex="-1">
+        <div id="agent-loading" class="detail-loading" role="status">Loading agent…</div>
+        <div id="agent-content" class="fleet-board agent-board" hidden>
+          <header class="agent-page-heading">
+            <h1 id="page-title" tabindex="-1">Agent</h1>
+            <span id="agent-state" class="state-pill"></span>
+          </header>
+          <nav id="agent-tabs" class="ws-tabs" aria-label="Agent sections"></nav>
+          <section id="agent-overview" class="ws-stack"></section>
+          <p id="review-status" class="agent-feedback" role="status"></p>
+          <div class="agent-sheet">
+          <div class="fleet-lead agent-lead">
+            <section class="fleet-card" id="workspace" aria-labelledby="workspace-title">
+              <div class="fleet-card-heading">
+                <h2 id="workspace-title">Files</h2>
+                <button id="workspace-up" class="button" type="button" hidden>Up one folder</button>
+              </div>
+              <p id="workspace-path" class="finance-muted workspace-path" hidden></p>
+              <div id="workspace-browser" class="workspace-browser" hidden>
+                <ul id="workspace-files" class="workspace-files" aria-label="Files and folders"></ul>
+                <div class="workspace-document">
+                  <p id="workspace-selection" class="agent-empty">Select a file</p>
+                  <p id="workspace-filename" class="workspace-filename" hidden></p>
+                  <pre id="workspace-preview" class="workspace-preview" tabindex="0" hidden></pre>
+                </div>
+              </div>
+              <div id="workspace-status" class="agent-empty" role="status">Loading files</div>
+            </section>
+
+            <section class="fleet-card" id="agent-activity" aria-label="Model usage">
+              <details>
+              <summary>Model usage and diagnostics</summary>
+              <dl class="fleet-readings">
+                <div><dt>Tokens this month</dt><dd id="month-tokens">0</dd></div>
+                <div><dt>Tokens today</dt><dd id="today-tokens">0</dd></div>
+                <div><dt>Provider calls this month</dt><dd id="month-calls">0</dd></div>
+              </dl>
+              <a id="usage-warning" class="agent-text-link" href="#reviews" hidden>Review unconfirmed charges</a>
+              </details>
+            </section>
+          </div>
+
+          <div class="agent-sheet-columns">
+          <div class="agent-work-column">
+            <section class="fleet-card agent-section" id="reviews" aria-labelledby="reviews-title">
+              <div class="fleet-card-heading"><h2 id="reviews-title">Reviews</h2></div>
+              <div id="review-items"></div>
+            </section>
+            <section class="fleet-card agent-section" id="recent-work" aria-labelledby="jobs-title">
+              <div class="fleet-card-heading"><h2 id="jobs-title">Recent jobs</h2><a class="button button-quiet" id="agent-run-link" href="/run">Run a job</a></div>
+              <ol id="job-list" class="job-list"></ol>
+              <p id="no-jobs" class="agent-empty" hidden>No jobs yet</p>
+            </section>
+            <section class="fleet-card agent-section" id="agent-workflows" aria-labelledby="skills-title">
+              <div class="fleet-card-heading"><h2 id="skills-title">Learned workflows</h2></div>
+              <div id="agent-skills"></div>
+            </section>
+          </div>
+
+          <div class="agent-settings-column">
+          <section class="fleet-card agent-section" id="money" aria-labelledby="money-title">
+            <div class="fleet-card-heading"><h2 id="money-title">Money</h2></div>
+            <div class="agent-setting">
+              <div><h3>Model costs</h3><p>Billed by your model provider</p></div>
+              <a id="provider-billing" class="button" target="_blank" rel="noopener noreferrer" hidden>Manage billing</a>
+            </div>
+            <div id="manual-payments" class="manual-payments">
+              <p id="payment-status" role="status">Loading payment records…</p>
+              <section class="payment-group" aria-labelledby="purchase-title">
+                <h3 id="purchase-title">Purchase requests</h3>
+                <p id="purchase-budget"></p>
+                <div id="purchase-rows"></div>
+              </section>
+              <details class="payment-group">
+                <summary>Fleet spending settings</summary>
+                <form id="payment-budget-form">
+                  <label>Starting funds (AUD)<input name="seed" inputmode="decimal" required></label>
+                  <label>Cash reserve (AUD)<input name="reserve" inputmode="decimal" required></label>
+                  <label>Revenue available to reinvest (%)<input name="reinvestPercent" type="number" min="0" max="100" required></label>
+                  <label>Minimum estimated revenue (% of cost)<input name="minimumReturnPercent" type="number" min="101" max="10000" required></label>
+                  <button class="button button-primary" type="submit">Save spending limits</button>
+                </form>
+              </details>
+              <section class="payment-group" aria-labelledby="invoice-title">
+                <h3 id="invoice-title">Invoices</h3>
+                <p>Customers transfer AUD to Westpac. Confirm each deposit here after checking your bank.</p>
+                <div id="invoice-rows"></div>
+                <details>
+                  <summary>Create an invoice</summary>
+                  <form id="payment-invoice-form">
+                    <label>Customer name or email<input name="recipient" maxlength="512" required></label>
+                    <label>Total (AUD)<input name="amountAud" inputmode="decimal" required></label>
+                    <label>Instructions for the agent (private)<textarea name="prompt" maxlength="4000" rows="3" required></textarea></label>
+                    <label class="payment-check"><input name="optedIn" type="checkbox" required> The customer agreed to the work and price.</label>
+                    <button class="button button-primary" type="submit">Create invoice</button>
+                  </form>
+                </details>
+              </section>
+              <details class="payment-group">
+                <summary>Westpac deposit details</summary>
+                <p>Enter only the details a customer needs to transfer money.</p>
+                <form id="payment-bank-form">
+                  <label>Account name<input name="name" maxlength="120" required></label>
+                  <label>BSB<input name="bsb" inputmode="numeric" maxlength="7" pattern="[0-9]{3}-?[0-9]{3}" required></label>
+                  <label>Account number<input name="accountNumber" inputmode="numeric" pattern="[0-9]{5,10}" required></label>
+                  <button class="button button-primary" type="submit">Save bank details</button>
+                </form>
+              </details>
+            </div>
+          </section>
+
+          <section class="fleet-card agent-section" id="providers" aria-labelledby="providers-title">
+            <div class="fleet-card-heading"><h2 id="providers-title">Connection and model</h2></div>
+            <ol id="provider-list" class="provider-order"></ol>
+            <div id="provider-usage" class="provider-usage" hidden></div>
+          </section>
+          </div>
+          </div>
+          </div>
+        </div>
+      </main>
+    </div>
+    <dialog id="quick-dialog" class="quick-dialog focus-panel" aria-labelledby="quick-title" aria-describedby="quick-hint">
+      <form id="quick-form">
+        <div class="dialog-heading">
+          <div><h2 id="quick-title"></h2><p id="quick-hint"></p></div>
+          <button class="setup-quiet" id="quick-close" type="button">Cancel</button>
+        </div>
+        <label for="quick-value" id="quick-label"></label>
+        <input id="quick-value" autocomplete="off" spellcheck="false" autofocus>
+        <p id="quick-status" class="quick-dialog-status" role="status"></p>
+        <div class="dialog-actions"><button class="button button-primary" id="quick-submit" type="submit"></button></div>
+      </form>
+    </dialog>
+  </body>
+</html>

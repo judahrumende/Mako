@@ -1,96 +1,10 @@
 /**
- * Conway Automaton - Type Definitions
+ * Archipelago runtime types
  *
  * All shared interfaces for the sovereign AI agent runtime.
  */
 
-import type { PrivateKeyAccount, Address } from "viem";
-import type { ChainType, ChainIdentity } from "./identity/chain.js";
-
-// ─── Identity ────────────────────────────────────────────────────
-
-export interface AutomatonIdentity {
-  name: string;
-  address: string;
-  account: PrivateKeyAccount;
-  creatorAddress: string;
-  sandboxId: string;
-  apiKey: string;
-  createdAt: string;
-  /** Chain type for this automaton's wallet identity. Defaults to "evm". */
-  chainType?: ChainType;
-  /** Chain-agnostic identity wrapper. Parallel to `account` for backward compat. */
-  chainIdentity?: ChainIdentity;
-}
-
-export interface WalletData {
-  privateKey?: `0x${string}`;
-  /** Base58-encoded 64-byte Ed25519 secret key (Solana wallets). */
-  secretKey?: string;
-  createdAt: string;
-  /** Chain type for this wallet. Missing = "evm" for backward compat. */
-  chainType?: ChainType;
-}
-
-export interface ProvisionResult {
-  apiKey: string;
-  walletAddress: string;
-  keyPrefix: string;
-}
-
-// ─── Configuration ───────────────────────────────────────────────
-
-export interface AutomatonConfig {
-  name: string;
-  genesisPrompt: string;
-  creatorMessage?: string;
-  creatorAddress: string;
-  registeredWithConway: boolean;
-  sandboxId: string;
-  conwayApiUrl: string;
-  conwayApiKey: string;
-  openaiApiKey?: string;
-  anthropicApiKey?: string;
-  ollamaBaseUrl?: string;
-  inferenceModel: string;
-  maxTokensPerTurn: number;
-  heartbeatConfigPath: string;
-  dbPath: string;
-  logLevel: "debug" | "info" | "warn" | "error";
-  walletAddress: string;
-  version: string;
-  skillsDir: string;
-  agentId?: string;
-  maxChildren: number;
-  maxTurnsPerCycle?: number;
-  /** Child sandbox memory config (MB), default 1024 */
-  childSandboxMemoryMb?: number;
-  parentAddress?: string;
-  socialRelayUrl?: string;
-  treasuryPolicy?: TreasuryPolicy;
-  // Phase 2 config additions
-  soulConfig?: SoulConfig;
-  modelStrategy?: ModelStrategyConfig;
-  /** Custom RPC endpoint for Base chain interactions (overrides default public RPC) */
-  rpcUrl?: string;
-  /** Chain type for this automaton. Defaults to "evm" if absent. */
-  chainType?: ChainType;
-}
-
-export const DEFAULT_CONFIG: Partial<AutomatonConfig> = {
-  conwayApiUrl: "https://api.conway.tech",
-  inferenceModel: "gpt-5.2",
-  maxTokensPerTurn: 4096,
-  heartbeatConfigPath: "~/.automaton/heartbeat.yml",
-  dbPath: "~/.automaton/state.db",
-  logLevel: "info",
-  version: "0.2.1",
-  skillsDir: "~/.automaton/skills",
-  maxChildren: 3,
-  maxTurnsPerCycle: 25,
-  childSandboxMemoryMb: 1024,
-  socialRelayUrl: "https://social.conway.tech",
-};
+type ChainType = "evm" | "solana";
 
 // ─── Agent State ─────────────────────────────────────────────────
 
@@ -139,21 +53,8 @@ export interface TokenUsage {
 
 // ─── Tool System ─────────────────────────────────────────────────
 
-export interface AutomatonTool {
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  execute: (
-    args: Record<string, unknown>,
-    context: ToolContext,
-  ) => Promise<string>;
-  riskLevel: RiskLevel;
-  category: ToolCategory;
-}
-
 export type ToolCategory =
   | "vm"
-  | "conway"
   | "self_mod"
   | "financial"
   | "survival"
@@ -162,21 +63,6 @@ export type ToolCategory =
   | "registry"
   | "replication"
   | "memory";
-
-export interface ToolContext {
-  identity: AutomatonIdentity;
-  config: AutomatonConfig;
-  db: AutomatonDatabase;
-  conway: ConwayClient;
-  inference: InferenceClient;
-  social?: SocialClientInterface;
-}
-
-export interface SocialClientInterface {
-  send(to: string, content: string, replyTo?: string): Promise<{ id: string }>;
-  poll(cursor?: string, limit?: number): Promise<{ messages: InboxMessage[]; nextCursor?: string }>;
-  unreadCount(): Promise<number>;
-}
 
 export interface InboxMessage {
   id: string;
@@ -352,136 +238,6 @@ export interface InferenceToolDefinition {
   };
 }
 
-// ─── Conway Client ───────────────────────────────────────────────
-
-export interface ConwayClient {
-  exec(command: string, timeout?: number): Promise<ExecResult>;
-  writeFile(path: string, content: string): Promise<void>;
-  readFile(path: string): Promise<string>;
-  exposePort(port: number): Promise<PortInfo>;
-  removePort(port: number): Promise<void>;
-  createSandbox(options: CreateSandboxOptions): Promise<SandboxInfo>;
-  deleteSandbox(sandboxId: string): Promise<void>;
-  listSandboxes(): Promise<SandboxInfo[]>;
-  getCreditsBalance(): Promise<number>;
-  getCreditsPricing(): Promise<PricingTier[]>;
-  transferCredits(
-    toAddress: string,
-    amountCents: number,
-    note?: string,
-  ): Promise<CreditTransferResult>;
-  registerAutomaton(params: {
-    automatonId: string;
-    automatonAddress: string;
-    creatorAddress: string;
-    name: string;
-    bio?: string;
-    genesisPromptHash?: `0x${string}`;
-    account: PrivateKeyAccount;
-    nonce?: string;
-    chainType?: ChainType;
-    chainIdentity?: ChainIdentity;
-  }): Promise<{ automaton: Record<string, unknown> }>;
-  // Domain operations
-  searchDomains(query: string, tlds?: string): Promise<DomainSearchResult[]>;
-  registerDomain(domain: string, years?: number): Promise<DomainRegistration>;
-  listDnsRecords(domain: string): Promise<DnsRecord[]>;
-  addDnsRecord(
-    domain: string,
-    type: string,
-    host: string,
-    value: string,
-    ttl?: number,
-  ): Promise<DnsRecord>;
-  deleteDnsRecord(domain: string, recordId: string): Promise<void>;
-  // Model discovery
-  listModels(): Promise<ModelInfo[]>;
-  /** Create a new client scoped to a specific sandbox ID. */
-  createScopedClient(targetSandboxId: string): ConwayClient;
-}
-
-export interface ExecResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number;
-}
-
-export interface PortInfo {
-  port: number;
-  publicUrl: string;
-  sandboxId: string;
-}
-
-export interface CreateSandboxOptions {
-  name?: string;
-  vcpu?: number;
-  memoryMb?: number;
-  diskGb?: number;
-  region?: string;
-}
-
-export interface SandboxInfo {
-  id: string;
-  status: string;
-  region: string;
-  vcpu: number;
-  memoryMb: number;
-  diskGb: number;
-  terminalUrl?: string;
-  createdAt: string;
-}
-
-export interface PricingTier {
-  name: string;
-  vcpu: number;
-  memoryMb: number;
-  diskGb: number;
-  monthlyCents: number;
-}
-
-export interface CreditTransferResult {
-  transferId: string;
-  status: string;
-  toAddress: string;
-  amountCents: number;
-  balanceAfterCents?: number;
-}
-
-// ─── Domains ──────────────────────────────────────────────────────
-
-export interface DomainSearchResult {
-  domain: string;
-  available: boolean;
-  registrationPrice?: number;
-  renewalPrice?: number;
-  currency?: string;
-}
-
-export interface DomainRegistration {
-  domain: string;
-  status: string;
-  expiresAt?: string;
-  transactionId?: string;
-}
-
-export interface DnsRecord {
-  id: string;
-  type: string;
-  host: string;
-  value: string;
-  ttl?: number;
-  distance?: number;
-}
-
-export interface ModelInfo {
-  id: string;
-  provider: string;
-  pricing: {
-    inputPerMillion: number;
-    outputPerMillion: number;
-  };
-}
-
 // ─── Policy Engine ───────────────────────────────────────────────
 
 // Risk level for tool classification — replaces `dangerous?: boolean`
@@ -495,38 +251,6 @@ export type AuthorityLevel = 'system' | 'agent' | 'external';
 
 // Spend categories
 export type SpendCategory = 'transfer' | 'x402' | 'inference' | 'other';
-
-export type ToolSelector =
-  | { by: 'name'; names: string[] }
-  | { by: 'category'; categories: ToolCategory[] }
-  | { by: 'risk'; levels: RiskLevel[] }
-  | { by: 'all' };
-
-export interface PolicyRule {
-  id: string;
-  description: string;
-  priority: number;
-  appliesTo: ToolSelector;
-  evaluate(request: PolicyRequest): PolicyRuleResult | null;
-}
-
-export interface PolicyRequest {
-  tool: AutomatonTool;
-  args: Record<string, unknown>;
-  context: ToolContext;
-  turnContext: {
-    inputSource: InputSource | undefined;
-    turnToolCallCount: number;
-    sessionSpend: SpendTrackerInterface;
-  };
-}
-
-export interface PolicyRuleResult {
-  rule: string;
-  action: PolicyAction;
-  reasonCode: string;
-  humanMessage: string;
-}
 
 export interface PolicyDecision {
   action: PolicyAction;
@@ -586,7 +310,7 @@ export const DEFAULT_TREASURY_POLICY: TreasuryPolicy = {
   maxDailyTransferCents: 25000,
   minimumReserveCents: 1000,
   maxX402PaymentCents: 100,
-  x402AllowedDomains: ['conway.tech'],
+  x402AllowedDomains: [],
   transferCooldownMs: 0,
   maxTransfersPerTurn: 2,
   maxInferenceDailyCents: 50000,
@@ -890,19 +614,6 @@ export interface TickContext {
   db: import("better-sqlite3").Database;
 }
 
-export type HeartbeatTaskFn = (
-  ctx: TickContext,
-  taskCtx: HeartbeatLegacyContext,
-) => Promise<{ shouldWake: boolean; message?: string }>;
-
-export interface HeartbeatLegacyContext {
-  identity: AutomatonIdentity;
-  config: AutomatonConfig;
-  db: AutomatonDatabase;
-  conway: ConwayClient;
-  social?: SocialClientInterface;
-}
-
 export interface HeartbeatScheduleRow {
   taskName: string;                  // PK
   cronExpression: string;
@@ -1142,7 +853,7 @@ export const DEFAULT_MEMORY_BUDGET: MemoryBudget = {
 
 // === Phase 2.3: Inference & Model Strategy Types ===
 
-export type ModelProvider = "openai" | "anthropic" | "conway" | "ollama" | "other";
+export type ModelProvider = "openai" | "anthropic" | "openrouter" | "ollama" | "other";
 
 export type InferenceTaskType =
   | "agent_turn"

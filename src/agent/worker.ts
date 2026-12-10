@@ -1,0 +1,241 @@
+import path from "node:path";
+import Database from "better-sqlite3";
+import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
+import { withWorkerLock } from "../dispatch-lock.js";
+import { createDatabase } from "../state/database.js";
+import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
+import { createOpenRouter, InferenceStop } from "../inference/openrouter.js";
+import { createChatGpt, createOpenAi, PrimaryUnavailable } from "../inference/chatgpt.js";
+import { openAiLimits } from "../inference/openai-session.js";
+import { chatGptStatus } from "../inference/chatgpt-session.js";
+import { requireChiefModel, type ChiefModelSelection } from "../inference/chief-models.js";
+import { providerOptions } from "./provider.js";
+import { runLocalAutomaton } from "./local-loop.js";
+import { checkKeyAssignment } from "../inference/credentials.js";
+import { fleetPaused } from "../supervisor.js";
+import { LearnedSkills } from "./learned-skills.js";
+import { openWorkspace } from "./workspace.js";
+import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
+import { catalogReport } from "../skills/catalog-report.js";
+import { reportJobPaymentActive } from "../order-operations.js";
+import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
+import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../dashboard/growth-service.js";
+import { initializeChiefActivity, recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
+
+function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
+  if (!artifact || !writtenFiles.includes(artifact)) return false;
+  try {
+    return openWorkspace(workspace).read(artifact).trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function assignKey(id: string, key: string): void {
+  try {
+    checkKeyAssignment(id, key, true);
+  } catch {
+    throw new InferenceStop("auth", "Provider key could not be assigned to this agent.");
+  }
+}
+
+type DashboardRun = { requestId: string; prompt: string } & (
+  { kind?: undefined } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
+);
+
+export async function work(id: string, unattended = false, dashboardRun?: DashboardRun): Promise<{
+  state: JobState | "idle" | "busy"; jobId?: string; error?: string;
+}> {
+  const directory = agentDirectory(id);
+  const result = await withWorkerLock(fleetDirectory(), async lease => {
+    const config = loadAgent(directory);
+    if (unattended && (fleetPaused() || !canRunUnattended(config))) return { state: "idle" as const };
+    const db = createDatabase(stateFile(directory));
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let observationDb: Database.Database | undefined;
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    try {
+      const jobs = new JobStore(db.raw);
+      const interrupted = jobs.running();
+      jobs.recover(lease, config.maxJobRetries);
+      if (interrupted) db.setAgentState("sleeping");
+      const now = Date.now();
+      if (dashboardRun && (fleetPaused() || jobs.pauseReason() || jobs.reviews().length)) {
+        return { state: "idle" as const, error: "Resolve reviews and unpause before running a job." };
+      }
+      const existing = dashboardRun && jobs.get(supervisedJobId(dashboardRun.requestId, dashboardRun.kind));
+      if (existing) {
+        if (existing.prompt !== dashboardRun.prompt) throw new Error("This run ID belongs to a different task.");
+        return { state: existing.state, jobId: existing.id };
+      }
+      const job = dashboardRun
+        ? jobs.claimDashboardJob(dashboardRun.requestId, dashboardRun.prompt, now, now + config.maxJobMs, dashboardRun.kind)
+        : jobs.claim(now, now + config.maxJobMs, true);
+      if (!job) return { state: "idle" as const };
+      let visibleDraft = "";
+      try {
+        observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
+        const observationJobs = new JobStore(observationDb, false);
+        heartbeat = setInterval(() => {
+          try { observationJobs.observe(job); } catch { /* Missing telemetry must not change execution. */ }
+        }, 5_000);
+        heartbeat.unref();
+      } catch { /* Execution does not depend on telemetry availability. */ }
+      const deadline = job.leaseUntil ?? now;
+      timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+      db.setAgentState("running");
+      const active = () => {
+        if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
+        if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
+        if (config.businessAssignment && !growthWorkerActive(id)) {
+          throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
+        }
+        if (abort.signal.aborted || jobs.pauseReason() || ((unattended || dashboardRun) && fleetPaused())) {
+          throw new InferenceStop("limit", "Worker stopped or agent paused.");
+        }
+      };
+      try {
+        active();
+        if (id === "chief-of-staff" && job.id.startsWith("sales-") && job.prompt === growthReviewPrompt &&
+            !job.effectStarted) {
+          jobs.complete(job, growthReviewOutput());
+          return { state: "succeeded" as const, jobId: job.id };
+        }
+        const schedule = jobs.scheduleFor(job.id);
+        const workspace = path.join(directory, "workspace");
+        const fleet = fleetDirectory();
+        const assignment = roleForAgent(fleet, id);
+        const report = schedule && assignment?.catalogReportSchedule === schedule
+          ? catalogReport(openWorkspace(workspace)) : undefined;
+        if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
+          throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
+        }
+        const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        let activityAvailable = true;
+        try { initializeChiefActivity(db.raw); } catch { activityAvailable = false; }
+        let lastDraftAt = 0;
+        const onText = activityAvailable && dashboardRun ? (delta: string) => {
+          const firstText = !visibleDraft.trim();
+          visibleDraft = (visibleDraft + delta).slice(0, 24_000);
+          if (!visibleDraft.trim()) return;
+          const now = Date.now();
+          if (lastDraftAt && now - lastDraftAt < 120) return;
+          lastDraftAt = now;
+          try {
+            saveResponseDraft(db.raw, job.id, visibleDraft);
+            if (firstText) recordChiefActivity(db.raw, job.id, "writing");
+          } catch { /* Do not interrupt an accounted inference request for display telemetry. */ }
+        } : undefined;
+        const selection = dashboardRun?.kind === "chief-chat" ? dashboardRun.modelSelection : undefined;
+        if (selection) {
+          if (id !== "chief-of-staff") throw new InferenceStop("auth", "Model selection is available only for Chief conversations.");
+          requireChiefModel(selection, config, directory);
+        }
+        const providerId = selection?.provider ?? config.providerChain[0];
+        const inferenceOptions = { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText };
+        if (providerId !== "openrouter" && process.env.ARCHIPELAGO_FIXTURE_URL) {
+          throw new InferenceStop("auth", "OpenAI inference is unavailable in fixture mode.");
+        }
+        const inference = providerId === "openai" ? (() => {
+          const monthlyLimitNanos = config.monthlyLimitNanos ?? openAiLimits.monthlyLimitNanos;
+          const approvedPlanLimitNanos = config.businessAssignment
+            ? config.businessAssignment.workerCapUsdCents * 10_000_000 : undefined;
+          const primary = createOpenAi(inferenceOptions, {
+            monthlyLimitNanos, approvedPlanLimitNanos,
+            maxRequestNanos: Math.min(monthlyLimitNanos, approvedPlanLimitNanos ?? monthlyLimitNanos,
+              config.unattended ? config.unattended.maxRequestNanos : openAiLimits.maxRequestNanos),
+          });
+          if (selection) return primary;
+          let backup: ReturnType<typeof createChatGpt> | undefined;
+          return {
+            ...primary,
+            async chat(...args: Parameters<typeof primary.chat>) {
+              if (backup) return backup.chat(...args);
+              try {
+                return await primary.chat(...args);
+              } catch (error) {
+                if (!(error instanceof PrimaryUnavailable) || !chatGptStatus().connected) throw error;
+                active();
+                backup = createChatGpt(inferenceOptions, error.message);
+                return backup.chat(...args);
+              }
+            },
+          };
+        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) : (() => {
+          const provider = providerOptions(config, directory);
+          if (provider.verifyCap && provider.apiKey) assignKey(id, provider.apiKey);
+          return createOpenRouter({ ...inferenceOptions, ...provider,
+            requestCeilingNanos: unattended && config.unattended ? config.unattended.maxRequestNanos : undefined });
+        })();
+        const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
+        const skills = task ? new LearnedSkills(db.raw) : undefined;
+        const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
+        await runLocalAutomaton({
+          ...config,
+          instructions: [
+            config.instructions,
+            id === "chief-of-staff" ? chiefPlaybookInstructions(config.providerChain[0]) : "",
+            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, config.providerChain[0]) : "",
+          ].filter(Boolean).join("\n\n"),
+          db, inference, prompt: job.prompt, workspace, skillTask,
+          role: !dashboardRun && assignment ? { fleet, assignment } : undefined, catalogReport: !!report, draftOnly: !!dashboardRun,
+          purchaseContext: { agent: id, jobId: job.id },
+          activity: kind => {
+            if (!activityAvailable) return;
+            try { recordChiefActivity(db.raw, job.id, kind); } catch { activityAvailable = false; }
+          },
+          active, beforeEffect: () => jobs.markEffect(job), checkpoint: jobs.checkpoint(job.id),
+          saveProgress: progress => {
+            if (progress.kind === "done") {
+              const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
+              const writtenFiles = progress.writtenFiles ?? [];
+              const verified = report ? report.verifies(writtenFiles) : hasVerifiedArtifact(workspace, artifact, writtenFiles);
+              if (report && !verified) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
+              if (task) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
+              jobs.complete(job, progress.output, task || dashboardRun ? undefined : progress.continuation);
+            } else {
+              const { kind, requestId, ...checkpoint } = progress;
+              jobs.saveCheckpoint(job, requestId, checkpoint);
+            }
+          },
+        });
+        return { state: "succeeded" as const, jobId: job.id };
+      } catch (error) {
+        const kind = error instanceof InferenceStop ? error.kind : "internal";
+        const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
+        const fleetStop = unattended && fleetPaused();
+        const action = jobs.pauseReason() || kind === "auth" || kind === "budget" || kind === "usage"
+          ? "pause" : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
+        const state = jobs.interrupt(job, description, dashboardRun ? "fail" : fleetStop && action === "fail" ? "retry" : action, config.maxJobRetries);
+        if (unattended && (state === "needs_review" || action === "pause")) {
+          console.error(`Agent ${id} needs attention (${job.id}): ${description}`);
+        }
+        return { state, jobId: job.id, error: description };
+      } finally {
+        clearInterval(heartbeat);
+        if (dashboardRun && visibleDraft.trim()) {
+          try {
+            if (jobs.get(job.id)?.output) {
+              db.raw.prepare("DELETE FROM chief_response_draft WHERE job_id=?").run(job.id);
+            } else {
+              saveResponseDraft(db.raw, job.id, visibleDraft);
+            }
+          } catch { /* Display telemetry must not affect the job's authoritative outcome. */ }
+        }
+        db.setAgentState("sleeping");
+      }
+    } finally {
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      observationDb?.close();
+      db.close();
+    }
+  });
+  return result ?? { state: "busy" };
+}

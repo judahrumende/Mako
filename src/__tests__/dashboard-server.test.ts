@@ -1,0 +1,465 @@
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { JobStore } from "../state/jobs.js";
+import { stateFile } from "../local-config.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createDashboardServer } from "../dashboard/server.js";
+import { withFinance } from "../manual-finance.js";
+
+describe("local agent dashboard server", () => {
+  const servers: ReturnType<typeof createDashboardServer>[] = [];
+  const originalHome = process.env.ARCHIPELAGO_HOME;
+  const testHome = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-dashboard-"));
+  process.env.ARCHIPELAGO_HOME = testHome;
+
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    })));
+    fs.rmSync(path.join(testHome, "agents"), { recursive: true, force: true });
+    fs.rmSync(path.join(testHome, "manual-finance.db"), { force: true });
+  });
+
+  async function startServer() {
+    process.env.ARCHIPELAGO_HOME = testHome;
+    const server = createDashboardServer();
+    servers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a local TCP address");
+    return `http://127.0.0.1:${address.port}`;
+  }
+
+  it("serves the real fleet Home, empty state, agent page, and localhost API", async () => {
+    const origin = await startServer();
+    const page = await fetch(origin);
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(html).toContain('aria-label="Main navigation"');
+    expect(html).toContain("/workspace-pages.js");
+    expect(html).not.toContain("Cloud office");
+
+    const directory = await fetch(`${origin}/agents`, { redirect: "manual" });
+    expect(directory.status).toBe(200);
+    expect(await directory.text()).toContain('href="/agents" aria-current="page"');
+
+    const setup = await fetch(`${origin}/agents/new/chief-of-staff`);
+    expect(await setup.text()).toContain('name="openRouterKey"');
+    const finance = await fetch(`${origin}/finance?tab=goals`);
+    expect(await finance.text()).toContain('id="revenue-settings"');
+    expect(await (await fetch(`${origin}/api/jobs`)).json()).toEqual({ jobs: [], partial: [], next: null });
+
+    const agentPage = await fetch(`${origin}/agents?agent=fieldnotes`);
+    expect(agentPage.status).toBe(200);
+    expect(await agentPage.text()).toContain("/agent.js");
+
+    const favicon = await fetch(`${origin}/favicon.svg`);
+    expect(favicon.status).toBe(200);
+    expect(favicon.headers.get("content-type")).toContain("image/svg+xml");
+
+    const overviewResponse = await fetch(`${origin}/api/agents`);
+    expect(overviewResponse.status).toBe(200);
+    expect(await overviewResponse.json()).toEqual({
+      agents: [],
+      totals: { count: 0, running: 0, queued: 0, monthTokens: 0, todayTokens: 0, callsThisMonth: 0 },
+      finances: { grossCents: 0, netCents: 0, spentCents: 0, paidCount: 0 },
+    });
+  });
+
+  it("rejects cross-origin writes and unsupported methods", async () => {
+    const origin = await startServer();
+    const crossOrigin = await fetch(`${origin}/api/agents`, {
+      method: "POST",
+      headers: { Origin: "http://attacker.example", "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    const unsupported = await fetch(`${origin}/api/agents`, { method: "DELETE" });
+    expect(unsupported.status).toBe(405);
+    expect(unsupported.headers.get("allow")).toBe("GET, POST");
+
+    const missing = await fetch(`${origin}/not-a-route`);
+    expect(missing.status).toBe(404);
+  });
+
+  it("runs exactly one reviewed draft through the loopback fixture and keeps other jobs queued", async () => {
+    const origin = await startServer();
+    const post = (route: string, value: unknown, source = origin) => fetch(origin + route, {
+      method: "POST", headers: { Origin: source, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    });
+    const pathPrefix = "/api/agents/draft-agent";
+    expect((await post("/api/agents", {
+      id: "draft-agent", name: "Draft agent", instructions: "Use plain language.",
+      openRouterKey: "fixture-openrouter",
+    })).status).toBe(201);
+    expect((await fetch(origin + "/run")).status).toBe(200);
+    const payload = { requestId: randomUUID(), prompt: "Draft a short research brief." };
+    expect((await post(pathPrefix + "/run", payload, "https://example.test")).status).toBe(403);
+    const db = new Database(stateFile(path.join(testHome, "agents", "draft-agent")));
+    const older = new JobStore(db).enqueue("An earlier queued job.", Date.now() - 1000);
+    db.close();
+
+    const calls: unknown[] = [];
+    const fixture = createServer(async (request, response) => {
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      calls.push(JSON.parse(raw));
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        id: "fixture-draft", model: "z-ai/glm-5.3-flash-20260826",
+        usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
+        choices: [{ finish_reason: "stop", message: { content: "# A fixture research brief" } }],
+      }));
+    });
+    await new Promise<void>(resolve => { fixture.listen(0, "127.0.0.1", resolve); });
+    servers.push(fixture);
+    const address = fixture.address();
+    if (!address || typeof address === "string") throw new Error("No fixture address.");
+    const prior = process.env.ARCHIPELAGO_FIXTURE_URL;
+    const priorPaid = process.env.ARCHIPELAGO_ALLOW_PAID;
+    process.env.ARCHIPELAGO_ALLOW_PAID = "1";
+    process.env.ARCHIPELAGO_FIXTURE_URL = `http://127.0.0.1:${address.port}`;
+    try {
+      const result = await post(pathPrefix + "/run", payload);
+      expect(result.status).toBe(200);
+      const expected = { id: "dashboard-" + payload.requestId, state: "succeeded" };
+      expect(await result.json()).toEqual(expected);
+      expect(await (await post(pathPrefix + "/run", payload)).json()).toEqual(expected);
+      expect((await post(pathPrefix + "/run", { ...payload, prompt: "Different task" })).status).toBe(409);
+      expect(calls).toHaveLength(1);
+      const exact = await (await fetch(`${origin}/api/jobs/draft-agent/${expected.id}`)).json();
+      expect(exact).toMatchObject({ ...expected, output: "# A fixture research brief" });
+      const all = await (await fetch(`${origin}/api/jobs?group=finished&agent=draft-agent`)).json();
+      expect(all.jobs).toEqual([expect.objectContaining(expected)]);
+      expect(all.jobs[0]).not.toHaveProperty("output");
+      expect(all.jobs[0]).not.toHaveProperty("prompt");
+      expect(calls[0]).toMatchObject({
+        model: "z-ai/glm-5.3-flash", reasoning: { enabled: false },
+        provider: { only: ["relace/fp4"], allow_fallbacks: false, max_price: { prompt: 0.0356, completion: 0.0815 } },
+      });
+      expect(calls[0]).not.toHaveProperty("tools");
+      expect(JSON.stringify(calls[0])).toContain(payload.prompt);
+      expect(JSON.stringify(calls[0])).not.toContain("An earlier queued job");
+      const detail = await (await fetch(origin + pathPrefix)).json();
+      expect(detail.jobs).toHaveLength(2);
+      expect(detail.jobs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ...expected, output: "# A fixture research brief" }),
+        expect.objectContaining({ id: older, state: "queued" }),
+      ]));
+    } finally {
+      if (prior === undefined) delete process.env.ARCHIPELAGO_FIXTURE_URL;
+      else process.env.ARCHIPELAGO_FIXTURE_URL = prior;
+      if (priorPaid === undefined) delete process.env.ARCHIPELAGO_ALLOW_PAID;
+      else process.env.ARCHIPELAGO_ALLOW_PAID = priorPaid;
+    }
+  });
+
+  it("reports provider readiness without contacting a model or starting a job", async () => {
+    const origin = await startServer();
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", undefined);
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+    try {
+      expect(await (await fetch(origin + "/api/run-readiness")).json()).toEqual({ enabled: false });
+      const blocked = await fetch(origin + "/api/agents/fake/run", {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId: randomUUID(), prompt: "Do not run." }),
+      });
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({ issue: "providers-off" });
+      vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
+      expect(await (await fetch(origin + "/api/run-readiness")).json()).toEqual({ enabled: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps Chief conversations and live work durable without repeating a provider request", async () => {
+    const origin = await startServer();
+    const post = (route: string, value: unknown) => fetch(origin + route, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    });
+    expect((await post("/api/agents", {
+      id: "chief-of-staff", name: "Chief of Staff", instructions: "Use plain language.", openRouterKey: "fixture-chief",
+    })).status).toBe(201);
+    const redirect = await fetch(origin, { redirect: "manual" });
+    expect(redirect.headers.get("location")).toBe("/chief");
+    const conversationId = randomUUID();
+    const messageId = randomUUID();
+    const route = `/api/chief/conversations/${conversationId}`;
+    const read = async () => (await fetch(origin + route)).json();
+    expect((await post("/api/chief/conversations", { id: conversationId })).status).toBe(200);
+    let release!: () => void;
+    const deferred = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const fixture = createServer(async (request, response) => {
+      for await (const _chunk of request) { /* Consume the request. */ }
+      calls++;
+      await deferred;
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        id: "fixture-chief-conversation", model: "z-ai/glm-5.3-flash-20260826",
+        usage: { prompt_tokens: 40, completion_tokens: 8, cost: 0.0000014 },
+        choices: [{ finish_reason: "stop", message: { content: "A confirmed fixture response." } }],
+      }));
+    });
+    await new Promise<void>(resolve => fixture.listen(0, "127.0.0.1", resolve));
+    servers.push(fixture);
+    const address = fixture.address();
+    if (!address || typeof address === "string") throw new Error("No fixture address.");
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", `http://127.0.0.1:${address.port}`);
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
+    try {
+      const payload = { id: messageId, text: "What is happening today? ".padEnd(4000, "x") };
+      expect((await post(route + "/messages", payload)).status).toBe(202);
+      expect((await post(route + "/messages", payload)).status).toBe(202);
+      expect((await post(route + "/messages", { ...payload, text: "Different owner request" })).status).toBe(400);
+      expect((await read()).messages).toEqual([expect.objectContaining({ id: messageId, jobId: `chief-chat-${messageId}`, state: "queued" })]);
+      await vi.waitFor(async () => {
+        expect((await read()).messages[0]).toMatchObject({
+          state: "running", fresh: true, execution: "fresh",
+          activity: expect.arrayContaining([expect.objectContaining({ label: "Waiting for response" })]),
+        });
+      }, { timeout: 6000 });
+      const started = (await read()).messages[0];
+      expect(started.startedAt).toEqual(expect.any(Number));
+      expect(started.finishedAt).toBeNull();
+      const runningOverview = await (await fetch(origin + "/api/chief/overview")).json();
+      expect(runningOverview.summary).toMatchObject({ running: 1, unconfirmed: 0, review: 0 });
+      expect(await (await fetch(origin + "/api/agents")).json()).toMatchObject({
+        agents: [expect.objectContaining({ id: "chief-of-staff", unresolvedUsage: 1, usageReviewCount: 0 })],
+      });
+      expect(runningOverview.attention).toEqual([]);
+      expect(runningOverview.active[0]).toMatchObject({
+        id: started.jobId, execution: "fresh", lastEventAt: expect.any(Number),
+      });
+      await vi.waitFor(async () => {
+        const observed = (await read()).messages[0];
+        expect(observed.lastObservedAt).toBeGreaterThan(started.lastObservedAt);
+        expect(observed.lastEventAt).toBe(started.lastEventAt);
+      }, { timeout: 6500, interval: 150 });
+      release();
+      await vi.waitFor(async () => {
+        expect((await read()).messages[0]).toMatchObject({ state: "succeeded", output: "A confirmed fixture response.",
+          startedAt: started.startedAt, finishedAt: expect.any(Number), execution: "inactive", fresh: false });
+      }, { timeout: 6000 });
+      expect(await (await fetch(origin + "/api/chief/overview")).json()).toMatchObject({
+        summary: { running: 0, completed: 1, failed: 0, historyComplete: true },
+        recent: [expect.objectContaining({ id: started.jobId, finishedAt: expect.any(Number) })],
+      });
+      expect((await post(route + "/messages", payload)).status).toBe(202);
+      expect(calls).toBe(1);
+      expect((await post("/api/chief/profile", { name: "Alex", avatar: "sage", description: "Business priorities", preference: "Concise" })).status).toBe(200);
+      expect(await (await fetch(origin + "/api/chief/overview")).json()).toMatchObject({
+        profile: { name: "Alex", avatar: "sage" }, conversations: [expect.objectContaining({ id: conversationId })],
+      });
+      expect(await (await fetch(origin + "/api/agents/chief-of-staff")).json()).toMatchObject({ name: "Alex" });
+      expect((await read()).messages).toHaveLength(1);
+      expect((await fetch(`${origin}/api/jobs/chief-of-staff/chief-chat-${messageId}`).then(response => response.json())).prompt).toBe(payload.text);
+      expect((await post("/api/chief/conversations", { id: conversationId, archive: true })).status).toBe(200);
+      expect(await (await fetch(origin + "/api/chief/overview")).json()).toMatchObject({
+        conversations: [], archivedConversations: [expect.objectContaining({ id: conversationId })],
+      });
+      expect((await post("/api/chief/conversations", { id: conversationId, archive: false })).status).toBe(200);
+    } finally {
+      release();
+      vi.unstubAllEnvs();
+    }
+  }, 15000);
+
+  it("checks the exact office save in storage without applying it again", async () => {
+    const origin = await startServer();
+    const base = origin + "/api/agents";
+    const headers = { Origin: origin, "Content-Type": "application/json" };
+    expect((await fetch(base, { method: "POST", headers, body: JSON.stringify({
+      id: "save-check", name: "Save check", instructions: "Wait.", openRouterKey: "test-key",
+    }) })).status).toBe(201);
+    const db = new Database(stateFile(path.join(testHome, "agents", "save-check")));
+    try {
+      const jobs = new JobStore(db);
+      const id = jobs.enqueue("Confirm only this job.");
+      db.prepare("UPDATE agent_jobs SET state = 'needs_review' WHERE id = ?").run(id);
+      db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, status)
+        VALUES ('fixture-charge', '', ?, 'agent_turn', 'fixture', 'unresolved')`).run(id);
+      async function check(action: string, target: string, expected: string) {
+        const params = new URLSearchParams({ action, target, expected });
+        return (await fetch(`${base}/save-check/office-save?${params}`)).json();
+      }
+      expect(await check("review", id, "succeeded")).toEqual({ status: "pending" });
+      expect(await check("reconcile", "fixture-charge", "120")).toEqual({ status: "pending" });
+      expect(jobs.get(id)?.state).toBe("needs_review");
+      expect(db.prepare("SELECT count(*) FROM usage_reconciliations").pluck().get()).toBe(0);
+      expect((await fetch(base + "/save-check/review", { method: "POST", headers,
+        body: JSON.stringify({ jobId: id, state: "succeeded" }) })).status).toBe(200);
+      expect((await fetch(base + "/save-check/reconcile", { method: "POST", headers,
+        body: JSON.stringify({ attemptId: "fixture-charge", costNanos: 120 }) })).status).toBe(200);
+      expect(await check("review", id, "succeeded")).toEqual({ status: "saved" });
+      expect(await check("review", id, "failed")).toEqual({ status: "unknown" });
+      expect(await check("reconcile", "fixture-charge", "120")).toEqual({ status: "saved" });
+      expect(await check("reconcile", "fixture-charge", "999")).toEqual({ status: "unknown" });
+      expect(db.prepare("SELECT count(*) FROM usage_reconciliations").pluck().get()).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("creates an idle agent with only a private OpenRouter key", async () => {
+    const origin = await startServer();
+    const response = await fetch(`${origin}/api/agents`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "research", name: "Research", instructions: "Summarize source material.",
+        openRouterKey: "test-openrouter",
+      }),
+    });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ id: "research", name: "Research" });
+    const detail = await fetch(`${origin}/api/agents/research`);
+    expect(await detail.json()).toMatchObject({ providerChain: ["openrouter"], jobs: [], state: "idle" });
+    const payment = (body: object, requestOrigin = origin) => fetch(`${origin}/api/payments/research`, {
+      method: "POST",
+      headers: { Origin: requestOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const bank = { action: "bank", name: "Owner", bsb: "032-001", accountNumber: "123456" };
+    expect((await payment(bank, "http://other.example")).status).toBe(403);
+    expect((await payment({ ...bank, bsb: "invalid" })).status).toBe(400);
+    expect((await payment(bank)).status).toBe(200);
+    const directory = path.join(testHome, "agents", "research");
+    const credential = path.join(directory, "credentials", "openrouter.key");
+    expect(fs.readdirSync(path.dirname(credential))).toEqual(["openrouter.key"]);
+    expect(fs.statSync(credential).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(credential, "utf8")).toBe("test-openrouter");
+    expect(fs.readFileSync(path.join(directory, "agent.json"), "utf8")).not.toContain("test-openrouter");
+    const overview = async () => (await fetch(`${origin}/api/agents`)).json();
+    expect(await overview()).toMatchObject({ agents: [{ id: "research", earnings: "not-earning" }] });
+
+    const offer = { action: "issue", id: "order-1", recipient: "Customer", amountAud: "2.50", prompt: "Draft a report", optedIn: true };
+    expect((await payment(offer)).status).toBe(200);
+    const deposit = { action: "confirm", id: offer.id, amount: "2.50", date: "2025-01-01", statementId: "statement-1" };
+    expect((await payment(deposit)).status).toBe(400);
+    expect((await payment({ ...deposit, confirmed: true })).status).toBe(200);
+    expect((await payment({ ...deposit, confirmed: true })).status).toBe(200);
+    expect(await overview()).toMatchObject({
+      agents: [{ id: "research", earnings: "earning" }],
+      finances: { grossCents: 250, netCents: 250, spentCents: 0, paidCount: 1 },
+    });
+    withFinance(finance => finance.propose({
+      id: "research:fixture", agent: "research", merchant: "Data", checkout: "https://example.com",
+      reason: "Needed for the report", amountCents: 100, expectedRevenueCents: 300,
+    }));
+    const date = Date.parse("2025-01-01T00:00:00Z");
+    const [confirmed] = withFinance(finance => finance.receipts("research"));
+    if (!confirmed) throw new Error("Fixture deposit missing.");
+    const day = Math.floor(confirmed.receivedAt / 86_400_000);
+    expect(withFinance(finance => finance.receiptTrend(day, day + 1))).toEqual([{ day, cents: 250 }]);
+    const trend = await (await fetch(`${origin}/api/finance-receipts-trend?days=7`)).json();
+    expect(trend.points).toHaveLength(7);
+    expect(trend.points.every((point: { cents: number }) => point.cents === 0)).toBe(true);
+    expect((await fetch(`${origin}/api/finance-receipts-trend?days=200`)).status).toBe(400);
+    const financeDays = await (await fetch(`${origin}/api/finance-calendar?start=${date - 86_400_000}&end=${date + 86_400_000}`)).json();
+    expect(financeDays).toMatchObject({ records: [{ agent: "research", kind: "deposit", amountCents: 250 }], more: false });
+    expect((await fetch(`${origin}/api/finance-calendar?start=0&end=1`)).status).toBe(400);
+    const notifications = `${origin}/api/purchase-notifications`;
+    expect(await (await fetch(notifications)).json()).toEqual({ pending: [{
+      id: "research:fixture", agent: "research", merchant: "Data", amountCents: 100,
+      createdAt: expect.any(Number), reason: "Needed for the report", currency: "AUD", href: "/agents?agent=research#money",
+    }] });
+    expect((await payment({ action: "approved", id: "research:fixture" })).status).toBe(400);
+    expect((await payment({ action: "declined", id: "research:fixture" })).status).toBe(200);
+    expect(await (await fetch(notifications)).json()).toEqual({ pending: [] });
+  });
+
+  it("keeps an existing agent visible and asks for OpenRouter without reusing its retired credential", async () => {
+    const origin = await startServer();
+    const response = await fetch(`${origin}/api/agents`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "existing", name: "Existing", instructions: "Wait.", openRouterKey: "retired-key" }),
+    });
+    expect(response.status).toBe(201);
+    const directory = path.join(testHome, "agents", "existing");
+    const file = path.join(directory, "agent.json");
+    const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    delete config.unattended;
+    config.providerChain = ["retired-provider"];
+    const oldConfig = JSON.stringify(config);
+    fs.writeFileSync(file, oldConfig);
+    const credentials = path.join(directory, "credentials");
+    fs.renameSync(path.join(credentials, "openrouter.key"), path.join(credentials, "retired-provider.key"));
+    const db = new Database(stateFile(directory));
+    const job = new JobStore(db).enqueue("Preserve this queued job.");
+    db.close();
+
+    vi.stubEnv(config.keyEnv, "retired-external-key");
+    vi.stubEnv("ARCHIPELAGO_SECRETS_DIR", credentials);
+    fs.writeFileSync(path.join(credentials, config.keyEnv), "retired-external-file", { mode: 0o600 });
+    try {
+      const detail = await (await fetch(`${origin}/api/agents/existing`)).json();
+      expect(detail).toMatchObject({
+        providerChain: ["openrouter"],
+        missingPrimaryKey: "openrouter",
+        credentials: [{ provider: "openrouter", source: "managed", configured: false }],
+        jobs: [{ id: job, state: "queued" }],
+      });
+      expect(fs.readFileSync(file, "utf8")).toBe(oldConfig);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports an uncertain model test without retrying or exposing provider details", async () => {
+    const origin = await startServer();
+    const headers = { Origin: origin, "Content-Type": "application/json" };
+    const created = await fetch(`${origin}/api/agents`, {
+      method: "POST", headers, body: JSON.stringify({
+        id: "probe", name: "Probe", instructions: "Wait.", openRouterKey: "test-key",
+      }),
+    });
+    expect(created.status).toBe(201);
+    const localFetch = fetch;
+    let providerCalls = 0;
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith(origin + "/")) return localFetch(input, init);
+      if (url === "https://openrouter.ai/api/v1/key") {
+        return Response.json({ data: { limit: 1, limit_remaining: 1 } });
+      }
+      if (url !== "https://openrouter.ai/api/v1/chat/completions") {
+        throw new Error("Unexpected endpoint.");
+      }
+      providerCalls++;
+      return new Response("private provider detail", { status: 503 });
+    });
+    try {
+      const result = await localFetch(`${origin}/api/agents/probe/test-model`, {
+        method: "POST", headers, body: JSON.stringify({ provider: "openrouter", key: "" }),
+      });
+      expect(result.status).toBe(400);
+      expect(await result.json()).toEqual({
+        error: "The model test result could not be confirmed.", issue: "model-test-unconfirmed",
+      });
+      expect(providerCalls).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  afterAll(() => {
+    if (originalHome === undefined) delete process.env.ARCHIPELAGO_HOME;
+    else process.env.ARCHIPELAGO_HOME = originalHome;
+    fs.rmSync(testHome, { recursive: true, force: true });
+  });
+});

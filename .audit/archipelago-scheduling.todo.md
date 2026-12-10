@@ -1,0 +1,8 @@
+- [x] Read Poteto principles, local instructions, both plans, and prior handoffs.
+- [x] Run the existing built CLI fixture and inspect what the checkout already implements.
+- [x] Verify additive job migrations, continuation lineage, and safe recovery. Node 22 typecheck and 31 focused tests passed.
+- [ ] Verify bounded worker execution and saved turn checkpoints.
+- [ ] Verify shared provider accounting, separate keys, and pause without replay.
+- [x] Verify supervisor restart, fairness, and a controlled-clock idle hour. Process recovery, one-slot fairness, and scans one simulated hour apart passed offline.
+- [x] Run the complete checks and record migration and rollback evidence. Node 22, pinned pnpm, typecheck, build, 595 tests, fleet fixture, and handoff passed.
+- skip: live OpenRouter inference, service installation, a physical reboot, and hardware capacity measurement.

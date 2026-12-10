@@ -1,0 +1,36 @@
+(() => {
+  const key = "archipelago.theme";
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const choices = ["system", "light", "dark"];
+  let preference = "dark";
+  try {
+    const saved = localStorage.getItem(key);
+    if (choices.includes(saved)) preference = saved;
+  } catch {}
+
+  function apply() {
+    const theme = preference === "system" ? (system.matches ? "dark" : "light") : preference;
+    document.documentElement.classList.add("ac-scope");
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#151515" : "#fafafa");
+    document.dispatchEvent(new Event("workspace:theme"));
+  }
+
+  window.archipelagoTheme = {
+    get preference() { return preference; },
+    setPreference(next) {
+      if (!choices.includes(next)) return;
+      preference = next;
+      try { localStorage.setItem(key, next); } catch {}
+      apply();
+    },
+  };
+  system.addEventListener("change", () => { if (preference === "system") apply(); });
+  window.addEventListener("storage", event => {
+    if (event.key === key || event.key === null) {
+      preference = choices.includes(event.newValue) ? event.newValue : "dark";
+      apply();
+    }
+  });
+  apply();
+})();

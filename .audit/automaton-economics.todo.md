@@ -1,0 +1,11 @@
+- [x] Read the Principles section of poteto-mode.
+- [x] Phase A: Frame. Verify zero default top-up authorizations and invoice totals that count only matching finalized payments.
+- [x] Phase B: Design the workflow. Compare a public storefront with operator-issued invoices. Use invoices to avoid a public server and a signing wallet. The ledger owns invoice terms and one transaction can settle one invoice.
+- [x] Phase C: Run the loop. Reproduce default top-up spending and verify the opt-in change.
+- [x] Phase C: Run the loop. Verify invoice creation, settlement, duplicate handling, and reporting.
+- [x] Phase C: Run the loop. Reproduce exhausted retries leaving a goal active and verify worker recovery.
+- [x] Phase D: Keep the audit trail.
+- [x] Phase E: Verify the focused safety, orchestration, and invoice predicates with tests, typecheck, build, and a local RPC fixture.
+- [ ] Phase E: Full suite verdict. The run found source-reading tests that fail on this checkout path's encoded space, then remained active for 22 minutes and was stopped.
+- [ ] BLOCKED: independent review. Both reviewers hit usage limits before reviewing the final diff.
+- skip: no deployment, live funding, or public outreach authorized.

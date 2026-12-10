@@ -1,0 +1,343 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { ChatMessage, InferenceClient, InferenceOptions, InferenceResponse, InferenceToolCall } from "../types.js";
+
+export const OPENROUTER_MODEL = "z-ai/glm-5.3-flash";
+const OPENROUTER_MODEL_SNAPSHOT = "z-ai/glm-5.3-flash-20260826";
+const API = "https://openrouter.ai/api/v1/";
+const NANOS_PER_USD = 1_000_000_000;
+
+export class InferenceStop extends Error {
+  constructor(
+    readonly kind: "auth" | "budget" | "usage" | "transport" | "limit",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface OpenRouterOptions {
+  db: Database.Database;
+  apiKey?: string;
+  dailyLimitNanos: number;
+  lifetimeLimitNanos: number;
+  jobId?: string;
+  jobBudget?: {
+    maxCalls: number;
+    maxTokens: number;
+    used: () => { calls: number; tokens: number };
+  };
+  transport?: typeof fetch;
+  signal?: AbortSignal;
+  verifyCap?: boolean;
+  requestCeilingNanos?: number;
+}
+
+type ChatOptions = Omit<InferenceOptions, "tools"> & {
+  tools?: unknown[];
+  purpose?: string;
+  toolChoice?: "auto" | "none" | "required" | Record<string, unknown>;
+  responseFormat?: { type: "json_object" | "text" };
+};
+
+export function initializeUsage(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS provider_usage (
+      attempt_id TEXT PRIMARY KEY,
+      started_at TEXT NOT NULL,
+      job_id TEXT,
+      purpose TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'openrouter',
+      model TEXT NOT NULL,
+      request_id TEXT UNIQUE,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'actual', 'rejected', 'unresolved')),
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cached_tokens INTEGER,
+      reasoning_tokens INTEGER,
+      cost_nanos INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS provider_usage_started ON provider_usage(started_at);
+    CREATE INDEX IF NOT EXISTS provider_usage_job ON provider_usage(job_id);
+    CREATE TABLE IF NOT EXISTS usage_reconciliations (
+      attempt_id TEXT PRIMARY KEY REFERENCES provider_usage(attempt_id),
+      reconciled_at TEXT NOT NULL,
+      cost_nanos INTEGER NOT NULL
+    );
+  `);
+  db.transaction(() => {
+    const columns = db.prepare("PRAGMA table_info(provider_usage)").all() as Array<{ name: string }>;
+    for (const [name, definition] of Object.entries({
+      provider: "TEXT NOT NULL DEFAULT 'openrouter'", requested_model: "TEXT",
+      reported_model: "TEXT", fallback_reason: "TEXT", failure_reason: "TEXT",
+      answered: "INTEGER", reported_total_tokens: "INTEGER", reserved_cost_nanos: "INTEGER",
+      reported_request_id: "TEXT",
+    })) {
+      if (!columns.some(column => column.name === name)) {
+        db.exec(`ALTER TABLE provider_usage ADD COLUMN ${name} ${definition}`);
+      }
+    }
+  }).immediate();
+}
+
+export interface UnattendedBudget {
+  dailyLimitNanos: number;
+  lifetimeLimitNanos: number;
+  maxRequestNanos: number;
+}
+
+export function checkSpendingReservation(db: Database.Database, budget: UnattendedBudget): void {
+  const totals = db.prepare(`SELECT
+    COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos, ?)), 0) AS lifetime,
+    COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(cost_nanos, reserved_cost_nanos, ?) ELSE 0 END), 0) AS daily
+    FROM provider_usage WHERE status <> 'rejected'`)
+    .get(budget.maxRequestNanos, new Date().toISOString().slice(0, 10), budget.maxRequestNanos) as
+    { daily: number; lifetime: number };
+  if (totals.daily + budget.maxRequestNanos > budget.dailyLimitNanos ||
+      totals.lifetime + budget.maxRequestNanos > budget.lifetimeLimitNanos) {
+    throw new InferenceStop("budget", "Unattended inference budget exhausted.");
+  }
+}
+
+export interface MonthlyBudget {
+  monthlyLimitNanos: number;
+  maxRequestNanos: number;
+  approvedPlanLimitNanos?: number;
+}
+
+export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget): void {
+  const monthStart = `${new Date().toISOString().slice(0, 7)}-01`;
+  const totals = db.prepare(`SELECT
+    COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos, ?)), 0) AS lifetime,
+    COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(cost_nanos, reserved_cost_nanos, ?) ELSE 0 END), 0) AS monthly
+    FROM provider_usage WHERE status <> 'rejected' AND provider = 'openai'`)
+    .get(budget.maxRequestNanos, monthStart, budget.maxRequestNanos) as { lifetime: number; monthly: number };
+  if (totals.monthly + budget.maxRequestNanos > budget.monthlyLimitNanos) {
+    throw new InferenceStop("budget", "OpenAI API monthly spending limit reached.");
+  }
+  if (budget.approvedPlanLimitNanos !== undefined && totals.lifetime + budget.maxRequestNanos > budget.approvedPlanLimitNanos) {
+    throw new InferenceStop("budget", "OpenAI API approved business plan spending limit reached.");
+  }
+}
+
+export function jobAttempts(db: Database.Database, jobId: string) {
+  return db.prepare(`SELECT attempt_id AS id, provider, purpose, status, started_at AS startedAt,
+    requested_model AS requestedModel, reported_model AS reportedModel, model AS recordedModel,
+    fallback_reason AS fallbackReason, failure_reason AS failureReason, answered,
+    input_tokens AS inputTokens, output_tokens AS outputTokens, reported_total_tokens AS totalTokens,
+    cached_tokens AS cachedTokens, reasoning_tokens AS reasoningTokens, cost_nanos AS costNanos,
+    reserved_cost_nanos AS reservedCostNanos, reported_request_id AS requestId
+    FROM provider_usage WHERE job_id = ? ORDER BY rowid`).all(jobId);
+}
+
+export function readUsage(db: Database.Database, since = "") {
+  return db.prepare(`
+    SELECT COUNT(*) AS attempts, COALESCE(SUM(status = 'actual' AND answered IS NOT 0), 0) AS calls,
+           COALESCE(SUM(status IN ('pending', 'unresolved')), 0) AS unresolved,
+           COALESCE(SUM(cost_nanos), 0) AS costNanos,
+           COALESCE(SUM(input_tokens), 0) AS inputTokens,
+           COALESCE(SUM(output_tokens), 0) AS outputTokens,
+           COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
+           COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens
+    FROM provider_usage WHERE started_at >= ?
+  `).get(since) as {
+    attempts: number; calls: number; unresolved: number; costNanos: number;
+    inputTokens: number; outputTokens: number; cachedTokens: number; reasoningTokens: number;
+  };
+}
+
+export function usageToReview(db: Database.Database, current?: { id: string; startedAt: number | null }) {
+  return db.prepare(`
+    SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider
+    FROM provider_usage WHERE (status IN ('pending', 'unresolved')
+      OR (status = 'actual' AND cost_nanos IS NULL))
+      AND NOT (status = 'pending' AND COALESCE(job_id, '') = ? AND started_at >= ?)
+    ORDER BY started_at
+  `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
+}
+
+export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
+  if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
+    throw new Error("Enter the confirmed charge as integer USD nanos.");
+  }
+  db.transaction(() => {
+    if (db.prepare(`SELECT 1 FROM agent_jobs WHERE state = 'running'`).get()) {
+      throw new Error("Wait for the agent worker to stop before reconciling usage.");
+    }
+    const changed = db.prepare(`
+      UPDATE provider_usage SET status = 'actual', cost_nanos = ?
+      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
+    `).run(costNanos, attempt).changes;
+    if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
+    db.prepare("INSERT INTO usage_reconciliations VALUES (?, ?, ?)").run(attempt, new Date().toISOString(), costNanos);
+  }).immediate();
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function toolCalls(value: unknown): InferenceToolCall[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 10) throw new InferenceStop("transport", "Invalid tool calls.");
+  return value.map((entry: unknown) => {
+    const call = object(entry);
+    const fn = object(call.function);
+    if (call.type !== "function" || typeof call.id !== "string" ||
+        typeof fn.name !== "string" || typeof fn.arguments !== "string") {
+      throw new InferenceStop("transport", "Invalid tool call.");
+    }
+    return { id: call.id, type: "function", function: { name: fn.name, arguments: fn.arguments } };
+  });
+}
+
+export interface OpenRouterClient extends InferenceClient {
+  chat(messages: ChatMessage[], options?: ChatOptions): Promise<InferenceResponse>;
+}
+
+export function createOpenRouter(options: OpenRouterOptions): OpenRouterClient {
+  const { db, apiKey, dailyLimitNanos, lifetimeLimitNanos, requestCeilingNanos, jobId, transport = fetch, signal } = options;
+  const budget = options.jobBudget;
+  initializeUsage(db);
+  const reserve = db.transaction((id: string, purpose: string, requestedOutput: number, inputBytes: number) => {
+    const total = readUsage(db);
+    if (total.unresolved) throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
+    const now = new Date().toISOString();
+    const today = readUsage(db, now.slice(0, 10));
+    if (today.costNanos >= dailyLimitNanos || total.costNanos >= lifetimeLimitNanos) {
+      throw new InferenceStop("budget", "Agent inference budget exhausted.");
+    }
+    if (requestCeilingNanos !== undefined) {
+      checkSpendingReservation(db, { dailyLimitNanos, lifetimeLimitNanos, maxRequestNanos: requestCeilingNanos });
+    }
+    let maxOutput = requestedOutput;
+    if (budget) {
+      const used = budget.used();
+      if (used.calls >= budget.maxCalls) throw new InferenceStop("limit", "Job chain inference call limit reached.");
+      maxOutput = Math.min(maxOutput, budget.maxTokens - used.tokens - inputBytes);
+      if (maxOutput < 1) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
+    }
+    db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, requested_model, reserved_cost_nanos, answered, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending')`).run(id, now, jobId ?? null, purpose,
+      OPENROUTER_MODEL, OPENROUTER_MODEL, requestCeilingNanos ?? null);
+    return maxOutput;
+  });
+  const mark = db.prepare("UPDATE provider_usage SET status = ? WHERE attempt_id = ? AND status = 'pending'");
+  const account = db.prepare(`
+    UPDATE provider_usage SET status = 'actual', request_id = ?, reported_request_id = ?, model = ?, reported_model = ?, input_tokens = ?,
+      output_tokens = ?, cached_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, reported_total_tokens = ? WHERE attempt_id = ?
+  `);
+  let checkedKey = false;
+
+  return {
+    getDefaultModel: () => OPENROUTER_MODEL,
+    setLowComputeMode: () => {},
+    async chat(messages, { maxTokens = 2048, temperature, tools, purpose = "agent_turn", toolChoice, responseFormat } = {}) {
+      if (!apiKey) throw new InferenceStop("auth", "No OpenRouter key configured for this agent.");
+      if (options.verifyCap && !checkedKey) {
+        const timeout = AbortSignal.timeout(10_000);
+        const response = await transport(`${API}key`, {
+          headers: { Authorization: `Bearer ${apiKey}` }, redirect: "error",
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        }).catch(() => { throw new InferenceStop("transport", "Could not check the OpenRouter key."); });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new InferenceStop(response.status === 402 ? "budget" : "auth", "OpenRouter key check failed.");
+        }
+        const keyBody: unknown = await response.json().catch(() => null);
+        const key = object(object(keyBody).data);
+        if (typeof key.limit !== "number" || !Number.isFinite(key.limit) || key.limit <= 0 ||
+            Math.round(key.limit * NANOS_PER_USD) > lifetimeLimitNanos || key.is_management_key === true) {
+          throw new InferenceStop("auth", "Use a non-management OpenRouter key capped at or below this agent's lifetime limit.");
+        }
+        if (typeof key.limit_remaining !== "number" || !Number.isFinite(key.limit_remaining) || key.limit_remaining <= 0) {
+          throw new InferenceStop("budget", "OpenRouter key limit exhausted or unavailable.");
+        }
+        checkedKey = true;
+      }
+      const payload = {
+        model: OPENROUTER_MODEL, messages, temperature, tools, tool_choice: toolChoice,
+        response_format: responseFormat,
+        reasoning: { enabled: false },
+        usage: { include: true },
+        provider: {
+          only: ["relace/fp4"],
+          allow_fallbacks: false,
+          require_parameters: true,
+          max_price: { prompt: 0.0356, completion: 0.0815 },
+        },
+      };
+      const inputBytes = Buffer.byteLength(JSON.stringify(payload)) + 128;
+      if (inputBytes > 80_000) throw new InferenceStop("limit", "Model input exceeds job limit.");
+      const attempt = randomUUID();
+      const maxOutput = reserve.immediate(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
+      try {
+        const timeout = AbortSignal.timeout(45_000);
+        const response = await transport(`${API}chat/completions`, {
+          method: "POST", redirect: "error",
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, max_tokens: maxOutput }),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        if (!response.ok) {
+          const kind = response.status === 401 || response.status === 403 ? "auth"
+            : response.status === 402 ? "budget" : "transport";
+          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) mark.run("rejected", attempt);
+          await response.body?.cancel();
+          throw new InferenceStop(kind, `OpenRouter returned HTTP ${response.status}.`);
+        }
+        const data = object(await response.json());
+        const usage = object(data.usage);
+        const input = count(usage.prompt_tokens);
+        const output = count(usage.completion_tokens);
+        const cost = typeof usage.cost === "number" && usage.cost >= 0 ? count(Math.round(usage.cost * NANOS_PER_USD)) : null;
+        const providerId = typeof data.id === "string" && data.id ? data.id : null;
+        const model = typeof data.model === "string" && data.model ? data.model : null;
+        const cached = count(object(usage.prompt_tokens_details).cached_tokens);
+        const reasoning = count(object(usage.completion_tokens_details).reasoning_tokens);
+        const tokens = count(usage.total_tokens);
+        if (input === null || output === null || cost === null || providerId === null) {
+          db.prepare(`UPDATE provider_usage SET reported_request_id = ?, reported_model = ?, input_tokens = ?,
+            output_tokens = ?, cached_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, reported_total_tokens = ? WHERE attempt_id = ?`)
+            .run(providerId, model, input, output, cached, reasoning, cost, tokens, attempt);
+          throw new InferenceStop("usage", "OpenRouter response lacked billable usage details.");
+        }
+        account.run(providerId, providerId, model ?? "unreported", model, input, output, cached, reasoning, cost, tokens, attempt);
+        if (requestCeilingNanos !== undefined && cost > requestCeilingNanos) {
+          throw new InferenceStop("budget", "Provider charge exceeded the configured request ceiling.");
+        }
+        if (budget && budget.used().tokens > budget.maxTokens) {
+          throw new InferenceStop("limit", "Provider-reported tokens exceeded the job chain limit.");
+        }
+        if (model !== OPENROUTER_MODEL && model !== OPENROUTER_MODEL_SNAPSHOT) {
+          throw new InferenceStop("transport", "OpenRouter did not confirm the configured model.");
+        }
+        const choice = Array.isArray(data.choices) ? object(data.choices[0]) : {};
+        const message = object(choice.message);
+        const calls = toolCalls(message.tool_calls);
+        if (typeof message.content !== "string" && !calls?.length) {
+          throw new InferenceStop("transport", "OpenRouter did not return an assistant message.");
+        }
+        db.prepare("UPDATE provider_usage SET answered = 1 WHERE attempt_id = ?").run(attempt);
+        return {
+          id: providerId, model, message: { role: "assistant", content: typeof message.content === "string" ? message.content : "" },
+          toolCalls: calls, usage: { promptTokens: input, completionTokens: output, totalTokens: input + output },
+          finishReason: typeof choice.finish_reason === "string" ? choice.finish_reason : "unknown",
+        };
+      } catch (error) {
+        const unknownCharge = mark.run("unresolved", attempt).changes > 0;
+        db.prepare("UPDATE provider_usage SET failure_reason = ? WHERE attempt_id = ?").run(
+          error instanceof InferenceStop ? error.message : "OpenRouter request failed.", attempt);
+        if (unknownCharge) throw new InferenceStop("usage", "OpenRouter request outcome needs reconciliation.");
+        if (error instanceof InferenceStop) throw error;
+        throw new InferenceStop("transport", "OpenRouter request failed.");
+      }
+    },
+  };
+}

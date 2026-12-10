@@ -1,37 +1,30 @@
 #!/usr/bin/env node
-/**
- * Conway Automaton CLI
- *
- * Creator-facing CLI for interacting with an automaton.
- * Usage: automaton-cli <command> [args]
- */
+import { createRequire } from "node:module";
 
+const { version } = createRequire(import.meta.url)("../package.json");
 const args = process.argv.slice(2);
 const command = args[0];
 
 async function main(): Promise<void> {
   switch (command) {
+    case "-v":
+    case "--version":
+      console.log(`Archipelago creator CLI v${version}`);
+      break;
     case "status":
       await import("./commands/status.js");
       break;
     case "logs":
       await import("./commands/logs.js");
       break;
-    case "fund":
-      await import("./commands/fund.js");
-      break;
-    case "send":
-      await import("./commands/send.js");
-      break;
     default:
       console.log(`
-Conway Automaton CLI - Creator Tools
+Archipelago creator CLI v${version}
 
 Usage:
-  automaton-cli status              Show automaton status
-  automaton-cli logs [--tail N]     View automaton logs
-  automaton-cli fund <amount> [--to 0x...]  Transfer Conway credits
-  automaton-cli send <to-address> <message> Send a social message
+  archipelago-cli status ID                 Show agent status
+  archipelago-cli logs ID                   View agent logs
+  archipelago-cli --version                   Show version
 `);
   }
 }

@@ -1,0 +1,4 @@
+OpenAI and OpenRouter SVG paths from Simple Icons (CC0-1.0):
+https://github.com/simple-icons/simple-icons/blob/13.21.0/icons/openai.svg
+https://github.com/simple-icons/simple-icons/blob/develop/icons/openrouter.svg
+The marks identify the respective providers; their trademarks remain with their owners.

@@ -1,0 +1,253 @@
+import { randomUUID } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+
+const origin = "https://backend.composio.dev";
+const storage = "business-mcp.json";
+const timeout = 15_000;
+const toolkits = {
+  tavily: ["TAVILY_SEARCH"],
+  agent_mail: [
+    "AGENT_MAIL_CREATE_INBOX", "AGENT_MAIL_EXTEND_INBOX", "AGENT_MAIL_LIST_POD_INBOXES",
+    "AGENT_MAIL_LIST_MESSAGES", "AGENT_MAIL_GET_THREAD", "AGENT_MAIL_GET_MESSAGE",
+    "AGENT_MAIL_SEND_MESSAGE", "AGENT_MAIL_REPLY_TO_MESSAGE",
+  ],
+} as const;
+export type BusinessMcpTool = (typeof toolkits)[keyof typeof toolkits][number];
+const allowedTools: readonly BusinessMcpTool[] = [...toolkits.tavily, ...toolkits.agent_mail];
+
+interface Connection {
+  key: string;
+  url: string;
+  userId: string;
+}
+
+type Tool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
+
+const expectedInputs = {
+  TAVILY_SEARCH: { required: ["query"], fields: { query: "string", max_results: "integer", search_depth: "string", include_answer: "boolean", include_raw_content: "boolean", include_images: "boolean" } },
+  AGENT_MAIL_CREATE_INBOX: { required: [], fields: { months: "integer", username: "string", display_name: "string" } },
+  AGENT_MAIL_EXTEND_INBOX: { required: ["inbox_id", "months"], fields: { inbox_id: "string", months: "integer" } },
+  AGENT_MAIL_LIST_POD_INBOXES: { required: [], fields: { limit: "integer", page_token: "string" } },
+  AGENT_MAIL_LIST_MESSAGES: { required: ["inbox_id"], fields: { inbox_id: "string", limit: "integer", page_token: "string", labels: "array", ascending: "boolean", after: "string", before: "string" } },
+  AGENT_MAIL_GET_THREAD: { required: ["inbox_id", "thread_id"], fields: { inbox_id: "string", thread_id: "string", limit: "integer" } },
+  AGENT_MAIL_GET_MESSAGE: { required: ["inbox_id", "message_id"], fields: { inbox_id: "string", message_id: "string" } },
+  AGENT_MAIL_SEND_MESSAGE: { required: ["inbox_id"], fields: { inbox_id: "string", to: "array", subject: "string", text: "string", labels: "array", headers: "object" } },
+  AGENT_MAIL_REPLY_TO_MESSAGE: { required: ["inbox_id", "message_id"], fields: { inbox_id: "string", message_id: "string", to: "string", text: "string", labels: "array", headers: "object", reply_all: "boolean" } },
+} satisfies Record<BusinessMcpTool, { required: string[]; fields: Record<string, string> }>;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function trustedUrl(value: unknown): URL {
+  if (typeof value !== "string") throw new Error("Invalid business MCP destination.");
+  const url = new URL(value);
+  if (url.origin !== origin || url.username || url.password || url.hash) {
+    throw new Error("Invalid business MCP destination.");
+  }
+  return url;
+}
+
+function validKey(value: unknown): value is string {
+  return typeof value === "string" && /^[!-~]{1,1024}$/.test(value);
+}
+
+function connection(): Connection | undefined {
+  const raw = privateRead(storage);
+  if (!raw) return undefined;
+  const value: unknown = JSON.parse(raw);
+  if (!record(value) || !validKey(value.key) || typeof value.userId !== "string" || !value.userId) {
+    throw new Error("Invalid business MCP connection.");
+  }
+  return { key: value.key, userId: value.userId, url: trustedUrl(value.url).href };
+}
+
+export function businessMcpConnected(): boolean {
+  try {
+    return connection() !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+async function trustedFetch(url: string | URL, init?: RequestInit): Promise<Response> {
+  const destination = trustedUrl(String(url));
+  const deadline = AbortSignal.timeout(timeout);
+  const response = await fetch(destination, {
+    ...init,
+    redirect: "error",
+    signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+  });
+  if (response.redirected || (response.status >= 300 && response.status < 400)) {
+    throw new Error("Business MCP redirects are prohibited.");
+  }
+  return response;
+}
+
+function supportsType(schema: unknown, type: string): boolean {
+  if (!record(schema)) return false;
+  if (schema.type === type || (Array.isArray(schema.type) && schema.type.includes(type))) return true;
+  return [schema.anyOf, schema.oneOf].some(
+    choices => Array.isArray(choices) && choices.some(choice => supportsType(choice, type)),
+  );
+}
+
+function isAllowed(name: string): name is BusinessMcpTool {
+  return allowedTools.some(tool => tool === name);
+}
+
+async function verifiedTools(client: Client): Promise<Map<BusinessMcpTool, Tool>> {
+  const tools = new Map<BusinessMcpTool, Tool>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools(cursor ? { cursor } : {}, { timeout });
+    for (const tool of page.tools) {
+      if (!isAllowed(tool.name) || tools.has(tool.name)) throw new Error("Unexpected business MCP tool.");
+      const expected = expectedInputs[tool.name];
+      const properties = tool.inputSchema.properties ?? {};
+      const required = tool.inputSchema.required ?? [];
+      if (required.some(field => !expected.required.some(name => name === field)) ||
+          expected.required.some(field => !required.includes(field)) ||
+          Object.entries(expected.fields).some(([field, type]) => !supportsType(properties[field], type))) {
+        throw new Error("Incompatible business MCP tool schema.");
+      }
+      tools.set(tool.name, tool);
+    }
+    cursor = page.nextCursor;
+    if (cursor && (page.tools.length === 0 || tools.size === allowedTools.length)) {
+      throw new Error("Unexpected business MCP tool page.");
+    }
+  } while (cursor);
+  if (tools.size !== allowedTools.length) throw new Error("Missing business MCP tool.");
+  return tools;
+}
+
+async function withSession<T>(
+  saved: Connection,
+  run: (client: Client, tools: Map<BusinessMcpTool, Tool>) => Promise<T>,
+): Promise<T> {
+  const client = new Client({ name: "Archipelago", version: "1.0.0" });
+  const deadline = AbortSignal.timeout(timeout);
+  const transport = new StreamableHTTPClientTransport(trustedUrl(saved.url), {
+    requestInit: { headers: { "x-api-key": saved.key }, redirect: "error" },
+    fetch: (url, init) => trustedFetch(url, {
+      ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    }),
+    reconnectionOptions: {
+      maxRetries: 0, initialReconnectionDelay: 1_000, maxReconnectionDelay: 1_000, reconnectionDelayGrowFactor: 1,
+    },
+  });
+  try {
+    await client.connect(transport, { timeout });
+    return await run(client, await verifiedTools(client));
+  } finally {
+    await client.close();
+  }
+}
+
+export async function connectBusinessMcp(key: string, expectedInbox?: string): Promise<void> {
+  try {
+    if (!validKey(key)) throw new Error("Invalid business MCP credential.");
+    const previous = connection();
+    const userId = previous?.userId ?? `archipelago_${randomUUID()}`;
+    const filters = {
+      tavily: { enable: toolkits.tavily },
+      agent_mail: { enable: toolkits.agent_mail },
+    };
+    const response = await trustedFetch(`${origin}/api/v3.1/tool_router/session`, {
+      method: "POST",
+      headers: { "x-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({
+        user_id: userId,
+        toolkits: { enable: Object.keys(toolkits) },
+        tools: filters,
+        manage_connections: { enable: false },
+        workbench: { enable: false },
+        proxy_execute: { enable: false },
+        multi_account: { enable: false },
+        preload: { tools: "all" },
+        search: { enable: false },
+        execute: { enable_multi_execute: false },
+        instant: {
+          toolkits: { enable: Object.keys(toolkits) },
+          tools: filters,
+          return_instant_charge: true,
+        },
+      }),
+    });
+    if (!response.ok) throw new Error("Business MCP session creation failed.");
+    const result: unknown = await response.json();
+    if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
+    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href };
+    await withSession(saved, async client => {
+      if (expectedInbox && previous?.key !== key) {
+        const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
+        const { data } = providerData(response, saved);
+        if (!record(data) || !Array.isArray(data.inboxes) ||
+            !data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
+              (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)))) {
+          throw new Error("The project does not own the recorded business inbox.");
+        }
+      }
+    });
+    privateWrite(storage, JSON.stringify(saved));
+  } catch {
+    throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");
+  }
+}
+
+function decoded(value: unknown): unknown {
+  return typeof value === "string" ? JSON.parse(value) : value;
+}
+
+function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Connection): { data: unknown; chargeMills: number | null } {
+  if (result.isError) throw new Error("Business MCP reported an error.");
+  const content = Array.isArray(result.content) ? result.content : [];
+  const first: unknown = content[0];
+  const envelope: unknown = result.structuredContent ??
+    (content.length === 1 && record(first) && first.type === "text" && typeof first.text === "string"
+      ? decoded(first.text) : undefined);
+  if (!record(envelope) || envelope.successful !== true ||
+      (envelope.error !== undefined && envelope.error !== null && envelope.error !== "")) {
+    throw new Error("Business MCP success was not confirmed.");
+  }
+  const body = decoded(envelope.data);
+  const data = record(body) && Object.hasOwn(body, "response_data") ? decoded(body.response_data) : body;
+  if (!record(data) && !Array.isArray(data)) throw new Error("Invalid business MCP result.");
+  const serialized = JSON.stringify(data);
+  if ([saved.key, saved.url].some(secret => serialized.includes(JSON.stringify(secret).slice(1, -1)))) {
+    throw new Error("Business MCP returned private connection information.");
+  }
+  const charge = envelope.instant_charge ?? (record(body) ? body.instant_charge : undefined);
+  let chargeMills: number | null = null;
+  if (charge !== undefined && charge !== null) {
+    if (!record(charge) || charge.currency !== "USD" || typeof charge.amount !== "string" ||
+        !/^\d{1,6}(?:\.\d{1,9})?$/.test(charge.amount)) throw new Error("Invalid reported tool charge.");
+    const [whole, fraction = ""] = charge.amount.split(".");
+    const roundedUp = /[1-9]/.test(fraction.slice(3));
+    chargeMills = Number(whole) * 1000 + Number(fraction.padEnd(3, "0").slice(0, 3)) + Number(roundedUp);
+  }
+  return { data, chargeMills };
+}
+
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>) {
+  if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
+  try {
+    const saved = connection();
+    if (!saved) throw new Error("Business tools are not connected.");
+    return await withSession(saved, async (client, tools) => {
+      const selected = tools.get(tool);
+      if (!selected ||
+          Object.keys(args).some(key => !Object.hasOwn(selected.inputSchema.properties ?? {}, key)) ||
+          (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
+        throw new Error("Invalid business MCP arguments.");
+      }
+      const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
+      return providerData(result, saved);
+    });
+  } catch {
+    throw new Error("Business tool result could not be confirmed. Reconcile the previous action before trying again.");
+  }
+}

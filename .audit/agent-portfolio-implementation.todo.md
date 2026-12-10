@@ -1,0 +1,12 @@
+- [x] Read the Principles section of poteto-mode.
+- [x] Phase A: Frame the local demo and its safety boundary.
+- [x] Phase B: Design independently owned demo data, server, and browser state.
+- [x] Phase B: Record the product facts, UI direction, and verification gates.
+- [x] Phase C: Build a local-only portfolio dashboard with synthetic data.
+- [x] Phase C: Verify server routes, dashboard interactions, and responsive UI.
+- [x] Phase D: Keep the decision trail current as units land.
+- [x] Phase E: Open the running local demo and report remaining product gaps.
+- skip: Conway provisioning, real wallets, customer outreach, external payments, and production deployment are not needed for a synthetic local demo.
+- BLOCKED: independent Impeccable finish reviewer is not available in this OpenCode tool surface; production shipping remains closed.
+- BLOCKED: hard per-agent billing enforcement still requires provider billing attribution and API verification from the portfolio plan.
+- BLOCKED: the Impeccable detector lacks HTML/CSS parser modules, used regex fallback, and reported advisory color, type-size, and radius token drift.

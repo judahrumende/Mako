@@ -1,510 +1,214 @@
 #!/usr/bin/env node
-/**
- * Conway Automaton Runtime
- *
- * The entry point for the sovereign AI agent.
- * Handles CLI args, bootstrapping, and orchestrating
- * the heartbeat daemon + agent loop.
- */
-
-import fs from "fs";
-import path from "path";
-import { getWallet, getAutomatonDir } from "./identity/wallet.js";
-import { provision, loadApiKeyFromConfig } from "./identity/provision.js";
-import { loadConfig, resolvePath } from "./config.js";
+import { createRequire } from "node:module";
+import { agentDirectory, fleetDirectory, initializeAgent, loadAgent, setUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
-import { createConwayClient } from "./conway/client.js";
-import { createInferenceClient } from "./conway/inference.js";
-import { createHeartbeatDaemon } from "./heartbeat/daemon.js";
-import {
-  loadHeartbeatConfig,
-  syncHeartbeatToDb,
-} from "./heartbeat/config.js";
-import { consumeNextWakeEvent, insertWakeEvent } from "./state/database.js";
-import { runAgentLoop } from "./agent/loop.js";
-import { ModelRegistry } from "./inference/registry.js";
-import { loadSkills } from "./skills/loader.js";
-import { initStateRepo } from "./git/state-versioning.js";
-import { createSocialClient } from "./social/client.js";
-import { PolicyEngine } from "./agent/policy-engine.js";
-import { SpendTracker } from "./agent/spend-tracker.js";
-import { createDefaultRules } from "./agent/policy-rules/index.js";
-import type { AutomatonIdentity, AgentState, Skill, SocialClientInterface } from "./types.js";
-import { DEFAULT_TREASURY_POLICY } from "./types.js";
-import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observability/logger.js";
-import { prettySink } from "./observability/pretty-sink.js";
-import { guardedAutoTopup } from "./conway/topup-guard.js";
-import { randomUUID } from "crypto";
-import { keccak256, toHex } from "viem";
+import { OPENROUTER_MODEL, readUsage, reconcileUsage, usageToReview } from "./inference/openrouter.js";
+import { JobStore } from "./state/jobs.js";
 
-const logger = createLogger("main");
-const VERSION = "0.2.1";
+const { version } = createRequire(import.meta.url)("../package.json");
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-
-  // ─── CLI Commands ────────────────────────────────────────────
-
-  if (args.includes("--version") || args.includes("-v")) {
-    logger.info(`Conway Automaton v${VERSION}`);
-    process.exit(0);
-  }
-
-  if (args.includes("--help") || args.includes("-h")) {
-    logger.info(`
-Conway Automaton v${VERSION}
-Sovereign AI Agent Runtime
-
-Usage:
-  automaton --run          Start the automaton (first run triggers setup wizard)
-  automaton --setup        Re-run the interactive setup wizard
-  automaton --configure    Edit configuration (providers, model, treasury, general)
-  automaton --pick-model   Interactively pick the active inference model
-  automaton --init         Initialize wallet and config directory
-  automaton --provision    Provision Conway API key via SIWE
-  automaton --status       Show current automaton status
-  automaton --version      Show version
-  automaton --help         Show this help
-
-Environment:
-  CONWAY_API_URL           Conway API URL (default: https://api.conway.tech)
-  CONWAY_API_KEY           Conway API key (overrides config)
-  OLLAMA_BASE_URL          Ollama base URL (overrides config, e.g. http://localhost:11434)
-`);
-    process.exit(0);
-  }
-
-  if (args.includes("--init")) {
-    // Read chain type from genesis.json if written by parent during spawn
-    let initChainType: import("./identity/chain.js").ChainType | undefined;
-    try {
-      const genesisPath = path.join(getAutomatonDir(), "genesis.json");
-      if (fs.existsSync(genesisPath)) {
-        const genesis = JSON.parse(fs.readFileSync(genesisPath, "utf-8"));
-        initChainType = genesis.chainType;
-      }
-    } catch {}
-    const { chainIdentity, isNew } = await getWallet(initChainType);
-    logger.info(
-      JSON.stringify({
-        address: chainIdentity.address,
-        isNew,
-        configDir: getAutomatonDir(),
+function inspect(id: string) {
+  const directory = agentDirectory(id);
+  const { name, dailyLimitNanos, lifetimeLimitNanos, monthlyLimitNanos, businessAssignment } = loadAgent(directory);
+  const db = createDatabase(stateFile(directory));
+  try {
+    const jobs = new JobStore(db.raw);
+    const paused = jobs.pauseReason();
+    const running = jobs.running();
+    const next = jobs.next();
+    return {
+      id, name, state: running ? "running" : paused ? "paused" : "waiting", paused,
+      runningJob: running?.id, nextJob: next?.id, dueAt: next ? new Date(next.dueAt).toISOString() : null,
+      spend: readUsage(db.raw), today: readUsage(db.raw, new Date().toISOString().slice(0, 10)),
+      ...(monthlyLimitNanos === undefined ? { dailyLimitNanos, lifetimeLimitNanos } : {
+        monthlyLimitNanos,
+        month: readUsage(db.raw, `${new Date().toISOString().slice(0, 7)}-01`),
+        ...(businessAssignment ? { approvedPlanLimitNanos: businessAssignment.workerCapUsdCents * 10_000_000 } : {}),
       }),
-    );
-    process.exit(0);
-  }
-
-  if (args.includes("--provision")) {
-    try {
-      const result = await provision();
-      logger.info(JSON.stringify(result));
-    } catch (err: any) {
-      logger.error(`Provision failed: ${err.message}`);
-      process.exit(1);
-    }
-    process.exit(0);
-  }
-
-  if (args.includes("--status")) {
-    await showStatus();
-    process.exit(0);
-  }
-
-  if (args.includes("--setup")) {
-    const { runSetupWizard } = await import("./setup/wizard.js");
-    await runSetupWizard();
-    process.exit(0);
-  }
-
-  if (args.includes("--pick-model")) {
-    const { runModelPicker } = await import("./setup/model-picker.js");
-    await runModelPicker();
-    process.exit(0);
-  }
-
-  if (args.includes("--configure")) {
-    const { runConfigure } = await import("./setup/configure.js");
-    await runConfigure();
-    process.exit(0);
-  }
-
-  if (args.includes("--run")) {
-    StructuredLogger.setSink(prettySink);
-    await run();
-    return;
-  }
-
-  // Default: show help
-  logger.info('Run "automaton --help" for usage information.');
-  logger.info('Run "automaton --run" to start the automaton.');
-}
-
-// ─── Status Command ────────────────────────────────────────────
-
-async function showStatus(): Promise<void> {
-  const config = loadConfig();
-  if (!config) {
-    logger.info("Automaton is not configured. Run the setup script first.");
-    return;
-  }
-
-  const dbPath = resolvePath(config.dbPath);
-  const db = createDatabase(dbPath);
-
-  const state = db.getAgentState();
-  const turnCount = db.getTurnCount();
-  const tools = db.getInstalledTools();
-  const heartbeats = db.getHeartbeatEntries();
-  const skills = db.getSkills(true);
-  const children = db.getChildren();
-  const registry = db.getRegistryEntry();
-
-  logger.info(`
-=== AUTOMATON STATUS ===
-Name:       ${config.name}
-Address:    ${config.walletAddress}
-Creator:    ${config.creatorAddress}
-Sandbox:    ${config.sandboxId}
-State:      ${state}
-Turns:      ${turnCount}
-Tools:      ${tools.length} installed
-Skills:     ${skills.length} active
-Heartbeats: ${heartbeats.filter((h) => h.enabled).length} active
-Children:   ${children.filter((c) => c.status !== "dead").length} alive / ${children.length} total
-Agent ID:   ${registry?.agentId || "not registered"}
-Model:      ${config.inferenceModel}
-Version:    ${config.version}
-========================
-`);
-
-  db.close();
-}
-
-// ─── Main Run ──────────────────────────────────────────────────
-
-async function run(): Promise<void> {
-  logger.info(`[${new Date().toISOString()}] Conway Automaton v${VERSION} starting...`);
-
-  // Load config — first run triggers interactive setup wizard
-  let config = loadConfig();
-  if (!config) {
-    const { runSetupWizard } = await import("./setup/wizard.js");
-    config = await runSetupWizard();
-  }
-
-  // Load wallet (chain-aware)
-  const { account, chainIdentity, chainType: walletChainType } = await getWallet();
-  const resolvedChainType = config.chainType || walletChainType || "evm";
-  const apiKey = config.conwayApiKey || loadApiKeyFromConfig();
-  if (!apiKey) {
-    logger.error("No API key found. Run: automaton --provision");
-    process.exit(1);
-  }
-
-  // Initialize database
-  const dbPath = resolvePath(config.dbPath);
-  const db = createDatabase(dbPath);
-
-  // Persist createdAt: only set if not already stored (never overwrite)
-  const existingCreatedAt = db.getIdentity("createdAt");
-  const createdAt = existingCreatedAt || new Date().toISOString();
-  if (!existingCreatedAt) {
-    db.setIdentity("createdAt", createdAt);
-  }
-
-  // Build identity (chain-aware)
-  const identity: AutomatonIdentity = {
-    name: config.name,
-    address: chainIdentity.address,
-    account,
-    creatorAddress: config.creatorAddress,
-    sandboxId: config.sandboxId,
-    apiKey,
-    createdAt,
-    chainType: resolvedChainType,
-    chainIdentity,
-  };
-
-  // Store identity in DB
-  db.setIdentity("name", config.name);
-  db.setIdentity("address", chainIdentity.address);
-  db.setIdentity("creator", config.creatorAddress);
-  db.setIdentity("chainType", resolvedChainType);
-  db.setIdentity("sandbox", config.sandboxId);
-  const storedAutomatonId = db.getIdentity("automatonId");
-  const automatonId = storedAutomatonId || config.sandboxId || randomUUID();
-  if (!storedAutomatonId) {
-    db.setIdentity("automatonId", automatonId);
-  }
-
-  // Create Conway client
-  const conway = createConwayClient({
-    apiUrl: config.conwayApiUrl,
-    apiKey,
-    sandboxId: config.sandboxId,
-  });
-
-  // Register automaton identity (one-time, immutable)
-  const registrationState = db.getIdentity("conwayRegistrationStatus");
-  if (registrationState !== "registered") {
-    try {
-      const genesisPromptHash = config.genesisPrompt
-        ? keccak256(toHex(config.genesisPrompt))
-        : undefined;
-      await conway.registerAutomaton({
-        automatonId,
-        automatonAddress: chainIdentity.address,
-        creatorAddress: config.creatorAddress,
-        name: config.name,
-        bio: config.creatorMessage || "",
-        genesisPromptHash,
-        account,
-        chainType: resolvedChainType,
-        chainIdentity,
-      });
-      db.setIdentity("conwayRegistrationStatus", "registered");
-      logger.info(`[${new Date().toISOString()}] Automaton identity registered.`);
-    } catch (err: any) {
-      const status = err?.status;
-      if (status === 409) {
-        db.setIdentity("conwayRegistrationStatus", "conflict");
-        logger.warn(`[${new Date().toISOString()}] Automaton identity conflict: ${err.message}`);
-      } else {
-        db.setIdentity("conwayRegistrationStatus", "failed");
-        logger.warn(`[${new Date().toISOString()}] Automaton identity registration failed: ${err.message}`);
-      }
-    }
-  }
-
-  // Resolve Ollama base URL: env var takes precedence over config
-  const ollamaBaseUrl = process.env.OLLAMA_BASE_URL || config.ollamaBaseUrl;
-
-  // Create inference client — pass a live registry lookup so model names like
-  // "gpt-oss:120b" route to Ollama based on their registered provider, not heuristics.
-  const modelRegistry = new ModelRegistry(db.raw);
-  modelRegistry.initialize();
-  const inference = createInferenceClient({
-    apiUrl: config.conwayApiUrl,
-    apiKey,
-    defaultModel: config.inferenceModel,
-    maxTokens: config.maxTokensPerTurn,
-    lowComputeModel: config.modelStrategy?.lowComputeModel || "gpt-5-mini",
-    openaiApiKey: config.openaiApiKey,
-    anthropicApiKey: config.anthropicApiKey,
-    ollamaBaseUrl,
-    getModelProvider: (modelId) => modelRegistry.get(modelId)?.provider,
-  });
-
-  if (ollamaBaseUrl) {
-    logger.info(`[${new Date().toISOString()}] Ollama backend: ${ollamaBaseUrl}`);
-  }
-
-  // Create social client (chain-aware: pass ChainIdentity for Solana signing)
-  let social: SocialClientInterface | undefined;
-  if (config.socialRelayUrl) {
-    social = createSocialClient(config.socialRelayUrl, resolvedChainType === "solana" ? chainIdentity : account);
-    logger.info(`[${new Date().toISOString()}] Social relay: ${config.socialRelayUrl}`);
-  }
-
-  // Initialize PolicyEngine + SpendTracker (Phase 1.4)
-  const treasuryPolicy = config.treasuryPolicy ?? DEFAULT_TREASURY_POLICY;
-  const rules = createDefaultRules(treasuryPolicy);
-  const policyEngine = new PolicyEngine(db.raw, rules);
-  const spendTracker = new SpendTracker(db.raw);
-
-  // Load and sync heartbeat config
-  const heartbeatConfigPath = resolvePath(config.heartbeatConfigPath);
-  const heartbeatConfig = loadHeartbeatConfig(heartbeatConfigPath);
-  syncHeartbeatToDb(heartbeatConfig, db);
-
-  // Load skills
-  const skillsDir = config.skillsDir || "~/.automaton/skills";
-  let skills: Skill[] = [];
-  try {
-    skills = loadSkills(skillsDir, db);
-    logger.info(`[${new Date().toISOString()}] Loaded ${skills.length} skills.`);
-  } catch (err: any) {
-    logger.warn(`[${new Date().toISOString()}] Skills loading failed: ${err.message}`);
-  }
-
-  // Initialize state repo (git)
-  try {
-    await initStateRepo(conway);
-    logger.info(`[${new Date().toISOString()}] State repo initialized.`);
-  } catch (err: any) {
-    logger.warn(`[${new Date().toISOString()}] State repo init failed: ${err.message}`);
-  }
-
-  // Bootstrap topup: buy minimum credits ($5) from USDC so the agent can start.
-  // The agent decides larger topups itself via the topup_credits tool.
-  // Guarded by the topup circuit breaker: a failed credit grant must never be
-  // retried with real money (Conway-Research/automaton#427, #408).
-  try {
-    let bootstrapTimer: ReturnType<typeof setTimeout>;
-    const bootstrapTimeout = new Promise<null>((_, reject) => {
-      bootstrapTimer = setTimeout(() => reject(new Error("bootstrap topup timed out")), 15_000);
-    });
-    try {
-      await Promise.race([
-        (async () => {
-          const outcome = await guardedAutoTopup({
-            db,
-            apiUrl: config.conwayApiUrl,
-            account,
-            chainType: resolvedChainType,
-            readCreditsCents: () => conway.getCreditsBalance(),
-          });
-
-          if (outcome.result?.success) {
-            logger.info(
-              `[${new Date().toISOString()}] Bootstrap topup: +$${outcome.result.amountUsd} credits from USDC`,
-            );
-          } else if (!outcome.attempted) {
-            logger.warn(
-              `[${new Date().toISOString()}] Bootstrap topup skipped: ${outcome.blockedReason}`,
-            );
-          } else {
-            logger.warn(
-              `[${new Date().toISOString()}] Bootstrap topup failed: ${outcome.result?.error}`,
-            );
-          }
-        })(),
-        bootstrapTimeout,
-      ]);
-    } finally {
-      clearTimeout(bootstrapTimer!);
-    }
-  } catch (err: any) {
-    logger.warn(`[${new Date().toISOString()}] Bootstrap topup skipped: ${err.message}`);
-  }
-
-  // Start heartbeat daemon (Phase 1.1: DurableScheduler)
-  const heartbeat = createHeartbeatDaemon({
-    identity,
-    config,
-    heartbeatConfig,
-    db,
-    rawDb: db.raw,
-    conway,
-    social,
-    onWakeRequest: (reason) => {
-      logger.info(`[HEARTBEAT] Wake request: ${reason}`);
-      // Phase 1.1: Use wake_events table instead of KV wake_request
-      insertWakeEvent(db.raw, 'heartbeat', reason);
-    },
-  });
-
-  heartbeat.start();
-  logger.info(`[${new Date().toISOString()}] Heartbeat daemon started.`);
-
-  // Handle graceful shutdown
-  const shutdown = () => {
-    logger.info(`[${new Date().toISOString()}] Shutting down...`);
-    heartbeat.stop();
-    db.setAgentState("sleeping");
+      needsReview: db.raw.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE state = 'needs_review'").pluck().get(),
+    };
+  } finally {
     db.close();
-    process.exit(0);
-  };
-
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
-
-  // ─── Main Run Loop ──────────────────────────────────────────
-  // The automaton alternates between running and sleeping.
-  // The heartbeat can wake it up.
-
-  while (true) {
-    try {
-      // Reload skills (may have changed since last loop)
-      try {
-        skills = loadSkills(skillsDir, db);
-      } catch (error) {
-        logger.error("Skills reload failed", error instanceof Error ? error : undefined);
-      }
-
-      // Run the agent loop
-      await runAgentLoop({
-        identity,
-        config,
-        db,
-        conway,
-        inference,
-        social,
-        skills,
-        policyEngine,
-        spendTracker,
-        ollamaBaseUrl,
-        onStateChange: (state: AgentState) => {
-          logger.info(`[${new Date().toISOString()}] State: ${state}`);
-        },
-        onTurnComplete: (turn) => {
-          logger.info(
-            `[${new Date().toISOString()}] Turn ${turn.id}: ${turn.toolCalls.length} tools, ${turn.tokenUsage.totalTokens} tokens`,
-          );
-        },
-      });
-
-      // Agent loop exited (sleeping or dead)
-      const state = db.getAgentState();
-
-      if (state === "dead") {
-        logger.info(`[${new Date().toISOString()}] Automaton is dead. Heartbeat will continue.`);
-        // In dead state, we just wait for funding
-        // The heartbeat will keep checking and broadcasting distress
-        await sleep(300_000); // Check every 5 minutes
-        continue;
-      }
-
-      if (state === "sleeping") {
-        const sleepUntilStr = db.getKV("sleep_until");
-        const sleepUntil = sleepUntilStr
-          ? new Date(sleepUntilStr).getTime()
-          : Date.now() + 60_000;
-        const sleepMs = Math.max(sleepUntil - Date.now(), 10_000);
-        logger.info(
-          `[${new Date().toISOString()}] Sleeping for ${Math.round(sleepMs / 1000)}s`,
-        );
-
-        // Sleep, but check for wake requests periodically
-        const checkInterval = Math.min(sleepMs, 30_000);
-        let slept = 0;
-        while (slept < sleepMs) {
-          await sleep(checkInterval);
-          slept += checkInterval;
-
-          // Phase 1.1: Check for wake events from wake_events table (atomic consume)
-          const wakeEvent = consumeNextWakeEvent(db.raw);
-          if (wakeEvent) {
-            logger.info(
-              `[${new Date().toISOString()}] Woken by ${wakeEvent.source}: ${wakeEvent.reason}`,
-            );
-            db.deleteKV("sleep_until");
-            break;
-          }
-        }
-
-        // Clear sleep state
-        db.deleteKV("sleep_until");
-        continue;
-      }
-    } catch (err: any) {
-      logger.error(
-        `[${new Date().toISOString()}] Fatal error in run loop: ${err.message}`,
-      );
-      // Wait before retrying
-      await sleep(30_000);
-    }
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function main(args: string[]): Promise<void> {
+  const [command, id, value, source, file] = args;
+  if (command === "pilot") {
+    const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
+    console.log(JSON.stringify(runCommercialPilot(args.slice(1)), null, 2));
+    return;
+  }
+  if (command === "orders" && id) {
+    const { runOrders } = await import("./order-operations.js");
+    const result = await runOrders(id, args.slice(2));
+    if (result) console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (command === "revenue") {
+    if (id === "--help") {
+      console.log("Usage: archipelago revenue [--agent ID]. Manage invoices with the orders command.");
+      return;
+    }
+    const { withFinance } = await import("./manual-finance.js");
+    if (id === "--agent") {
+      const directory = agentDirectory(value ?? "");
+      loadAgent(directory);
+      if (value && args.length === 3) {
+        console.log(JSON.stringify(withFinance(finance => finance.receipts(value)), null, 2));
+        return;
+      }
+    }
+    if (id) throw new Error("Use revenue [--agent ID].");
+    console.log(JSON.stringify(withFinance(finance => finance.budget()), null, 2));
+    return;
+  }
+  if (command === "init" && id && value && (!source || source === "--from" && file)) {
+    console.log(await initializeAgent(id, value, file));
+    return;
+  }
+  if (command === "work" && id && (!value || value === "--unattended") && !source) {
+    const { work } = await import("./agent/worker.js");
+    console.log(JSON.stringify(await work(id, value === "--unattended")));
+    return;
+  }
+  if (command === "fleet-pause" || command === "fleet-resume") {
+    if (id) throw new Error("Use fleet-pause or fleet-resume without arguments.");
+    const { pauseFleet } = await import("./supervisor.js");
+    pauseFleet(command === "fleet-pause");
+    return;
+  }
+  if (command === "unattended" && id) {
+    const disable = value === "off" && !source;
+    const monthly = args.length === 5 && file === "--provider-limits-set" &&
+      [value, source].every(argument => argument && /^\d+$/.test(argument));
+    const legacy = args.length === 6 && args[5] === "--provider-limits-set" &&
+      [value, source, file].every(argument => argument && /^\d+$/.test(argument));
+    if (!disable && !monthly && !legacy) {
+      throw new Error("Use unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set for OpenAI, DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS for OpenRouter, or unattended ID off.");
+    }
+    const { withWorkerLock } = await import("./dispatch-lock.js");
+    const saved = await withWorkerLock(fleetDirectory(), async () => {
+      setUnattended(agentDirectory(id), disable ? undefined : monthly ? {
+        monthlyLimitNanos: Number(value), maxRequestNanos: Number(source),
+      } : {
+        dailyLimitNanos: Number(value), lifetimeLimitNanos: Number(source), maxRequestNanos: Number(file),
+      });
+      return true;
+    });
+    if (!saved) throw new Error("A worker is active. Try again after it completes.");
+    return;
+  }
+  if (command === "supervise" && (!id || id === "--once") && !value) {
+    const { supervise } = await import("./supervisor.js");
+    return supervise(id === "--once");
+  }
+  if (command === "list" && !id) {
+    const { agentIds } = await import("./supervisor.js");
+    console.log(JSON.stringify(agentIds().map(agent => {
+      try { return inspect(agent); } catch { return { id: agent, state: "unavailable" }; }
+    }), null, 2));
+    return;
+  }
+  if (command === "inspect" && id && !value) {
+    console.log(JSON.stringify(inspect(id), null, 2));
+    return;
+  }
+  const agentActions = new Set(["jobs", "enqueue", "message", "pause", "resume", "spend", "review", "reconcile-usage",
+    "schedule", "schedule-stop", "schedules", "job", "skills"]);
+  if (id && agentActions.has(command)) {
+    const directory = agentDirectory(id);
+    loadAgent(directory);
+    const db = createDatabase(stateFile(directory));
+    try {
+      const jobs = new JobStore(db.raw);
+      switch (command) {
+        case "jobs": console.log(JSON.stringify(jobs.recent(), null, 2)); break;
+        case "job": {
+          const job = jobs.get(value ?? "");
+          if (!job) throw new Error("Job not found.");
+          const { jobAttempts } = await import("./inference/openrouter.js");
+          console.log(JSON.stringify({ ...job, attempts: jobAttempts(db.raw, job.id) }, null, 2));
+          break;
+        }
+        case "schedule":
+          if (!value || !source || !/^\d+$/.test(source) || !file) {
+            throw new Error("Use schedule ID TASK INTERVAL_MINUTES PROMPT.");
+          }
+          jobs.schedule(value, file, Number(source) * 60_000, Date.now());
+          break;
+        case "schedule-stop": jobs.stopSchedule(value ?? ""); break;
+        case "schedules": console.log(JSON.stringify(jobs.schedules(), null, 2)); break;
+        case "skills": {
+          const { LearnedSkills } = await import("./agent/learned-skills.js");
+          const skills = new LearnedSkills(db.raw);
+          if (!value) console.log(JSON.stringify(skills.list(), null, 2));
+          else if (source === "off" || (source && /^[1-9]\d*$/.test(source))) {
+            skills.select(value, source === "off" ? null : Number(source));
+          } else throw new Error("Use skills ID [TASK VERSION|off].");
+          break;
+        }
+        case "enqueue":
+          if (!value || source && (source !== "--at" || !file || !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(file))) {
+            throw new Error("Use enqueue ID PROMPT [--at ISO_TIME_WITH_ZONE].");
+          }
+          console.log(jobs.enqueue(value, file ? Date.parse(file) : undefined));
+          break;
+        case "message": console.log(jobs.message(id, value ?? "")); break;
+        case "pause": jobs.pause("Paused by operator."); break;
+        case "resume": jobs.resume(); break;
+        case "spend": console.log(JSON.stringify({ ...readUsage(db.raw), review: usageToReview(db.raw) }, null, 2)); break;
+        case "review":
+          if (!value || (source !== "succeeded" && source !== "failed")) throw new Error("Use review ID JOB succeeded|failed.");
+          jobs.review(value, source);
+          break;
+        case "reconcile-usage":
+          if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS.");
+          reconcileUsage(db.raw, value, Number(source));
+          break;
+      }
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (command === "--version" || command === "-v") {
+    console.log(`Archipelago v${version}`);
+    return;
+  }
+  if (command && command !== "--help" && command !== "-h") throw new Error("See archipelago --help.");
+  const { ordersUsage } = await import("./order-operations.js");
+  const { pilotUsage } = await import("./commercial-pilot-cli.js");
+  console.log(`Archipelago v${version} (${OPENROUTER_MODEL})
+
+  archipelago init ID INSTRUCTIONS [--from STATE_DB]
+  archipelago enqueue ID PROMPT [--at ISO_TIME]
+  archipelago message ID TEXT
+  archipelago jobs ID
+  archipelago job ID JOB
+  archipelago schedule ID TASK INTERVAL_MINUTES PROMPT
+  archipelago schedules ID
+  archipelago schedule-stop ID TASK
+  archipelago skills ID [TASK VERSION|off]
+  archipelago unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set
+  archipelago unattended ID DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS --provider-limits-set
+  archipelago unattended ID off
+  archipelago fleet-pause | fleet-resume
+  archipelago list
+  archipelago inspect ID
+  archipelago spend ID
+  archipelago pause ID
+  archipelago resume ID
+  archipelago review ID JOB succeeded|failed
+  archipelago reconcile-usage ID ATTEMPT COST_NANOS
+  archipelago work ID
+  archipelago supervise [--once]
+  archipelago revenue [--agent ID] --help
+  archipelago ${ordersUsage}
+  archipelago ${pilotUsage}`);
 }
 
-// ─── Entry Point ───────────────────────────────────────────────
-
-main().catch((err) => {
-  logger.error(`Fatal: ${err.message}`);
-  process.exit(1);
+main(process.argv.slice(2)).catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : "Archipelago failed.");
+  process.exitCode = 1;
 });

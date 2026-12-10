@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archipelago component library</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../styles/plain.css">
+  <link rel="stylesheet" href="catalog-page.css">
+</head>
+<body class="ac-scope">
+  <a class="catalog-skip ac-sr-only" href="#components">Skip to components</a>
+  <main class="catalog" id="components" tabindex="-1">
+    <header class="catalog-head">
+      <div>
+        <h1>Archipelago components</h1>
+        <p class="ac-meta">Dark workspace · Standalone CSS examples</p>
+      </div>
+      <a class="ac-button" href="workspace.html">Open workspace example <i class="ph ph-arrow-right" aria-hidden="true"></i></a>
+    </header>
+
+    <div class="catalog-grid">
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-work">
+        <h2 id="catalog-work">Work states</h2>
+        <ul class="catalog-states" aria-label="All work states">
+          <li><span class="ac-status" data-state="running"><span class="ac-mark ac-spinner" aria-hidden="true"></span>Working</span></li>
+          <li><span class="ac-status" data-state="attention"><span class="ac-mark attention-dot" aria-hidden="true"></span>Needs you</span></li>
+          <li><span class="ac-status" data-state="waiting"><i class="ph ph-clock" aria-hidden="true"></i>Waiting</span></li>
+          <li><span class="ac-status" data-state="queued"><span class="ac-mark ac-queued" aria-hidden="true"></span>Queued</span></li>
+          <li><span class="ac-status" data-state="planned"><span class="ac-mark ac-planned" aria-hidden="true"></span>Planned</span></li>
+          <li><span class="ac-status" data-state="done"><i class="ph ph-check-circle" aria-hidden="true"></i>Completed</span></li>
+          <li><span class="ac-status" data-state="failed"><i class="ph ph-x-circle" aria-hidden="true"></i>Failed</span></li>
+          <li><span class="ac-status" data-state="cancelled"><i class="ph ph-minus-circle" aria-hidden="true"></i>Cancelled</span></li>
+          <li><span class="ac-status" data-state="cancelled"><i class="ph ph-minus-circle" aria-hidden="true"></i>Interrupted</span></li>
+          <li><span class="ac-status" data-state="unavailable"><i class="ph ph-clock" aria-hidden="true"></i>Status unavailable</span></li>
+        </ul>
+        <div class="ac-row catalog-run">
+          <img class="ac-runner-icon" src="../assets/codex.png" alt="Codex">
+          <div class="ac-grow">
+            <p class="ac-label">Normalise CSV rows</p>
+            <p class="ac-meta">GPT-5.4 · High effort</p>
+          </div>
+          <div class="ac-status" id="sandbox-run-state"></div>
+        </div>
+        <p class="ac-meta" id="sandbox-elapsed"></p>
+        <div class="ac-toolbar" aria-label="Set fixture run state">
+          <button type="button" class="ac-button" data-fixture-state="running">Start</button>
+          <button type="button" class="ac-button" data-fixture-state="attention">Request review</button>
+          <button type="button" class="ac-button" data-fixture-state="done">Complete</button>
+          <button type="button" class="ac-button ac-button--quiet" data-fixture-state="stale">Lose connection</button>
+        </div>
+        <div class="ac-sr-only" id="fixture-announcement" role="status" aria-atomic="true"></div>
+      </section>
+
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-tabs-heading">
+        <h2 id="catalog-tabs-heading">Context tabs and sources</h2>
+        <div class="ac-vertical" data-ac-tabs>
+          <div class="ac-tabs ac-tabs--context" role="tablist" aria-label="Example job context">
+            <button type="button" class="ac-tab" role="tab" id="catalog-tab-home" aria-controls="catalog-panel-home" aria-selected="true">Home</button>
+            <button type="button" class="ac-tab" role="tab" id="catalog-tab-sources" aria-controls="catalog-panel-sources" aria-selected="false" tabindex="-1">Sources</button>
+            <button type="button" class="ac-tab" role="tab" id="catalog-tab-files" aria-controls="catalog-panel-files" aria-selected="false" tabindex="-1">Files</button>
+          </div>
+          <section role="tabpanel" id="catalog-panel-home" aria-labelledby="catalog-tab-home" tabindex="0">
+            <details class="ac-disclosure" open>
+              <summary><i class="ph ph-caret-right" aria-hidden="true"></i> Needs you</summary>
+              <div class="ac-disclosure__body">
+                <button type="button" class="ac-row" data-ac-dialog="catalog-review" aria-haspopup="dialog">
+                  <span class="ac-status" data-state="attention" aria-hidden="true"><span class="ac-mark attention-dot"></span></span>
+                  <span class="ac-grow">#24 Review the freight assumptions</span><span class="ac-time">now</span>
+                </button>
+              </div>
+            </details>
+          </section>
+          <section class="ac-vertical" role="tabpanel" id="catalog-panel-sources" aria-labelledby="catalog-tab-sources" tabindex="0" hidden>
+            <button type="button" class="ac-source" data-ac-dialog="catalog-source" aria-haspopup="dialog">
+              <i class="ph ph-file-csv" aria-hidden="true"></i>
+              <span><span class="ac-source__title">Supplier quote · Q-184.csv</span><span class="ac-source__meta">Uploaded file · Used in this run</span></span>
+              <i class="ph ph-caret-right" aria-hidden="true"></i>
+            </button>
+            <div class="ac-source">
+              <i class="ph ph-link-simple" aria-hidden="true"></i>
+              <span><span class="ac-source__title">Partner rate sheet</span><span class="ac-source__meta">Access required</span></span>
+            </div>
+          </section>
+          <section role="tabpanel" id="catalog-panel-files" aria-labelledby="catalog-tab-files" tabindex="0" hidden>
+            <div class="ac-feedback"><p class="ac-label">No files in this chat</p><p>Files you add to the chat will appear here.</p></div>
+          </section>
+        </div>
+        <button type="button" class="ac-chip" data-ac-dialog="catalog-source" aria-haspopup="dialog">
+          <i class="ph ph-file-csv" aria-hidden="true"></i><span class="ac-chip__label">Q-184.csv</span>
+        </button>
+        <button type="button" class="ac-chip" data-ac-dialog="catalog-review" aria-haspopup="dialog">
+          <span class="ac-status" data-state="attention" aria-hidden="true"><span class="ac-mark attention-dot"></span></span>
+          <span class="ac-chip__label">#24 Review freight assumptions</span>
+        </button>
+      </section>
+
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-navigation">
+        <h2 id="catalog-navigation">Navigation and activity</h2>
+        <a class="ac-row ac-row--agent" aria-current="page" href="workspace.html">
+          <span class="ac-avatar">
+            <img src="../assets/coral.png" alt="">
+            <span class="ac-status" data-state="running" aria-hidden="true"><span class="ac-mark ac-spinner"></span></span>
+          </span>
+          <span class="ac-grow"><strong class="ac-label ac-truncate">Coral</strong><span class="ac-meta">3 working</span></span>
+          <i class="ph ph-caret-right" aria-hidden="true"></i>
+        </a>
+        <div class="ac-tree">
+          <div class="ac-row">
+            <img class="ac-runner-icon" src="../assets/claude.png" alt="Claude Code">
+            <span class="ac-grow ac-truncate">review-freight-quote</span><span class="ac-time">6m</span>
+          </div>
+        </div>
+        <div class="ac-row ac-row--event">
+          <img class="ac-runner-icon" src="../assets/codex.png" alt="Codex">
+          <span>Finished <strong class="ac-label">normalise-csv-rows</strong></span>
+          <span class="ac-meta">GPT-5.4 · 2m 41s</span>
+        </div>
+        <p class="ac-prose">I matched <strong>18 of 18</strong> SKUs and kept the surcharge outside <code>landed_cost</code>.</p>
+        <details class="ac-disclosure">
+          <summary>Worked for 6m 12s <i class="ph ph-caret-right" aria-hidden="true"></i></summary>
+          <div class="ac-disclosure__body">
+            <div class="ac-row">
+              <img class="ac-runner-icon" src="../assets/codex.png" alt="">
+              <span class="ac-grow"><span class="ac-label ac-truncate">Normalise CSV rows</span><span class="ac-meta">Codex · GPT-5.4 · High effort</span></span>
+              <span class="ac-time">2m 41s</span>
+            </div>
+          </div>
+        </details>
+        <div class="ac-reply"><p>Keep the surcharge separate for review.</p></div>
+      </section>
+
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-controls">
+        <h2 id="catalog-controls">Composer, models, and usage</h2>
+        <form class="ac-composer" id="catalog-composer">
+          <label class="ac-sr-only" for="catalog-note">Add a fixture note</label>
+          <textarea id="catalog-note" placeholder="Add a note to this example…" required></textarea>
+          <div class="ac-toolbar">
+            <button type="button" class="ac-button ac-button--quiet ac-button--icon" data-ac-dialog="catalog-source" aria-label="Reference files">
+              <i class="ph ph-paperclip" aria-hidden="true"></i>
+            </button>
+            <span class="ac-grow"></span>
+            <button type="button" class="ac-button ac-button--quiet" data-ac-dialog="catalog-model" aria-haspopup="dialog">
+              <img class="ac-runner-icon" src="../assets/codex.png" alt=""> GPT-5.4 <span class="ac-meta">High</span>
+            </button>
+            <button type="submit" class="ac-send" aria-label="Add example note"><i class="ph ph-arrow-up" aria-hidden="true"></i></button>
+          </div>
+        </form>
+        <p class="ac-meta" id="catalog-note-output" role="status"></p>
+        <div class="ac-toolbar">
+          <span class="ac-usage"><img class="ac-runner-icon" src="../assets/claude.png" alt=""><meter min="0" max="100" value="38" aria-label="Claude Code example usage"></meter>38%</span>
+          <span class="ac-usage"><img class="ac-runner-icon" src="../assets/codex.png" alt=""><meter min="0" max="100" value="12" aria-label="Codex example usage"></meter>12%</span>
+        </div>
+        <label class="ac-meta" for="catalog-filter">Filter files</label>
+        <input class="ac-field" id="catalog-filter" type="search" placeholder="Find a file" aria-controls="example-files">
+        <ul class="catalog-file-list" id="example-files"><li>Q-184.csv</li><li>landed-cost-draft.csv</li></ul>
+        <p id="catalog-no-files" class="ac-meta" role="status" hidden>No matching files.</p>
+      </section>
+
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-feedback">
+        <h2 id="catalog-feedback">Feedback and availability</h2>
+        <div class="ac-feedback" role="status">
+          <p class="ac-meta"><i class="ph ph-clock" aria-hidden="true"></i> Loading sources</p>
+        </div>
+        <div class="ac-feedback" data-tone="error">
+          <p class="ac-label">Source unavailable</p>
+          <p>The connector timed out. The last confirmed records are still available.</p>
+        </div>
+        <div class="ac-feedback" data-tone="success">
+          <p class="ac-label">Comparison draft ready</p>
+          <button class="ac-button" type="button" data-ac-dialog="catalog-source">View input</button>
+        </div>
+      </section>
+
+      <section class="ac-panel catalog-panel" aria-labelledby="catalog-palette">
+        <h2 id="catalog-palette">Core palette</h2>
+        <dl class="catalog-palette">
+          <div><dt class="bg-canvas">Canvas</dt><dd>#151515</dd></div>
+          <div><dt class="bg-sidebar">Sidebar</dt><dd>#2A2A2A</dd></div>
+          <div><dt class="bg-context">Inspector</dt><dd>#171717</dd></div>
+          <div><dt class="bg-selected">Selected</dt><dd>#403F3F</dd></div>
+          <div><dt class="bg-accent">Active tab</dt><dd>#F0F0F0</dd></div>
+          <div><dt class="bg-working">Working</dt><dd>#E2B53E</dd></div>
+          <div><dt class="bg-attention">Needs you</dt><dd>#E87B35</dd></div>
+          <div><dt class="bg-done">Completed</dt><dd>#A0ECB1</dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+  <dialog class="ac-dialog" id="catalog-source" aria-labelledby="catalog-source-title">
+    <header class="ac-dialog__header">
+      <h2 id="catalog-source-title" class="ac-label">Supplier quote · Q-184.csv</h2>
+      <form method="dialog"><button type="submit" class="ac-button ac-button--quiet ac-button--icon" aria-label="Close source"><i class="ph ph-x" aria-hidden="true"></i></button></form>
+    </header>
+    <div class="ac-dialog__content ac-vertical">
+      <p class="ac-meta">Fixture upload · Used in this run · 24 rows</p>
+      <p class="ac-prose">Row 11 lists the base freight charge and a separate surcharge. The comparison keeps them as separate columns.</p>
+    </div>
+  </dialog>
+  <dialog class="ac-dialog ac-dialog--drawer" id="catalog-review" aria-labelledby="catalog-review-title">
+    <header class="ac-dialog__header">
+      <h2 id="catalog-review-title" class="ac-label">Review the freight assumptions</h2>
+      <form method="dialog"><button type="submit" class="ac-button ac-button--quiet ac-button--icon" aria-label="Close review"><i class="ph ph-x" aria-hidden="true"></i></button></form>
+    </header>
+    <div class="ac-dialog__content ac-vertical">
+      <p class="ac-prose">Coral is waiting for the owner to confirm which charge belongs in the delivered total.</p>
+      <button type="button" class="ac-chip" data-ac-dialog="catalog-source" aria-haspopup="dialog">Open supporting quote</button>
+    </div>
+  </dialog>
+  <dialog class="ac-dialog" id="catalog-model" aria-labelledby="catalog-model-title">
+    <header class="ac-dialog__header">
+      <h2 id="catalog-model-title" class="ac-label">GPT-5.4</h2>
+      <form method="dialog"><button type="submit" class="ac-button ac-button--quiet ac-button--icon" aria-label="Close model details"><i class="ph ph-x" aria-hidden="true"></i></button></form>
+    </header>
+    <div class="ac-dialog__content"><p class="ac-prose">This example records Codex with high effort. The workspace example includes a model picker.</p></div>
+  </dialog>
+
+  <script type="module" src="catalog.mjs"></script>
+</body>
+</html>

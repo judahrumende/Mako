@@ -1,0 +1,6 @@
+/* Standalone v4 entry. In an existing Tailwind build, import plain.css and theme.css into its CSS entry. */
+@import "tailwindcss" source(none);
+@import "./plain.css";
+@import "./theme.css";
+
+@source "../examples";

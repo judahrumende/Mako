@@ -1,0 +1,304 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDashboardServer } from "../dashboard/server.js";
+import { checkOnlinePayInvoices } from "../dashboard/onlinepay.js";
+import { withFinance } from "../manual-finance.js";
+import Database from "better-sqlite3";
+import { chromium } from "playwright";
+import { createConfiguredAgent } from "../local-config.js";
+import { addSalesLead, qualifySalesLead, recordSalesReply } from "../sales.js";
+import { runOrders } from "../order-operations.js";
+
+describe("OnlinePay checkout", () => {
+  let home: string;
+  let server: ReturnType<typeof createDashboardServer>;
+  let origin: string;
+  const entityId = randomUUID();
+  const checkoutId = randomUUID();
+  const transactionId = randomUUID();
+  const connection = {
+    action: "connect", mode: "test", userId: randomUUID(), apiKey: "fixture-merchant-key",
+    entityId, contractId: randomUUID(), threeDsId: randomUUID(),
+  };
+  let checkout: Record<string, unknown>;
+  let transaction: Record<string, unknown>;
+  let related: Record<string, unknown>[];
+  let creates: number;
+  let lostResponse: boolean;
+  let expectedAmount: number;
+
+  beforeEach(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-onlinepay-"));
+    vi.stubEnv("ARCHIPELAGO_HOME", home);
+    vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "");
+    creates = 0;
+    lostResponse = false;
+    expectedAmount = 1250;
+    checkout = {};
+    transaction = {};
+    related = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === "127.0.0.1") return realFetch(input, init);
+      expect(url.origin).toBe(process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1"
+        ? "https://au.gsc.verifone.cloud" : "https://cst.test-gsc.vfims.com");
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `Basic ${Buffer.from(`${connection.userId}:${connection.apiKey}`).toString("base64")}`);
+      if (url.pathname.endsWith("/v2/checkout") && init?.method === "POST") {
+        creates++;
+        const body = JSON.parse(String(init.body));
+        expect(body).toMatchObject({ entity_id: entityId, currency_code: "AUD", amount: expectedAmount, interaction_type: "PAYMENT_LINK",
+          configurations: {
+            card: { payment_contract_id: connection.contractId, capture_now: true,
+              threed_secure: { enabled: true, threeds_contract_id: connection.threeDsId } },
+            apple_pay: { capture_now: true, card: { payment_contract_id: connection.contractId, sca_compliance_level: "NONE" } },
+            google_pay: { capture_now: true, card: { payment_contract_id: connection.contractId, sca_compliance_level: "WALLET",
+              threed_secure: { threeds_contract_id: connection.threeDsId } } },
+          } });
+        checkout = { ...body, id: checkoutId, url: `https://cst.checkout.verifone.cloud/v2/checkout/${checkoutId}/view` };
+        if (lostResponse) throw new Error("Fixture lost the response after creating a checkout.");
+        return Response.json({ id: checkout.id, url: checkout.url });
+      }
+      if (url.pathname.endsWith("/v2/checkout")) {
+        return Response.json(String(url.searchParams.get("search")).includes(String(checkout.merchant_reference)) ? [checkout] : []);
+      }
+      if (url.pathname.endsWith(`/v2/checkout/${checkoutId}`)) return Response.json(checkout);
+      if (url.pathname.endsWith(`/v2/transaction/${transactionId}`)) return Response.json(transaction);
+      if (url.pathname.endsWith("/v2/transactions")) return Response.json([transaction, ...related]);
+      throw new Error(`Unexpected fixture request: ${url.pathname}`);
+    });
+    server = createDashboardServer();
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected the dashboard port.");
+    origin = `http://127.0.0.1:${address.port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  const post = (payload: object, source = origin) => fetch(`${origin}/api/onlinepay`, {
+    method: "POST", headers: { Origin: source, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+
+  it("recovers a lost creation response and verifies only an exact, active captured sale", async () => {
+    expect((await post(connection, "https://example.test")).status).toBe(403);
+    expect((await post({ ...connection, mode: "live" })).status).toBe(400);
+    const connected = await (await post(connection)).json();
+    expect(connected.connections).toEqual([{ mode: "test", entityId }]);
+    expect(JSON.stringify(connected)).not.toContain(connection.apiKey);
+    const draft = { action: "create", mode: "test", id: randomUUID(), description: "Fixture invoice", amountAud: "12.50" };
+    lostResponse = true;
+    const first = await (await post(draft)).json();
+    expect(first.invoices[0].state).toBe("creating");
+    expect((await post({ ...draft, id: randomUUID() })).status).toBe(400);
+    const recovered = await (await post(draft)).json();
+    expect(recovered.invoices[0].state).toBe("awaiting");
+    expect(creates).toBe(1);
+    const reference = recovered.invoices[0].reference;
+    const check = () => post({ action: "check", reference }).then(response => response.json());
+    checkout.transaction_id = transactionId;
+    transaction = {
+      id: transactionId, entity_id: entityId, merchant_reference: reference, currency_code: "AUD",
+      amount: "12.50", transaction_type: "SALE", transaction_status: "APPROVED",
+      payment_summary: { captured_amount: "12.49" },
+    };
+    expect((await check()).invoices[0].state).toBe("review");
+    transaction.payment_summary = { captured_amount: "12.50" };
+    transaction.entity_id = randomUUID();
+    expect((await check()).invoices[0].state).toBe("review");
+    transaction.entity_id = entityId;
+    transaction.transaction_status = "AUTHORISED";
+    transaction.payment_summary = { captured_amount: "0.00" };
+    expect((await check()).invoices[0].state).toBe("review");
+    transaction.payment_summary = { captured_amount: "12.50" };
+    expect((await check()).invoices[0].state).toBe("captured");
+    expect((await check()).invoices[0].state).toBe("captured");
+    related = [{ id: randomUUID(), parent_id: transactionId, transaction_type: "REFUND", transaction_status: "APPROVED" }];
+    const db = new Database(path.join(home, "onlinepay.db"));
+    db.prepare("UPDATE merchant_invoices SET checkedAt = 0").run();
+    db.close();
+    await checkOnlinePayInvoices();
+    const latest = await (await fetch(`${origin}/api/onlinepay`)).json();
+    expect(latest.invoices[0].state).toBe("held");
+    related = [];
+    expect((await check()).invoices[0].state).toBe("held");
+    expect(withFinance(finance => finance.budget()).revenueCents).toBe(0);
+    expect(creates).toBe(1);
+    expect(fs.statSync(path.join(home, "onlinepay-credentials.db")).mode & 0o777).toBe(0o600);
+  });
+
+  it("requires explicit live approval and keeps merchant card receipts separate from bank deposits", async () => {
+    vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
+    expect((await post({ ...connection, mode: "live" })).status).toBe(200);
+    const draft = { action: "create", mode: "live", id: randomUUID(), description: "Fixture invoice", amountAud: "12.50" };
+    expect((await post(draft)).status).toBe(400);
+    expect(creates).toBe(0);
+    const opened = await (await post({ ...draft, approved: true })).json();
+    expect(opened.invoices[0]).toMatchObject({ mode: "live", state: "awaiting" });
+    checkout.transaction_id = transactionId;
+    transaction = {
+      id: transactionId, entity_id: entityId, merchant_reference: checkout.merchant_reference, currency_code: "AUD",
+      amount: "12.50", transaction_type: "SALE", transaction_status: "APPROVED",
+      payment_summary: { captured_amount: "12.50" },
+    };
+    const checked = await (await post({ action: "check", reference: opened.invoices[0].reference })).json();
+    expect(checked.invoices[0].state).toBe("captured");
+    expect(withFinance(finance => finance.budget()).revenueCents).toBe(0);
+  });
+
+  it("links a live checkout to an accepted report and queues only after an exact net bank settlement", async () => {
+    vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    expectedAmount = 29900;
+    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review paid work.", openRouterKey: "fixture-model" });
+    withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
+    expect((await post({ action: "save-business-identity", name: "Fixture Business", abn: "51824753556",
+      contact: "fixture@example.net", gst: "not-registered", approved: true })).status).toBe(200);
+    const lead = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested a quote." }).lead;
+    qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.");
+    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: "Accept AUD 299 and the exact scope.", receivedAt: Date.now() });
+    const api = (route: string, body: object) => fetch(`${origin}${route}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const order = await (await api("/api/sales", { action: "invoice", id: lead.id, replyId: "fixture-accepted",
+      approved: true, approvedFiles: true, before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
+    const sales = await (await fetch(`${origin}/api/sales`)).json();
+    const draft = sales.leads[0].messages.find((message: { orderId: string }) => message.orderId === order.id);
+    expect((await post({ ...connection, mode: "live" })).status).toBe(200);
+    expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: false })).status).toBe(400);
+    lostResponse = true;
+    expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: true })).status).toBe(400);
+    const recovered = await (await api("/api/sales", { action: "card-checkout", id: draft.id, approved: true })).json();
+    expect(recovered.body).toContain(checkout.url);
+    expect(recovered.body).not.toContain("Account number");
+    expect(creates).toBe(1);
+    expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "awaiting_payment" });
+    expect((await api("/api/payments/chief-of-staff", { action: "confirm", id: order.id, statementId: "direct-bank",
+      amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(400);
+    const reference = String(checkout.merchant_reference);
+    checkout.transaction_id = transactionId;
+    transaction = { id: transactionId, entity_id: entityId, merchant_reference: reference, currency_code: "AUD",
+      amount: "299.00", transaction_type: "SALE", transaction_status: "APPROVED", payment_summary: { captured_amount: "299.00" } };
+    expect((await (await post({ action: "check", reference })).json()).invoices[0]).toMatchObject({ state: "captured", settled: false });
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
+    const batch = { action: "settle-batch", batchId: "batch-1", statementId: "bank-1", amountAud: "294.81", date: "2026-12-06",
+      csv: `reference,transactionId,grossAud,feeAud\n${reference},${transactionId},299.00,4.19`, approved: true };
+    expect((await post({ ...batch, amountAud: "299.00" })).status).toBe(400);
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
+    expect((await post(batch)).status).toBe(200);
+    expect((await post(batch)).status).toBe(200);
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toMatchObject([{ amountCents: 29481, statementId: "BANK-1" }]);
+    expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "queued", jobState: "succeeded" });
+    const prepared = await runOrders("chief-of-staff", ["prepare-delivery", order.id]);
+    expect(prepared).toMatchObject({ recipient: "buyer@example.net" });
+    await runOrders("chief-of-staff", ["record-delivery", order.id, "fixture-delivery"]);
+    expect((await api("/api/growth", { action: "accept", id: order.id, customerId: "fixture-independent",
+      evidence: "Buyer confirmed delivery.", deliveryCostCents: 0, approved: true })).status).toBe(200);
+    const growth = await (await fetch(`${origin}/api/growth`)).json();
+    expect(growth).toMatchObject({ acceptedCents: 29900, revenueCents: 29481, contributionCents: 29481 });
+    related = [{ id: randomUUID(), parent_id: transactionId, transaction_type: "REFUND", transaction_status: "APPROVED" }];
+    expect((await (await post({ action: "check", reference })).json()).invoices[0]).toMatchObject({ state: "held", settled: false });
+    expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "reversed" });
+    expect((await (await fetch(`${origin}/api/growth`)).json()).acceptedCents).toBe(0);
+    const adjustment = { action: "record-adjustment", reference, statementId: "refund-1", refundAud: "299.00",
+      feeAud: "5.00", date: "2026-12-06", evidence: "Actual merchant debit", approved: true };
+    expect((await post(adjustment)).status).toBe(200);
+    expect((await post(adjustment)).status).toBe(200);
+    expect(withFinance(finance => finance.budget())).toMatchObject({ revenueCents: -919, cardDebitsCents: 30400 });
+    expect((await (await fetch(`${origin}/api/growth`)).json())).toMatchObject({ acceptedCents: 0, contributionCents: -919 });
+  });
+
+  it("connects and reconciles a test invoice from the responsive Finance view", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      const pageErrors: string[] = [];
+      page.on("pageerror", error => pageErrors.push(error.message));
+      await page.goto(`${origin}/agents/new`);
+      await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await page.getByRole("button", { name: "Continue with this amount" }).click();
+      expect(await page.getByRole("link", { name: "set up Westpac OnlinePay" }).getAttribute("href")).toBe("/finance?tab=checkout");
+      await page.goto(`${origin}/finance?tab=checkout`);
+      await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
+      expect(await page.getByLabel("API key", { exact: true }).isVisible()).toBe(false);
+      await page.getByRole("button", { name: "Connect Westpac", exact: true }).click();
+      await page.getByText("Not connected", { exact: true }).waitFor();
+      for (const [label, value] of [
+        ["User ID", connection.userId], ["API key", connection.apiKey], ["Entity ID", entityId],
+        ["Payment provider contract ID", connection.contractId], ["3D Secure contract ID", connection.threeDsId],
+      ]) await page.getByLabel(label, { exact: true }).fill(value);
+      await page.getByRole("button", { name: "Check and save connection" }).click();
+      await page.getByText("Connected.", { exact: true }).waitFor();
+      await page.getByText("Payment settings", { exact: true }).click();
+      await page.getByText("API access checked", { exact: true }).waitFor();
+      expect(await page.getByLabel("API key", { exact: true }).inputValue()).toBe("");
+      await page.getByText("Payment settings", { exact: true }).click();
+      await page.getByText("New invoice", { exact: true }).click();
+      await page.getByLabel("Amount (AUD)", { exact: true }).fill("12.50");
+      await page.getByRole("button", { name: "Create test invoice" }).click();
+      const pay = page.getByRole("link", { name: /Pay Supplier price audit/ });
+      await pay.waitFor();
+      const checkoutUrl = `https://cst.checkout.verifone.cloud/v2/checkout/${checkoutId}/view`;
+      expect(await pay.getAttribute("href")).toBe(checkoutUrl);
+      expect(await pay.textContent()).toBe("Pay");
+      expect(await page.getByRole("button", { name: "Check payment" }).isVisible()).toBe(false);
+      await page.context().route(checkoutUrl, route => route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Hosted checkout fixture</h1>" }));
+      const popupPromise = page.waitForEvent("popup");
+      await pay.click();
+      const popup = await popupPromise;
+      await popup.getByRole("heading", { name: "Hosted checkout fixture" }).waitFor();
+      expect(popup.url()).toBe(checkoutUrl);
+      await popup.close();
+      checkout.transaction_id = transactionId;
+      transaction = {
+        id: transactionId, entity_id: entityId, merchant_reference: checkout.merchant_reference, currency_code: "AUD",
+        amount: "12.50", transaction_type: "SALE", transaction_status: "APPROVED",
+        payment_summary: { captured_amount: "12.50" },
+      };
+      await page.getByText("Details", { exact: true }).click();
+      await page.getByRole("button", { name: "Check payment" }).click();
+      await page.getByText("Paid by card", { exact: true }).waitFor();
+      expect(await pay.isVisible()).toBe(false);
+      await page.reload();
+      await page.getByText("Paid by card", { exact: true }).waitFor();
+      await page.getByText("Checkout preview", { exact: true }).click();
+      await page.locator("#onlinepay-walkthrough .ss-stage[data-still]").waitFor();
+      await page.locator("#onlinepay-walkthrough .ap-checkout-result[data-verified]").waitFor();
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        if (width < 620) await page.locator("#onlinepay-walkthrough .ss-stage[data-layout=compact]").waitFor();
+        await page.waitForFunction(() => {
+          const stage = document.querySelector("#onlinepay-walkthrough .ss-stage");
+          const frame = document.querySelector("#onlinepay-walkthrough .ss-fit");
+          return stage && frame && stage.getBoundingClientRect().width <= frame.getBoundingClientRect().width + 1;
+        });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+        expect(await page.locator("#onlinepay-walkthrough .ap-checkout-title").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        const proof = process.env.ONLINEPAY_PROOF_DIR;
+        if (proof) {
+          await page.screenshot({ path: path.join(proof, `finance-${width}.png`), fullPage: true });
+          await page.locator("#onlinepay-walkthrough .ss-fit").screenshot({ path: path.join(proof, `example-${width}.png`) });
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.getByRole("button", { name: "Replay checkout example" }).click();
+      await page.locator("#onlinepay-walkthrough [data-target=create]").waitFor();
+      await page.locator("#onlinepay-walkthrough [data-target=check]").waitFor();
+      await page.locator("#onlinepay-walkthrough .ap-checkout-result[data-verified]").waitFor({ timeout: 15000 });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+});

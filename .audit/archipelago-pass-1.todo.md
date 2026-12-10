@@ -1,0 +1,10 @@
+- [x] Read the Poteto principles and frame the local conversion.
+- [x] Design and sequence the work around the pre-change checkout.
+- [x] Record the Node 22 and pinned pnpm baseline.
+- [x] Rename package identities and verify frozen install and build.
+- [x] Remove upstream defaults from install and update paths.
+- [x] Align current setup docs and CI with the built commands.
+- [x] Verify the real CLI, packages, dashboard, and test results. The broad suite has pre-existing gaps.
+- [x] Write the Pass 2 handoff and audit the decision trail. An independent reviewer checked the logs and artifacts; the harness used the session model.
+- skip: architecture design and parallel implementation. The package names are prescribed and several edits overlap existing local changes.
+- skip: remote changes and publishing. No owner-controlled destination was supplied.

@@ -1,0 +1,7 @@
+- [x] Read the Principles section of poteto-mode.
+- [x] Phase A: Frame the requested multi-agent product, money boundary, and no-deployment limit.
+- [x] Phase B: Research this checkout, upstream reports, provider behavior, and security guidance.
+- [x] Phase B: Compare shared parent-child storage with a separate portfolio control plane.
+- [x] Phase B: Write the sequenced plan with dependencies, file areas, and proof gates.
+- [ ] Phase C: Wait for the operator's explicit go before implementation.
+- skip: implementation, live funding, sandbox provisioning, deployment, and customer outreach are not authorized by this planning request.

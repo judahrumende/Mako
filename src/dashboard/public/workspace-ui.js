@@ -1,0 +1,312 @@
+export function el(tag, className, ...children) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  item.append(...children.filter(child => child !== null && child !== undefined));
+  return item;
+}
+
+export function workspaceIcon(name, className) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  if (className) svg.setAttribute("class", className);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", `/workspace-icons.svg#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+export function link(label, href, className = "ws-link") {
+  const item = el("a", className, label);
+  item.href = href;
+  return item;
+}
+
+export function button(label, action, className = "button button-quiet") {
+  const item = el("button", className, label);
+  item.type = "button";
+  item.addEventListener("click", action);
+  return item;
+}
+
+export const primary = "button button-primary";
+export const quiet = "button button-quiet";
+export const noAgentsMessage = "You don’t have any agents yet.";
+
+export function agentSetupEmpty() {
+  return el("section", "ws-panel ws-agent-empty",
+    el("h2", "", noAgentsMessage),
+    link("Set up an agent", "/agents/new", primary));
+}
+
+export const agentPath = id => id === "new" ? "/agents?agent=new" : `/agents/${encodeURIComponent(id)}`;
+export const jobPath = (agent, id) => `/jobs/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`;
+export const proposalPath = id => `/inbox/worker-proposals/${encodeURIComponent(id)}`;
+
+export async function get(url, options = {}) {
+  const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000), ...options });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw Object.assign(new Error(data?.error ?? "Couldn’t check the local workspace."), { status: response.status });
+  return data;
+}
+
+export const localTime = time => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time);
+export const aud = cents => new Intl.NumberFormat(undefined, { style: "currency", currency: "AUD", currencyDisplay: "code" }).format(cents / 100);
+
+export function badge(label, tone) {
+  const item = el("span", "ws-status", label);
+  if (tone) item.dataset.tone = tone;
+  return item;
+}
+
+export function agentStatus(agent) {
+  if (agent.state === "unavailable") return badge("Unavailable", "error");
+  if (agent.state === "running") return agent.fresh === true
+    ? badge(agent.activity === "Waiting for response" ? agent.activity : "Running", "active") : badge("Unconfirmed", "warn");
+  if (agent.needsKey) return badge("Needs a key", "warn");
+  if (agent.state === "paused") return badge("Paused");
+  if (agent.attentionCount > 0) return badge("Needs review", "warn");
+  if (agent.state === "queued" && Date.parse(agent.nextJobAt) > Date.now()) return badge("Scheduled");
+  if (agent.state === "queued") return badge("Queued");
+  return badge("Idle");
+}
+
+export function jobStatus(job) {
+  switch (job.state) {
+    case "running": return job.fresh === true ? badge(job.activity === "Waiting for response" ? job.activity : "Running", "active") : badge("Unconfirmed", "warn");
+    case "succeeded": return badge("Completed", "success");
+    case "failed": return badge("Failed", "error");
+    case "needs_review": return badge("Needs review", "warn");
+    case "queued": return badge(new Date(job.dueAt).getTime() > Date.now() ? "Scheduled" : "Queued");
+    default: return badge("Check required", "warn");
+  }
+}
+
+export function recordedTime(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? localTime(date) : null;
+}
+
+export function jobTime(job) {
+  if (["succeeded", "failed"].includes(job.state)) return recordedTime(job.finishedAt) ?? "Completion time unavailable";
+  if (job.state === "running") {
+    const latest = recordedTime(job.lastEventAt);
+    const started = recordedTime(job.startedAt);
+    return latest ? `Last event ${latest}` : started ? `Started ${started}` : "Execution time unavailable";
+  }
+  if (job.state === "needs_review") return "Owner decision required";
+  const due = recordedTime(job.dueAt);
+  return due ? `${new Date(job.dueAt).getTime() > Date.now() ? "Scheduled for" : "Due"} ${due}` : "Due time unavailable";
+}
+export function agentAvatar({ name, id }, avatarSelection) {
+  const initials = name.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase();
+  const avatar = el("span", "ws-avatar", initials || "A");
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.dataset.tone = String(Array.from(id).reduce((value, char) => value + char.codePointAt(0), 0) % 4);
+  if (avatarSelection === "initials") avatar.removeAttribute("data-tone");
+  else if (["ink", "sage", "rose", "violet"].includes(avatarSelection)) avatar.dataset.tone = avatarSelection;
+  else if (typeof avatarSelection === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(avatarSelection)) {
+    const image = el("img");
+    image.src = avatarSelection;
+    image.alt = "";
+    image.addEventListener("error", () => { avatar.textContent = initials || "A"; }, { once: true });
+    avatar.replaceChildren(image);
+  }
+  return avatar;
+}
+
+export function row({ title, subtitle, href, end, identity, avatarSelection }) {
+  const item = href ? link("", href, "ws-row") : el("div", "ws-row");
+  if (identity) item.append(agentAvatar({ name: title, id: identity }, avatarSelection));
+  item.append(el("span", "ws-row-text", el("strong", "", title), subtitle ? el("small", "", subtitle) : null));
+  if (end) item.append(end);
+  return el("li", "", item);
+}
+
+export function rowList(rows, empty) {
+  return rows.length ? el("ul", "ws-list", ...rows) : el("p", "ws-empty", empty);
+}
+
+export function heading(title, description, action) {
+  return el("header", "ws-heading", el("div", "", el("h1", "", title), description ? el("p", "", description) : null), action);
+}
+
+export function section(title, child, action) {
+  return el("section", "", el("div", "ws-section-head", el("h2", "", title), action), child);
+}
+
+export function setCurrent(item) {
+  item.setAttribute("aria-current", "page");
+  return item;
+}
+
+export function warning(message) {
+  const notice = el("p", "ws-warning", message);
+  notice.setAttribute("role", "status");
+  return notice;
+}
+
+export const pendingKey = "archipelago.pending-run";
+export function readAgentJobDraft(id) {
+  try { return (sessionStorage.getItem(`archipelago.agent-job-draft:${id}`) ?? "").slice(0, 4000); }
+  catch { return ""; }
+}
+
+export function saveAgentJobDraft(id, text) {
+  try {
+    const key = `archipelago.agent-job-draft:${id}`;
+    if (text) sessionStorage.setItem(key, text.slice(0, 4000));
+    else sessionStorage.removeItem(key);
+  } catch {}
+}
+
+export function readPendingRun() {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
+    if (/^[a-z][a-z0-9-]{0,31}$/.test(value?.agent ?? "") &&
+        /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value?.requestId ?? "")) {
+      return { agent: value.agent, requestId: value.requestId };
+    }
+  } catch {}
+}
+
+export function jobProgress(job, track = el("ol", "ws-job-progress")) {
+  const status = jobStatus(job);
+  const stage = job.state === "queued" ? 0 : job.state === "succeeded" ? 2 : 1;
+  const step = status.textContent;
+  if (!track.childElementCount) {
+    track.setAttribute("aria-label", "Job progress");
+    track.append(...["Start", "Work", "Result"].map(label => el("li", "", label)));
+  }
+  if (track.dataset.step === step && track.dataset.stage === String(stage)) return track;
+  track.dataset.step = step;
+  track.dataset.stage = String(stage);
+  track.dataset.tone = status.dataset.tone ?? "neutral";
+  [...track.children].forEach((item, index) => {
+    if (index === stage) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.textContent = index === stage ? step : ["Start", "Work", "Result"][index];
+  });
+  return track;
+}
+
+export function comparisonBar(value, maximum, target) {
+  const bar = el("span", "ws-comparison-bar", el("span", ""));
+  bar.setAttribute("aria-hidden", "true");
+  bar.style.setProperty("--bar-value", `${value / maximum * 100}%`);
+  if (target !== undefined) {
+    bar.classList.add("ws-target-bar");
+    bar.style.setProperty("--bar-target", `${target / maximum * 100}%`);
+  }
+  return bar;
+}
+
+const supplierPrice = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const supplierDelta = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", signDisplay: "exceptZero" });
+const changeKinds = ["Price changed", "Added", "Missing"];
+
+function supplierChange({ beforeCents, afterCents }) {
+  return beforeCents === null ? 1 : afterCents === null ? 2 : 0;
+}
+
+function priceChangeLabel(before, after) {
+  const change = after - before;
+  const amount = supplierDelta.format(change / 100);
+  if (before <= 0) return el("span", "ws-price-delta", amount);
+  const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" });
+  return el("span", "ws-price-delta", amount, el("small", "ws-meta", percent.format(change / before)));
+}
+
+function pricedItem({ sku, beforeCents, afterCents }, scale) {
+  const before = beforeCents === null ? "—" : supplierPrice.format(beforeCents / 100);
+  const after = afterCents === null ? "—" : supplierPrice.format(afterCents / 100);
+  if (beforeCents === null || afterCents === null) {
+    return el("li", "ws-price-item", el("strong", "", sku),
+      el("span", "", beforeCents === null ? `Added at ${after}` : `Missing · Was ${before}`));
+  }
+  const comparison = el("div", "ws-price-comparison",
+    el("span", "ws-price-pair", el("span", "", `Was ${before}`), el("span", "", `Now ${after}`)));
+  if (scale > 0) {
+    const axis = el("span", "ws-price-axis", el("span", "ws-price-connector"),
+      el("span", "ws-price-marker ws-price-before"), el("span", "ws-price-marker ws-price-after"));
+    axis.setAttribute("aria-hidden", "true");
+    axis.style.setProperty("--price-before", `${beforeCents / scale * 100}%`);
+    axis.style.setProperty("--price-after", `${afterCents / scale * 100}%`);
+    comparison.append(axis);
+  }
+  return el("li", "ws-price-item", el("strong", "", sku), comparison, priceChangeLabel(beforeCents, afterCents));
+}
+
+function priceTable(changes) {
+  const table = el("table", "ws-price-table");
+  table.createCaption().textContent = "Prices in USD";
+  const header = table.createTHead().insertRow();
+  for (const label of ["Item", "Old price", "New price", "Change"]) {
+    const cell = el("th", "", label);
+    cell.scope = "col";
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const {sku, beforeCents, afterCents} of changes) {
+    const entry = body.insertRow();
+    const identity = el("th", "", sku);
+    identity.scope = "row";
+    entry.append(identity);
+    for (const value of [beforeCents, afterCents]) {
+      entry.append(el("td", "ws-price-value", value === null ? "—" : supplierPrice.format(value / 100)));
+    }
+    const kind = supplierChange({ beforeCents, afterCents });
+    entry.append(el("td", "ws-price-change", kind === 0 ? priceChangeLabel(beforeCents, afterCents) : changeKinds[kind]));
+  }
+  const scroll = el("div", "ws-price-table-wrap", table);
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", "Supplier comparison rows");
+  return scroll;
+}
+
+export function supplierComparison(changes) {
+  if (!changes.length) return el("p", "", "No differences found.");
+  const groups = [[], [], []];
+  let scale = 0;
+  for (const change of changes) {
+    const kind = supplierChange(change);
+    groups[kind].push(change);
+    if (kind === 0) scale = Math.max(scale, change.beforeCents, change.afterCents);
+  }
+
+  const summary = el("dl", "ws-comparison-summary");
+  const preview = el("ul", "ws-price-visual");
+  const status = el("p", "ws-meta"); status.setAttribute("role", "status");
+  const details = el("details", "ws-price-details", el("summary", "", "View all differences"));
+  details.addEventListener("toggle", () => {
+    if (details.open && details.childElementCount === 1) details.append(priceTable(changes));
+  });
+  let selected = null;
+  const labels = ["Price changes", "Added", "Missing"];
+  const filters = labels.map((label, index) => {
+    const control = button(label, () => {
+      selected = selected === index ? null : index;
+      render();
+    }, "ws-price-filter");
+    control.setAttribute("aria-label", `${label}, ${groups[index].length}`);
+    summary.append(el("div", "", el("dt", "", control), el("dd", "", String(groups[index].length))));
+    return control;
+  });
+
+  function render() {
+    filters.forEach((control, index) => control.setAttribute("aria-pressed", String(selected === index)));
+    const shown = selected === null
+      ? [...groups[0].slice(0, 4), ...groups[1].slice(0, 1), ...groups[2].slice(0, 1)]
+      : groups[selected].slice(0, 8);
+    const count = selected === null ? changes.length : groups[selected].length;
+    const plotted = scale > 0 && shown.some(change => supplierChange(change) === 0);
+    const range = plotted ? ` · USD scale 0–${supplierPrice.format(scale / 100)}` : "";
+    status.textContent = `Showing ${shown.length} of ${count}${selected === null ? " differences" : ` · ${labels[selected]}`}${range}`;
+    preview.replaceChildren(...shown.map(change => pricedItem(change, scale)));
+    preview.hidden = !shown.length;
+  }
+  render();
+  return el("div", "ws-supplier-comparison", summary, status, preview, details);
+}

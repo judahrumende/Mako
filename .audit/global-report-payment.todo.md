@@ -1,0 +1,10 @@
+- [x] Read the Poteto principles section.
+- [x] Frame the cross-agent payment uniqueness invariant.
+- [x] Compare centralized orders with a shared claim registry.
+- [x] Add a two-agent duplicate-payment regression test.
+- [x] Implement atomic fleet-wide transaction claims.
+- [x] Update recovery and backup documentation.
+- [x] Run build, tests, and standalone verification.
+- [x] Launch and inspect the local dashboard.
+- [x] Review changed files and record the result.
+- skip: live Base, provider, customer, delivery, and deployment actions require approved accounts and explicit release approval.

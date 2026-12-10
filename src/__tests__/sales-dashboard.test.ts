@@ -1,0 +1,256 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { chromium } from "playwright";
+import { expect, it, vi } from "vitest";
+import { createDashboardServer } from "../dashboard/server.js";
+import { createConfiguredAgent, setUnattended } from "../local-config.js";
+import { withFinance } from "../manual-finance.js";
+import { work } from "../agent/worker.js";
+import { salesTick } from "../dashboard/sales-service.js";
+
+it("discovers a company, sends only an approved message, tracks a reply, and gates a verified AUD audit on payment", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  const server = createDashboardServer();
+  const actualFetch = globalThis.fetch;
+  let authorization: URL;
+  let searches = 0;
+  let sends = 0;
+  let repliesAvailable = false;
+  let modelTurns = 0;
+  let uncertainMessage: { id: string; header: string; subject: string; to: string; body: string } | undefined;
+  const sentBodies: string[] = [];
+  const email = "sales@example.com";
+  const customer = "buyer@example.net";
+  const encode = (value: string) => Buffer.from(value).toString("base64url");
+  const replyText = "We accept the AUD $299 supplier audit and the two approved USD price lists.";
+  const sentMessage = {
+    id: "sent-1", internalDate: String(Date.now()), payload: { mimeType: "text/plain",
+      headers: [{ name: "From", value: email }, { name: "Message-ID", value: "<previous@archipelago.local>" }],
+      body: { data: encode("Approved offer") } },
+  };
+  const replyMessage = () => ({
+    id: "reply-1", internalDate: String(Date.now() + 1000), payload: { mimeType: "text/plain",
+      headers: [{ name: "From", value: `Buyer <${customer}>` }, { name: "Message-ID", value: "<reply@example.net>" }],
+      body: { data: encode(replyText) } },
+  });
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1" && url.pathname === "/api/v1/chat/completions") {
+      modelTurns++;
+      const request = JSON.parse(String(init?.body));
+      expect(request.tools.some((tool: { function: { name: string } }) => tool.function.name === "sales_list")).toBe(true);
+      expect(request.tools.some((tool: { function: { name: string } }) => tool.function.name === "draft_sales_message")).toBe(true);
+      const tool = (name: string, args: object) => ({ id: `call-${modelTurns}`, type: "function", function: { name, arguments: JSON.stringify(args) } });
+      const response = modelTurns === 1 ? { tool_calls: [tool("sales_list", {})], content: "" } : modelTurns === 2
+        ? { tool_calls: [tool("draft_sales_message", {
+          lead_id: JSON.parse(request.messages.at(-1).content)[0].id, subject: "Supplier price-change audit",
+          body: "Hello, thank you for requesting the offer. We can compare two approved USD price lists for AUD $299, one supplier and matching units. Please reply if you would like to proceed, or tell us to stop contacting you.",
+        })], content: "" } : { content: "The offer is ready for owner review." };
+      return Response.json({ id: `sales-fixture-${modelTurns}`, model: "z-ai/glm-5.3-flash",
+        usage: { prompt_tokens: 40, completion_tokens: 10, cost: 0.000001 }, choices: [{ finish_reason: "stop", message: response }] });
+    }
+    if (url.hostname === "127.0.0.1") return actualFetch(input, init);
+    const headers = new Headers(init?.headers);
+    if (url.hostname === "api.search.brave.com") {
+      searches++;
+      expect(headers.get("X-Subscription-Token")).toBe("fixture-search-key");
+      expect(url.searchParams.get("q")).toContain("Australia wholesale distributors");
+      return Response.json({ web: { results: [{ title: "Example distributor", url: "https://example.net/distribution",
+        description: "Wholesale distribution and procurement services." }] } });
+    }
+    if (url.href === "https://oauth2.googleapis.com/token") {
+      const params = new URLSearchParams(String(init?.body));
+      expect(params.get("client_id")).toBe("fixture-client");
+      expect(createHash("sha256").update(params.get("code_verifier")!).digest("base64url")).toBe(authorization.searchParams.get("code_challenge"));
+      return Response.json({ access_token: "fixture-mail", refresh_token: "fixture-refresh", expires_in: 3600,
+        token_type: "Bearer", scope: "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly" });
+    }
+    if (url.hostname === "gmail.googleapis.com") {
+      expect(headers.get("Authorization")).toBe("Bearer fixture-mail");
+      if (url.pathname.endsWith("/profile")) return Response.json({ emailAddress: email });
+      if (url.pathname.endsWith("/messages/send")) {
+        sends++;
+        const payload = JSON.parse(String(init?.body));
+        const raw = Buffer.from(payload.raw, "base64url").toString("utf8");
+        expect(raw).toContain(`To: ${sends === 4 ? "other@example.org" : customer}\r\n`);
+        expect(raw).not.toMatch(/\r\n(?:Cc|Bcc):/i);
+        sentBodies.push(Buffer.from(raw.split("\r\n\r\n")[1], "base64").toString("utf8"));
+        if (sends === 4) {
+          uncertainMessage = { id: "sent-uncertain", header: /^Message-ID: (.+)\r$/m.exec(raw)![1],
+            subject: /^Subject: (.+)\r$/m.exec(raw)![1], to: "other@example.org", body: sentBodies.at(-1)! };
+          throw new Error("Connection interrupted after Gmail sent the message");
+        }
+        return Response.json({ id: `sent-${sends}`, threadId: "sales-thread" });
+      }
+      if (url.pathname.endsWith("/messages") && uncertainMessage) {
+        expect(url.searchParams.get("q")).toContain(uncertainMessage.header.slice(1, -1));
+        return Response.json({ messages: [{ id: uncertainMessage.id }] });
+      }
+      if (url.pathname.endsWith("/messages/sent-uncertain") && uncertainMessage) {
+        return Response.json({ id: uncertainMessage.id, threadId: "uncertain-thread", labelIds: ["SENT"], payload: {
+          mimeType: "text/plain", headers: [{ name: "From", value: email }, { name: "To", value: uncertainMessage.to },
+            { name: "Subject", value: uncertainMessage.subject }, { name: "Message-ID", value: uncertainMessage.header }],
+          body: { data: encode(uncertainMessage.body) },
+        } });
+      }
+      if (url.pathname.endsWith("/threads/sales-thread")) {
+        return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
+      }
+    }
+    throw new Error(`Unexpected outbound request to ${url.hostname}`);
+  });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review qualified leads.", openRouterKey: "fixture-key" });
+    setUnattended(path.join(home, "agents/chief-of-staff"), {
+      dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 20_000_000,
+    });
+    withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
+    withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true }));
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected loopback listener.");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const post = (route: string, body: unknown) => actualFetch(origin + route, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const sales = async () => (await actualFetch(`${origin}/api/sales`)).json();
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin) return route.continue();
+      if (url.origin === "https://accounts.google.com" && url.pathname === "/o/oauth2/v2/auth") {
+        authorization = url;
+        const callback = new URL(url.searchParams.get("redirect_uri")!);
+        callback.search = new URLSearchParams({ code: "fixture-code", state: url.searchParams.get("state")! }).toString();
+        return route.fulfill({ status: 302, headers: { Location: callback.href } });
+      }
+      return route.abort();
+    });
+    await page.goto(`${origin}/work?view=sales`);
+    await page.getByText("No prospects yet.", { exact: false }).waitFor();
+    await page.getByText("Existing Brave and Gmail connections", { exact: true }).click();
+    await page.getByLabel("Brave Search API key").fill("fixture-search-key");
+    await page.getByLabel("Enable automatic daily discovery").check();
+    await page.getByRole("button", { name: "Save discovery settings" }).click();
+    await page.getByText("Business discovery · Enabled", { exact: true }).waitFor();
+    expect((await post("/api/sales", { action: "restart-demand-test", hypothesis: "Australia: supplier price audit",
+      channel: "introductions", approved: true })).status).toBe(200);
+    await salesTick();
+    await page.getByRole("button", { name: "Refresh" }).click();
+    const prospect = page.locator("#sales-leads").getByText("Example distributor", { exact: true });
+    await prospect.waitFor();
+    const lead = (await sales()).leads[0];
+    expect(lead).toMatchObject({ stage: "found", email: null, sourceUrl: "https://example.net/distribution" });
+    await post("/api/sales", { action: "discover" });
+    expect(searches).toBe(1);
+    expect((await post("/api/sales", { action: "qualify", id: lead.id, email: customer, consent: "Permission", approved: false })).status).toBe(400);
+    await prospect.click();
+    await page.getByLabel("Approved recipient email").fill(customer);
+    await page.getByLabel("Evidence of recipient permission").fill("Buyer requested the offer through an introduction.");
+    await page.getByLabel("The recipient agreed to receive this offer.").check();
+    await page.getByRole("button", { name: "Record permission" }).click();
+    await page.getByRole("button", { name: "Prepare standard offer" }).waitFor();
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin);
+    expect(await work("chief-of-staff", true)).toMatchObject({ state: "succeeded" });
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+    expect(modelTurns).toBe(3);
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("Supplier price-change audit", { exact: true }).last().waitFor();
+    const draft = (await sales()).leads[0].messages[0];
+    expect(draft.state).toBe("draft");
+    expect((await post("/api/sales", { action: "send", id: draft.id, approved: false })).status).toBe(400);
+    expect(sends).toBe(0);
+    await page.getByLabel("Google OAuth client ID").fill("fixture-client");
+    await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
+    await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
+    await page.getByText("Gmail · Connected", { exact: true }).waitFor();
+    await prospect.click();
+    await page.getByLabel(`I approve this exact message to ${customer}.`).check();
+    await page.getByRole("button", { name: "Approve and send email" }).click();
+    await expect.poll(async () => (await sales()).leads[0].messages[0].state).toBe("sent");
+    expect(sends).toBe(1);
+    expect(sentBodies[0]).toContain("AUD $299");
+    expect((await post("/api/sales", { action: "send", id: draft.id, approved: true })).status).toBe(400);
+    expect(sends).toBe(1);
+    repliesAvailable = true;
+    await post("/api/sales", { action: "check-replies" });
+    await post("/api/sales", { action: "check-replies" });
+    expect((await sales()).leads[0].replies).toHaveLength(1);
+    expect((await sales()).leads[0].replies[0].text).toBe(replyText);
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText(replyText, { exact: true }).waitFor();
+    await page.getByText("Customer accepted the offer", { exact: true }).click();
+    const before = { name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,10.00") };
+    const after = { name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,12.50") };
+    await page.getByLabel("Old price list").setInputFiles(before);
+    await page.getByLabel("New price list").setInputFiles(after);
+    await page.getByLabel("Supplier", { exact: true }).fill("Fixture supplier");
+    await page.getByLabel("The customer accepted the scope and price.").check();
+    await page.getByLabel("Both exports use identical supplier, selected currency, and unit sizes.").check();
+    await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
+    await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
+    const record = (await sales()).leads[0];
+    expect(record.stage).toBe("invoiced");
+    const invoice = (await (await actualFetch(`${origin}/api/payments/chief-of-staff`)).json()).orders[0];
+    expect(invoice).toMatchObject({ amountCents: 29_900, state: "awaiting_payment" });
+    expect(record.messages.at(-1).body).toContain(invoice.invoiceId);
+    await page.getByLabel(`I approve this exact message to ${customer}.`).check();
+    await page.getByRole("button", { name: "Approve and send email" }).click();
+    await expect.poll(async () => (await sales()).leads[0].messages.at(-1).state).toBe("sent");
+    expect(sends).toBe(2);
+    expect(sentBodies[1]).toContain(invoice.invoiceId);
+    expect((await post("/api/sales", { action: "draft-delivery", id: lead.id })).status).toBe(400);
+    expect((await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id })).status).toBe(400);
+    expect((await post("/api/payments/chief-of-staff", {
+      action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: "2026-12-06", confirmed: true,
+    })).status).toBe(400);
+    const settled = await post("/api/payments/chief-of-staff", {
+      action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true,
+    });
+    expect(await settled.json()).toMatchObject({ state: "queued", jobId: invoice.invoiceId });
+    const delivered = await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id });
+    expect(JSON.parse((await delivered.json()).artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByRole("button", { name: "Prepare verified report email" }).click();
+    await page.getByText(/ABC,10.00,12.50/).waitFor();
+    await page.getByLabel(`I approve this exact message to ${customer}.`).check();
+    await page.getByRole("button", { name: "Approve and send email" }).click();
+    await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
+    expect(sends).toBe(3);
+    expect(sentBodies[2]).toContain("ABC,10.00,12.50");
+    expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);
+    const secondLead = await (await post("/api/sales", { action: "add-lead", organization: "Second distributor",
+      sourceUrl: "https://example.org/", evidence: "Fixture referral." })).json();
+    const secondId = secondLead.lead.id;
+    expect((await post("/api/sales", { action: "qualify", id: secondId, email: "other@example.org",
+      consent: "Requested our offer.", approved: true })).status).toBe(200);
+    const secondDraft = await (await post("/api/sales", { action: "draft", id: secondId })).json();
+    expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
+    expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("unconfirmed");
+    expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
+    expect(sends).toBe(4);
+    expect((await post("/api/sales", { action: "check-sent", id: secondDraft.id })).status).toBe(200);
+    expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("sent");
+    expect(sends).toBe(4);
+    expect((await sales()).search).not.toHaveProperty("key");
+    expect((await sales()).mailbox).not.toHaveProperty("accessToken");
+    expect(pageErrors).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally {
+    await browser?.close();
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

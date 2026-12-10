@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Archipelago · Work</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/dashboard.css">
+    <link rel="stylesheet" href="/work.css">
+    <script type="module" src="/work.js"></script>
+  </head>
+  <body class="portfolio-page">
+    <div class="dashboard-shell">
+      <a class="skip-link" href="#main-content">Skip to content</a>
+      <header class="topbar home-topbar">
+        <a class="brand" href="/" aria-label="Archipelago home"><img class="brand-mark" src="/favicon.svg" alt="">Archipelago</a>
+        <nav class="top-nav" aria-label="Main navigation">
+          <a class="nav-link" href="/">Home</a>
+          <a class="nav-link" href="/#agents">Agents</a>
+          <a class="nav-link" href="/work" aria-current="page">Work</a>
+        </nav>
+      </header>
+      <main id="main-content" class="work-sheet" tabindex="-1">
+        <section id="work-welcome" class="work-overview">
+          <header class="work-intro">
+            <h1>Supplier price audits</h1>
+            <p>Compare two price lists to see what changed.</p>
+            <div class="work-actions">
+              <a class="button button-primary" href="/work?view=new">Start with my files</a>
+              <a class="button button-quiet" href="/work?view=sales">Sales pipeline</a>
+            </div>
+          </header>
+          <section id="work-orders" aria-labelledby="orders-heading">
+            <h2 id="orders-heading">Your orders</h2>
+            <div class="work-order-panel">
+              <p id="work-totals" role="status">Loading orders…</p>
+              <ul id="work-list" hidden></ul>
+            </div>
+          </section>
+          <section class="work-resources" aria-label="More ways to work">
+            <a class="work-resource-link" href="/work?view=implementation">Start a funded implementation</a>
+            <details>
+              <summary>Help with price audits</summary>
+              <p>Start with two versions of the same supplier’s price list.</p>
+            </details>
+          </section>
+        </section>
+        <section id="work-sample" hidden>
+          <header class="ws-guide-header">
+            <a class="ws-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="">Archipelago</a>
+            <span class="ws-status">Practice</span>
+            <a class="button button-quiet" id="sample-exit" href="/work">Exit practice</a>
+          </header>
+          <div class="ws-guide-content ws-practice-content">
+            <h1 id="sample-title" tabindex="-1">Compare two example files</h1>
+            <div id="sample-input" class="ws-stack-small">
+              <p class="work-note">Use two example price lists. This practice job is free.</p>
+              <dl class="work-files">
+                <div><dt>Old prices</dt><dd>supplier-march.csv</dd></div>
+                <div><dt>New prices</dt><dd>supplier-april.csv</dd></div>
+              </dl>
+            </div>
+            <section id="sample-result" aria-label="Price comparison result" hidden>
+              <div id="sample-table"></div>
+              <details><summary>See where this came from</summary>
+                <p>ABC-1 appears on row 2 in both files. RETIRED appears on row 3 of the old file. NEW appears on row 3 of the new file.</p>
+                <p>An item missing from this file may still be available from the supplier.</p>
+              </details>
+              <div class="work-actions">
+                <button class="button button-quiet" id="sample-download" type="button">Download sample report</button>
+                <a class="button button-quiet" href="/work?view=new">Start a real audit</a>
+              </div>
+            </section>
+            <p class="work-status" id="sample-status" role="status"></p>
+            <p class="work-error" id="sample-error" role="alert" hidden></p>
+          </div>
+          <footer class="ws-guide-footer">
+            <div class="ws-guide-controls">
+              <button class="button button-quiet" id="sample-back" type="button" hidden>Back</button>
+              <div class="ws-guide-progress">
+                <p id="sample-caption" class="ws-meta">Step 1 of 3 · Choose files</p>
+                <progress id="sample-progress" aria-label="Practice job steps completed" value="0" max="3"></progress>
+              </div>
+              <button class="button button-primary" id="sample-next" type="button">Use these files</button>
+              <a class="button button-primary" href="/" id="sample-done" hidden>Done</a>
+            </div>
+          </footer>
+        </section>
+        <section id="work-live" hidden></section>
+        <details class="work-help" hidden>
+          <summary>Help with price audits</summary>
+          <p id="work-help">Compare two versions of the same supplier’s price list.</p>
+        </details>
+        <p class="work-status" id="work-status" role="status"></p>
+        <p class="work-error" id="work-error" role="alert" hidden></p>
+      </main>
+    </div>
+  </body>
+</html>

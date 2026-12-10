@@ -1,0 +1,1873 @@
+{
+  "$schema": "https://www.designtokens.org/schemas/2025.10/format.json",
+  "color": {
+    "canvas": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.08235294117647059,
+          0.08235294117647059,
+          0.08235294117647059
+        ],
+        "hex": "#151515"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-canvas",
+          "tailwindAliases": [
+            "--color-ac-canvas"
+          ]
+        }
+      },
+      "$description": "Conversation and reading area"
+    },
+    "sidebar": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.16470588235294117,
+          0.16470588235294117,
+          0.16470588235294117
+        ],
+        "hex": "#2a2a2a"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-sidebar",
+          "tailwindAliases": [
+            "--color-ac-sidebar"
+          ]
+        }
+      },
+      "$description": "Left navigation, agent tree, and projects"
+    },
+    "inspector": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.09019607843137255,
+          0.09019607843137255,
+          0.09019607843137255
+        ],
+        "hex": "#171717"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-inspector",
+          "tailwindAliases": [
+            "--color-ac-inspector"
+          ]
+        }
+      },
+      "$description": "Right task and source pane, footer"
+    },
+    "surface": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.11764705882352941,
+          0.11764705882352941,
+          0.11764705882352941
+        ],
+        "hex": "#1e1e1e"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-surface",
+          "tailwindAliases": [
+            "--color-ac-surface"
+          ]
+        }
+      },
+      "$description": "Message field and source preview well"
+    },
+    "raised": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.20784313725490197,
+          0.20784313725490197,
+          0.20784313725490197
+        ],
+        "hex": "#353535"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-raised",
+          "tailwindAliases": [
+            "--color-ac-raised"
+          ]
+        }
+      },
+      "$description": "Raised search control"
+    },
+    "hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.2,
+          0.2,
+          0.2
+        ],
+        "hex": "#333333"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-hover",
+          "tailwindAliases": [
+            "--color-ac-hover"
+          ]
+        }
+      },
+      "$description": "Neutral feedback for rows and buttons"
+    },
+    "selected": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.25098039215686274,
+          0.24705882352941178,
+          0.24705882352941178
+        ],
+        "hex": "#403f3f"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-selected",
+          "tailwindAliases": [
+            "--color-ac-selected"
+          ]
+        }
+      },
+      "$description": "Selected bot row interior"
+    },
+    "owner": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.1450980392156863,
+          0.1450980392156863,
+          0.1450980392156863
+        ],
+        "hex": "#252525"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-owner",
+          "tailwindAliases": [
+            "--color-ac-owner"
+          ]
+        }
+      },
+      "$description": "Right-aligned user reply"
+    },
+    "line": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.15294117647058825,
+          0.15294117647058825,
+          0.15294117647058825
+        ],
+        "hex": "#272727"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-line",
+          "tailwindAliases": [
+            "--color-ac-line"
+          ]
+        }
+      },
+      "$description": "Main column rules and tab dividers"
+    },
+    "nav-line": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.2235294117647059,
+          0.2235294117647059,
+          0.2235294117647059
+        ],
+        "hex": "#393939"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-nav-line",
+          "tailwindAliases": [
+            "--color-ac-nav-line"
+          ]
+        }
+      },
+      "$description": "Navigation and Projects rules"
+    },
+    "window": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0392156862745098,
+          0.0392156862745098,
+          0.0392156862745098
+        ],
+        "hex": "#0a0a0a"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-window",
+          "tailwindAliases": [
+            "--color-ac-window"
+          ]
+        }
+      },
+      "$description": "Backdrop surrounding workspace"
+    },
+    "control": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.43137254901960786,
+          0.42745098039215684,
+          0.42745098039215684
+        ],
+        "hex": "#6e6d6d"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-control",
+          "tailwindAliases": [
+            "--color-ac-control"
+          ]
+        }
+      },
+      "$description": "Selected bot outline and floating pane edge"
+    },
+    "ink": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.9411764705882353,
+          0.9411764705882353,
+          0.9411764705882353
+        ],
+        "hex": "#f0f0f0"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-ink",
+          "tailwindAliases": [
+            "--color-ac-ink"
+          ]
+        }
+      },
+      "$description": "Active tabs, titles and key values"
+    },
+    "body": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.7529411764705882,
+          0.7529411764705882,
+          0.7529411764705882
+        ],
+        "hex": "#c0c0c0"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-body",
+          "tailwindAliases": [
+            "--color-ac-body"
+          ]
+        }
+      },
+      "$description": "Assistant prose and entity link text"
+    },
+    "muted": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6745098039215687,
+          0.6745098039215687,
+          0.6745098039215687
+        ],
+        "hex": "#acacac"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-muted",
+          "tailwindAliases": [
+            "--color-ac-muted"
+          ]
+        }
+      },
+      "$description": "Metadata, icons, time and inactive control text"
+    },
+    "quiet": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.5725490196078431,
+          0.5725490196078431,
+          0.5725490196078431
+        ],
+        "hex": "#929292"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-quiet",
+          "tailwindAliases": [
+            "--color-ac-quiet"
+          ]
+        }
+      },
+      "$description": "Activity verbs, group labels and placeholder"
+    },
+    "accent": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.9411764705882353,
+          0.9411764705882353,
+          0.9411764705882353
+        ],
+        "hex": "#f0f0f0"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-accent",
+          "tailwindAliases": [
+            "--color-ac-accent"
+          ]
+        }
+      },
+      "$description": "White active tab line and optional high-emphasis action"
+    },
+    "accent-hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.8549019607843137,
+          0.8549019607843137,
+          0.8549019607843137
+        ],
+        "hex": "#dadada"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-accent-hover",
+          "tailwindAliases": [
+            "--color-ac-accent-hover"
+          ]
+        }
+      },
+      "$description": "Alternate bright foreground"
+    },
+    "on-accent": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.09019607843137255,
+          0.09019607843137255,
+          0.09019607843137255
+        ],
+        "hex": "#171717"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-on-accent",
+          "tailwindAliases": [
+            "--color-ac-on-accent"
+          ]
+        }
+      },
+      "$description": "Dark label on a filled bright action if needed"
+    },
+    "focus": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.9411764705882353,
+          0.9411764705882353,
+          0.9411764705882353
+        ],
+        "hex": "#f0f0f0"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-focus",
+          "tailwindAliases": [
+            "--color-ac-focus"
+          ]
+        }
+      },
+      "$description": "Keyboard outline for dark controls"
+    },
+    "working": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.8862745098039215,
+          0.7098039215686275,
+          0.24313725490196078
+        ],
+        "hex": "#e2b53e"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-working",
+          "tailwindAliases": [
+            "--color-ac-working"
+          ]
+        }
+      },
+      "$description": "Live open ring"
+    },
+    "attention": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.9098039215686274,
+          0.4823529411764706,
+          0.20784313725490197
+        ],
+        "hex": "#e87b35"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-attention",
+          "tailwindAliases": [
+            "--color-ac-attention"
+          ]
+        }
+      },
+      "$description": "Solid owner-attention mark"
+    },
+    "success": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6274509803921569,
+          0.9254901960784314,
+          0.6941176470588235
+        ],
+        "hex": "#a0ecb1"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-success",
+          "tailwindAliases": [
+            "--color-ac-success"
+          ]
+        }
+      },
+      "$description": "Completed check"
+    },
+    "waiting": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6392156862745098,
+          0.5490196078431373,
+          0.9529411764705882
+        ],
+        "hex": "#a38cf3"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-waiting",
+          "tailwindAliases": [
+            "--color-ac-waiting"
+          ]
+        }
+      },
+      "$description": "Static waiting clock"
+    },
+    "failed": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.37254901960784315,
+          0.3411764705882353
+        ],
+        "hex": "#ff5f57"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-failed",
+          "tailwindAliases": [
+            "--color-ac-failed"
+          ]
+        }
+      },
+      "$description": "Confirmed failed state"
+    },
+    "neutral": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6745098039215687,
+          0.6745098039215687,
+          0.6745098039215687
+        ],
+        "hex": "#acacac"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-neutral",
+          "tailwindAliases": [
+            "--color-ac-neutral"
+          ]
+        }
+      },
+      "$description": "Planned, queued and cancelled marks"
+    },
+    "source": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6745098039215687,
+          0.6745098039215687,
+          0.6745098039215687
+        ],
+        "hex": "#acacac"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-source",
+          "tailwindAliases": [
+            "--color-ac-source"
+          ]
+        }
+      },
+      "$description": "Muted origin icon"
+    },
+    "change": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6392156862745098,
+          0.5490196078431373,
+          0.9529411764705882
+        ],
+        "hex": "#a38cf3"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-change",
+          "tailwindAliases": [
+            "--color-ac-change"
+          ]
+        }
+      },
+      "$description": "Violet pull request or change icon"
+    },
+    "chip": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.12941176470588237,
+          0.12941176470588237,
+          0.12941176470588237
+        ],
+        "hex": "#212121"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-chip",
+          "tailwindAliases": [
+            "--color-ac-chip"
+          ]
+        }
+      },
+      "$description": "Inline source and task pill"
+    },
+    "chip-owner": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.18823529411764706,
+          0.18823529411764706,
+          0.18823529411764706
+        ],
+        "hex": "#303030"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-chip-owner",
+          "tailwindAliases": [
+            "--color-ac-chip-owner"
+          ]
+        }
+      },
+      "$description": "Referenced task inside a user reply"
+    },
+    "code": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.13333333333333333,
+          0.13333333333333333,
+          0.13333333333333333
+        ],
+        "hex": "#222222"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-code",
+          "tailwindAliases": [
+            "--color-ac-code"
+          ]
+        }
+      },
+      "$description": "Inline code well"
+    },
+    "code-ink": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.8549019607843137,
+          0.8549019607843137,
+          0.8549019607843137
+        ],
+        "hex": "#dadada"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-code-ink",
+          "tailwindAliases": [
+            "--color-ac-code-ink"
+          ]
+        }
+      },
+      "$description": "Inline code, user reply, and strong emphasis"
+    },
+    "edge": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.19215686274509805,
+          0.19215686274509805,
+          0.19215686274509805
+        ],
+        "hex": "#313131"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-edge",
+          "tailwindAliases": [
+            "--color-ac-edge"
+          ]
+        }
+      },
+      "$description": "Soft shape outline"
+    },
+    "tab": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.13725490196078433,
+          0.13725490196078433,
+          0.13725490196078433
+        ],
+        "hex": "#232323"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-tab",
+          "tailwindAliases": [
+            "--color-ac-tab"
+          ]
+        }
+      },
+      "$description": "Active work tab background"
+    },
+    "tab-idle": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.09019607843137255,
+          0.09019607843137255,
+          0.09019607843137255
+        ],
+        "hex": "#171717"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-tab-idle",
+          "tailwindAliases": [
+            "--color-ac-tab-idle"
+          ]
+        }
+      },
+      "$description": "Open work tab strip and footer"
+    },
+    "send": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.2235294117647059,
+          0.2235294117647059,
+          0.2235294117647059
+        ],
+        "hex": "#393939"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-send",
+          "tailwindAliases": [
+            "--color-ac-send"
+          ]
+        }
+      },
+      "$description": "Neutral circular send or add-note control"
+    },
+    "send-hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.2823529411764706,
+          0.2823529411764706,
+          0.2823529411764706
+        ],
+        "hex": "#484848"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-send-hover",
+          "tailwindAliases": [
+            "--color-ac-send-hover"
+          ]
+        }
+      },
+      "$description": "Hover feedback on the arrow control"
+    },
+    "send-ink": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6745098039215687,
+          0.6745098039215687,
+          0.6745098039215687
+        ],
+        "hex": "#acacac"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-send-ink",
+          "tailwindAliases": [
+            "--color-ac-send-ink"
+          ]
+        }
+      },
+      "$description": "Arrow glyph"
+    },
+    "meter": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.592156862745098,
+          0.5882352941176471,
+          0.5882352941176471
+        ],
+        "hex": "#979696"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-meter",
+          "tailwindAliases": [
+            "--color-ac-meter"
+          ]
+        }
+      },
+      "$description": "Usage segment"
+    },
+    "meter-track": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.1803921568627451,
+          0.1803921568627451,
+          0.1803921568627451
+        ],
+        "hex": "#2e2e2e"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-meter-track",
+          "tailwindAliases": [
+            "--color-ac-meter-track"
+          ]
+        }
+      },
+      "$description": "Remaining usage track"
+    },
+    "claude": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.8509803921568627,
+          0.4666666666666667,
+          0.3411764705882353
+        ],
+        "hex": "#d97757"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-claude",
+          "tailwindAliases": [
+            "--color-ac-claude"
+          ]
+        }
+      },
+      "$description": "Orange provider mark from the public reference"
+    },
+    "avatar-badge": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.16470588235294117,
+          0.16470588235294117,
+          0.16470588235294117
+        ],
+        "hex": "#2a2a2a"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-badge",
+          "tailwindAliases": [
+            "--color-ac-avatar-badge"
+          ]
+        }
+      },
+      "$description": "Dark underlay for the small working ring"
+    },
+    "window-close": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.37254901960784315,
+          0.3411764705882353
+        ],
+        "hex": "#ff5f57"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-window-close",
+          "tailwindAliases": [
+            "--color-ac-window-close"
+          ]
+        }
+      },
+      "$description": "Red desktop window cue"
+    },
+    "window-minimize": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.7411764705882353,
+          0.1803921568627451
+        ],
+        "hex": "#ffbd2e"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-window-minimize",
+          "tailwindAliases": [
+            "--color-ac-window-minimize"
+          ]
+        }
+      },
+      "$description": "Amber desktop window cue"
+    },
+    "window-zoom": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.1568627450980392,
+          0.7843137254901961,
+          0.25098039215686274
+        ],
+        "hex": "#28c840"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-window-zoom",
+          "tailwindAliases": [
+            "--color-ac-window-zoom"
+          ]
+        }
+      },
+      "$description": "Green desktop window cue"
+    },
+    "avatar-green": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6901960784313725,
+          0.8745098039215686,
+          0.9411764705882353
+        ],
+        "hex": "#b0dff0"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-green"
+        }
+      }
+    },
+    "avatar-blue": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.7333333333333333,
+          0.8588235294117647,
+          0.9490196078431372
+        ],
+        "hex": "#bbdbf2"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-blue"
+        }
+      }
+    },
+    "avatar-peach": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.7137254901960784,
+          0.8745098039215686,
+          0.9529411764705882
+        ],
+        "hex": "#b6dff3"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-peach"
+        }
+      }
+    },
+    "avatar-violet": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.6705882352941176,
+          0.8784313725490196,
+          0.9529411764705882
+        ],
+        "hex": "#abe0f3"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-violet"
+        }
+      }
+    },
+    "avatar-ink": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.12549019607843137,
+          0.19607843137254902,
+          0.30980392156862746
+        ],
+        "hex": "#20324f"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-ink"
+        }
+      },
+      "$description": "Deep blue on illustrated avatar roles"
+    },
+    "scrim": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hex": "#000000",
+        "alpha": 0.66
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-scrim"
+        }
+      }
+    },
+    "field-edge": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.4666666666666667,
+          0.4666666666666667,
+          0.4666666666666667
+        ],
+        "hex": "#777777"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-field-edge",
+          "tailwindAliases": [
+            "--color-ac-field-edge"
+          ]
+        }
+      }
+    }
+  },
+  "elevation": {
+    "float": {
+      "$type": "shadow",
+      "$value": {
+        "color": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "hex": "#000000",
+          "alpha": 0.52
+        },
+        "offsetX": {
+          "value": 0,
+          "unit": "px"
+        },
+        "offsetY": {
+          "value": 16,
+          "unit": "px"
+        },
+        "blur": {
+          "value": 48,
+          "unit": "px"
+        },
+        "spread": {
+          "value": 0,
+          "unit": "px"
+        }
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-float",
+          "tailwindAliases": [
+            "--shadow-ac-float"
+          ]
+        }
+      }
+    }
+  },
+  "typography": {
+    "font": {
+      "$type": "fontFamily",
+      "$value": [
+        "Geist",
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "sans-serif"
+      ],
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-font",
+          "tailwindAliases": [
+            "--font-ac-ui"
+          ]
+        }
+      }
+    },
+    "mono": {
+      "$type": "fontFamily",
+      "$value": [
+        "SF Mono",
+        "SFMono-Regular",
+        "ui-monospace",
+        "Menlo",
+        "Consolas",
+        "monospace"
+      ],
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-mono",
+          "tailwindAliases": [
+            "--font-ac-mono"
+          ]
+        }
+      },
+      "$description": "Inline code and logs. Preserve underlying copyable text"
+    },
+    "caption": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.75,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-caption",
+          "tailwindAliases": [
+            "--text-ac-caption"
+          ]
+        }
+      }
+    },
+    "ui": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-ui",
+          "tailwindAliases": [
+            "--text-ac-ui"
+          ]
+        }
+      }
+    },
+    "prose": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-prose",
+          "tailwindAliases": [
+            "--text-ac-prose"
+          ]
+        }
+      }
+    },
+    "heading": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-heading",
+          "tailwindAliases": [
+            "--text-ac-heading"
+          ]
+        }
+      }
+    },
+    "caption-line": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-caption-line",
+          "tailwindAliases": [
+            "--text-ac-caption--line-height"
+          ]
+        }
+      },
+      "$description": "Time, count, source metadata, origin"
+    },
+    "ui-line": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-ui-line",
+          "tailwindAliases": [
+            "--text-ac-ui--line-height"
+          ]
+        }
+      },
+      "$description": "Rows, tabs, prompts and buttons"
+    },
+    "prose-line": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.4375,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-prose-line",
+          "tailwindAliases": [
+            "--text-ac-prose--line-height"
+          ]
+        }
+      },
+      "$description": "Assistant output, report summaries, longer user replies"
+    },
+    "heading-line": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.125,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-heading-line",
+          "tailwindAliases": [
+            "--text-ac-heading--line-height"
+          ]
+        }
+      },
+      "$description": "Agent, detail pane and short page titles"
+    },
+    "weight-medium": {
+      "$type": "fontWeight",
+      "$value": 500,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-weight-medium"
+        }
+      }
+    },
+    "weight-semibold": {
+      "$type": "fontWeight",
+      "$value": 600,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-weight-semibold"
+        }
+      }
+    },
+    "weight-bold": {
+      "$type": "fontWeight",
+      "$value": 700,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-weight-bold"
+        }
+      }
+    },
+    "heading-track": {
+      "$type": "number",
+      "$value": 0.01,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-heading-track",
+          "cssUnit": "em"
+        }
+      }
+    }
+  },
+  "spacing": {
+    "unit": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-unit"
+        }
+      }
+    },
+    "space-1": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-1",
+          "tailwindAliases": [
+            "--spacing-ac-1"
+          ]
+        }
+      }
+    },
+    "space-2": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-2",
+          "tailwindAliases": [
+            "--spacing-ac-2"
+          ]
+        }
+      }
+    },
+    "space-3": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.75,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-3",
+          "tailwindAliases": [
+            "--spacing-ac-3"
+          ]
+        }
+      }
+    },
+    "space-4": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-4",
+          "tailwindAliases": [
+            "--spacing-ac-4"
+          ]
+        }
+      }
+    },
+    "space-5": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-5",
+          "tailwindAliases": [
+            "--spacing-ac-5"
+          ]
+        }
+      }
+    },
+    "space-6": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-6",
+          "tailwindAliases": [
+            "--spacing-ac-6"
+          ]
+        }
+      }
+    },
+    "space-8": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-8",
+          "tailwindAliases": [
+            "--spacing-ac-8"
+          ]
+        }
+      }
+    },
+    "space-10": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-space-10",
+          "tailwindAliases": [
+            "--spacing-ac-10"
+          ]
+        }
+      }
+    }
+  },
+  "radius": {
+    "r-control": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-r-control",
+          "tailwindAliases": [
+            "--radius-ac-control"
+          ]
+        }
+      }
+    },
+    "r-panel": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-r-panel",
+          "tailwindAliases": [
+            "--radius-ac-panel"
+          ]
+        }
+      }
+    },
+    "r-composer": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-r-composer",
+          "tailwindAliases": [
+            "--radius-ac-composer"
+          ]
+        }
+      }
+    },
+    "r-pill": {
+      "$type": "dimension",
+      "$value": {
+        "value": 999,
+        "unit": "px"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-r-pill",
+          "tailwindAliases": [
+            "--radius-ac-pill"
+          ]
+        }
+      }
+    }
+  },
+  "layout": {
+    "row": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-row",
+          "tailwindAliases": [
+            "--spacing-ac-row"
+          ]
+        }
+      }
+    },
+    "touch": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2.75,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-touch",
+          "tailwindAliases": [
+            "--spacing-ac-touch"
+          ]
+        }
+      }
+    },
+    "header": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-header"
+        }
+      },
+      "$description": "Fixed at the frame edge"
+    },
+    "statusbar": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-statusbar"
+        }
+      },
+      "$description": "Fixed, with real counters at left and host or connection state at right"
+    },
+    "nav": {
+      "$type": "dimension",
+      "$value": {
+        "value": 17,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-nav",
+          "tailwindAliases": [
+            "--spacing-ac-nav"
+          ]
+        }
+      }
+    },
+    "rail": {
+      "$type": "dimension",
+      "$value": {
+        "value": 4,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-rail"
+        }
+      }
+    },
+    "context": {
+      "$type": "dimension",
+      "$value": {
+        "value": 24,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-context",
+          "tailwindAliases": [
+            "--spacing-ac-context"
+          ]
+        }
+      }
+    },
+    "reading": {
+      "$type": "dimension",
+      "$value": {
+        "value": 46.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-reading",
+          "tailwindAliases": [
+            "--spacing-ac-reading"
+          ]
+        }
+      }
+    },
+    "workspace-min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 34,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-workspace-min"
+        }
+      }
+    },
+    "avatar": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar"
+        }
+      }
+    },
+    "avatar-lg": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2.25,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-avatar-lg"
+        }
+      }
+    },
+    "icon": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.875,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-icon"
+        }
+      }
+    },
+    "ticket-mark": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0.625,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-ticket-mark"
+        }
+      }
+    },
+    "hairline": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1,
+        "unit": "px"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-hairline"
+        }
+      }
+    },
+    "focus-width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2,
+        "unit": "px"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-focus-width"
+        }
+      }
+    },
+    "bp-rail": {
+      "$type": "dimension",
+      "$value": {
+        "value": 48,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-bp-rail",
+          "breakpoint": "--breakpoint-ac-rail"
+        }
+      }
+    },
+    "bp-nav": {
+      "$type": "dimension",
+      "$value": {
+        "value": 68.75,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-bp-nav",
+          "breakpoint": "--breakpoint-ac-nav"
+        }
+      }
+    },
+    "bp-dock": {
+      "$type": "dimension",
+      "$value": {
+        "value": 75,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-bp-dock",
+          "breakpoint": "--breakpoint-ac-dock"
+        }
+      }
+    },
+    "nav-min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 15,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-nav-min"
+        }
+      }
+    },
+    "nav-max": {
+      "$type": "dimension",
+      "$value": {
+        "value": 19,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-nav-max"
+        }
+      }
+    },
+    "nav-share": {
+      "$type": "number",
+      "$value": 21.45,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-nav-share",
+          "cssUnit": "vw"
+        }
+      }
+    },
+    "context-min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 21,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-context-min"
+        }
+      }
+    },
+    "context-max": {
+      "$type": "dimension",
+      "$value": {
+        "value": 27.5,
+        "unit": "rem"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-context-max"
+        }
+      }
+    },
+    "context-share": {
+      "$type": "number",
+      "$value": 30.45,
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-context-share",
+          "cssUnit": "vw"
+        }
+      }
+    }
+  },
+  "motion": {
+    "fast": {
+      "$type": "duration",
+      "$value": {
+        "value": 120,
+        "unit": "ms"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-fast"
+        }
+      }
+    },
+    "panel-enter": {
+      "$type": "duration",
+      "$value": {
+        "value": 180,
+        "unit": "ms"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-panel-enter"
+        }
+      }
+    },
+    "spin": {
+      "$type": "duration",
+      "$value": {
+        "value": 900,
+        "unit": "ms"
+      },
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-spin"
+        }
+      }
+    },
+    "ease": {
+      "$type": "cubicBezier",
+      "$value": [
+        0.2,
+        0.7,
+        0.3,
+        1.0
+      ],
+      "$extensions": {
+        "dev.archipelago": {
+          "cssProperty": "--ac-ease",
+          "tailwindAliases": [
+            "--ease-ac"
+          ]
+        }
+      }
+    }
+  }
+}

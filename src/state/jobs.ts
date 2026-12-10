@@ -1,0 +1,459 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { ChatMessage } from "../types.js";
+import { initializeUsage, readUsage } from "../inference/openrouter.js";
+import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
+import { markInboxFailed, markInboxProcessed } from "./database.js";
+
+export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
+type Trigger = "operator" | "message" | "followup";
+
+export interface Continuation {
+  prompt: string;
+  dueAt: number;
+}
+
+export interface JobCheckpoint {
+  messages: ChatMessage[];
+  continuation?: Continuation;
+  writtenFiles?: string[];
+  loadedSkills?: string[];
+  skillDraft?: { procedure: string; artifact: string };
+}
+
+export interface Job {
+  id: string;
+  trigger: Trigger;
+  prompt: string;
+  dueAt: number;
+  state: JobState;
+  attempts: number;
+  claim: string | null;
+  leaseUntil: number | null;
+  effectStarted: number;
+  inboxId: string | null;
+  output: string | null;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  lastEventAt: number | null;
+  lastObservedAt: number | null;
+}
+
+interface JobUsage {
+  calls: number;
+  tokens: number;
+  workMs: number;
+  retries: number;
+}
+
+const fields = `id, trigger, prompt, due_at AS dueAt, state, attempts, claim,
+  lease_until AS leaseUntil, effect_started AS effectStarted, inbox_id AS inboxId, output, error`;
+export const executionFreshMs = 20_000;
+
+export function jobEvidenceFields(db: Database.Database): string {
+  const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(agent_jobs)").all().map(column => column.name));
+  return [["started_at", "startedAt"], ["finished_at", "finishedAt"], ["transition_at", "lastEventAt"],
+    ["observed_at", "lastObservedAt"]].map(([column, alias]) => `${columns.has(column!) ? column : "NULL"} AS ${alias}`).join(", ");
+}
+
+export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now = Date.now()) {
+  if (job.state !== "running") return "inactive" as const;
+  return job.lastObservedAt !== null && job.lastObservedAt <= now && now - job.lastObservedAt < executionFreshMs &&
+    (job.leaseUntil ?? 0) > now ? "fresh" as const : "unconfirmed" as const;
+}
+const pauseKey = "archipelago_pause";
+const dashboardJobPrefix = "dashboard-";
+export const chiefChatJobPrefix = "chief-chat-";
+export const chiefChatPromptLimit = 12_000;
+
+export function supervisedJobId(requestId: string, kind: "dashboard" | "chief-chat" = "dashboard"): string {
+  return (kind === "chief-chat" ? chiefChatJobPrefix : dashboardJobPrefix) + requestId;
+}
+
+export function isSupervisedJob(id: string): boolean {
+  return id.startsWith(dashboardJobPrefix) || id.startsWith(chiefChatJobPrefix);
+}
+
+export class JobStore {
+  private readonly fields: string;
+  constructor(private readonly db: Database.Database, initialize = true) {
+    if (!initialize) {
+      this.fields = `${fields}, ${jobEvidenceFields(db)}`;
+      return;
+    }
+    initializeUsage(db);
+    db.transaction(() => {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_jobs (
+        id TEXT PRIMARY KEY,
+        trigger TEXT NOT NULL CHECK (trigger IN ('operator', 'message', 'followup')),
+        prompt TEXT NOT NULL,
+        due_at INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'needs_review')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        claim TEXT,
+        lease_until INTEGER,
+        effect_started INTEGER NOT NULL DEFAULT 0,
+        inbox_id TEXT UNIQUE REFERENCES inbox_messages(id),
+        parent_id TEXT UNIQUE REFERENCES agent_jobs(id),
+        output TEXT,
+        error TEXT,
+        CHECK ((state = 'running') = (claim IS NOT NULL AND lease_until IS NOT NULL))
+      );
+      CREATE INDEX IF NOT EXISTS agent_jobs_due ON agent_jobs(state, due_at, id);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_running_job ON agent_jobs(state) WHERE state = 'running';
+      CREATE TABLE IF NOT EXISTS job_checkpoints (
+        job_id TEXT PRIMARY KEY REFERENCES agent_jobs(id),
+        usage_row INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS recurring_jobs (
+        id TEXT PRIMARY KEY,
+        prompt TEXT NOT NULL,
+        interval_ms INTEGER NOT NULL,
+        next_due_at INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS agent_alerts (
+        job_id TEXT NOT NULL REFERENCES agent_jobs(id),
+        kind TEXT NOT NULL CHECK (kind IN ('needs_review', 'paused')),
+        checks INTEGER NOT NULL DEFAULT 0, next_check INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (job_id, kind)
+      );
+      CREATE TABLE IF NOT EXISTS job_transitions (
+        sequence INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES agent_jobs(id),
+        claim TEXT, kind TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS job_transitions_job ON job_transitions(job_id, sequence);
+      `);
+      const columns = db.pragma("table_info(agent_jobs)") as { name: string }[];
+      for (const [name, definition] of [
+        ["claim_started_at", "INTEGER"],
+        ["work_ms", "INTEGER NOT NULL DEFAULT 0"],
+        ["retry_count", "INTEGER NOT NULL DEFAULT 0"],
+        ["schedule_id", "TEXT REFERENCES recurring_jobs(id)"],
+        ["started_at", "INTEGER"],
+        ["finished_at", "INTEGER"],
+        ["transition_at", "INTEGER"],
+        ["observed_at", "INTEGER"],
+      ]) {
+        if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE agent_jobs ADD COLUMN ${name} ${definition}`);
+      }
+    }).immediate();
+    this.fields = `${fields}, ${jobEvidenceFields(db)}`;
+  }
+
+  enqueue(prompt: string, dueAt = Date.now()): string {
+    return this.insert("operator", prompt, dueAt);
+  }
+
+  enqueueOnce(id: string, prompt: string, verifiedOutput?: string): string {
+    return this.db.transaction(() => {
+      const existing = this.get(id);
+      if (existing) {
+        if (existing.prompt !== prompt ||
+            (verifiedOutput !== undefined && (existing.state !== "succeeded" || existing.output !== verifiedOutput))) {
+          throw new Error("Job ID already exists with different work.");
+        }
+        return existing.id;
+      }
+      this.insert("operator", prompt, Date.now(), undefined, undefined, id);
+      if (verifiedOutput !== undefined) {
+        const now = Date.now();
+        this.db.prepare("UPDATE agent_jobs SET state = 'succeeded', output = ?, finished_at = ?, transition_at = ? WHERE id = ?")
+          .run(verifiedOutput, now, now, id);
+        this.recordTransition(id, null, "complete", "succeeded", now);
+      }
+      return id;
+    }).immediate();
+  }
+
+  get(id: string): Job | undefined {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ?`).get(id) as Job | undefined;
+  }
+
+  schedule(id: string, prompt: string, intervalMs: number, firstDueAt: number): void {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(id) || !prompt.trim() || prompt.length > 4000 ||
+        !Number.isSafeInteger(intervalMs) || intervalMs < 300_000 || intervalMs > 31 * 86_400_000 ||
+        !Number.isSafeInteger(firstDueAt) || firstDueAt < 0 || firstDueAt > 8_640_000_000_000_000) {
+      throw new Error("Invalid schedule. Use a task ID, prompt, and interval between five minutes and 31 days.");
+    }
+    this.db.prepare(`INSERT INTO recurring_jobs (id, prompt, interval_ms, next_due_at) VALUES (?, ?, ?, ?)`)
+      .run(id, prompt, intervalMs, firstDueAt);
+  }
+
+  stopSchedule(id: string): void {
+    this.db.transaction(() => {
+      if (!this.db.prepare("UPDATE recurring_jobs SET enabled = 0 WHERE id = ?").run(id).changes) {
+        throw new Error("Schedule not found.");
+      }
+      const now = Date.now();
+      this.db.prepare(`INSERT INTO job_transitions(job_id,kind,state,at)
+        SELECT id,'scheduleStopped','failed',? FROM agent_jobs WHERE schedule_id = ? AND state = 'queued'`).run(now, id);
+      this.db.prepare(`UPDATE agent_jobs SET state = 'failed', error = 'Schedule stopped before dispatch.', finished_at = ?, transition_at = ?
+        WHERE schedule_id = ? AND state = 'queued'`).run(now, now, id);
+    }).immediate();
+  }
+
+  schedules() {
+    return this.db.prepare(`SELECT id, prompt, interval_ms AS intervalMs, next_due_at AS nextDueAt, enabled
+      FROM recurring_jobs ORDER BY id`).all();
+  }
+
+  scheduleFor(jobId: string): string | undefined {
+    const value = this.db.prepare("SELECT schedule_id FROM agent_jobs WHERE id = ?").pluck().get(jobId);
+    return typeof value === "string" ? value : undefined;
+  }
+
+  nextSchedule(): number | undefined {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'recurring_jobs'").get()) return undefined;
+    const due = this.db.prepare(`SELECT MIN(next_due_at) FROM recurring_jobs AS schedule WHERE enabled = 1
+      AND NOT EXISTS (SELECT 1 FROM agent_jobs WHERE schedule_id = schedule.id
+        AND state IN ('queued', 'running', 'needs_review'))`).pluck().get();
+    return typeof due === "number" ? due : undefined;
+  }
+
+  eligibleSchedules() {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'recurring_jobs'").get()) return [];
+    return this.db.prepare<[], { id: string; prompt: string; dueAt: number }>(`SELECT id, prompt, next_due_at AS dueAt
+      FROM recurring_jobs AS schedule WHERE enabled = 1
+      AND NOT EXISTS (SELECT 1 FROM agent_jobs WHERE schedule_id = schedule.id
+        AND state IN ('queued', 'running', 'needs_review')) ORDER BY next_due_at, id`).all();
+  }
+
+  private enqueueSchedules(now: number): void {
+    const due = this.db.prepare(`SELECT id, prompt, interval_ms AS intervalMs, next_due_at AS dueAt
+      FROM recurring_jobs AS schedule WHERE enabled = 1 AND next_due_at <= ?
+      AND NOT EXISTS (SELECT 1 FROM agent_jobs WHERE schedule_id = schedule.id
+        AND state IN ('queued', 'running', 'needs_review'))`).all(now) as
+      Array<{ id: string; prompt: string; intervalMs: number; dueAt: number }>;
+    for (const schedule of due) {
+      const id = this.insert("operator", schedule.prompt, schedule.dueAt);
+      this.db.prepare("UPDATE agent_jobs SET schedule_id = ? WHERE id = ?").run(schedule.id, id);
+      const next = schedule.dueAt + (Math.floor((now - schedule.dueAt) / schedule.intervalMs) + 1) * schedule.intervalMs;
+      this.db.prepare("UPDATE recurring_jobs SET next_due_at = ? WHERE id = ?").run(next, schedule.id);
+    }
+  }
+
+  message(to: string, content: string, now = Date.now()): string {
+    return this.db.transaction(() => {
+      const id = randomUUID();
+      this.db.prepare(`
+        INSERT INTO inbox_messages (id, from_address, to_address, content, received_at, status)
+        VALUES (?, 'operator', ?, ?, ?, 'received')
+      `).run(id, to, content, new Date(now).toISOString());
+      return this.insert("message", content, now, id);
+    }).immediate();
+  }
+
+  private insert(trigger: Trigger, prompt: string, dueAt: number, inboxId?: string, parentId?: string, id: string = randomUUID()): string {
+    const limit = id.startsWith(chiefChatJobPrefix) ? chiefChatPromptLimit : 4_000;
+    if (!prompt.trim() || prompt.length > limit) throw new Error(`Job prompt must be 1 to ${limit.toLocaleString("en-US")} characters.`);
+    if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new Error("Invalid job due time.");
+    const now = Date.now();
+    this.db.prepare(`
+      INSERT INTO agent_jobs (id, trigger, prompt, due_at, inbox_id, parent_id, transition_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, trigger, prompt, dueAt, inboxId ?? null, parentId ?? null, now);
+    return id;
+  }
+
+  next(): Job | undefined {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+  }
+
+  running(): Job | undefined {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'running'`).get() as Job | undefined;
+  }
+
+  recent(): Job[] {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs ORDER BY rowid DESC LIMIT 20`).all() as Job[];
+  }
+
+  reviews(): Job[] {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'needs_review' ORDER BY due_at, id LIMIT 100`).all() as Job[];
+  }
+
+  pause(reason: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseKey, reason);
+  }
+
+  resume(): void {
+    this.db.prepare("DELETE FROM kv WHERE key = ?").run(pauseKey);
+  }
+
+  pauseReason(): string | undefined {
+    return (this.db.prepare("SELECT value FROM kv WHERE key = ?").get(pauseKey) as { value: string } | undefined)?.value;
+  }
+
+  usage(id: string): JobUsage {
+    return this.db.prepare(`
+      WITH RECURSIVE history(id, parent_id, work_ms, retry_count) AS (
+        SELECT id, parent_id, work_ms, retry_count FROM agent_jobs WHERE id = ?
+        UNION ALL
+        SELECT p.id, p.parent_id, p.work_ms, p.retry_count FROM agent_jobs p JOIN history h ON p.id = h.parent_id
+      )
+      SELECT
+        (SELECT COUNT(*) FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS calls,
+        (SELECT COALESCE(SUM(MAX(COALESCE(reported_total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0)
+          FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS tokens,
+        COALESCE(SUM(work_ms), 0) AS workMs,
+        COALESCE(SUM(retry_count), 0) AS retries
+      FROM history
+    `).get(id) as JobUsage;
+  }
+
+  claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: "dashboard" | "chief-chat" = "dashboard"): Job | undefined {
+    return this.db.transaction(() => {
+      if (this.pauseReason() || this.running()) return undefined;
+      const id = supervisedJobId(requestId, kind);
+      const existing = this.get(id);
+      if (existing) {
+        if (existing.prompt !== prompt) throw new Error("This run ID belongs to a different task.");
+        return existing;
+      }
+      this.insert("operator", prompt, now, undefined, undefined, id);
+      return this.claim(now, leaseUntil, true, id);
+    }).immediate();
+  }
+
+  claim(now: number, leaseUntil: number, cumulative = false, exactId?: string): Job | undefined {
+    return this.db.transaction((): Job | undefined => {
+      if (this.pauseReason() || this.running()) return undefined;
+      if (!exactId) this.enqueueSchedules(now);
+      const next = exactId ? this.get(exactId) : this.next();
+      if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
+      const claim = randomUUID();
+      const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;
+      this.db.prepare(`
+        UPDATE agent_jobs SET state = 'running', claim = ?, lease_until = ?, claim_started_at = ?,
+          started_at = ?, finished_at = NULL, transition_at = ?, observed_at = ?,
+          attempts = attempts + 1, error = NULL WHERE id = ?
+      `).run(claim, deadline, now, now, now, now, next.id);
+      this.recordTransition(next.id, claim, "claim", "running", now);
+      return this.get(next.id);
+    }).immediate();
+  }
+
+  observe(job: Job, now = Date.now()): void {
+    this.db.prepare(`UPDATE agent_jobs SET observed_at = ? WHERE id = ? AND state = 'running'
+      AND claim = ? AND lease_until > ?`).run(now, job.id, job.claim, now);
+  }
+
+  complete(job: Job, output: string, continuation?: Continuation): void {
+    this.db.transaction(() => {
+      this.transition(job, "succeeded", output);
+      if (job.inboxId) markInboxProcessed(this.db, [job.inboxId]);
+      if (continuation) this.insert("followup", continuation.prompt, continuation.dueAt, undefined, job.id);
+      this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
+    }).immediate();
+  }
+
+  checkpoint(id: string): JobCheckpoint | undefined {
+    const row = this.db.prepare("SELECT payload FROM job_checkpoints WHERE job_id = ?").pluck().get(id);
+    return typeof row === "string" ? JSON.parse(row) : undefined;
+  }
+
+  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint): void {
+    this.db.transaction(() => {
+      const usage = this.db.prepare(`
+        SELECT rowid FROM provider_usage WHERE job_id = ? AND request_id = ? AND status = 'actual'
+      `).pluck().get(job.id, requestId);
+      if (typeof usage !== "number") throw new Error("Checkpoint requires an accounted response.");
+      const result = this.db.prepare(`
+        UPDATE agent_jobs SET effect_started = 0 WHERE id = ? AND state = 'running' AND claim = ?
+      `).run(job.id, job.claim);
+      if (result.changes !== 1) throw new Error("Job claim lost.");
+      this.db.prepare(`INSERT INTO job_checkpoints VALUES (?, ?, ?)
+        ON CONFLICT(job_id) DO UPDATE SET usage_row = excluded.usage_row, payload = excluded.payload
+      `).run(job.id, usage, JSON.stringify(data));
+    }).immediate();
+  }
+
+  markEffect(job: Job): void {
+    const result = this.db.prepare(`
+      UPDATE agent_jobs SET effect_started = 1 WHERE id = ? AND state = 'running' AND claim = ?
+    `).run(job.id, job.claim);
+    if (result.changes !== 1) throw new Error("Job claim lost.");
+  }
+
+  recover(lease: WorkerLease, maxRetries = 2): void {
+    assertWorkerLease(lease);
+    const job = this.running();
+    if (!job) return;
+    this.interrupt(job, "Previous worker stopped before completing this job.", isSupervisedJob(job.id) ? "fail" : "retry", maxRetries, true);
+    if (readUsage(this.db).unresolved) this.pause("Provider usage needs operator reconciliation.");
+  }
+
+  review(id: string, state: "succeeded" | "failed"): void {
+    this.db.transaction(() => {
+      const job = this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ? AND state = 'needs_review'`).get(id) as Job | undefined;
+      if (!job) throw new Error("No job with that ID needs review.");
+      const now = Date.now();
+      this.db.prepare("UPDATE agent_jobs SET state = ?, error = 'Resolved by operator.', finished_at = ?, transition_at = ? WHERE id = ?").run(state, now, now, id);
+      this.recordTransition(id, null, "reviewResolved", state, now);
+      this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(id);
+      if (job.inboxId) {
+        if (state === "succeeded") markInboxProcessed(this.db, [job.inboxId]);
+        else markInboxFailed(this.db, [job.inboxId]);
+      }
+    }).immediate();
+  }
+
+  retryThrottled(id: string): boolean {
+    return this.db.transaction(() => {
+      const job = this.db.prepare(`SELECT 1 FROM agent_jobs WHERE id = ? AND state = 'failed'
+        AND effect_started = 0 AND error LIKE '% returned HTTP 429.'
+        AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id = agent_jobs.id AND status <> 'rejected')`).get(id);
+      if (!job) return false;
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state = 'queued', error = NULL, due_at = ?, retry_count = 0,
+        finished_at = NULL, transition_at = ?, observed_at = NULL
+        WHERE id = ? AND state = 'failed'`).run(now, now, id).changes === 1;
+      if (changed) this.recordTransition(id, null, "retry", "queued", now);
+      return changed;
+    }).immediate();
+  }
+
+  interrupt(job: Job, error: string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {
+    return this.db.transaction(() => {
+      const chargedOrUnknown = this.db.prepare(`
+        SELECT 1 FROM provider_usage WHERE job_id = ? AND status IN ('actual', 'pending', 'unresolved')
+          AND rowid > COALESCE((SELECT usage_row FROM job_checkpoints WHERE job_id = ?), 0) LIMIT 1
+      `).get(job.id, job.id);
+      const current = this.running();
+      const retries = this.usage(job.id).retries;
+      let state: JobState = action === "fail" || (action === "retry" && retries >= maxRetries) ? "failed" : "queued";
+      if (chargedOrUnknown || current?.effectStarted) state = "needs_review";
+      const retry = action === "retry" && state === "queued";
+      const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
+      this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action);
+      if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
+      if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
+      if (action === "pause") this.pause(error);
+      if (state === "needs_review" || action === "pause") {
+        this.db.prepare(`INSERT INTO agent_alerts(job_id, kind) VALUES (?, ?) ON CONFLICT DO NOTHING`)
+          .run(job.id, state === "needs_review" ? "needs_review" : "paused");
+      }
+      if (job.inboxId && state === "failed") markInboxFailed(this.db, [job.inboxId]);
+      return state;
+    }).immediate();
+  }
+
+  private recordTransition(id: string, claim: string | null, kind: string, state: JobState, at: number) {
+    this.db.prepare("INSERT INTO job_transitions(job_id,claim,kind,state,at) VALUES (?,?,?,?,?)").run(id, claim, kind, state, at);
+  }
+
+  private transition(job: Job, state: JobState, output: string | null, error: string | null = null, dueAt = job.dueAt, kind = "complete"): void {
+    const now = Date.now();
+    const result = this.db.prepare(`
+      UPDATE agent_jobs SET state = ?, output = ?, error = ?, due_at = ?, claim = NULL, lease_until = NULL
+        , work_ms = work_ms + COALESCE(MAX(0, MIN(?, lease_until) - claim_started_at), 0), claim_started_at = NULL,
+        finished_at = ?, transition_at = ?, observed_at = NULL
+      WHERE id = ? AND state = 'running' AND claim = ?
+    `).run(state, output, error, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
+    if (result.changes !== 1) throw new Error("Job claim lost.");
+    this.recordTransition(job.id, job.claim, kind, state, now);
+  }
+}

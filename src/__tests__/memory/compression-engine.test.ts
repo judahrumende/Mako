@@ -75,7 +75,7 @@ beforeEach(async () => {
   knowledgeStore = new KnowledgeStore(db);
   inference = {
     chat: vi.fn(async () => ({
-      content: "summary output",
+      message: { content: "summary output" },
     })),
   };
 
