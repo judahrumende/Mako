@@ -46,7 +46,7 @@ async function sourceRead(scope: FileWorkScope, id: string | null, beforeRequest
       : { status: "failed" as const, detail: interrupted ? "Work stopped before access could finish." : "Website access could not be confirmed." };
     finishSourceRead(reservation.id, outcome);
     if (interrupted) throw error;
-    return JSON.stringify(outcome);
+    return JSON.stringify({ ...outcome, readId: reservation.id });
   }
   finishSourceRead(reservation.id, { status: "read", ...page });
   return JSON.stringify({ status: "read", sourceId: reservation.source.sourceId, readId: reservation.id,

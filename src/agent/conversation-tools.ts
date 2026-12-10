@@ -1,9 +1,10 @@
 import { buildContextMessages } from "./context.js";
 import { conversationFileExecutor, fileToolDefinitions } from "./conversation-files.js";
 import { conversationMailExecutor, mailToolDefinitions } from "./conversation-mail-tools.js";
+import type { ChildMailScope } from "./ordinary-mail-send.js";
 import { sharedMailConnection } from "../sales-mail.js";
 import { conversationSourceTools } from "./conversation-sources.js";
-import { searchBraveForResearch } from "../integrations/brave-search.js";
+import { braveSearchStatus, searchBraveForResearch } from "../integrations/brave-search.js";
 import { researchAllowance } from "../state/conversation-research.js";
 import { delegationTools } from "./delegation-tools.js";
 import { delegatedFileTools } from "./delegated-file-tools.js";
@@ -17,10 +18,11 @@ import type { ProviderId } from "../local-config.js";
 import { subagentTool } from "./subagent-tool.js";
 import { subagentCheckpointRequest, type SubagentRunner } from "../state/subagents.js";
 
-type Tool = {
+export type ConversationTool = {
   definition: InferenceToolDefinition;
   advertised: boolean;
-  run: (raw: string) => string | Promise<string>;
+  inheritable?: () => boolean;
+  run: (raw: string, child?: ChildMailScope) => string | Promise<string>;
 };
 
 type Options = Parameters<typeof conversationFileExecutor>[0] & {
@@ -52,16 +54,17 @@ export async function runConversationTools(options: Options): Promise<string> {
   const files = conversationFileExecutor(options);
   const mail = conversationMailExecutor({ ...options, beforeEffect: () => { active(); options.beforeEffect(); } });
   const mailConfigured = sharedMailConnection().configured;
-  const registry = new Map<string, Tool>();
+  const researchConnected = () => researchAllowance().enabled && braveSearchStatus().configured;
+  const registry = new Map<string, ConversationTool>();
   for (const definition of fileToolDefinitions) {
     const name = definition.function.name;
     registry.set(name, { definition, advertised: true, run: raw => files(name, raw) });
   }
   for (const definition of mailToolDefinitions) {
     const name = definition.function.name;
-    registry.set(name, { definition, advertised: mailConfigured, run: raw => mail(name, raw) });
+    registry.set(name, { definition, advertised: mailConfigured,
+      inheritable: () => sharedMailConnection().configured, run: (raw, child) => mail(name, raw, child) });
   }
-  registry.set("spawn_subagent", subagentTool(options));
   registry.set("web_search", {
     definition: { type: "function", function: {
       name: "web_search",
@@ -69,6 +72,7 @@ export async function runConversationTools(options: Options): Promise<string> {
       parameters: { type: "object", additionalProperties: false, required: ["query"], properties: { query: { type: "string" } } },
     } },
     advertised: researchAllowance().enabled,
+    inheritable: researchConnected,
     run: raw => searchBraveForResearch(scope, publicQuery(raw), () => { active(); options.beforeEffect(); }),
   });
   const delegation = delegationTools(options.db, scope, () => { active(); options.beforeEffect(); });
@@ -90,8 +94,9 @@ export async function runConversationTools(options: Options): Promise<string> {
     });
   }
   for (const tool of conversationSourceTools(scope, () => { active(); options.beforeEffect(); })) {
-    registry.set(tool.definition.function.name, tool);
+    registry.set(tool.definition.function.name, { ...tool, inheritable: researchConnected });
   }
+  registry.set("spawn_subagent", subagentTool({ ...options, registry }));
   const tools = [...registry.values()].filter(tool => tool.advertised).map(tool => tool.definition);
   const messages = buildContextMessages(
     `You are ${options.name}. Complete the current conversation task using only permitted tools. ` +

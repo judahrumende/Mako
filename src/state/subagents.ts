@@ -45,11 +45,11 @@ export function subagentCheckpointRequest(db: Database.Database, jobId: string, 
   return row?.requestId ?? parentRequestId;
 }
 
-function publicMessages(messages: ChatMessage[]): PublicMessage[] {
+function publicMessages(messages: ChatMessage[], allowed = new Set(["list_files", "read_file", "write_file", "mkdir"])): PublicMessage[] {
   const calls = new Map<string, string>();
   return messages.map(message => {
     const tools = message.tool_calls?.map(call => {
-      const name = /^(list_files|read_file|write_file|mkdir)$/.test(call.function.name) ? call.function.name : "Unavailable tool";
+      const name = allowed.has(call.function.name) ? call.function.name : "Unavailable tool";
       calls.set(call.id, name);
       return name;
     });
@@ -74,9 +74,9 @@ export function startSubagent(db: Database.Database, scope: FileWorkScope, id: s
   }).immediate();
 }
 
-export function saveSubagentMessages(db: Database.Database, id: string, messages: ChatMessage[]) {
+export function saveSubagentMessages(db: Database.Database, id: string, messages: ChatMessage[], allowed: Set<string>) {
   db.prepare("UPDATE conversation_subagents SET messages=? WHERE id=? AND status='running'")
-    .run(JSON.stringify(publicMessages(messages)), id);
+    .run(JSON.stringify(publicMessages(messages, allowed)), id);
 }
 
 export function finishSubagent(db: Database.Database, id: string,

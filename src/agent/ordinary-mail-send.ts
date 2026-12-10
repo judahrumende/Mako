@@ -5,6 +5,7 @@ import type { FileWorkScope } from "../state/conversation-files.js";
 import { beginOrdinarySend, finishOrdinaryAttempt, finishOrdinaryIntent, ordinaryIntentResult, OrdinarySendBlocked,
   ordinaryMessageId, priorOrdinaryIntent, reserveOrdinaryIntent } from "../state/ordinary-mail.js";
 import { requireOrdinaryMailAuthority } from "./ordinary-mail-authority.js";
+export type ChildMailScope = { task: string; draftIds: Set<string> };
 
 function draftReference(raw: string): string | null {
   if (raw.length > 500) return null;
@@ -16,15 +17,20 @@ function draftReference(raw: string): string | null {
   return null;
 }
 
-export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw }: {
-  db: Database.Database; scope: FileWorkScope; beforeEffect: () => void; raw: string;
+export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }: {
+  db: Database.Database; scope: FileWorkScope; beforeEffect: () => void; raw: string; child?: ChildMailScope;
 }) {
   const draftId = draftReference(raw);
   const connection = sharedMailConnection();
   const attempt = beginOrdinarySend(scope, connection.email, draftId);
+  const operationId = `send-${attempt}`;
+  const intentResult = (intent: Parameters<typeof ordinaryIntentResult>[0]) => ({ ...ordinaryIntentResult(intent), operationId });
   let threadId: string | null = null;
-  const blocked = (detail: string) => finishOrdinaryAttempt(attempt, "blocked", detail, threadId);
+  const blocked = (detail: string) => ({ ...finishOrdinaryAttempt(attempt, "blocked", detail, threadId), operationId });
   if (!draftId) return blocked("Sending is not authorized without the exact local draftId; no recipient, subject or body overrides are allowed.");
+  if (child && !child.draftIds.has(draftId) && !child.task.includes(draftId)) {
+    return blocked("The exact draft was not prepared by this helper or explicitly assigned to it.");
+  }
   const mailbox = connection.email;
   if (!connection.configured || !mailbox) return blocked("Gmail access is unavailable. Connect or reconnect Gmail in Connectors.");
   const draft = ownedMailDraft(db, scope, mailbox, draftId);
@@ -32,13 +38,13 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw }: {
   threadId = draft.threadId;
   const prior = priorOrdinaryIntent(scope, mailbox, draft.id, attempt);
   if (prior) {
-    if (prior.status !== "pending") return ordinaryIntentResult(prior);
+    if (prior.status !== "pending") return intentResult(prior);
     beforeEffect();
     try {
       const receipt = await confirmOrdinaryMail(prior);
-      if (receipt) return ordinaryIntentResult(finishOrdinaryIntent(prior, receipt));
+      if (receipt) return intentResult(finishOrdinaryIntent(prior, receipt));
     } catch { /* No confirmation is not evidence of no send. */ }
-    return ordinaryIntentResult(prior);
+    return intentResult(prior);
   }
   if (connection.state !== "connected") return blocked("Gmail access is not confirmed. Check access or reconnect Gmail in Connectors.");
 
@@ -48,22 +54,22 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw }: {
   }
   let intent: ReturnType<typeof reserveOrdinaryIntent> | undefined;
   try {
-    requireOrdinaryMailAuthority(db, scope, mailbox, draft);
+    requireOrdinaryMailAuthority(db, scope, mailbox, draft, undefined, child?.task);
     beforeEffect();
     const receipt = await sendOrdinaryMail({ ...draft, mailbox, anchor, threadId: threadId ?? undefined,
       messageId: ordinaryMessageId(draft.id) }, reply => {
-      const ownerTaskAt = requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply);
+      const ownerTaskAt = requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply, child?.task);
       beforeEffect();
       intent = reserveOrdinaryIntent({ scope, mailbox, draft, ownerTaskAt, anchor: anchor ?? null, priorMessageIds: reply.priorMessageIds, attempt });
     });
     if (!intent) throw new Error("No recorded intent.");
-    return ordinaryIntentResult(finishOrdinaryIntent(intent, receipt));
+    return intentResult(finishOrdinaryIntent(intent, receipt));
   } catch (error) {
     if (intent) {
-      if (error instanceof OrdinaryMailRejected) return ordinaryIntentResult(finishOrdinaryIntent(intent, { failed: error.message }));
-      return ordinaryIntentResult(intent);
+      if (error instanceof OrdinaryMailRejected) return intentResult(finishOrdinaryIntent(intent, { failed: error.message }));
+      return intentResult(intent);
     }
     if (error instanceof OrdinaryMailAccessError || error instanceof OrdinarySendBlocked) return blocked(error.message);
-    return finishOrdinaryAttempt(attempt, "failed", "Gmail send could not start. Check the connection and authorized work.", threadId);
+    return { ...finishOrdinaryAttempt(attempt, "failed", "Gmail send could not start. Check the connection and authorized work.", threadId), operationId };
   }
 }

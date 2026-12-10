@@ -114,7 +114,7 @@ export function reserveResearch(scope: FileWorkScope, query: string | null, unav
     const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,query,day,at,finishedAt,status,detail)
       VALUES(?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, query, utcDay, at,
       blocker ? at : null, blocker ? "blocked" : "reserved", blocker ?? "One request reserved; outcome not yet confirmed.");
-    return blocker ? { status: "blocked", detail: blocker } as const
+    return blocker ? { status: "blocked", id: result.lastInsertRowid, detail: blocker } as const
       : { status: "reserved", id: result.lastInsertRowid } as const;
   }).immediate());
 }
@@ -208,8 +208,8 @@ export function reserveSourceRead(scope: FileWorkScope, requestedId: string | nu
         ? "This job's page read limit is exhausted." : null;
     if (blocker || !source) {
       const detail = blocker ?? "Source unavailable.";
-      insertAttempt(db, scope, source?.sourceId ?? null, "read", "blocked", detail);
-      return { status: "blocked", detail } as const;
+      const readId = insertAttempt(db, scope, source?.sourceId ?? null, "read", "blocked", detail);
+      return { status: "blocked", detail, readId } as const;
     }
     const id = insertAttempt(db, scope, source.sourceId, "read", "pending", "Access outcome unconfirmed.");
     return { status: "pending", id, source, permittedUrls: sources.map(source => source.url) } as const;
@@ -242,8 +242,8 @@ export function citeSource(scope: FileWorkScope, requestedId: string | null, ref
         ? "This job's reference limit is exhausted." : null;
     if (blocker || !source || !read || !reference) {
       const detail = blocker ?? "Reference unavailable.";
-      insertAttempt(db, scope, source?.sourceId ?? null, "cite", "blocked", detail);
-      return { status: "blocked", detail };
+      const referenceId = insertAttempt(db, scope, source?.sourceId ?? null, "cite", "blocked", detail);
+      return { status: "blocked", detail, referenceId };
     }
     const id = insertAttempt(db, scope, source.sourceId, "cite", "cited", "Agent explicitly referenced a confirmed page read.",
       { readId: read.id, text: reference });

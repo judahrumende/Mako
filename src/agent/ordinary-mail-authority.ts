@@ -55,10 +55,10 @@ function ownerTasks(db: Database.Database, scope: FileWorkScope) {
 }
 
 export function requireOrdinaryMailAuthority(db: Database.Database, scope: FileWorkScope, mailbox: string, draft: Draft,
-  reply: { participants: string[]; text: string } = { participants: [], text: "" }) {
+  reply: { participants: string[]; text: string } = { participants: [], text: "" }, assignedTask?: string) {
   const authority = ownerTasks(db, scope);
   const tasks = authority?.tasks ?? [];
-  const content = [...tasks, draft.subject, draft.body, reply.text].join("\n");
+  const content = [...tasks, assignedTask ?? "", draft.subject, draft.body, reply.text].join("\n");
   for (const recipient of new Set([draft.to, ...reply.participants.filter(address => address !== mailbox)])) {
     if (requiresCommercialMailReview(mailbox, recipient, draft.threadId, content)) {
       throw new OrdinarySendBlocked("Use the existing commercial sales or paid report review workflow for this mail.");
@@ -67,6 +67,9 @@ export function requireOrdinaryMailAuthority(db: Database.Database, scope: FileW
   if (!authority || !tasks.every(task => taskAllowsSend(task, draft)) ||
     (draft.jobId !== scope.jobId && !tasks.some(task => task.includes(draft.id)))) {
     throw new OrdinarySendBlocked("The current owner task does not clearly authorize sending this exact draft to its recipient or thread. Use owner review.");
+  }
+  if (assignedTask !== undefined && !taskAllowsSend(assignedTask, draft)) {
+    throw new OrdinarySendBlocked("The assigned helper task does not clearly authorize sending this exact draft to its recipient or thread.");
   }
   if (commercial.test(content) || sensitive.test(content) || !routinePurpose.test(`${draft.subject}\n${draft.body}`) ||
     addresses(draft.subject + "\n" + draft.body).some(

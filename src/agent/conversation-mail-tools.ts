@@ -5,7 +5,7 @@ import { requiresCommercialMailReview, salesEmail } from "../sales.js";
 import type { InferenceToolDefinition } from "../types.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { beginMailOperation, finishMailOperation, hasReadThread, initializeConversationMail, type MailOperation } from "../state/conversation-mail.js";
-import { sendOrdinaryDraft } from "./ordinary-mail-send.js";
+import { sendOrdinaryDraft, type ChildMailScope } from "./ordinary-mail-send.js";
 
 const definitions = {
   gmail_search: {
@@ -79,8 +79,8 @@ export function conversationMailExecutor({ db, scope, beforeEffect }: {
   db: Database.Database; scope: FileWorkScope; beforeEffect: () => void;
 }) {
   initializeConversationMail(db);
-  return async (name: string, raw: string) => {
-    if (name === "gmail_send") return JSON.stringify(await sendOrdinaryDraft({ db, scope, beforeEffect, raw }));
+  return async (name: string, raw: string, child?: ChildMailScope) => {
+    if (name === "gmail_send") return JSON.stringify(await sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }));
     if (!isMailOperation(name)) throw new Error("Unknown ordinary mail tool.");
     let request: MailRequest | undefined;
     try { request = parseRequest(name, raw); } catch {}
@@ -90,9 +90,10 @@ export function conversationMailExecutor({ db, scope, beforeEffect }: {
       query: request?.operation === "gmail_search" ? request.query : null,
       threadId: request && request.operation !== "gmail_search" ? request.threadId : null,
     });
+    const resultWithId = (result: object) => JSON.stringify({ ...result, operationId: Number(id) });
     const blocked = (detail: string) => {
       finishMailOperation(db, id, { status: "blocked", detail });
-      return JSON.stringify({ status: "blocked", detail });
+      return resultWithId({ status: "blocked", detail });
     };
     if (!request) return blocked("Invalid mail arguments. Provide a relevant search, thread reference or ordinary draft.");
     if (!connection.configured || !connection.email) return blocked("Gmail access is unavailable. Connect or reconnect Gmail in Connectors.");
@@ -104,14 +105,14 @@ export function conversationMailExecutor({ db, scope, beforeEffect }: {
           finishMailOperation(db, id, { status: "succeeded", mailbox: result.mailbox,
             references: result.threads.map(item => item.threadId),
             detail: `${result.threads.length} thread references returned${result.hasMore ? "; more results available in Gmail" : ""}.` });
-          return JSON.stringify({ ...result, evidence: untrusted });
+          return resultWithId({ ...result, evidence: untrusted });
         }
         case "gmail_read_thread": {
           const result = await readOrdinaryThread(request.threadId);
           finishMailOperation(db, id, { status: "succeeded", mailbox: result.mailbox,
             references: result.messages.map(item => item.messageId),
             detail: `${result.messages.length} message previews returned. Attachments and Gmail drafts not read.` });
-          return JSON.stringify({ ...result, evidence: untrusted });
+          return resultWithId({ ...result, evidence: untrusted });
         }
         case "gmail_prepare_draft": {
           if (connection.state !== "connected") return blocked("Gmail access is not confirmed. Check access or reconnect Gmail in Connectors.");
@@ -124,7 +125,8 @@ export function conversationMailExecutor({ db, scope, beforeEffect }: {
           const draft = { id: randomUUID(), to: request.to, subject: request.subject, body: request.body };
           finishMailOperation(db, id, { status: "succeeded", mailbox: connection.email, references: [], draft,
             detail: "Saved local draft. Not sent or uploaded to Gmail." });
-          return JSON.stringify({ draftId: draft.id, mailbox: connection.email, threadId: request.threadId,
+          child?.draftIds.add(draft.id);
+          return resultWithId({ draftId: draft.id, mailbox: connection.email, threadId: request.threadId,
             status: "draft", detail: "Saved locally. Not sent or uploaded to Gmail." });
         }
       }
@@ -132,7 +134,7 @@ export function conversationMailExecutor({ db, scope, beforeEffect }: {
       if (error instanceof OrdinaryMailAccessError) return blocked(error.message);
       const detail = "Gmail operation could not be completed. Check the connection and work context.";
       finishMailOperation(db, id, { status: "failed", detail });
-      return JSON.stringify({ status: "failed", detail });
+      return resultWithId({ status: "failed", detail });
     }
   };
 }
