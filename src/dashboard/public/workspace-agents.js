@@ -271,11 +271,12 @@ export async function mountAgents(root) {
   }
   function renderTabs() {
     if (!selected) return;
-    const chatId = new URLSearchParams(location.search).get("chat");
+    const query = new URLSearchParams(location.search);
+    const chatId = query.get("chat");
+    const automatic = !chatId || query.get("auto") === "1";
     const chats = chatsFor(selected)?.conversations ?? [];
-    const homeChat = chats.find(chat => chat.id === chatId);
-    const list = [tab(selected.name, route(selected.id, homeChat ? { chat: homeChat.id } : { new: true }), !runId && (!chatId || Boolean(homeChat)), avatar(selected)),
-      ...chats.filter(chat => chat.id !== homeChat?.id).slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && chat.id === chatId, ph("chats"))),
+    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)),
+      ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && !automatic && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
     if (chatId && !runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected chat", route(selected.id, { chat: chatId }), true, ph("chats")));

@@ -22,7 +22,7 @@ import { completeMailSignIn } from "../sales-mail.js";
 import { salesService, salesTick, salesDecisions } from "./sales-service.js";
 import { connectorService } from "./connector-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
-import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation, updateAgentConversation, submitAgentMessage } from "./chief-service.js";
+import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation, updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "./chief-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const assets = new Map([
@@ -102,7 +102,7 @@ const agentPagePattern = new RegExp(`^/agents/(${agentIdPattern})$`);
 const jobPagePattern = new RegExp(`^/jobs/(${agentIdPattern})/(${jobIdPattern})$`);
 const proposalPagePattern = new RegExp(`^/inbox/worker-proposals/(${jobIdPattern})$`);
 const chiefChatId = "[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
-const chiefChatReturnPattern = new RegExp(`^(?:/chief(?:\\?(?:chat=${chiefChatId}|new=1))?|/agents\\?bot=chief-of-staff(?:&(?:chat=${chiefChatId}|new=1))?)$`);
+const chiefChatReturnPattern = new RegExp(`^(?:/chief(?:\\?(?:chat=${chiefChatId}(?:&auto=1)?|new=1))?|/agents\\?bot=chief-of-staff(?:&(?:chat=${chiefChatId}(?:&auto=1)?|new=1))?)$`);
 
 function workspaceRoute(pathname: string, query: URLSearchParams): {
   section: WorkspaceSection; file: string; module?: string;
@@ -182,6 +182,10 @@ async function handleRequest(
       if (request.method === "POST" && pathname === "/api/chief/conversations") {
         return sendJson(response, 200, updateChiefConversation(await readJsonBody(request)));
       }
+      if (request.method === "POST" && pathname === "/api/chief/conversations/messages") {
+        if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
+        return sendJson(response, 202, submitAutomaticAgentMessage("chief-of-staff", await readJsonBody(request)));
+      }
       const conversation = /^\/api\/chief\/conversations\/([a-f0-9-]{36})(\/messages)?$/i.exec(pathname);
       if (conversation?.[1] && request.method === "GET" && !conversation[2]) {
         return sendJson(response, 200, chiefConversation(conversation[1], searchParams.get("before") ?? undefined));
@@ -197,7 +201,7 @@ async function handleRequest(
         ? message : "Could not confirm the conversation change. Check its saved state before retrying." });
     }
   }
-  const agentChat = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/conversations(?:\/([a-f0-9-]{36})(\/messages)?)?$/i.exec(pathname);
+  const agentChat = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/conversations(?:\/([a-f0-9-]{36}))?(\/messages)?$/i.exec(pathname);
   if (agentChat?.[1]) {
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||
         (request.method !== "GET" && !sameLocalOrigin(request))) return sendJson(response, 403, { error: "Local access only." });
@@ -208,12 +212,14 @@ async function handleRequest(
           ? agentConversation(agentId!, conversationId, searchParams.get("before") ?? undefined)
           : { ...agentConversations(agentId!), canSend: dashboardRunsEnabled() });
       }
-      if (request.method === "POST" && !conversationId) {
+      if (request.method === "POST" && !conversationId && !messages) {
         return sendJson(response, 200, updateAgentConversation(agentId!, await readJsonBody(request)));
       }
-      if (request.method === "POST" && conversationId && messages) {
+      if (request.method === "POST" && messages) {
         if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
-        return sendJson(response, 202, submitAgentMessage(agentId!, conversationId, await readJsonBody(request)));
+        const data = await readJsonBody(request);
+        return sendJson(response, 202, conversationId ? submitAgentMessage(agentId!, conversationId, data)
+          : submitAutomaticAgentMessage(agentId!, data));
       }
       return sendJson(response, 405, { error: "Conversation action unavailable." });
     } catch (error) {

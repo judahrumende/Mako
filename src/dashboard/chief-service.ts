@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, saveChiefAgentProfile, stateFile } from "../local-config.js";
 import { withWorkerLock } from "../dispatch-lock.js";
@@ -13,6 +14,7 @@ import { salesDecisions } from "./sales-service.js";
 import { publicExecution, publicPartialOutput, publicRunActivity, workspaceActivity, workspaceChiefEvidence, workspaceJobs, workspaceProposals } from "./workspace-reads.js";
 import { jobAttempts } from "../inference/openrouter.js";
 import { chiefModelCatalog, parseChiefModelSelection, requireChiefModel } from "../inference/chief-models.js";
+import { conversationTitle, createWorkSession, decideWorkSession, initializeWorkSessions, workSessionEvidence, type SessionRoute } from "./work-sessions.js";
 
 const chief = "chief-of-staff";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -33,6 +35,7 @@ interface Message {
   createdAt: number;
   dispatchError: string | null;
   modelSelection: string | null;
+  requestRouting: string | null;
 }
 interface Profile {
   name: string;
@@ -61,13 +64,15 @@ function withConversationAgent<T>(agentId: string, action: (db: Database.Databas
       text TEXT NOT NULL, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL, dispatchError TEXT, modelSelection TEXT
     );
     CREATE INDEX IF NOT EXISTS chief_messages_conversation ON chief_messages(conversationId,createdAt);`);
-    const hasSelection = () => db.prepare("PRAGMA table_info(chief_messages)").all().some(column =>
-      typeof column === "object" && column !== null && "name" in column && column.name === "modelSelection");
-    if (!hasSelection()) db.transaction(() => {
-      if (!hasSelection()) db.exec("ALTER TABLE chief_messages ADD COLUMN modelSelection TEXT");
-    }).immediate();
+    for (const column of ["modelSelection", "requestRouting"]) {
+      const hasColumn = () => db.prepare<[], { name: string }>("PRAGMA table_info(chief_messages)").all().some(row => row.name === column);
+      if (!hasColumn()) db.transaction(() => {
+        if (!hasColumn()) db.exec(`ALTER TABLE chief_messages ADD COLUMN ${column} TEXT`);
+      }).immediate();
+    }
     initializeChiefActivity(db);
     initializeConversationFiles(db);
+    initializeWorkSessions(db);
     return action(db);
   } finally {
     db.close();
@@ -125,19 +130,24 @@ export async function saveChiefProfile(input: unknown) {
   return saved;
 }
 
-function conversations(db: Database.Database, archived = false) {
-  return db.prepare<[number], Conversation>("SELECT * FROM chief_conversations WHERE archived=? ORDER BY updatedAt DESC, id DESC LIMIT 100").all(Number(archived))
-    .map(row => ({ ...row, origin: "owner" as const }));
+function conversationLists(agentId: string, db: Database.Database) {
+  const sessions = workSessionEvidence(db, conversationJobPrefix(agentId));
+  const rows = db.prepare<[], Conversation>("SELECT * FROM chief_conversations").all()
+    .map(row => {
+      const workSession = sessions.get(row.id);
+      return { ...row, updatedAt: workSession?.lastActivityAt ?? row.updatedAt, workSession, origin: "owner" as const };
+    }).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+  return { conversations: rows.filter(row => !row.archived).slice(0, 100), archivedConversations: rows.filter(row => row.archived).slice(0, 100) };
 }
 
 export function chiefProfile() { return profile(); }
 
-export function chiefConversations() { return withChief(conversations); }
+export function chiefConversations() { return withChief(db => conversationLists(chief, db).conversations); }
 
 export function agentConversations(agentId: string) {
   return withConversationAgent(agentId, db => {
     const jobs = new JobStore(db, false);
-    return { conversations: conversations(db), archivedConversations: conversations(db, true),
+    return { ...conversationLists(agentId, db),
       paused: fleetPaused() || Boolean(jobs.pauseReason()) || jobs.reviews().length > 0 };
   });
 }
@@ -153,12 +163,13 @@ export function updateChiefConversation(input: unknown) { return updateAgentConv
 export function updateAgentConversation(agentId: string, input: unknown) {
   const data = record(input);
   const id = identifier(data.id);
-  const title = data.title === undefined ? undefined : text(data.title, 120, "a conversation title");
+  const title = data.title === undefined ? undefined : conversationTitle(text(data.title, 120, "a conversation title"), 120);
   if (data.archive !== undefined && typeof data.archive !== "boolean") throw new Error("Invalid archive state.");
   return withConversationAgent(agentId, db => db.transaction(() => {
     const existing = db.prepare<[string], Conversation>("SELECT * FROM chief_conversations WHERE id=?").get(id);
     if (!existing) {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(id, title ?? "New chat", Date.now());
+      createWorkSession(db, id, "owner-selected");
     } else {
       db.prepare("UPDATE chief_conversations SET title=?, archived=?, updatedAt=? WHERE id=?")
         .run(title ?? existing.title, data.archive === undefined ? existing.archived : Number(data.archive), Date.now(), id);
@@ -227,7 +238,9 @@ export function agentConversation(agentId: string, id: string, before?: string) 
       "SELECT * FROM chief_messages WHERE conversationId=? AND (? IS NULL OR rowid<?) ORDER BY rowid DESC LIMIT 51",
     ).all(id, boundary?.rowid ?? null, boundary?.rowid ?? null);
     const page = rows.slice(0, 50);
-    return { ...conversation, origin: "owner" as const, archived: Boolean(conversation.archived), messages: page.reverse().map(row => publicJob(agentId, db, row)),
+    const workSession = workSessionEvidence(db, conversationJobPrefix(agentId), id).get(id);
+    return { ...conversation, updatedAt: workSession?.lastActivityAt ?? conversation.updatedAt, workSession,
+      origin: "owner" as const, archived: Boolean(conversation.archived), messages: page.reverse().map(row => publicJob(agentId, db, row)),
       next: rows.length > 50 ? page[0]?.id ?? null : null };
   })());
 }
@@ -235,6 +248,16 @@ export function agentConversation(agentId: string, id: string, before?: string) 
 export function submitChiefMessage(conversationId: string, input: unknown) { return submitAgentMessage(chief, conversationId, input); }
 
 export function submitAgentMessage(agentId: string, conversationId: string, input: unknown) {
+  return submitConversationMessage(agentId, { kind: "selected", conversationId: identifier(conversationId) }, input);
+}
+
+export function submitAutomaticAgentMessage(agentId: string, input: unknown) {
+  const data = record(input);
+  const contextConversationId = data.contextConversationId == null ? null : identifier(data.contextConversationId);
+  return submitConversationMessage(agentId, { kind: "automatic", contextConversationId }, data);
+}
+
+function submitConversationMessage(agentId: string, route: SessionRoute, input: unknown) {
   const data = record(input);
   const id = identifier(data.id);
   const message = data.text;
@@ -244,18 +267,28 @@ export function submitAgentMessage(agentId: string, conversationId: string, inpu
   const selection = parseChiefModelSelection(data.modelSelection);
   if (selection && agentId !== chief) throw new Error("Choose the Worker's configured model.");
   const savedSelection = selection ? JSON.stringify(selection) : null;
+  const requestRouting = JSON.stringify(route);
   const prefix = conversationJobPrefix(agentId);
   return withConversationAgent(agentId, db => db.transaction(() => {
-    const conversation = getConversation(db, identifier(conversationId));
     const prior = db.prepare<[string], Message>("SELECT * FROM chief_messages WHERE id=?").get(id);
     if (prior) {
-      if (prior.conversationId !== conversationId || prior.text !== message || prior.modelSelection !== savedSelection ||
+      const sameRoute = prior.requestRouting === requestRouting || (prior.requestRouting === null &&
+        route.kind === "selected" && prior.conversationId === route.conversationId);
+      if (!sameRoute || prior.text !== message || prior.modelSelection !== savedSelection ||
           Boolean(fileWorkScope(db, jobId(agentId, id))) !== (workMode === "files")) throw new Error("This message ID belongs to another request.");
-      return { id };
+      return { id, conversationId: prior.conversationId };
     }
     if (selection) requireChiefModel(selection, loadAgent(agentDirectory(agentId)), agentDirectory(agentId));
     const jobs = new JobStore(db, false);
     if (jobs.get(jobId(agentId, id))) throw new Error("This message ID belongs to another request.");
+    const now = Date.now();
+    const decision = decideWorkSession(db, prefix, route, message, now);
+    const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
+    if (decision.kind === "start") {
+      db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(message), now);
+      createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);
+    }
+    const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new Error("Open a new chat to send a message.");
     const pending = db.prepare<[string]>(`SELECT 1 FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='${prefix}'||m.id
       WHERE m.conversationId=? AND m.dispatchError IS NULL AND (j.id IS NULL OR j.state IN ('queued','running'))`).get(conversationId);
@@ -273,14 +306,13 @@ export function submitAgentMessage(agentId: string, conversationId: string, inpu
     const currentMessage = `\n\nCurrent owner message:\n${message}`;
     const contextLimit = chiefChatPromptLimit - currentMessage.length - 30;
     const prompt = (supportingContext.length > contextLimit ? `${supportingContext.slice(0, contextLimit)}\n[Context truncated]` : supportingContext) + currentMessage;
-    const now = Date.now();
-    db.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,modelSelection) VALUES (?,?,?,?,?,?)")
-      .run(id, conversationId, message, prompt, now, savedSelection);
+    db.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,modelSelection,requestRouting) VALUES (?,?,?,?,?,?,?)")
+      .run(id, conversationId, message, prompt, now, savedSelection, requestRouting);
     jobs.enqueueOnce(jobId(agentId, id), prompt);
     if (workMode === "files") registerFileWork(db, { agentId, conversationId, jobId: jobId(agentId, id) });
     db.prepare("UPDATE chief_conversations SET title=?,updatedAt=? WHERE id=?")
-      .run(conversation.title === "New chat" ? message.trim().split(/\r?\n/u)[0]!.slice(0, 72) : conversation.title, now, conversationId);
-    return { id };
+      .run(conversation.title === "New chat" && !history.length ? conversationTitle(message) : conversation.title, now, conversationId);
+    return { id, conversationId };
   }).immediate());
 }
 
@@ -402,7 +434,7 @@ export function chiefOverview() {
   if (chiefExists()) try {
     identity = withChief(db => {
     const jobs = new JobStore(db, false);
-    return { profile: profile(), conversations: conversations(db), archivedConversations: conversations(db, true),
+    return { profile: profile(), ...conversationLists(chief, db),
       paused: fleetPaused() || !!jobs.pauseReason() || jobs.reviews().length > 0 };
     });
   } catch { identityAvailable = false; }

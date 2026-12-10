@@ -20,6 +20,7 @@ const params = new URLSearchParams(location.search);
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 let chatId = params.get("chat");
 const intentionalBlank = params.get("new") === "1";
+const automatic = !intentionalBlank && (!chatId || params.get("auto") === "1");
 let overview = null;
 let conversation = null;
 let earlierMessages = [];
@@ -47,15 +48,20 @@ let stampDay = "";
 let restoredAgentsScroll = false;
 const scroll = $("scroll");
 const editor = $("message");
+const relatedChat = link("Earlier related chat", "#", "ws-link");
+relatedChat.hidden = true;
+$("thread-heading").append(relatedChat);
 const compactHeader = matchMedia("(width < 768px)");
 const modelPicker = createChiefModelPicker({
   trigger: $("model-trigger"), dialog: $("model-dialog"), onChange: renderComposer, onRefresh: refresh,
   returnPath: () => {
     const query = new URLSearchParams();
     if (agentsWorkspace) query.set("bot", "chief-of-staff");
-    if (chatId) query.set("chat", chatId);
-    else query.set("new", "1");
-    return `${agentsWorkspace ? "/agents" : "/chief"}?${query}`;
+    if (chatId) {
+      query.set("chat", chatId);
+      if (automatic) query.set("auto", "1");
+    } else if (!automatic) query.set("new", "1");
+    return `${agentsWorkspace ? "/agents" : "/chief"}${query.size ? `?${query}` : ""}`;
   },
 });
 
@@ -140,7 +146,8 @@ $("jump").addEventListener("click", () => {
 function readPending() {
   try {
     const value = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
-    if (uuidPattern.test(value?.chatId) && uuidPattern.test(value?.id) && typeof value.text === "string" && value.text.trim()) return value;
+    if ((uuidPattern.test(value?.chatId) || (value?.automatic === true && value.chatId === null)) &&
+        uuidPattern.test(value?.id) && typeof value.text === "string" && value.text.trim()) return value;
   } catch {}
   return null;
 }
@@ -181,17 +188,23 @@ async function post(path, data) {
   });
 }
 
-function chatUrl(id) {
+function chatUrl(id, auto = false) {
   if (agentsWorkspace) {
     const query = new URLSearchParams(location.search);
     query.set("bot", "chief-of-staff");
     query.delete("run");
     query.delete("new");
+    query.delete("auto");
     if (id) query.set("chat", id);
     else query.delete("chat");
+    if (id && auto) query.set("auto", "1");
     return `/agents?${query}`;
   }
-  return id ? `/chief?chat=${encodeURIComponent(id)}` : "/chief";
+  return id ? `/chief?chat=${encodeURIComponent(id)}${auto ? "&auto=1" : ""}` : "/chief";
+}
+
+function pendingHere() {
+  return pending && (pending.automatic ? automatic : (!chatId && (!intentionalBlank || pending.create)) || pending.chatId === chatId);
 }
 
 function time(value) {
@@ -727,6 +740,9 @@ function renderConversation() {
   const messages = conversation?.messages ?? [];
   const heading = $("thread-heading");
   heading.hidden = !conversation;
+  const relatedId = conversation?.workSession?.relatedConversationId;
+  relatedChat.hidden = !relatedId;
+  if (relatedId) relatedChat.href = chatUrl(relatedId);
   text("conversation-title", conversation?.title || "Conversation");
   text("header-conversation", conversation?.title || "");
   $("header-conversation").hidden = !conversation;
@@ -827,13 +843,13 @@ function renderComposer() {
     pending,
   });
   const unavailable = !overview?.profile || overview.paused || overview.canSend === false || Boolean(overviewError || conversationError || (chatId && !conversation) || conversation?.archived);
-  const waitingHere = pending && ((!chatId && !intentionalBlank) || pending.chatId === chatId);
+  const waitingHere = pendingHere();
   $("pending").hidden = !pending;
   $("retry").hidden = !waitingHere || busy;
   $("retry").disabled = !overview?.profile || overview.paused || Boolean(overviewError);
   $("recover-link").hidden = !pending || waitingHere;
   if (pending) {
-    $("recover-link").href = chatUrl(pending.chatId);
+    $("recover-link").href = chatUrl(pending.chatId, pending.automatic);
     text("pending-text", busy ? "Submitting your message…" : waitingHere
       ? "Submission not yet confirmed. Retry uses the same message ID." : "A message in another chat is awaiting confirmation.");
   }
@@ -842,13 +858,14 @@ function renderComposer() {
   $("work-mode").disabled = editor.disabled || editor.readOnly;
   if (pending) $("work-mode").value = pending.workMode ?? "text";
   const active = conversation?.messages.some(message => message.state === "running" || message.state === "queued");
-  $("send").disabled = unavailable || !modelPicker.available || busy || Boolean(pending) || Boolean(active) || !editor.value.trim();
+  $("send").disabled = unavailable || !modelPicker.available || busy || Boolean(pending) || (!automatic && Boolean(active)) || !editor.value.trim();
   $("new").disabled = !overview?.profile || Boolean(pending) || busy || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
-    active ? "Draft a follow-up while the response finishes." :
-    $("work-mode").value === "files" ? "Local workspace files only · Approved inference limits apply." : "";
+    active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
+      : $("work-mode").value === "files" ? "Local workspace files only · Approved inference limits apply."
+      : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;
   $("new-open").disabled = $("new").disabled;
@@ -897,7 +914,7 @@ async function refresh() {
       }
       overviewError = "";
       document.dispatchEvent(new CustomEvent("chief-overview", { detail: overview }));
-      if (!chatId && !intentionalBlank && !pending && !profileRequested && overview.conversations.length) {
+      if (!chatId && automatic && !pending && !profileRequested && overview.conversations.length) {
         selectChat(overview.conversations[0].id);
         refreshAgain = true;
       }
@@ -960,15 +977,16 @@ function selectChat(id) {
   earlierMessages = [];
   earlierCursor = undefined;
   conversationError = "";
-  history.replaceState(null, "", chatUrl(id));
+  history.replaceState(null, "", chatUrl(id, automatic));
   restoreDraft();
   renderConversation();
 }
 
 async function sendMessage() {
   if (busy || !overview?.profile || overview.paused || overviewError || (!pending && $("send").disabled)) return;
-  if (pending && ((chatId && pending.chatId !== chatId) || (!chatId && intentionalBlank))) return;
-  const request = pending || { id: crypto.randomUUID(), chatId: chatId || crypto.randomUUID(), text: editor.value.trim(), create: !chatId, modelSelection: modelPicker.selection, workMode: $("work-mode").value };
+  if (pending && !pendingHere()) return;
+  const request = pending || { id: crypto.randomUUID(), chatId: automatic ? chatId : chatId || crypto.randomUUID(),
+    text: editor.value.trim(), automatic, create: !automatic && !chatId, modelSelection: modelPicker.selection, workMode: $("work-mode").value };
   if (!request.text) return;
   setPending(request);
   busy = true;
@@ -979,10 +997,13 @@ async function sendMessage() {
       await post("/conversations", { id: request.chatId });
       if (chatId !== request.chatId) selectChat(request.chatId);
     }
-    await post(`/conversations/${encodeURIComponent(request.chatId)}/messages`, { id: request.id, text: request.text, modelSelection: request.modelSelection, workMode: request.workMode });
-    saveDraft(request.chatId, "");
+    const accepted = await post(request.automatic ? "/conversations/messages" : `/conversations/${encodeURIComponent(request.chatId)}/messages`,
+      { id: request.id, text: request.text, modelSelection: request.modelSelection, workMode: request.workMode,
+        ...(request.automatic ? { contextConversationId: request.chatId } : {}) });
+    saveDraft(request.chatId || "new", "");
     if (request.create) saveDraft("new", "");
     setPending(null);
+    if (accepted.conversationId !== chatId) selectChat(accepted.conversationId);
     editor.value = "";
     resizeEditor();
     announce("Message accepted.");
@@ -1464,8 +1485,8 @@ if (window.visualViewport) {
 
 if (location.hash === "#agents") location.replace("/agents");
 if (location.hash === "#revenue-goals") location.replace("/finance?tab=goals");
-if (pending && ((!chatId && !intentionalBlank) || pending.chatId === chatId)) {
-  if (!chatId) selectChat(pending.chatId);
+if (pendingHere()) {
+  if (!chatId && pending.chatId) selectChat(pending.chatId);
   editor.value = pending.text;
   resizeEditor();
 } else restoreDraft();
