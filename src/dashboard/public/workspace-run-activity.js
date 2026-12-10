@@ -150,7 +150,7 @@ export function createRunActivity(runKey) {
   let waiting = false;
 
   function update({ state, label, events = [], waiting: nextWaiting = false, publicSummary, outputLink,
-    startedAt, finishedAt, lastObservedAt, attempts = [], subagents = [] }) {
+    startedAt, finishedAt, lastObservedAt, attempts = [], subagents = [], ownerResolved = false }) {
     root.dataset.state = state;
     root.dataset.waiting = String(nextWaiting);
     for (const child of subagents) {
@@ -173,7 +173,7 @@ export function createRunActivity(runKey) {
     runningMark.hidden = !running;
     leading.hidden = running;
     leading.firstElementChild.setAttribute("href", `/workspace-icons.svg#${states[state] ?? "activity"}`);
-    title.textContent = dense && duration ? `${state === "succeeded" ? "Worked for" : state === "unconfirmed" ? "Last observed work" : label + " ·"} ${duration}` : label;
+    title.textContent = dense && duration && !ownerResolved ? `${state === "succeeded" ? "Worked for" : state === "unconfirmed" ? "Last observed work" : label + " ·"} ${duration}` : label;
     title.title = label;
     meta.textContent = events.length ? `${events.length} ${events.length === 1 ? "event" : "events"}` : "";
     meta.hidden = !events.length;

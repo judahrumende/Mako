@@ -107,9 +107,9 @@ real behavior.
   unqualified until the owner records recipient permission. Only Chief
   of Staff can read sales leads and draft messages; the owner approves
   the exact draft before Gmail sends it. Gmail uses a locally authorized
-  desktop OAuth client and reads only recorded sales threads or an exact
-  unconfirmed sent-message ID. Separate private connection files are
-  excluded from backups; `sales.db` is included.
+  desktop OAuth client; commercial reply reconciliation reads recorded sales
+  threads or an exact unconfirmed sent-message ID. Private connection files
+  are excluded from backups; `sales.db` is included.
   New discoveries, qualified contacts and actual replies queue bounded
   Chief reviews. An owner-confirmed buyer acceptance plus two matching
   customer-approved CSV exports creates an AUD 299 catalog invoice via
@@ -133,16 +133,34 @@ real behavior.
 - The classic dashboard remains accessible from Settings.
 - The Chief of Staff conversation is the default for configured fleets at
   `/chief`; `/workspace` is the previous Home overview. `chief-service.ts`
-  stores durable messages in the Chief state database and dispatches them
-  through the existing supervised draft worker with `chief-chat-` job IDs.
+  stores durable messages in each agent's state database and dispatches
+  `chief-chat-` and `worker-chat-` jobs. `work-sessions.ts` groups related
+  work until 150 minutes of inactivity; running work stays open and explicit
+  chat selection controls continuation. `conversation-memory.ts` retrieves
+  bounded relevant historical evidence within the agent's Business.
+  `delegation-service.ts` links Chief assignments, Worker results, bounded
+  revisions and direct owner interventions. Four permanent Workers may run
+  concurrently, with one active top-level job per agent.
   `chief-activity.ts` records public operation labels and provisional answer
   text for the Responses providers. The profile is saved atomically in
-  `agent.json`. Approved worker creation records its originating proposal ID.
-  Source previews reflect existing approved business discovery results, not
-  general on-demand browsing or proof that a returned website was read.
-  Keep permission, spending, and report settlement gates on their existing
-  review routes. The chat UI and sidebar use real status, preserve history,
-  and respect reduced motion.
+  `agent.json`; approved Worker creation records its originating proposal ID.
+  Authorized conversation work uses
+  `conversation-tools.ts`, bounded by the parent's approved request ceiling.
+  Files retain operation provenance; delegated output inspection verifies
+  current contents against the recorded write. Temporary Subagents share
+  the parent's job and financial limits with at most two active children.
+  Their task-scoped tools and actual provider attempts appear in durable cards.
+  The current provider configuration exposes one monetarily bounded model
+  per agent; ChatGPT subscription text replies remain available separately.
+- Shared Connectors allow bounded ordinary Brave research and Gmail work.
+  Source evidence distinguishes search discovery, actual page reads and
+  explicit citations. `ordinary-mail-authority.ts` verifies clear owner
+  authorization of routine sends; `ordinary-mail.ts` coordinates thread
+  responsibility and records exact effects. Commercial sales and paid
+  report delivery keep their existing approval and settlement gates.
+  Workers retain independent Business state and cannot read peer work.
+  The chat UI and sidebar use scoped real evidence and preserve focus,
+  history and reduced motion.
 
 ## Local verification
 
@@ -154,6 +172,9 @@ real behavior.
 - Use `scripts/verify-dashboard-audit.mjs` for Chrome/WebKit workspace audits
   and check both fresh and populated fleets, including narrow drawers,
   setup, practice results, search/pins/recents and finance.
+- For delegated conversation, shared connector, file-provenance and Subagent
+  changes, use `docs/agents/delegated-business-acceptance.md` for the integrated
+  fixture and related regression tests.
 - On 2026-12-06, source inspection corroborated the handoff, `pnpm typecheck`
   passed, and 11 targeted tests passed under Node 22 across commercial work,
   dashboard fix guide, dashboard landmarks and manual finance. The handoff

@@ -656,7 +656,8 @@ function renderTurn(turn, message) {
   const provisional = !final && turn.partial;
   const state = stale ? "unconfirmed" : active && provisional && !recovering ? "streaming"
     : message.proposal ? "needs_review" : message.state;
-  const heading = state === "unconfirmed" ? "Execution unconfirmed"
+  const heading = message.ownerResolved ? `Marked ${message.state} by owner · No committed response`
+    : state === "unconfirmed" ? "Execution unconfirmed"
     : state === "needs_review" ? (message.proposal ? "Worker proposal needs review" : label(state))
     : state === "queued" ? "Waiting to start"
     : state === "streaming" ? "Answering"
@@ -664,7 +665,7 @@ function renderTurn(turn, message) {
     : recovering ? "Checking recovery…"
     : active && lastLabel ? lastLabel : label(state);
   turn.activity.update({
-    state, label: heading, events: message.activity,
+    state, label: heading, events: message.activity, ownerResolved: message.ownerResolved,
     startedAt: message.startedAt, finishedAt: message.finishedAt,
     lastObservedAt: message.lastObservedAt, attempts: message.attempts, subagents: message.subagents,
     outputLink: agentsWorkspace ? { label: "View job record", href: jobPath("chief-of-staff", message.jobId) } : undefined,
@@ -828,7 +829,8 @@ function renderConversation() {
     const transition = `${last.id}:${state}`;
     if (lastResponseAnnouncement !== transition) {
       lastResponseAnnouncement = transition;
-      announce(state === "unconfirmed" ? "Execution status unconfirmed. Showing the last recorded activity." :
+      announce(last.ownerResolved ? `Marked ${last.state} by owner. No committed response.` :
+        state === "unconfirmed" ? "Execution status unconfirmed. Showing the last recorded activity." :
         state === "streaming" ? "A provisional response is available." :
         state === "running" ? "Response started." :
         state === "succeeded" ? "Response completed." : label(state));

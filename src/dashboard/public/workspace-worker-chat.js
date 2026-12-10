@@ -166,7 +166,8 @@ export function mountWorkerChat(stage, agent, changed) {
       }
       const unconfirmed = message.state === "running" && (stale || !message.fresh);
       const state = unconfirmed ? "unconfirmed" : message.state;
-      const label = unconfirmed ? "Execution unconfirmed" : {
+      const label = message.ownerResolved ? `Marked ${message.state} by owner · No committed response`
+        : unconfirmed ? "Execution unconfirmed" : {
         queued: list?.paused ? "Queued · Agent paused or needs review" : "Waiting to start",
         running: message.currentActivity || "Working", succeeded: "Response completed",
         failed: !message.jobExists && message.delegation ? "Assignment blocked" : "Couldn’t finish", needs_review: "Needs review",

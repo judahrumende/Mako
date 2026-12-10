@@ -255,6 +255,7 @@ function publicJob(agentId: string, db: Database.Database, message: Message, sou
     workMode: fileWorkScope(db, id) ? "files" : "text",
     state: job?.state ?? (message.dispatchError ? "failed" : "queued"),
     jobExists: Boolean(job),
+    ownerResolved: Boolean(job && jobResolvedByOwner(job)),
     recovery: agentId !== chief && message.delegationId && (!job || !jobResolvedByOwner(job)) && (job?.error || message.dispatchError)
       ? delegationRecovery(agentId, job?.error ?? message.dispatchError ?? "", message.conversationId) : undefined,
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,

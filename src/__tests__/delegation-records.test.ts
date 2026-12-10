@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { chromium } from "playwright";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
 import { agentConversation, chiefConversation, submitChiefMessage, updateChiefConversation, withConversationAgent } from "../dashboard/chief-service.js";
 import { delegateWork, reconcileDelegations } from "../dashboard/delegation-service.js";
@@ -11,6 +12,7 @@ import { conversationFileExecutor } from "../agent/conversation-files.js";
 import { JobStore } from "../state/jobs.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { sessionInactivityMs } from "../dashboard/work-sessions.js";
+import { createDashboardServer } from "../dashboard/server.js";
 
 const chief = "chief-of-staff";
 let home: string;
@@ -79,7 +81,7 @@ it("does not merge ambiguous independent assignment identities", () => {
   expect(ambiguous.workerConversationId).not.toBe(separate.workerConversationId);
 });
 
-it("records an owner-resolved Worker job without inventing a committed Worker response", () => {
+it("records an owner-resolved Worker job without inventing a committed Worker response", async () => {
   const assignment = assign("Prepare the stocktake checklist.");
   withConversationAgent("alpha", db => {
     const jobs = new JobStore(db);
@@ -100,11 +102,30 @@ it("records an owner-resolved Worker job without inventing a committed Worker re
   expect(messages[1]?.text).not.toContain("reported a result");
   expect(messages[1]?.sender).toBe("Archipelago");
   expect(messages[0]?.delegations[0]).toMatchObject({ state: "succeeded", output: null, ownerResolved: true });
+  expect(agentConversation("alpha", assignment.workerConversationId!).messages[0]).toMatchObject({
+    state: "succeeded", output: null, ownerResolved: true,
+  });
   withConversationAgent(chief, db => {
     const job = new JobStore(db).get(`chief-chat-${assignment.resultMessageId}`)!;
     expect(job.prompt).toContain("No committed Worker response.");
     expect(job.prompt).not.toContain("reported the following actual outcome");
   });
+  const server = createDashboardServer();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a local dashboard address.");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+    await page.goto(`${origin}/agents?bot=alpha&chat=${assignment.workerConversationId}`);
+    await page.getByText("Marked succeeded by owner · No committed response", { exact: true }).waitFor();
+    expect(await page.getByText("Response completed", { exact: true }).count()).toBe(0);
+  } finally {
+    await browser.close();
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  }
 });
 
 function writeOutput(assignment: ReturnType<typeof assign>, filename: string, contents: string) {
