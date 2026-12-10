@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -32,6 +33,7 @@ it("records actual conversation file operations and exposes their provenance bef
     ] : turn === 2 ? [
       tool("write_file", { path: "reports/2026/summary.md", content: "Verified update" }),
       tool("read_file", { path: "reports/2026/summary.md" }),
+      tool("read_file", { path: "input.csv" }),
     ] : turn > 3 ? [tool("list_files", { path: "." })] : [];
     if (turn === 2) await deferred;
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -43,6 +45,7 @@ it("records actual conversation file operations and exposes their provenance bef
     }));
   });
   const server = createDashboardServer();
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   const listen = async (instance: typeof server) => {
     await new Promise<void>(resolve => instance.listen(0, "127.0.0.1", resolve));
     const address = instance.address();
@@ -55,6 +58,7 @@ it("records actual conversation file operations and exposes their provenance bef
     setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
     await createConfiguredAgent({ id: "beta", name: "Beta", instructions: "Own workspace only.", openRouterKey: "fixture" });
     writeFileSync(path.join(directory, "workspace", "legacy.txt"), "Unknown provenance");
+    writeFileSync(path.join(directory, "workspace", "input.csv"), "item,quantity\nboxes,12");
     const origin = await listen(server);
     const chat = randomUUID(), message = randomUUID(), job = `worker-chat-${message}`;
     const base = "/api/agents/alpha/conversations";
@@ -103,6 +107,31 @@ it("records actual conversation file operations and exposes their provenance bef
     expect(JSON.stringify((await read(`${base}/${chat}`)).messages[0].activity)).not.toContain("../state.db");
     const completed = await read(`/api/agents/alpha/context?job=${job}`);
     expect(completed.files.map((file: { path: string }) => file.path)).not.toContain("imaginary.txt");
+    expect(completed.files).toEqual(expect.arrayContaining([expect.objectContaining({
+      path: "input.csv", agentId: "alpha", conversationId: chat, jobId: job, operation: "read_file",
+    })]));
+    browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+    for (const width of [1268, 390]) {
+      await page.setViewportSize({ width, height: 789 });
+      await page.goto(`${origin}/agents?bot=alpha&chat=${chat}`);
+      if (width < 1200) await page.getByRole("button", { name: "Open agent context" }).click();
+      await page.getByRole("tab", { name: "Sources" }).click();
+      const inputs = page.locator('details[data-agents-key="File inputs read"]');
+      const input = inputs.getByRole("link", { name: /input.csv/ });
+      await input.waitFor();
+      expect(await inputs.getByRole("link").count()).toBe(2);
+      expect(await inputs.innerText()).not.toMatch(/legacy.txt|missing.txt|imaginary.txt/);
+      const destination = new URL((await input.getAttribute("href"))!, origin);
+      expect(Object.fromEntries(destination.searchParams)).toEqual({ bot: "alpha", run: job, file: "input.csv" });
+      await input.click();
+      await page.getByLabel("Read-only file preview").getByText("item,quantity\nboxes,12", { exact: true }).waitFor();
+      expect(await page.getByLabel("Selected file").getByText("Read in").count()).toBe(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await browser.close();
+    browser = undefined;
     expect((await post(`${base}/${chat}/messages`, payload)).status).toBe(202);
     expect(requests).toHaveLength(3);
     setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1 });
@@ -126,13 +155,14 @@ it("records actual conversation file operations and exposes their provenance bef
     expect(requests).toHaveLength(9);
   } finally {
     release();
+    await browser?.close();
     for (const instance of [server, fixture]) {
       await new Promise<void>(resolve => { instance.close(() => resolve()); instance.closeAllConnections(); });
     }
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
-}, 20000);
+}, 45000);
 
 it("blocks paid legacy conversation file work without a configured monetary request ceiling", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "conversation-file-cap-"));

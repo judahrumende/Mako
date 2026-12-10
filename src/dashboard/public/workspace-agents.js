@@ -456,7 +456,11 @@ export async function mountAgents(root) {
         ...(data?.sourceEvidence?.unassociated.length ? [group("Unassociated access attempts", data.sourceEvidence.unassociated.map(attempt =>
           key(el("div", "agents-research-row", meta(attemptLabel(attempt)), meta(attempt.detail),
             link("View originating job", route(attempt.agentId, { run: attempt.jobId }), "agents-task-row")), `source-attempt-${attempt.id}`)), "")] : []),
-        group("Inputs used", [], "No run attachment or file-use records available."),
+        group("File inputs read", (data?.files ?? []).filter(file => file.operation === "read_file").map(file =>
+          key(link(el("div", "agents-bot-copy", el("strong", "agents-file-path", file.path),
+            meta(`Read in recorded job · ${localTime(file.at)} · Current contents checked on open`)),
+          fileWorkPath(file), "agents-task-row"), `input-${file.jobId}-${file.path}`)),
+        unavailable || !data ? "File input records unavailable." : "No file reads recorded in this context."),
         group("Generated results", results(), unavailable || !data ? fallback : "No generated results recorded."),
       ]; break;
       case "Connectors": {
@@ -521,7 +525,7 @@ export async function mountAgents(root) {
         const pendingOutput = data?.groups.some(item => ["active", "planned"].includes(item.name) && item.count > 0)
           || data?.pendingMessages.some(item => !item.dispatchError);
         const linkedFile = requestedFile && work?.kind === "job" && data && !unavailable;
-        const exactFile = linkedFile && data.files?.some(file => file.path === requestedFile && file.jobId === work.id && file.operation === "write_file");
+        const exactFile = linkedFile && data.files?.some(file => file.path === requestedFile && file.jobId === work.id && ["write_file", "read_file"].includes(file.operation));
         files.update(selected.id, work, data?.files, work ? unavailable ? "File provenance unavailable for selected work."
           : !data ? "Checking file provenance…"
           : data.files?.length ? null

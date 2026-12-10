@@ -234,7 +234,7 @@ function linkedWorkers() {
   return links;
 }
 
-function publicJob(agentId: string, db: Database.Database, message: Message) {
+function publicJob(agentId: string, db: Database.Database, message: Message, sources: ReturnType<typeof sourceEvidence>["sources"] | null) {
   const id = jobId(agentId, message.id);
   const job = new JobStore(db, false).get(id);
   const activity = job ? publicRunActivity(db, job) : [];
@@ -258,7 +258,8 @@ function publicJob(agentId: string, db: Database.Database, message: Message) {
     recovery: agentId !== chief && message.delegationId && (!job || !jobResolvedByOwner(job)) && (job?.error || message.dispatchError)
       ? delegationRecovery(agentId, job?.error ?? message.dispatchError ?? "", message.conversationId) : undefined,
     output: job?.output ?? null, error: job?.error ?? message.dispatchError,
-    sources: job ? sourceEvidence(agentId, [id]).sources : [],
+    sources: job ? sources?.filter(source => source.jobId === id) ?? [] : [],
+    sourcesUnavailable: Boolean(job && sources === null),
     activity, attempts: job ? jobAttempts(db, id) : [], subagents: job ? subagentsForJob(db, id) : [],
     currentActivity: evidence?.activity, partialOutput, proposal: proposal && !worker, worker,
     startedAt: evidence?.startedAt ?? null, finishedAt: evidence?.finishedAt ?? null,
@@ -284,9 +285,15 @@ export function agentConversation(agentId: string, id: string, before?: string) 
     const ordered = orderedConversations(agentId, db);
     const active = ordered.filter(row => !row.archived);
     const index = active.findIndex(row => row.id === id);
+    let sources: ReturnType<typeof sourceEvidence>["sources"] | null;
+    try {
+      sources = sourceEvidence(agentId, page.map(row => jobId(agentId, row.id))).sources;
+    } catch {
+      sources = null;
+    }
     return { ...conversation, updatedAt: workSession?.lastActivityAt ?? conversation.updatedAt, workSession,
       origin: ordered.find(row => row.id === id)?.origin ?? "owner",
-      archived: Boolean(conversation.archived), messages: page.reverse().map(row => publicJob(agentId, db, row)),
+      archived: Boolean(conversation.archived), messages: page.reverse().map(row => publicJob(agentId, db, row, sources)),
       olderConversationId: index >= 0 ? active[index + 1]?.id ?? null : null,
       newerConversationId: index > 0 ? active[index - 1]?.id ?? null : null,
       next: rows.length > 50 ? page[0]?.id ?? null : null };

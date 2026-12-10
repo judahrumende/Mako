@@ -1,5 +1,5 @@
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, workspaceIcon as glyph } from "./workspace-ui.js";
-import { renderJobDraft, copyJob } from "./job-export.js";
+import { renderConversationAnswer, copyJob } from "./job-export.js";
 import { confirmedRunning, dispatchLabel, teamStatus } from "./workspace-activity.js";
 import { createRunActivity } from "./workspace-run-activity.js";
 import { createChiefModelPicker } from "./workspace-chief-models.js";
@@ -644,29 +644,6 @@ function createTurn(message) {
   return Object.assign(turn, { copy, details });
 }
 
-function renderAnswer(turn, output, sources) {
-  const signature = JSON.stringify([output, sources]);
-  if (turn.output === signature) return;
-  turn.output = signature;
-  const draft = el("div", "");
-  renderJobDraft(draft, output, sources);
-  const oldNodes = [...turn.answer.childNodes];
-  const newNodes = [...draft.childNodes];
-  let prefix = 0;
-  while (prefix < oldNodes.length && prefix < newNodes.length && oldNodes[prefix].isEqualNode(newNodes[prefix])) prefix++;
-  const focused = document.activeElement;
-  const focusedBlock = oldNodes.findIndex(node => node.contains(focused));
-  for (const node of oldNodes.slice(prefix)) node.remove();
-  turn.answer.append(...newNodes.slice(prefix));
-  if (focusedBlock >= prefix && !focused.isConnected) {
-    const block = turn.answer.childNodes[focusedBlock];
-    const match = [block, ...(block?.querySelectorAll("a, button, [tabindex]") ?? [])]
-      .find(node => node?.isEqualNode(focused));
-    turn.answer.tabIndex = -1;
-    (match || turn.answer).focus({ preventScroll: true });
-  }
-}
-
 function renderTurn(turn, message) {
   const lastLabel = message.currentActivity ?? message.activity.at(-1)?.label ?? "";
   const recovering = message.state === "running" && /recovery/i.test(lastLabel);
@@ -704,7 +681,7 @@ function renderTurn(turn, message) {
   turn.qualifier.hidden = !provisional;
   turn.qualifier.textContent = stale ? "Last observed provisional response · Execution unconfirmed" :
     ["failed", "succeeded", "needs_review"].includes(state) ? "Provisional response · No committed result" : "Provisional response";
-  renderAnswer(turn, output, message.sources);
+  renderConversationAnswer(turn, output, message.sources);
   turn.copy.hidden = !output || ["queued", "running", "streaming"].includes(state);
   if (turn.copy.hidden && document.activeElement === turn.copy) {
     turn.answer.tabIndex = -1;
@@ -723,7 +700,7 @@ function renderTurn(turn, message) {
     const followupStates = { pending: "pending confirmation", queued: "queued", running: "running", waiting: "waiting · Needs attention", succeeded: "completed", failed: "failed", blocked: "blocked", unconfirmed: "status unavailable" };
     const status = row.ownerResolved ? `Resolved by owner · ${row.state === "succeeded" ? "Marked succeeded" : "Marked failed"}`
       : kind ? `${kind} ${followupStates[row.state] ?? "status unavailable"}` : labels[row.state] ?? "Status unavailable";
-    const details = el("details", "", el("summary", "chief-meta", kind ? `${kind} details` : "Assignment details"),
+    const details = el("details", "", focusKey(el("summary", "chief-meta", kind ? `${kind} details` : "Assignment details"), `delegation-summary-${row.id}`),
       el("p", "chief-meta", row.task), row.output ? el("p", "chief-meta", row.output)
         : row.ownerResolved ? el("p", "chief-meta", "No committed Worker response.") : null);
     details.dataset.chiefDetail = `delegation-details-${row.id}`;
@@ -740,12 +717,13 @@ function renderTurn(turn, message) {
       row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
         `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
   });
-  update(turn.details, [message.error, message.worker, message.proposal, message.delegations], () => [
+  update(turn.details, [message.error, message.worker, message.proposal, message.delegations, message.sourcesUnavailable], () => [
     message.error ? el("p", "chief-turn-error", message.error) : null,
+    message.sourcesUnavailable ? el("p", "chief-meta", "Source records unavailable.") : null,
     proposal,
     ...delegations,
   ].filter(Boolean));
-  turn.details.hidden = !message.error && !proposal && !delegations.length;
+  turn.details.hidden = !message.error && !proposal && !delegations.length && !message.sourcesUnavailable;
   if (focusedDecision && !turn.details.contains(document.activeElement)) {
     const target = turn.details.querySelector("a") || turn.author;
     if (target === turn.author) target.tabIndex = -1;

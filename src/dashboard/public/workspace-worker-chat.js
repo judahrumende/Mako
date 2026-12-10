@@ -1,6 +1,6 @@
 import { el, link, button, get, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
 import { createRunActivity, providerLabel } from "./workspace-run-activity.js";
-import { renderJobDraft } from "./job-export.js";
+import { renderConversationAnswer } from "./job-export.js";
 
 const pendingStates = ["queued", "running"];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -152,14 +152,16 @@ export function mountWorkerChat(stage, agent, changed) {
         const error = el("p", "worker-chat-error");
         const recovery = link("", "#", "ws-link"); recovery.hidden = true;
         const provisional = meta("");
+        const sourceNotice = meta("");
+        sourceNotice.hidden = true;
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
-          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, error, recovery);
+          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, sourceNotice, error, recovery);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);
-        turn = { node, activity, answer, error, recovery, provisional, output: null };
+        turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
         turns.set(message.id, turn);
       }
       const unconfirmed = message.state === "running" && (stale || !message.fresh);
@@ -172,8 +174,9 @@ export function mountWorkerChat(stage, agent, changed) {
       turn.activity.update({ ...message, state, label, events: message.activity, waiting: state === "running" && label === "Waiting for response",
         outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
       const output = message.output ?? message.partialOutput ?? "";
-      const signature = JSON.stringify([output, message.sources]);
-      if (turn.output !== signature) { renderJobDraft(turn.answer, output, message.sources); turn.output = signature; }
+      renderConversationAnswer(turn, output, message.sources);
+      turn.sourceNotice.textContent = message.sourcesUnavailable ? "Source records unavailable." : "";
+      turn.sourceNotice.hidden = !message.sourcesUnavailable;
       turn.provisional.textContent = !message.output && output ? "Provisional response · No committed result" : "";
       turn.error.textContent = message.error || "";
       turn.error.hidden = !message.error;

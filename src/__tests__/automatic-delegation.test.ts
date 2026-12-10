@@ -144,6 +144,74 @@ it("delegates real routine work, links both chats and returns an actual Worker r
   }
 }, 30000);
 
+it("keeps an expanded assignment summary focused as its worker completes", async () => {
+  const home = mkdtempSync(path.join(process.cwd(), ".scratch", "delegation-focus-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  const releases = new Map<string, () => void>();
+  const holds = new Map(["Alpha", "Beta"].map(name => [
+    name, new Promise<void>(resolve => releases.set(name, resolve)),
+  ]));
+  const fixture = createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const worker = [...holds.keys()].find(name => raw.includes(`You are ${name}.`));
+    const initial = !worker && !raw.includes('"role":"tool"') && !raw.includes("Verified checklist.");
+    const calls = initial ? ["alpha", "beta"].map(workerId => ({
+      id: randomUUID(), type: "function", function: { name: "delegate_work", arguments: JSON.stringify({
+        workerId, task: `Draft the ${workerId} stocktake checklist.`,
+      }) },
+    })) : [];
+    if (worker) await holds.get(worker);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({
+      id: randomUUID(), model: "z-ai/glm-5.3-flash-20260826",
+      usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0000014 },
+      choices: [{ finish_reason: calls.length ? "tool_calls" : "stop", message: calls.length
+        ? { tool_calls: calls }
+        : { content: worker ? "Verified checklist." : "Assignment update." } }],
+    }));
+  });
+  const server = createDashboardServer();
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", await listen(fixture));
+    for (const [id, name] of [["chief-of-staff", "Chief of Staff"], ["alpha", "Alpha"], ["beta", "Beta"]]) {
+      const directory = await createConfiguredAgent({ id, name, instructions: "Draft stocktake checklists.", openRouterKey: "fixture" });
+      setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+    }
+    const origin = await listen(server);
+    browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
+    const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+    await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+    await page.goto(`${origin}/chief`);
+    await page.getByLabel("Message your Chief of Staff").fill("Ask Alpha and Beta for their own stocktake checklist.");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    for (const [name, width] of [["Alpha", 1268], ["Beta", 390]] as const) {
+      await page.setViewportSize({ width, height: 789 });
+      const card = page.locator(".chief-approval").filter({ hasText: new RegExp(`${name} · Worker is working`) });
+      await card.waitFor({ timeout: 15000 });
+      const summary = card.locator("summary");
+      await summary.focus();
+      await summary.press("Enter");
+      expect(await summary.evaluate(node => node.parentElement instanceof HTMLDetailsElement && node.parentElement.open)).toBe(true);
+      releases.get(name)?.();
+      const completed = page.locator(".chief-approval").filter({ hasText: new RegExp(`${name} · Worker completed`) });
+      await completed.waitFor({ timeout: 15000 });
+      expect(await completed.locator("summary").evaluate(node =>
+        node === document.activeElement && node.parentElement instanceof HTMLDetailsElement && node.parentElement.open)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+  } finally {
+    for (const release of releases.values()) release();
+    await browser?.close();
+    await close(server);
+    await close(fixture);
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 45000);
+
 it("blocks unapproved work and returns genuine failures; older scoped Worker chats are readable only by the Chief", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "delegation-gates-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);

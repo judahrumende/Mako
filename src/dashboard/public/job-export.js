@@ -199,3 +199,26 @@ export function renderJobDraft(container, text, sources = []) {
     }
   }
 }
+
+export function renderConversationAnswer(turn, output, sources) {
+  const signature = JSON.stringify([output, sources]);
+  if (turn.output === signature) return;
+  turn.output = signature;
+  const draft = document.createElement("div");
+  renderJobDraft(draft, output, sources);
+  const oldNodes = [...turn.answer.childNodes];
+  const newNodes = [...draft.childNodes];
+  let prefix = 0;
+  while (prefix < oldNodes.length && prefix < newNodes.length && oldNodes[prefix].isEqualNode(newNodes[prefix])) prefix++;
+  const focused = document.activeElement;
+  const focusedBlock = oldNodes.findIndex(node => node.contains(focused));
+  for (const node of oldNodes.slice(prefix)) node.remove();
+  turn.answer.append(...newNodes.slice(prefix));
+  if (focusedBlock >= prefix && !focused.isConnected) {
+    const block = turn.answer.childNodes[focusedBlock];
+    const match = [block, ...(block?.querySelectorAll("a, button, [tabindex]") ?? [])]
+      .find(node => node?.isEqualNode(focused));
+    turn.answer.tabIndex = -1;
+    (match || turn.answer).focus({ preventScroll: true });
+  }
+}
