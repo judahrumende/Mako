@@ -638,7 +638,7 @@ function createTurn(message) {
   }, "chief-control chief-copy"), `copy-${message.id}`);
   const details = el("div", "chief-turn-details");
   copy.hidden = true;
-  node.append(stamp, el("div", "chief-owner", owner),
+  node.append(stamp, el("div", "chief-owner", message.sender && message.sender !== "You" ? el("p", "chief-meta", message.sender) : null, owner),
     el("article", "chief-response",
       el("header", "chief-byline", authorAvatar, author), activity.element, received, copy, details));
   return Object.assign(turn, { copy, details });
@@ -716,11 +716,23 @@ function renderTurn(turn, message) {
     el("div", "", el("strong", "", "Worker proposal"), el("p", "chief-meta", "Review the proposed role and spending limits.")),
     focusKey(link("Review proposal", `${proposalPath(message.jobId)}?chat=${encodeURIComponent(chatId)}`, "button button-quiet"), `proposal-${message.id}`)) : null;
   const focusedDecision = turn.details.contains(document.activeElement);
-  update(turn.details, [message.error, message.worker, message.proposal], () => [
+  const delegations = (message.delegations ?? []).map(row => {
+    const labels = { pending: "Assignment pending confirmation", queued: "Assignment queued", running: "Worker is working", waiting: "Waiting · Needs attention", succeeded: "Worker completed", failed: "Worker failed", blocked: "Assignment blocked", unconfirmed: "Worker status unavailable" };
+    const details = el("details", "", el("summary", "chief-meta", "Assignment details"),
+      el("p", "chief-meta", row.task), row.output ? el("p", "chief-meta", row.output) : null);
+    details.dataset.chiefDetail = `delegation-details-${row.id}`;
+    return el("div", "chief-approval",
+      el("div", "", el("strong", "", `${row.workerName} · ${labels[row.state] ?? "Status unavailable"}`),
+        row.error ? el("p", "chief-turn-error", row.error) : null, details),
+      row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
+        `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
+  });
+  update(turn.details, [message.error, message.worker, message.proposal, message.delegations], () => [
     message.error ? el("p", "chief-turn-error", message.error) : null,
     proposal,
+    ...delegations,
   ].filter(Boolean));
-  turn.details.hidden = !message.error && !proposal;
+  turn.details.hidden = !message.error && !proposal && !delegations.length;
   if (focusedDecision && !turn.details.contains(document.activeElement)) {
     const target = turn.details.querySelector("a") || turn.author;
     if (target === turn.author) target.tabIndex = -1;
@@ -867,7 +879,7 @@ function renderComposer() {
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
     active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
-      : $("work-mode").value === "files" ? "Workspace files and enabled public research · Approved limits apply."
+      : $("work-mode").value === "files" ? "Authorized work, research and Worker assignments · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;

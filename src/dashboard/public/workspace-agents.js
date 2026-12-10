@@ -436,7 +436,7 @@ export async function mountAgents(root) {
         content = [
           ...chats.map(chat => {
             const row = key(link(el("div", "agents-bot-copy", el("strong", "agents-truncate", chat.title),
-              meta(`${chat.origin === "owner" ? "Owner" : "Origin unavailable"} · ${localTime(chat.updatedAt)}${chat.archived ? " · Archived" : ""}`)),
+              meta(`${chat.origin === "owner" ? "Owner" : chat.origin === "delegation" ? "Chief of Staff" : "Origin unavailable"} · ${localTime(chat.updatedAt)}${chat.archived ? " · Archived" : ""}`)),
               route(selected.id, { chat: chat.id }), "agents-task-row agents-chat-row"), `chat-${chat.id}`);
             if (activeWork()?.kind === "conversation" && activeWork().id === chat.id) row.setAttribute("aria-current", "location");
             return row;

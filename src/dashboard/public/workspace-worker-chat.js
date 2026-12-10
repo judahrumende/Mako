@@ -52,7 +52,7 @@ export function mountWorkerChat(stage, agent, changed) {
   const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.providerChain?.[0]));
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
-  mode.append(new Option("Text reply", "text"), new Option("Authorized work", "files"));
+  mode.append(new Option("Authorized work", "files"), new Option("Text reply", "text"));
   mode.title = "Use workspace files and enabled public research within approved limits.";
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
@@ -122,7 +122,7 @@ export function mountWorkerChat(stage, agent, changed) {
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
       : awaiting ? "Checking the saved message…" : active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Wait for the current response."
-      : mode.value === "files" ? "Local workspace files only · Approved inference limits apply."
+      : mode.value === "files" ? "Authorized local work · Approved inference limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.";
   }
 
@@ -147,7 +147,9 @@ export function mountWorkerChat(stage, agent, changed) {
         const error = el("p", "worker-chat-error");
         const provisional = meta("");
         const node = el("article", "worker-chat-turn",
-          meta(`You · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
+          meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
+          message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
+          message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
           el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, error);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);

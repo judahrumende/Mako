@@ -11,6 +11,7 @@ type HistoryRow = {
   messageId: string;
   title: string;
   text: string;
+  sender: string | null;
   createdAt: number;
   jobId: string | null;
   state: JobState | null;
@@ -72,9 +73,10 @@ function candidates(db: Database.Database, agentId: string, query: Set<string>, 
   }
   const best: Candidate[] = [];
   let recentOwn = 0, recentLinked = 0, recentSupervisory = 0;
+  const sender = db.prepare<[], { name: string }>("PRAGMA table_info(chief_messages)").all().some(column => column.name === "sender");
   const rows = db.prepare<[string], HistoryRow>(`
     SELECT m.conversationId,m.id AS messageId,c.title,m.text,m.createdAt,j.id AS jobId,j.state,j.output,
-      COALESCE(j.error,m.dispatchError) AS error
+      COALESCE(j.error,m.dispatchError) AS error,${sender ? "m.sender" : "NULL"} AS sender
     FROM chief_messages m JOIN chief_conversations c ON m.conversationId=c.id
     LEFT JOIN agent_jobs j ON j.id=?||m.id ORDER BY m.createdAt DESC,m.rowid DESC
   `).iterate(conversationJobPrefix(agentId));
@@ -130,7 +132,7 @@ function render(records: Candidate[], query: Set<string>, limit: number): string
     const entry = JSON.stringify({
       agentId: record.agentId, conversationId: record.conversationId, messageId: record.messageId, jobId: record.jobId,
       title: record.title.slice(0, 120), at: record.createdAt,
-      owner: excerpt(record.text, 700, query), state: record.state ?? (record.error ? "failed" : "not dispatched"),
+      sender: record.sender ?? "Owner", message: excerpt(record.text, 700, query), state: record.state ?? (record.error ? "failed" : "not dispatched"),
       result: excerpt(record.output, 850, query), error: excerpt(record.error, 500, query),
       previousWorkspaceFiles: availableFiles(record, query),
     });

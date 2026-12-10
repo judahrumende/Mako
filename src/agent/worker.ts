@@ -23,6 +23,7 @@ import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../d
 import { initializeChiefActivity, recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
+import { delegatedExecutionBlock, delegatedPaymentBlock, delegatedWorkerTask } from "../dashboard/delegation-service.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -119,11 +120,16 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const deadline = job.leaseUntil ?? now;
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       db.setAgentState("running");
+      let delegatedTask: string | undefined;
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
         if (config.businessAssignment && !growthWorkerActive(id)) {
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
+        }
+        if (delegatedTask !== undefined) {
+          const reason = delegatedPaymentBlock(id, delegatedTask);
+          if (reason) throw new InferenceStop("limit", reason);
         }
         if (abort.signal.aborted || jobs.pauseReason() || ((unattended || dashboardRun) && fleetPaused())) {
           throw new InferenceStop("limit", "Worker stopped or agent paused.");
@@ -148,6 +154,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dashboardRun?.kind && fileWorkScope(db.raw, job.id);
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
+        delegatedTask = fileWork && id !== "chief-of-staff" ? delegatedWorkerTask(db.raw, job.id) : undefined;
+        if (delegatedTask !== undefined) {
+          const reason = delegatedExecutionBlock(id, db.raw, delegatedTask);
+          if (reason) throw new InferenceStop("budget", reason);
+        }
         let activityAvailable = true;
         try { initializeChiefActivity(db.raw); } catch { activityAvailable = false; }
         let lastDraftAt = 0;
@@ -210,7 +221,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             requestCeilingNanos: (unattended || fileWork) && config.unattended ? config.unattended.maxRequestNanos : undefined });
         if (fileWork) {
           const output = await runConversationTools({
-            db: db.raw, jobId: job.id, scope: fileWork, name: config.name, instructions: config.instructions, prompt: job.prompt, workspace,
+            db: db.raw, jobId: job.id, scope: fileWork, name: config.name,
+            instructions: [config.instructions, config.businessAssignment?.procedure].filter(Boolean).join("\n\n"),
+            prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, active, beforeEffect: () => jobs.markEffect(job),
             activity: kind => recordChiefActivity(db.raw, job.id, kind),

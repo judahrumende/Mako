@@ -45,7 +45,7 @@ export function createWorkSession(db: Database.Database, conversationId: string,
 }
 
 function sessions(db: Database.Database, prefix: string, conversationId: string | null = null): Session[] {
-  return db.prepare<[string, string | null, string | null], Omit<Session, "active"> & { active: number }>(`
+  const rows = db.prepare<[string, string | null, string | null], Omit<Session, "active"> & { active: number }>(`
     WITH evidence AS (SELECT id,state,${jobEvidenceFields(db)} FROM agent_jobs)
     SELECT s.*, c.archived, prior.conversationId AS relatedConversationId,
       NULLIF(MAX(MAX(COALESCE(m.createdAt,0), COALESCE(j.lastEventAt,0), COALESCE(j.startedAt,0),
@@ -58,6 +58,15 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
     LEFT JOIN evidence j ON j.id=?||m.id
     WHERE (? IS NULL OR s.conversationId=?) GROUP BY s.id`).all(prefix, conversationId, conversationId)
     .map(row => ({ ...row, active: Boolean(row.active) }));
+  if (prefix !== "chief-chat-" || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
+  const delegated = new Map(db.prepare<[], { conversationId: string; active: number; lastActivityAt: number }>(
+    `SELECT originConversationId AS conversationId, MAX(updatedAt) AS lastActivityAt,
+      MAX(state IN ('pending','queued','running','waiting')) AS active FROM chief_delegations GROUP BY originConversationId`,
+  ).all().map(row => [row.conversationId, row]));
+  return rows.map(row => {
+    const work = delegated.get(row.conversationId);
+    return work ? { ...row, active: row.active || Boolean(work.active), lastActivityAt: Math.max(row.lastActivityAt ?? 0, work.lastActivityAt) } : row;
+  });
 }
 
 export function workSessionEvidence(db: Database.Database, prefix: string, conversationId?: string) {

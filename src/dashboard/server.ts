@@ -23,6 +23,7 @@ import { salesService, salesTick, salesDecisions } from "./sales-service.js";
 import { connectorService } from "./connector-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
 import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation, updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "./chief-service.js";
+import { reconcileDelegations } from "./delegation-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const assets = new Map([
@@ -867,6 +868,7 @@ export function createDashboardServer() {
     try {
       chatDispatchEnabled = dashboardRunsEnabled();
       observeDispatcher("dashboard", !process.env.ARCHIPELAGO_FIXTURE_URL, chatDispatchEnabled);
+      try { reconcileDelegations(); } catch { /* Retry from the recorded assignment on the next dispatcher check. */ }
       if (chatDispatchEnabled) for (const id of agentIds()) {
         if (active.size >= maxConcurrentWorkers) break;
         if (active.has(id)) continue;
