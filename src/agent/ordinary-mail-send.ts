@@ -1,0 +1,69 @@
+import type Database from "better-sqlite3";
+import { OrdinaryMailAccessError, OrdinaryMailRejected, confirmOrdinaryMail, sendOrdinaryMail, sharedMailConnection } from "../sales-mail.js";
+import { lastReadMessage, ownedMailDraft } from "../state/conversation-mail.js";
+import type { FileWorkScope } from "../state/conversation-files.js";
+import { beginOrdinarySend, finishOrdinaryAttempt, finishOrdinaryIntent, ordinaryIntentResult, OrdinarySendBlocked,
+  ordinaryMessageId, priorOrdinaryIntent, reserveOrdinaryIntent } from "../state/ordinary-mail.js";
+import { requireOrdinaryMailAuthority } from "./ordinary-mail-authority.js";
+
+function draftReference(raw: string): string | null {
+  if (raw.length > 500) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === "object" && Object.keys(value).length === 1 && "draftId" in value &&
+      typeof value.draftId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.draftId)) return value.draftId;
+  } catch {}
+  return null;
+}
+
+export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw }: {
+  db: Database.Database; scope: FileWorkScope; beforeEffect: () => void; raw: string;
+}) {
+  const draftId = draftReference(raw);
+  const connection = sharedMailConnection();
+  const attempt = beginOrdinarySend(scope, connection.email, draftId);
+  let threadId: string | null = null;
+  const blocked = (detail: string) => finishOrdinaryAttempt(attempt, "blocked", detail, threadId);
+  if (!draftId) return blocked("Sending is not authorized without the exact local draftId; no recipient, subject or body overrides are allowed.");
+  const mailbox = connection.email;
+  if (!connection.configured || !mailbox) return blocked("Gmail access is unavailable. Connect or reconnect Gmail in Connectors.");
+  const draft = ownedMailDraft(db, scope, mailbox, draftId);
+  if (!draft) return blocked("The requested draft is unavailable in this authorized conversation and mailbox.");
+  threadId = draft.threadId;
+  const prior = priorOrdinaryIntent(scope, mailbox, draft.id, attempt);
+  if (prior) {
+    if (prior.status !== "pending") return ordinaryIntentResult(prior);
+    beforeEffect();
+    try {
+      const receipt = await confirmOrdinaryMail(prior);
+      if (receipt) return ordinaryIntentResult(finishOrdinaryIntent(prior, receipt));
+    } catch { /* No confirmation is not evidence of no send. */ }
+    return ordinaryIntentResult(prior);
+  }
+  if (connection.state !== "connected") return blocked("Gmail access is not confirmed. Check access or reconnect Gmail in Connectors.");
+
+  const anchor = threadId ? lastReadMessage(db, scope, mailbox, threadId) : undefined;
+  if (threadId && (!anchor || anchor !== draft.anchor)) {
+    return blocked("Read this Gmail thread in the current task and prepare the reply against its current message before sending.");
+  }
+  let intent: ReturnType<typeof reserveOrdinaryIntent> | undefined;
+  try {
+    requireOrdinaryMailAuthority(db, scope, mailbox, draft);
+    beforeEffect();
+    const receipt = await sendOrdinaryMail({ ...draft, mailbox, anchor, threadId: threadId ?? undefined,
+      messageId: ordinaryMessageId(draft.id) }, reply => {
+      requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply);
+      beforeEffect();
+      intent = reserveOrdinaryIntent({ scope, mailbox, draft, anchor: anchor ?? null, priorMessageIds: reply.priorMessageIds, attempt });
+    });
+    if (!intent) throw new Error("No recorded intent.");
+    return ordinaryIntentResult(finishOrdinaryIntent(intent, receipt));
+  } catch (error) {
+    if (intent) {
+      if (error instanceof OrdinaryMailRejected) return ordinaryIntentResult(finishOrdinaryIntent(intent, { failed: error.message }));
+      return ordinaryIntentResult(intent);
+    }
+    if (error instanceof OrdinaryMailAccessError || error instanceof OrdinarySendBlocked) return blocked(error.message);
+    return finishOrdinaryAttempt(attempt, "failed", "Gmail send could not start. Check the connection and authorized work.", threadId);
+  }
+}

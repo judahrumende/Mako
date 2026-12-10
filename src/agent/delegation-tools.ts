@@ -58,7 +58,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
   if (!authorizedDelegationOrigin(db, scope)) return entries;
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
-    "Never use it for commercial report orders, sales outreach, purchases, external effects, or to bypass an owner decision. " +
+    "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +
     "Give only the selected Worker's own Business context and the owner's relevant instructions; never disclose peer Worker data. Do not claim work started or completed from a queue acknowledgement.",
     ["workerId", "task"], { workerId: worker, task: { type: "string", description: "Exact routine local task, up to 4000 characters." } }), raw => {
     const value = argumentsFor(raw);

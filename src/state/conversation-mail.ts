@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { FileWorkScope } from "./conversation-files.js";
+import { ordinarySendEvidence } from "./ordinary-mail.js";
 
 export const mailOperationLabels = {
   gmail_search: "Search Gmail",
@@ -73,20 +74,44 @@ export function hasReadThread(db: Database.Database, scope: FileWorkScope, mailb
     LIMIT 1`).get(scope.agentId, scope.conversationId, mailbox, threadId));
 }
 
+export function ownedMailDraft(db: Database.Database, scope: FileWorkScope, mailbox: string, draftId: string) {
+  return db.prepare<{ agentId: string; conversationId: string; mailbox: string; draftId: string },
+    LocalMailDraft & { jobId: string; threadId: string | null; anchor: string | null }>(`
+    SELECT o.draftId AS id,o.recipient AS "to",o.subject,o.body,o.jobId,o.threadId,
+      (SELECT json_extract(r.referenceIds,'$[#-1]') FROM conversation_mail_operations r
+        WHERE r.jobId=o.jobId AND r.mailbox=o.mailbox AND r.threadId=o.threadId AND r.id<o.id
+          AND r.operation='gmail_read_thread' AND r.status='succeeded' AND json_array_length(r.referenceIds)>0
+        ORDER BY r.id DESC LIMIT 1) AS anchor
+    FROM conversation_mail_operations o JOIN conversation_file_work w ON w.jobId=o.jobId
+    WHERE w.agentId=@agentId AND w.conversationId=@conversationId AND o.mailbox=@mailbox AND o.draftId=@draftId
+      AND o.operation='gmail_prepare_draft' AND o.status='succeeded'
+  `).get({ agentId: scope.agentId, conversationId: scope.conversationId, mailbox, draftId });
+}
+
+export function lastReadMessage(db: Database.Database, scope: FileWorkScope, mailbox: string, threadId: string) {
+  const row = db.prepare<[string, string, string], { messageId: string }>(`
+    SELECT json_extract(referenceIds,'$[#-1]') AS messageId FROM conversation_mail_operations
+    WHERE jobId=? AND mailbox=? AND threadId=? AND operation='gmail_read_thread' AND status='succeeded'
+      AND json_array_length(referenceIds)>0 ORDER BY id DESC LIMIT 1
+  `).get(scope.jobId, mailbox, threadId);
+  return row?.messageId;
+}
+
 export function mailEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[]) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_mail_operations'").get()) return [];
-  return db.prepare<{ agent: string; jobs: string | null }, MailRow>(
-    `SELECT w.agentId,w.conversationId,o.* FROM conversation_mail_operations o
-     JOIN conversation_file_work w ON w.jobId=o.jobId
-     WHERE w.agentId=@agent AND (@jobs IS NULL OR o.jobId IN (SELECT value FROM json_each(@jobs)))
-     ORDER BY o.id DESC`,
-  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) }).map(row => {
-    const { draftId, recipient, subject, body, referenceIds, ...operation } = row;
-    const references: unknown = JSON.parse(referenceIds);
-    const draft = draftId !== null && recipient !== null && subject !== null && body !== null
-      ? { id: draftId, to: recipient, subject, body } : null;
-    const label = operation.operation === "gmail_prepare_draft" && operation.status === "succeeded"
-      ? "Prepared local email draft" : mailOperationLabels[operation.operation];
-    return { ...operation, label, references: Array.isArray(references) ? references.filter((id): id is string => typeof id === "string") : [], draft };
-  });
+  const local = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_mail_operations'").get()
+    ? db.prepare<{ agent: string; jobs: string | null }, MailRow>(
+      `SELECT w.agentId,w.conversationId,o.* FROM conversation_mail_operations o
+       JOIN conversation_file_work w ON w.jobId=o.jobId
+       WHERE w.agentId=@agent AND (@jobs IS NULL OR o.jobId IN (SELECT value FROM json_each(@jobs)))
+       ORDER BY o.id DESC`,
+    ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) }).map(row => {
+      const { draftId, recipient, subject, body, referenceIds, ...operation } = row;
+      const references: unknown = JSON.parse(referenceIds);
+      const draft = draftId !== null && recipient !== null && subject !== null && body !== null
+        ? { id: draftId, to: recipient, subject, body } : null;
+      const label = operation.operation === "gmail_prepare_draft" && operation.status === "succeeded"
+        ? "Prepared local email draft" : mailOperationLabels[operation.operation];
+      return { ...operation, label, references: Array.isArray(references) ? references.filter((id): id is string => typeof id === "string") : [], draft };
+    }) : [];
+  return [...local, ...ordinarySendEvidence(agentId, jobIds)].sort((a, b) => b.at - a.at);
 }

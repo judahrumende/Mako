@@ -440,15 +440,57 @@ export function salesMailThread(id: string) {
   });
 }
 
-export function requiresCommercialMailReview(mailbox: string, recipient: string, threadId: string | null): boolean {
+function commercialMailAddressKey(email: string) {
+  const [local, domain] = email.toLowerCase().split("@");
+  if (!local || !domain) return email.toLowerCase();
+  const untagged = local.split("+")[0];
+  return domain === "gmail.com" || domain === "googlemail.com"
+    ? `${untagged.replace(/\./g, "")}@gmail.com` : `${untagged}@${domain}`;
+}
+
+function reportMailReference(recipient: string, content: string) {
+  const agents = path.join(fleetDirectory(), "agents");
+  if (!fs.existsSync(agents)) return false;
+  for (const entry of fs.readdirSync(agents, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-z][a-z0-9-]{0,31}$/.test(entry.name)) continue;
+    const file = path.join(agentDirectory(entry.name), "bank-orders.db");
+    if (!fs.existsSync(file)) continue;
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      const orders = db.prepare<[], { id: string; recipient: string; invoiceId: string; prompt: string; artifact: string | null }>(
+        "SELECT id,recipient,invoiceId,prompt,artifact FROM bank_report_orders",
+      ).all();
+      if (orders.some(order =>
+        (order.recipient.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? []).some(address =>
+          commercialMailAddressKey(address) === commercialMailAddressKey(recipient)) ||
+        [order.id, order.invoiceId, order.recipient, order.prompt, order.artifact].some(value =>
+          value && value.length >= 6 && content.includes(value.toLowerCase())))) return true;
+    } finally { db.close(); }
+  }
+  return false;
+}
+
+export function requiresCommercialMailReview(mailbox: string, recipient: string, threadId: string | null, content = ""): boolean {
+  if (reportMailReference(recipient, content.toLowerCase())) return true;
   if (!fs.existsSync(path.join(fleetDirectory(), "sales.db"))) return false;
   return withSales(db => Boolean(db.prepare(`
     SELECT 1 FROM sales_leads WHERE lower(email)=@recipient OR lower(sourceUrl)='mailto:'||@recipient
     UNION ALL SELECT 1 FROM sales_suppressed WHERE lower(email)=@recipient
     UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient OR (lower(account)=@mailbox AND threadId=@threadId)
     UNION ALL SELECT 1 FROM sales_messages WHERE lower(account)=@mailbox AND threadId=@threadId
+    UNION ALL SELECT 1 FROM sales_replies WHERE lower("from")=@recipient
+    UNION ALL SELECT 1 FROM sales_leads WHERE instr(@content,lower(id))>0 OR (email IS NOT NULL AND instr(@content,lower(email))>0)
+    UNION ALL SELECT 1 FROM sales_messages WHERE instr(@content,lower(id))>0 OR
+      (length(body)>20 AND instr(@content,lower(body))>0)
+    UNION ALL SELECT 1 FROM sales_orders WHERE instr(@content,lower(orderId))>0
     LIMIT 1
-  `).get({ mailbox: mailbox.toLowerCase(), recipient: recipient.toLowerCase(), threadId })));
+  `).get({ mailbox: mailbox.toLowerCase(), recipient: recipient.toLowerCase(), threadId, content: content.toLowerCase() })) ||
+    db.prepare<[], { email: string }>(`
+      SELECT email FROM sales_leads WHERE email IS NOT NULL
+      UNION SELECT email FROM sales_suppressed
+      UNION SELECT "from" FROM sales_inbound
+      UNION SELECT "from" FROM sales_replies
+    `).all().some(row => commercialMailAddressKey(row.email) === commercialMailAddressKey(recipient)));
 }
 
 export function recordBusinessInbound(account: string, message: BusinessInbound) {

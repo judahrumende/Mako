@@ -33,7 +33,7 @@ async function snapshotDatabase(source, target) {
 const manifestName = "backup-manifest.json";
 const fleetFiles = [
   "automation.paused", "commercial-pilot.db", "key-assignments.db",
-  "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db",
+  "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db",
 ];
 const agentFiles = ["agent.json", "state.db", "bank-orders.db", "report-offer.json"];
 

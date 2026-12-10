@@ -71,7 +71,6 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     if (last.role === "tool") seen.push(last.content);
     results.set(owner, seen);
     const names = input.tools.map((tool: { function: { name: string } }) => tool.function.name);
-    expect(names).not.toContain("gmail_send");
     expect(names).not.toContain("draft_sales_message");
     if (owner === "beta" || owner === "beta-later") {
       expect(body).not.toContain("alpha private workspace");
@@ -79,7 +78,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     }
     for (const secret of secrets) expect(body).not.toContain(secret);
     if (owner !== "disconnected" && owner !== "rejected") {
-      expect(names).toEqual(expect.arrayContaining(["gmail_search", "gmail_read_thread", "gmail_prepare_draft"]));
+      expect(names).toEqual(expect.arrayContaining(["gmail_search", "gmail_read_thread", "gmail_prepare_draft", "gmail_send"]));
     }
     const draft = { to: owner === "commercial" ? "customer@example.com" : "vendor@example.com",
       subject: "Delivery confirmation", body: owner === "alpha" ? "alpha-only draft" : "Confirm Tuesday.",
@@ -152,12 +151,13 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect(requests).toHaveLength(4);
     for (const [agent, run] of [["alpha", alpha], ["beta", beta]] as const) {
       const evidence = (await read(run.context)).mail;
-      expect(evidence).toHaveLength(3);
+      expect(evidence).toHaveLength(4);
       expect(evidence).toEqual(expect.arrayContaining([
         expect.objectContaining({ agentId: agent, jobId: run.job, conversationId: run.chat, mailbox, operation: "gmail_search", query: "office delivery", status: "succeeded" }),
         expect.objectContaining({ agentId: agent, jobId: run.job, conversationId: run.chat, mailbox, operation: "gmail_read_thread", threadId: "shared-thread", status: "succeeded" }),
         expect.objectContaining({ agentId: agent, jobId: run.job, conversationId: run.chat, mailbox, operation: "gmail_prepare_draft", threadId: "shared-thread", status: "succeeded",
           draft: expect.objectContaining({ to: "vendor@example.com", subject: "Delivery confirmation", body: agent === "alpha" ? "alpha-only draft" : "Confirm Tuesday." }) }),
+        expect.objectContaining({ operation: "gmail_send", status: "blocked" }),
       ]));
       expect((await read(`/api/agents/${agent}/context?job=${run.job}`)).mail).toEqual(evidence);
       expect((await read(run.messages)).messages[0].activity).toEqual(expect.arrayContaining([
@@ -175,7 +175,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect((await read(`/api/agents/beta/context?conversation=${alpha.chat}`)).mail).toEqual([]);
     const later = await submit("beta", "beta-later");
     await waitFinished(later);
-    expect((await read(later.context)).mail).toHaveLength(3);
+    expect((await read(later.context)).mail).toHaveLength(4);
     const unread = await submit("beta", "unread-thread");
     await waitFinished(unread);
     expect((await read(unread.context)).mail).toMatchObject([{ operation: "gmail_prepare_draft", status: "blocked", detail: expect.stringContaining("this conversation") }]);
