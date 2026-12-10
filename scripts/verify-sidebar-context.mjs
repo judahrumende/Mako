@@ -137,7 +137,7 @@ try {
   await inspector.getByRole("tab", { name: "Sources" }).click();
   assert.doesNotMatch(await inspector.innerText(), /Earlier Alpha result/);
   await inspector.getByRole("tab", { name: "Connectors" }).click();
-  assert.match(await inspector.innerText(), /Agent-wide|agent-wide/);
+  assert.match(await inspector.innerText(), /Fleet-wide connection settings/);
   await inspector.getByRole("tab", { name: "Chats" }).click();
   await inspector.getByRole("tab", { name: "Home" }).click();
   const draft = page.getByRole("textbox", { name: "Draft a job for Alpha" });
