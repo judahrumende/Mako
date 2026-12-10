@@ -17,6 +17,7 @@ type MailInput = {
   threadId: string | null;
 };
 type MailRow = FileWorkScope & MailInput & {
+  subagentId: string | null;
   id: number; at: number; finishedAt: number | null; status: MailStatus; detail: string;
   referenceIds: string; draftId: string | null; recipient: string | null; subject: string | null; body: string | null;
 };
@@ -31,19 +32,24 @@ export function initializeConversationMail(db: Database.Database) {
       at INTEGER NOT NULL, finishedAt INTEGER,
       status TEXT NOT NULL CHECK(status IN ('pending','blocked','failed','succeeded')),
       detail TEXT NOT NULL, referenceIds TEXT NOT NULL DEFAULT '[]',
-      draftId TEXT UNIQUE, recipient TEXT, subject TEXT, body TEXT,
+      draftId TEXT UNIQUE, recipient TEXT, subject TEXT, body TEXT, subagentId TEXT,
       CHECK((draftId IS NULL AND recipient IS NULL AND subject IS NULL AND body IS NULL) OR
         (operation='gmail_prepare_draft' AND status='succeeded' AND draftId IS NOT NULL AND
          recipient IS NOT NULL AND subject IS NOT NULL AND body IS NOT NULL))
     );
     CREATE INDEX IF NOT EXISTS conversation_mail_job ON conversation_mail_operations(jobId,id);
   `);
+  db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('conversation_mail_operations') WHERE name='subagentId'").get()) {
+      db.exec("ALTER TABLE conversation_mail_operations ADD COLUMN subagentId TEXT");
+    }
+  }).immediate();
 }
 
-export function beginMailOperation(db: Database.Database, jobId: string, input: MailInput) {
-  return db.prepare(`INSERT INTO conversation_mail_operations(jobId,operation,mailbox,query,threadId,at,status,detail)
-    VALUES(?,?,?,?,?,?, 'pending','Outcome not yet confirmed.')`).run(
-    jobId, input.operation, input.mailbox, input.query, input.threadId, Date.now(),
+export function beginMailOperation(db: Database.Database, jobId: string, input: MailInput, subagentId?: string) {
+  return db.prepare(`INSERT INTO conversation_mail_operations(jobId,subagentId,operation,mailbox,query,threadId,at,status,detail)
+    VALUES(?,?,?,?,?,?,?, 'pending','Outcome not yet confirmed.')`).run(
+    jobId, subagentId ?? null, input.operation, input.mailbox, input.query, input.threadId, Date.now(),
   ).lastInsertRowid;
 }
 
@@ -98,9 +104,10 @@ export function lastReadMessage(db: Database.Database, scope: FileWorkScope, mai
 }
 
 export function mailEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[]) {
+  const attributed = db.prepare("SELECT 1 FROM pragma_table_info('conversation_mail_operations') WHERE name='subagentId'").get();
   const local = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_mail_operations'").get()
     ? db.prepare<{ agent: string; jobs: string | null }, MailRow>(
-      `SELECT w.agentId,w.conversationId,o.* FROM conversation_mail_operations o
+      `SELECT w.agentId,w.conversationId,o.* ${attributed ? "" : ",NULL AS subagentId"} FROM conversation_mail_operations o
        JOIN conversation_file_work w ON w.jobId=o.jobId
        WHERE w.agentId=@agent AND (@jobs IS NULL OR o.jobId IN (SELECT value FROM json_each(@jobs)))
        ORDER BY o.id DESC`,

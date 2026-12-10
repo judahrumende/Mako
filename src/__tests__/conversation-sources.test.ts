@@ -4,7 +4,7 @@ import dns from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -26,10 +26,14 @@ it("records scoped page access and explicit references through authorized conver
       expect(request.headers.authorization).toBeUndefined();
       expect(request.headers.cookie).toBeUndefined();
       if (request.url === "/catalogue") {
-        if (pageRequests.filter(item => item === "/catalogue").length === 1) {
+        const count = pageRequests.filter(item => item === "/catalogue").length;
+        if (count === 1) {
           await delayed;
           response.writeHead(200, { "Content-Type": "text/html" });
           response.end("<html><head><title>Catalogue</title><script>not visible</script></head><body><p>Actual catalogue: 12 boxes.</p></body></html>");
+        } else if (count === 2) {
+          response.writeHead(200, { "Content-Type": "text/html" });
+          response.end("<p>Updated catalogue: 24 boxes.</p>");
         } else {
           response.writeHead(302, { Location: "https://unreturned.example.com/other" });
           response.end();
@@ -72,9 +76,19 @@ it("records scoped page access and explicit references through authorized conver
         call("web_read", { sourceId: results[4].sourceId }),
         call("web_read", { sourceId: url("unreturned") }),
         call("web_read", { sourceId }),
-        call("cite_source", { sourceId, reference: "Actual catalogue: 12 boxes." }),
-        call("cite_source", { sourceId, reference: "The catalogue lists 12 boxes." }),
-        call("cite_source", { sourceId: results[3].sourceId, reference: "Unverified claim." }),
+        call("web_read", { sourceId }),
+      ];
+    } else if (tools.length === 9) {
+      const results = JSON.parse(tools[0].content).discovered;
+      const firstRead = JSON.parse(tools[2].content).readId;
+      const secondRead = JSON.parse(tools[7].content).readId;
+      calls = [
+        call("cite_source", { sourceId, readId: firstRead, reference: "Actual catalogue: 12 boxes." }),
+        call("cite_source", { sourceId, readId: secondRead, reference: "The updated catalogue lists 24 boxes." }),
+        call("cite_source", { sourceId, reference: "Missing read identity." }),
+        call("cite_source", { sourceId, readId: JSON.parse(tools[8].content).readId, reference: "Blocked read." }),
+        call("cite_source", { sourceId: results[1].sourceId, readId: JSON.parse(tools[3].content).readId, reference: "Failed read." }),
+        call("cite_source", { sourceId: results[3].sourceId, readId: firstRead, reference: "Mismatched source." }),
       ];
     }
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -146,7 +160,7 @@ it("records scoped page access and explicit references through authorized conver
     await vi.waitFor(() => expect(pageRequests).toEqual(["/catalogue"]), { timeout: 8000 });
     const pending = (await read(first.context)).sourceEvidence;
     expect(pending.sources[0]).toMatchObject({ sourceId, agentId: "alpha", conversationId: first.chat, jobId: first.job, attempts: [{ status: "pending" }] });
-    browser = await chromium.launch({ headless: true });
+    browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
     let loseContext = false;
     await page.context().route("**/*", route => {
@@ -165,20 +179,25 @@ it("records scoped page access and explicit references through authorized conver
     expect(evidence.sources).toHaveLength(5);
     expect(evidence.sources[0].discoveries).toHaveLength(2);
     expect(evidence.sources.map(source => source.attempts.map(attempt => attempt.status))).toEqual([
-      ["read", "blocked", "cited", "cited"], ["failed"], ["blocked"], ["blocked"], ["blocked"],
+      ["read", "read", "blocked", "cited", "cited", "blocked", "blocked"], ["failed", "blocked"], ["blocked"], ["blocked"], ["blocked"],
     ]);
     expect(evidence.sources[0].attempts[0].excerpt).toContain("Actual catalogue: 12 boxes.");
     expect(evidence.sources[0].attempts[0].excerpt).not.toContain("not visible");
-    expect(evidence.sources[0].attempts[2].readId).toBe(evidence.sources[0].attempts[0].id);
+    expect(evidence.sources[0].attempts[1].excerpt).toContain("Updated catalogue: 24 boxes.");
+    expect(evidence.sources[0].attempts[3].readId).toBe(evidence.sources[0].attempts[0].id);
+    expect(evidence.sources[0].attempts[4].readId).toBe(evidence.sources[0].attempts[1].id);
     expect(evidence.unassociated).toMatchObject([{ sourceId: null, status: "blocked" }]);
-    expect(pageRequests).toEqual(["/catalogue", "/failed", "/redirect", "/catalogue"]);
+    expect(pageRequests).toEqual(["/catalogue", "/failed", "/redirect", "/catalogue", "/catalogue"]);
     const sourceButton = panel.getByRole("button", { name: /Actual catalogue.*Verified read.*Blocked.*2 references/ });
     await sourceButton.waitFor();
     expect(await sourceButton.count()).toBe(1);
     await sourceButton.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Source details" });
     await dialog.getByText("Actual catalogue: 12 boxes.", { exact: true }).first().waitFor();
-    await dialog.getByText("The catalogue lists 12 boxes.", { exact: true }).waitFor();
+    await dialog.getByText("The updated catalogue lists 24 boxes.", { exact: true }).waitFor();
+    for (const attempt of evidence.sources[0].attempts.filter(attempt => attempt.status === "cited")) {
+      await dialog.getByText(`Agent reference to page read #${attempt.readId}; claim not independently verified.`, { exact: true }).waitFor();
+    }
     await dialog.getByText("Link from an earlier verified read. Latest access was blocked.", { exact: true }).waitFor();
     expect(await dialog.getByRole("link", { name: "Open website" }).count()).toBe(1);
     expect(await dialog.getByRole("link", { name: "Open website" }).getAttribute("href")).toBe(url("catalogue"));
@@ -209,7 +228,7 @@ it("records scoped page access and explicit references through authorized conver
     expect(otherScope.sources[0].url).toBe(evidence.sources[0].url);
     expect(otherScope.sources[0].sourceId).not.toBe(sourceId);
     expect(otherScope.sources[0].attempts).toEqual([]);
-    expect(pageRequests).toHaveLength(4);
+    expect(pageRequests).toHaveLength(5);
     await page.goto(`${origin}/agents?bot=alpha&chat=${second.chat}`);
     await page.getByRole("tab", { name: "Sources" }).click();
     await panel.getByText("No sources linked to this work.", { exact: true }).waitFor();

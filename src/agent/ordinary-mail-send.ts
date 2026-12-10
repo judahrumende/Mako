@@ -5,7 +5,7 @@ import type { FileWorkScope } from "../state/conversation-files.js";
 import { beginOrdinarySend, finishOrdinaryAttempt, finishOrdinaryIntent, ordinaryIntentResult, OrdinarySendBlocked,
   ordinaryMessageId, priorOrdinaryIntent, reserveOrdinaryIntent } from "../state/ordinary-mail.js";
 import { requireOrdinaryMailAuthority } from "./ordinary-mail-authority.js";
-export type ChildMailScope = { task: string; draftIds: Set<string> };
+import type { ChildToolScope } from "./conversation-tools.js";
 
 function draftReference(raw: string): string | null {
   if (raw.length > 500) return null;
@@ -18,11 +18,11 @@ function draftReference(raw: string): string | null {
 }
 
 export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }: {
-  db: Database.Database; scope: FileWorkScope; beforeEffect: () => void; raw: string; child?: ChildMailScope;
+  db: Database.Database; scope: FileWorkScope; beforeEffect: () => void; raw: string; child?: ChildToolScope;
 }) {
   const draftId = draftReference(raw);
   const connection = sharedMailConnection();
-  const attempt = beginOrdinarySend(scope, connection.email, draftId);
+  const attempt = beginOrdinarySend(scope, connection.email, draftId, child?.subagentId);
   const operationId = `send-${attempt}`;
   const intentResult = (intent: Parameters<typeof ordinaryIntentResult>[0]) => ({ ...ordinaryIntentResult(intent), operationId });
   let threadId: string | null = null;

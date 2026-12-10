@@ -179,7 +179,7 @@ function discoveredSource(raw: unknown): DiscoveredSource[] {
   } catch { return []; }
 }
 
-export async function searchBraveForResearch(scope: FileWorkScope, query: string | null, beforeRequest: () => void) {
+export async function searchBraveForResearch(scope: FileWorkScope, query: string | null, beforeRequest: () => void, subagentId?: string) {
   let settings: SearchSettings | undefined;
   let unavailable: string | undefined;
   try {
@@ -188,7 +188,7 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   } catch {
     unavailable = "Brave Search connection is unavailable. Reconnect it in the workspace.";
   }
-  const reservation = reserveResearch(scope, query, unavailable);
+  const reservation = reserveResearch(scope, query, unavailable, subagentId);
   const searchId = Number(reservation.id);
   if (reservation.status === "blocked") return JSON.stringify({ status: "blocked", searchId, detail: reservation.detail });
   if (!settings || query === null) throw new Error("Invalid research reservation.");

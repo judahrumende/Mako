@@ -11,6 +11,9 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
 import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose, subagentsForJob } from "../state/subagents.js";
+import { citeSource, finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, researchEvidence, saveResearchAllowance, sourceEvidence } from "../state/conversation-research.js";
+import { beginMailOperation, finishMailOperation, initializeConversationMail, mailEvidence } from "../state/conversation-mail.js";
+import { beginOrdinarySend, finishOrdinaryAttempt, ordinarySendEvidence } from "../state/ordinary-mail.js";
 
 const model = "z-ai/glm-5.3-flash-20260826";
 const tool = (name: string, args: object) => ({
@@ -344,10 +347,11 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       initializeSubagents(db);
       const jobs = new JobStore(db);
       const job = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat")!;
+      const scope = { agentId: "alpha", conversationId, jobId: job.id };
       const completed = randomUUID(), child = randomUUID();
-      startSubagent(db, { agentId: "alpha", conversationId, jobId: job.id }, completed, "Completed sibling", "Review note",
+      startSubagent(db, scope, completed, "Completed sibling", "Review note",
         { provider: "openrouter", model }, [{ role: "user", content: "Review note" }]);
-      startSubagent(db, { agentId: "alpha", conversationId, jobId: job.id }, child, "Child", "Exact task",
+      startSubagent(db, scope, child, "Child", "Exact task",
         { provider: "openrouter", model }, [{ role: "user", content: "Exact task" }]);
       finishSubagent(db, completed, { status: "succeeded", result: "Reviewed note." });
       db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,job_id,purpose,model,status,reserved_cost_nanos)
@@ -355,13 +359,76 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       db.exec("ALTER TABLE conversation_subagents DROP COLUMN selection");
       expect(subagentsForJob(db, job.id)).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
       initializeSubagents(db);
+
+      saveResearchAllowance(true, 5);
+      const search = reserveResearch(scope, "Legacy catalogue");
+      const url = "https://catalogue.example.com/products";
+      finishResearch(search.id, { status: "succeeded", sources: [{ title: "Catalogue", url, snippet: "Search excerpt" }] });
+      const sourceId = researchEvidence("alpha", [job.id])[0]!.sources[0]!.sourceId;
+      const read = reserveSourceRead(scope, sourceId);
+      if (read.status !== "pending") throw new Error(read.detail);
+      finishSourceRead(read.id, { status: "read", accessedUrl: url, excerpt: "Twelve boxes." });
+      expect(citeSource(scope, sourceId, read.id, "Twelve boxes.").status).toBe("cited");
+      const mailbox = "fixture@example.net";
+      const mail = { operation: "gmail_read_thread", mailbox, query: null, threadId: "legacy-thread" } as const;
+      initializeConversationMail(db);
+      const readMail = beginMailOperation(db, job.id, mail);
+      finishMailOperation(db, readMail, { status: "succeeded", mailbox, detail: "Legacy thread read.", references: ["legacy-message"] });
+      const send = beginOrdinarySend(scope, mailbox, null);
+      finishOrdinaryAttempt(send, "blocked", "Legacy send blocked.", null);
+
+      const researchDb = new Database(path.join(home, "research.db"));
+      const mailDb = new Database(path.join(home, "ordinary-mail.db"));
+      try {
+        researchDb.exec("ALTER TABLE research_searches DROP COLUMN subagentId; ALTER TABLE research_source_attempts DROP COLUMN subagentId;");
+        mailDb.exec("ALTER TABLE ordinary_send_attempts DROP COLUMN subagentId;");
+        db.exec("ALTER TABLE conversation_mail_operations DROP COLUMN subagentId;");
+      } finally {
+        researchDb.close();
+        mailDb.close();
+      }
+      const reader = new Database(stateFile(directory), { readonly: true });
+      try {
+        expect(mailEvidence(reader, "alpha", [job.id])).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: Number(readMail), references: ["legacy-message"], subagentId: null }),
+          expect.objectContaining({ id: `send-${send}`, status: "blocked", subagentId: null }),
+        ]));
+      } finally { reader.close(); }
+      expect(sourceEvidence("alpha", [job.id]).sources[0]!.attempts).toMatchObject([
+        { status: "read", excerpt: "Twelve boxes.", subagentId: null },
+        { status: "cited", readId: read.id, subagentId: null },
+      ]);
+
+      reserveResearch(scope, "Pending catalogue", undefined, child);
+      const pendingRead = reserveSourceRead(scope, sourceId, child);
+      if (pendingRead.status !== "pending") throw new Error(pendingRead.detail);
+      expect(citeSource(scope, sourceId, pendingRead.id, "Unconfirmed read.", child).status).toBe("blocked");
+      expect(citeSource(scope, sourceId, read.id, "Twelve boxes.", child).status).toBe("cited");
+      initializeConversationMail(db);
+      beginMailOperation(db, job.id, { ...mail, threadId: "child-thread" }, child);
+      beginMailOperation(db, job.id, { ...mail, operation: "gmail_prepare_draft", threadId: null }, child);
+      beginOrdinarySend(scope, mailbox, null, child);
+      const pendingActivity = subagentsForJob(db, job.id)[1]!.activity;
+      expect(pendingActivity.map(({ label, status }) => [label, status])).toEqual(expect.arrayContaining([
+        ["Searched public web", "Outcome unconfirmed"],
+        ["Access public page", "Outcome unconfirmed"],
+        ["Reference source", "Blocked"], ["Reference source", "Explicit reference"],
+        ["Read Gmail thread", "Outcome unconfirmed"], ["Prepare local email draft", "Outcome unconfirmed"],
+        ["Send ordinary email", "Outcome unconfirmed"],
+      ]));
+      expect(pendingActivity).toHaveLength(7);
+      expect(subagentsForJob(db, job.id)[0]!.activity).toEqual([]);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
       expect(subagentsForJob(db, job.id)).toMatchObject([{
-        id: completed, status: "succeeded", result: "Reviewed note.",
+        id: completed, status: "succeeded", result: "Reviewed note.", activity: [],
       }, {
         id: child, status: "interrupted", error: "Previous worker stopped before completing this job.",
         messages: [{ role: "user", content: "Exact task" }], selection: null, attempts: [{ status: "pending" }],
+        activity: pendingActivity,
       }]);
+      expect(ordinarySendEvidence("alpha", [job.id])).toMatchObject([
+        { status: "pending", subagentId: child }, { status: "blocked", subagentId: null },
+      ]);
       expect(jobs.get(job.id)?.state).toBe("needs_review");
       expect(jobs.pauseReason()).toBe("Provider usage needs operator reconciliation.");
       expect(dispatchAgentMessage("alpha")).toBeUndefined();

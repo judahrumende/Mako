@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
 import type { SubagentSelection } from "../inference/subagent-model.js";
 import { fileWorkActivity, fileWorkEvidence, type FileWorkScope } from "./conversation-files.js";
+import { connectorWorkActivity } from "./chief-activity.js";
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "blocked" | "interrupted";
 export type SubagentRunner = { provider: string; model: string };
@@ -97,6 +98,7 @@ export function subagentsForJob(db: Database.Database, jobId: string) {
     `SELECT s.*,w.agentId,w.conversationId FROM conversation_subagents s
      JOIN conversation_file_work w ON w.jobId=s.jobId WHERE s.jobId=? ORDER BY s.rowid`,
   ).all(jobId);
+  const connectorActivity = rows.length ? connectorWorkActivity(db, jobId) : [];
   return rows.map(({ messages, provider, model, selection, ...row }) => {
     const decision: SubagentSelection | null = selection ? JSON.parse(selection) : null;
     const attempts = db.prepare<[string, string], {
@@ -111,7 +113,8 @@ export function subagentsForJob(db: Database.Database, jobId: string) {
         provider: last.provider, model: last.reportedModel ?? last.requestedModel, reported: Boolean(last.reportedModel),
       } : null,
       messages: JSON.parse(messages) as PublicMessage[], attempts,
-      activity: fileWorkActivity(db, jobId, row.id),
+      activity: [...fileWorkActivity(db, jobId, row.id), ...connectorActivity.filter(event => event.subagentId === row.id)]
+        .sort((a, b) => a.at - b.at),
       files: fileWorkEvidence(db, row.agentId, [jobId], row.id),
     };
   });

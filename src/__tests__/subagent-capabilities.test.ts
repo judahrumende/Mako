@@ -4,7 +4,7 @@ import https from "node:https";
 import dns from "node:dns/promises";
 import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -49,6 +49,7 @@ it("inherits only requested, connected research and mail tools under the parent 
   let scenario: Scenario;
   let childTools: string[] = [];
   let parentResult = "";
+  let inspectPending: ((operation: string) => void) | undefined;
   const parsed = (value: string) => JSON.parse(value);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -76,6 +77,7 @@ it("inherits only requested, connected research and mail tools under the parent 
     if (url.origin === "https://api.search.brave.com") {
       expect(new Headers(init?.headers).get("X-Subscription-Token")).toBe(secret);
       outbound.push(`search:${url.searchParams.get("q")}`);
+      inspectPending?.("Searched public web");
       return Response.json({ web: { results: [{ title: "Catalogue", url: sourceUrl, description: "Search excerpt only" }] } });
     }
     expect(url.origin).toBe("https://gmail.googleapis.com");
@@ -86,6 +88,7 @@ it("inherits only requested, connected research and mail tools under the parent 
     }
     if (url.pathname.endsWith("/threads/meeting-thread")) {
       outbound.push("mail-read:meeting-thread");
+      inspectPending?.("Read Gmail thread");
       return Response.json({ id: "meeting-thread", messages: [{
         id: "meeting-message", threadId: "meeting-thread", internalDate: "1730000000000", payload: {
           mimeType: "text/plain", headers: [{ name: "From", value: draft.to }, { name: "Subject", value: draft.subject }],
@@ -99,6 +102,7 @@ it("inherits only requested, connected research and mail tools under the parent 
       expect(raw).toContain(`Subject: ${draft.subject}\r\n`);
       expect(Buffer.from(raw.split("\r\n\r\n")[1], "base64").toString("utf8")).toBe(draft.body);
       outbound.push("mail-send");
+      inspectPending?.("Send ordinary email");
       return Response.json({ id: "sent-message", threadId: "sent-thread" });
     }
     throw new Error(`Unexpected fixture request: ${url.origin}${url.pathname}`);
@@ -114,6 +118,7 @@ it("inherits only requested, connected research and mail tools under the parent 
     vi.spyOn(https, "request").mockImplementation((destination, options, callback) => {
       expect(String(destination)).toBe(sourceUrl);
       expect(options.method).toBe("GET");
+      inspectPending?.("Access public page");
       return localRequest(`http://127.0.0.1:${address.port}/products`, { method: "GET", headers: options.headers }, callback);
     });
     for (const id of ["chief-of-staff", "alpha"]) {
@@ -127,7 +132,17 @@ it("inherits only requested, connected research and mail tools under the parent 
       const conversationId = existingConversation ?? randomUUID(), id = randomUUID();
       if (!existingConversation) updateAgentConversation(agent, { id: conversationId });
       submitAgentMessage(agent, conversationId, { id, text: owner, workMode: "files" });
-      expect(await dispatchAgentMessage(agent)).toBe(true);
+      const pending: { operation: string; activity: { label: string; status?: string }[] }[] = [];
+      inspectPending = operation => {
+        const running = agentConversation(agent, conversationId).messages.at(-1)!;
+        const activeChildren = running.subagents.filter(child => child.status === "running");
+        pending.push({ operation, activity: activeChildren.flatMap(child => child.activity) });
+      };
+      try { expect(await dispatchAgentMessage(agent)).toBe(true); }
+      finally { inspectPending = undefined; }
+      for (const { operation, activity } of pending) {
+        expect(activity).toContainEqual(expect.objectContaining({ label: operation, status: "Outcome unconfirmed" }));
+      }
       const message = agentConversation(agent, conversationId).messages.at(-1)!;
       expect(message.state).toBe("succeeded");
       const child = message.subagents[0]!;
@@ -173,7 +188,7 @@ it("inherits only requested, connected research and mail tools under the parent 
       calls: results => !results.length ? [tool("web_search", { query })]
         : results.length === 1 && !childTools.includes("web_search") ? []
         : results.length === 1 ? [tool("web_read", { sourceId: parsed(results[0]).discovered[0].sourceId })]
-        : results.length === 2 ? [tool("cite_source", { sourceId: parsed(results[1]).sourceId, reference: "Catalogue lists twelve boxes." })] : [],
+        : results.length === 2 ? [tool("cite_source", { sourceId: parsed(results[1]).sourceId, readId: parsed(results[1]).readId, reference: "Catalogue lists twelve boxes." })] : [],
     });
     expect(childTools).toEqual(researchTools);
     expect(research.child.selection).toMatchObject({ taskAccess: {
@@ -184,8 +199,8 @@ it("inherits only requested, connected research and mail tools under the parent 
       expect.objectContaining({ tool: "web_read", content: expect.stringContaining("Catalogue lists twelve boxes.") }),
       expect.objectContaining({ tool: "cite_source", content: expect.stringContaining("[[source:") }),
     ]));
-    expect(research.work.research).toMatchObject([{ query, status: "succeeded", jobId: research.child.jobId, agentId: "chief-of-staff" }]);
-    expect(research.work.sourceEvidence.sources).toMatchObject([{ url: sourceUrl, attempts: [{ status: "read" }, { status: "cited" }] }]);
+    expect(research.work.research).toMatchObject([{ query, status: "succeeded", jobId: research.child.jobId, agentId: "chief-of-staff", subagentId: research.child.id }]);
+    expect(research.work.sourceEvidence.sources).toMatchObject([{ url: sourceUrl, attempts: [{ status: "read", subagentId: research.child.id }, { status: "cited", subagentId: research.child.id }] }]);
     const researchResults = research.child.messages.filter(item => item.role === "tool").map(item => parsed(item.content));
     expect(researchResults[0].searchId).toBe(research.work.research[0]!.id);
     expect(researchResults[1].readId).toBe(research.work.sourceEvidence.sources[0]!.attempts[0]!.id);
@@ -209,7 +224,10 @@ it("inherits only requested, connected research and mail tools under the parent 
     expect(batch.work.research.map(item => item.status).sort()).toEqual(["blocked", "succeeded"]);
     const searchIds = batch.message.subagents.map(child => {
       const result = parsed(child.messages.find(item => item.tool === "web_search")!.content);
-      expect(batch.work.research.find(item => item.id === result.searchId)).toMatchObject({ status: result.status });
+      expect(batch.work.research.find(item => item.id === result.searchId)).toMatchObject({ status: result.status, subagentId: child.id });
+      expect(child.activity.filter(event => event.label === "Searched public web")).toEqual([expect.objectContaining({
+        status: result.status === "succeeded" ? "Completed" : "Blocked",
+      })]);
       return result.searchId;
     });
     expect(new Set(searchIds).size).toBe(2);
@@ -243,7 +261,9 @@ it("inherits only requested, connected research and mail tools under the parent 
       expect.objectContaining({ tool: "Unavailable tool", content: expect.stringContaining("not authorized") }),
     ]));
     for (const item of draftOnly.child.messages.filter(item => item.role === "tool" && item.tool !== "Unavailable tool")) {
-      expect(draftOnly.work.mail.find(event => event.id === parsed(item.content).operationId)).toMatchObject({ operation: item.tool });
+      expect(draftOnly.work.mail.find(event => event.id === parsed(item.content).operationId)).toMatchObject({
+        operation: item.tool, subagentId: draftOnly.child.id,
+      });
     }
     const originalDraftId = draftOnly.work.mail.find(event => event.operation === "gmail_prepare_draft")!.draft!.id;
     const unassignedDraft = await run("alpha", `Send the draft ${originalDraftId} to ${draft.to} confirming the meeting.`, {
@@ -267,7 +287,7 @@ it("inherits only requested, connected research and mail tools under the parent 
       task: authorizedTask, access: { mailAccess: "send" }, calls: mailCalls,
     });
     expect(sent.work.mail.find(event => event.operation === "gmail_send")).toMatchObject({
-      status: "succeeded", agentId: "alpha", jobId: sent.child.jobId, references: expect.arrayContaining(["sent-message"]),
+      status: "succeeded", agentId: "alpha", jobId: sent.child.jobId, subagentId: sent.child.id, references: expect.arrayContaining(["sent-message"]),
     });
     expect(sent.child.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ tool: "gmail_send", content: expect.stringContaining("sent-message") }),
@@ -284,7 +304,7 @@ it("inherits only requested, connected research and mail tools under the parent 
     const dashboardAddress = dashboard.address();
     if (!dashboardAddress || typeof dashboardAddress === "string") throw new Error("Expected dashboard address.");
     const origin = `http://127.0.0.1:${dashboardAddress.port}`;
-    browser = await chromium.launch({ headless: true });
+    browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
     const view = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 1268, height: 789 } });
     await view.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await view.goto(`${origin}/chief?chat=${research.conversationId}`);
@@ -293,10 +313,12 @@ it("inherits only requested, connected research and mail tools under the parent 
     await card.getByText("Tool · web_read", { exact: true }).waitFor();
     await card.getByText(/Catalogue lists twelve boxes\./).first().waitFor();
     await card.getByText("Tool · cite_source", { exact: true }).waitFor();
+    await card.getByText(/Reference source · Catalogue · .*Explicit reference/).waitFor();
     await view.goto(`${origin}/agents?bot=alpha&chat=${sent.conversationId}`);
     await card.locator("summary").click();
     await card.getByText("Tool · gmail_send", { exact: true }).waitFor();
     await card.getByText(/"providerId":"sent-message"/).waitFor();
+    await card.getByText(/Send ordinary email · .*Completed/).waitFor();
     await view.reload();
     await card.getByText("Tool · gmail_send", { exact: true }).waitFor();
   } finally {

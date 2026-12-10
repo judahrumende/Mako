@@ -14,6 +14,7 @@ type Intent = FileWorkScope & LocalMailDraft & {
   detail: string; finishedAt: number | null;
 };
 type Attempt = FileWorkScope & {
+  subagentId: string | null;
   id: number; mailbox: string | null; draftId: string | null; intentId: string | null;
   threadId: string | null; at: number; finishedAt: number | null; status: Status; detail: string;
 };
@@ -55,13 +56,16 @@ function initializeMail(db: Database.Database) {
         id INTEGER PRIMARY KEY, agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
         mailbox TEXT, draftId TEXT, intentId TEXT REFERENCES ordinary_send_intents(id), threadId TEXT,
         at INTEGER NOT NULL, finishedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','blocked','failed')),
-        detail TEXT NOT NULL
+        detail TEXT NOT NULL, subagentId TEXT
       );
     `);
     if (legacy) {
+      const attributed = db.prepare("SELECT 1 FROM pragma_table_info('ordinary_send_attempts_old') WHERE name='subagentId'").get();
       db.exec(`
         INSERT INTO ordinary_send_intents SELECT * FROM ordinary_send_intents_old;
-        INSERT INTO ordinary_send_attempts SELECT * FROM ordinary_send_attempts_old;
+        INSERT INTO ordinary_send_attempts(id,agentId,conversationId,jobId,mailbox,draftId,intentId,threadId,at,finishedAt,status,detail,subagentId)
+          SELECT id,agentId,conversationId,jobId,mailbox,draftId,intentId,threadId,at,finishedAt,status,detail,
+            ${attributed ? "subagentId" : "NULL"} FROM ordinary_send_attempts_old;
         DROP TABLE ordinary_send_attempts_old;
         DROP TABLE ordinary_send_intents_old;
       `);
@@ -88,14 +92,20 @@ function withMail<T>(action: (db: Database.Database) => T): T {
   try {
     db.pragma("foreign_keys = ON");
     initializeMail(db);
+    const attributed = db.prepare("SELECT 1 FROM pragma_table_info('ordinary_send_attempts') WHERE name='subagentId'");
+    if (!attributed.get()) db.transaction(() => {
+      if (!attributed.get()) {
+        db.exec("ALTER TABLE ordinary_send_attempts ADD COLUMN subagentId TEXT");
+      }
+    }).immediate();
     return action(db);
   } finally { db.close(); }
 }
 
-export function beginOrdinarySend(scope: FileWorkScope, mailbox: string | null, draftId: string | null) {
+export function beginOrdinarySend(scope: FileWorkScope, mailbox: string | null, draftId: string | null, subagentId?: string) {
   return withMail(db => db.prepare(`INSERT INTO ordinary_send_attempts
-    (agentId,conversationId,jobId,mailbox,draftId,at,status,detail) VALUES(?,?,?,?,?,?,'pending','Send outcome unconfirmed.')`)
-    .run(scope.agentId, scope.conversationId, scope.jobId, mailbox, draftId, Date.now()).lastInsertRowid);
+    (agentId,conversationId,jobId,subagentId,mailbox,draftId,at,status,detail) VALUES(?,?,?,?,?,?,?,'pending','Send outcome unconfirmed.')`)
+    .run(scope.agentId, scope.conversationId, scope.jobId, subagentId ?? null, mailbox, draftId, Date.now()).lastInsertRowid);
 }
 
 export function finishOrdinaryAttempt(id: number | bigint, status: "blocked" | "failed", detail: string, threadId: string | null) {

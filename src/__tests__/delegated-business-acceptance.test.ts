@@ -114,7 +114,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
         } else if (!outcome("spawn_subagent")) {
           expect(outcome("web_read")).toContain(hours);
           calls = [
-            call("cite_source", { sourceId, reference: hours }),
+            call("cite_source", { sourceId, readId: JSON.parse(outcome("web_read") ?? "{}").readId, reference: hours }),
             call("mkdir", { path: "logistics" }),
             call("mkdir", { path: "logistics/orchid" }),
             ...childTasks.map(({ title, task, fileAccess }) => call("spawn_subagent", { title, task, fileAccess, context: hours })),

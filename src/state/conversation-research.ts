@@ -8,6 +8,7 @@ import type { FileWorkScope } from "./conversation-files.js";
 export type DiscoveredSource = { title: string; url: string; snippet: string };
 type SearchStatus = "blocked" | "reserved" | "succeeded" | "failed";
 type SearchRow = FileWorkScope & {
+  subagentId: string | null;
   id: number; query: string | null; at: number; finishedAt: number | null;
   status: SearchStatus; detail: string;
 };
@@ -15,6 +16,7 @@ type IdentifiedSource = DiscoveredSource & { sourceId: string };
 export type ResearchEvidence = SearchRow & { sources: IdentifiedSource[] };
 type SourceStatus = "pending" | "read" | "cited" | "blocked" | "failed";
 export type SourceAttempt = FileWorkScope & {
+  subagentId: string | null;
   id: number; sourceId: string | null; operation: "read" | "cite";
   status: SourceStatus; at: number; finishedAt: number | null; detail: string;
   excerpt: string | null; accessedUrl: string | null; readId: number | null; reference: string | null;
@@ -58,7 +60,7 @@ function withResearch<T>(action: (db: Database.Database) => T): T {
         agentId TEXT NOT NULL, conversationId TEXT NOT NULL, jobId TEXT NOT NULL,
         query TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, finishedAt INTEGER,
         status TEXT NOT NULL CHECK(status IN ('blocked','reserved','succeeded','failed')),
-        detail TEXT NOT NULL
+        detail TEXT NOT NULL, subagentId TEXT
       );
       CREATE INDEX IF NOT EXISTS research_day ON research_searches(day,status);
       CREATE INDEX IF NOT EXISTS research_agent ON research_searches(agentId,jobId);
@@ -74,10 +76,16 @@ function withResearch<T>(action: (db: Database.Database) => T): T {
         status TEXT NOT NULL CHECK(status IN ('pending','read','cited','blocked','failed')),
         at INTEGER NOT NULL, finishedAt INTEGER, detail TEXT NOT NULL,
         excerpt TEXT, accessedUrl TEXT,
-        readId INTEGER REFERENCES research_source_attempts(id), reference TEXT
+        readId INTEGER REFERENCES research_source_attempts(id), reference TEXT, subagentId TEXT
       );
       CREATE INDEX IF NOT EXISTS research_attempts_work ON research_source_attempts(agentId,jobId,id);
     `);
+    for (const table of ["research_searches", "research_source_attempts"]) {
+      const attributed = db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='subagentId'`);
+      if (!attributed.get()) db.transaction(() => {
+        if (!attributed.get()) db.exec(`ALTER TABLE ${table} ADD COLUMN subagentId TEXT`);
+      }).immediate();
+    }
     return action(db);
   } finally { db.close(); }
 }
@@ -105,14 +113,14 @@ export function saveResearchAllowance(enabled: unknown, dailyLimit: unknown) {
     ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,dailyLimit=excluded.dailyLimit`).run(Number(enabled), dailyLimit));
 }
 
-export function reserveResearch(scope: FileWorkScope, query: string | null, unavailable?: string) {
+export function reserveResearch(scope: FileWorkScope, query: string | null, unavailable?: string, subagentId?: string) {
   return withResearch(db => db.transaction(() => {
     const utcDay = day(), current = allowance(db, utcDay), at = Date.now();
     const blocker = query === null ? "Enter a valid public business search query."
       : !current.enabled ? "Ordinary research is not authorized. Enable the shared allowance in Connectors."
       : unavailable ?? (current.available === 0 ? "The shared daily research allowance is exhausted." : undefined);
-    const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,query,day,at,finishedAt,status,detail)
-      VALUES(?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, query, utcDay, at,
+    const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,subagentId,query,day,at,finishedAt,status,detail)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, subagentId ?? null, query, utcDay, at,
       blocker ? at : null, blocker ? "blocked" : "reserved", blocker ?? "One request reserved; outcome not yet confirmed.");
     return blocker ? { status: "blocked", id: result.lastInsertRowid, detail: blocker } as const
       : { status: "reserved", id: result.lastInsertRowid } as const;
@@ -136,7 +144,7 @@ export function finishResearch(id: number | bigint, outcome: Outcome) {
 
 function readResearch(db: Database.Database, agentId: string, jobIds?: readonly string[]): ResearchEvidence[] {
   const searches = db.prepare<{ agent: string; jobs: string | null }, SearchRow>(
-    `SELECT id,agentId,conversationId,jobId,query,at,finishedAt,status,detail FROM research_searches
+    `SELECT id,agentId,conversationId,jobId,subagentId,query,at,finishedAt,status,detail FROM research_searches
      WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id DESC`,
   ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
   const sources = db.prepare<[number], DiscoveredSource>("SELECT title,url,snippet FROM research_sources WHERE searchId=? ORDER BY rank");
@@ -189,15 +197,16 @@ function inScope(db: Database.Database, scope: FileWorkScope) {
 }
 
 function insertAttempt(db: Database.Database, scope: FileWorkScope, sourceId: string | null,
-  operation: SourceAttempt["operation"], status: SourceStatus, detail: string, reference?: { readId: number; text: string }) {
+  operation: SourceAttempt["operation"], status: SourceStatus, detail: string, subagentId: string | undefined,
+  reference?: { readId: number; text: string }) {
   const at = Date.now();
   return Number(db.prepare(`INSERT INTO research_source_attempts
-    (agentId,conversationId,jobId,sourceId,operation,status,at,finishedAt,detail,readId,reference)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, sourceId, operation,
+    (agentId,conversationId,jobId,subagentId,sourceId,operation,status,at,finishedAt,detail,readId,reference)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, subagentId ?? null, sourceId, operation,
     status, at, status === "pending" ? null : at, detail, reference?.readId ?? null, reference?.text ?? null).lastInsertRowid);
 }
 
-export function reserveSourceRead(scope: FileWorkScope, requestedId: string | null) {
+export function reserveSourceRead(scope: FileWorkScope, requestedId: string | null, subagentId?: string) {
   return withResearch(db => db.transaction(() => {
     const { sources, unassociated } = inScope(db, scope);
     const source = sources.find(source => source.sourceId === requestedId);
@@ -208,10 +217,10 @@ export function reserveSourceRead(scope: FileWorkScope, requestedId: string | nu
         ? "This job's page read limit is exhausted." : null;
     if (blocker || !source) {
       const detail = blocker ?? "Source unavailable.";
-      const readId = insertAttempt(db, scope, source?.sourceId ?? null, "read", "blocked", detail);
+      const readId = insertAttempt(db, scope, source?.sourceId ?? null, "read", "blocked", detail, subagentId);
       return { status: "blocked", detail, readId } as const;
     }
-    const id = insertAttempt(db, scope, source.sourceId, "read", "pending", "Access outcome unconfirmed.");
+    const id = insertAttempt(db, scope, source.sourceId, "read", "pending", "Access outcome unconfirmed.", subagentId);
     return { status: "pending", id, source, permittedUrls: sources.map(source => source.url) } as const;
   }).immediate());
 }
@@ -229,23 +238,23 @@ export function finishSourceRead(id: number, outcome: ReadOutcome) {
   });
 }
 
-export function citeSource(scope: FileWorkScope, requestedId: string | null, reference: string | null) {
+export function citeSource(scope: FileWorkScope, requestedId: string | null, readId: number | null, reference: string | null, subagentId?: string) {
   return withResearch(db => db.transaction(() => {
     const { sources } = inScope(db, scope);
     const source = sources.find(source => source.sourceId === requestedId);
-    const read = source?.attempts.slice().reverse().find(attempt => attempt.status === "read");
+    const read = source?.attempts.find(attempt => attempt.id === readId && attempt.operation === "read" && attempt.status === "read");
     const blocker = !allowance(db, day()).enabled ? "Ordinary research is not authorized."
       : !source ? "Choose a source identity discovered by this job."
-      : !read ? "No confirmed page read for this source in this job."
+      : !read ? "Choose the exact readId of a confirmed page read for this source in this job."
       : !reference ? "Provide the specific passage or claim being referenced."
       : sources.flatMap(source => source.attempts).filter(attempt => attempt.status === "cited").length >= 30
         ? "This job's reference limit is exhausted." : null;
     if (blocker || !source || !read || !reference) {
       const detail = blocker ?? "Reference unavailable.";
-      const referenceId = insertAttempt(db, scope, source?.sourceId ?? null, "cite", "blocked", detail);
+      const referenceId = insertAttempt(db, scope, source?.sourceId ?? null, "cite", "blocked", detail, subagentId);
       return { status: "blocked", detail, referenceId };
     }
-    const id = insertAttempt(db, scope, source.sourceId, "cite", "cited", "Agent explicitly referenced a confirmed page read.",
+    const id = insertAttempt(db, scope, source.sourceId, "cite", "cited", "Agent explicitly referenced a confirmed page read.", subagentId,
       { readId: read.id, text: reference });
     return { status: "cited", sourceId: source.sourceId, readId: read.id, referenceId: id, marker: `[[source:${source.sourceId}]]` };
   }).immediate());
