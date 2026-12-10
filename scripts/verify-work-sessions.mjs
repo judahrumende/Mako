@@ -147,6 +147,10 @@ try {
   await page.goto(`${origin}/agents?bot=alpha`);
   const ambiguous = await sendFromBrowser("Summarize Acme supplier pricing.");
   assert.ok(![first, third, manualNew].includes(ambiguous), "Independent matching sessions do not imply the same work identity.");
+  const suppliers = await sendFromBrowser("Research suppliers");
+  assert.equal(await sendFromBrowser("Investigate supplier pricing"), suppliers,
+    "Related work with a more specific topic continues the current session.");
+  assert.notEqual(await sendFromBrowser("Prepare marketing materials"), suppliers);
 
   await page.goto(`${origin}/chief`);
   const chiefEditor = page.getByRole("textbox", { name: "Message your Chief of Staff" });

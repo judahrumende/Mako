@@ -65,12 +65,15 @@ export function workSessionEvidence(db: Database.Database, prefix: string, conve
 }
 
 const routineWords = new Set(`a an the of at with by about as and or is are be it this that those these our your my me we you please
-  research summarize summarise review draft prepare create write update revise compare check find show explain plan analyze analyse continue
+  research investigate summarize summarise review draft prepare create write update revise compare check find show explain plan analyze analyse continue
   report task work project information details result results help`.split(/\s+/u));
 
 function subject(text: string) {
   const firstLine = text.trim().split(/[\r\n\u2028\u2029]/u)[0] ?? "";
-  return (firstLine.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(word => !routineWords.has(word)).join(" ");
+  return (firstLine.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter(word => !routineWords.has(word))
+    .map(word => word.length > 3 && /[^siu]s$/u.test(word) ? word.slice(0, -1) : word)
+    .join(" ");
 }
 
 function relatedSessions(db: Database.Database, candidates: Session[], route: Extract<SessionRoute, { kind: "automatic" }>, text: string) {
@@ -81,10 +84,21 @@ function relatedSessions(db: Database.Database, candidates: Session[], route: Ex
   }
   const reference = /^(?:please\s+)?(?:add|include|append|change|remove)\s+.+?\s+(?:to|in|from)\s+(.+)$/iu.exec(text.trim());
   const topic = subject(reference?.[1] ?? text);
-  if (!topic.includes(" ")) return [];
+  if (!topic) return [];
   const matches = new Set<string>();
   for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages").iterate()) {
-    if (!matches.has(row.conversationId) && subject(row.text) === topic) matches.add(row.conversationId);
+    if (matches.has(row.conversationId)) continue;
+    const earlier = subject(row.text);
+    if (earlier === topic) {
+      matches.add(row.conversationId);
+      continue;
+    }
+    if (row.conversationId === route.contextConversationId && earlier) {
+      const previous = earlier.split(" ");
+      const current = topic.split(" ");
+      const [shorter, longer] = previous.length <= current.length ? [previous, current] : [current, previous];
+      if (longer.length - shorter.length <= 2 && shorter.every(word => longer.includes(word))) matches.add(row.conversationId);
+    }
   }
   return unkeyed.filter(session => matches.has(session.conversationId));
 }
