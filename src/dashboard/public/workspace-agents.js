@@ -4,6 +4,7 @@ import { confirmedRunning } from "./workspace-activity.js";
 import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderJobDraft } from "./job-export.js";
 import { braveConnectionDetails, braveConnectionPath } from "./workspace-connectors.js";
+import { createFileExplorer } from "./workspace-files.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
@@ -129,6 +130,7 @@ export async function mountAgents(root) {
   const identity = el("header", "agents-context-identity");
   const scope = el("select"); scope.setAttribute("aria-label", "Work context");
   const scopeControl = el("label", "agents-context-scope", el("span", "agents-meta", "Work context"), scope);
+  const files = createFileExplorer();
   const inspector = el("aside", "agents-inspector", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
   const close = button("Close context", () => drawer.close(), "ac-button");
   const drawer = el("dialog", "agents-context-drawer", el("header", "agents-drawer-head", el("strong", "", "Agent context"), close)); drawer.setAttribute("aria-label", "Agent context");
@@ -412,9 +414,16 @@ export async function mountAgents(root) {
         ] : [empty("This agent has job runs. Conversations are not available."), detailLink("View job history", "?tab=jobs")];
         break;
       }
-      case "Files": content = [empty("No run attachment or file-use records available."),
-        group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded."),
-        detailLink(work ? "Browse all agent workspace files" : "Browse agent workspace", "?tab=files")]; break;
+      case "Files": {
+        const pendingOutput = data?.groups.some(item => ["active", "planned"].includes(item.name) && item.count > 0)
+          || data?.pendingMessages.some(item => !item.dispatchError);
+        files.update(selected.id, work ? unavailable ? "File provenance unavailable for selected work."
+          : !data ? "Checking file provenance…"
+          : pendingOutput ? "Work is pending. No linked file output has been recorded."
+          : "No file provenance was recorded for this work." : null);
+        content = [files.element, group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded.")];
+        break;
+      }
       default: content = [group("Needs you", jobGroup("review", [
           ...pending.filter(item => item.failed).map(item => item.node), ...reviewRows(work, data),
           ...(attentionPartial ? [empty("Some decision records unavailable.")] : []),
@@ -443,6 +452,7 @@ export async function mountAgents(root) {
     const item = button(el("span", "", ph(symbol), name), () => {
       for (const group of inspectorBody.querySelectorAll("details[data-agents-key]")) groupOpen.set(group.dataset.agentsKey, group.open);
       tabScroll.set(`${contextUrl()}#${currentContext}`, inspectorBody.scrollTop);
+      if (currentContext === "Files" && name !== "Files") files.hide();
       currentContext = name;
       for (const tab of inspectorTabs.children) { const active = tab === item; tab.setAttribute("aria-selected", String(active)); tab.tabIndex = active ? 0 : -1; }
       inspectorBody.setAttribute("aria-labelledby", item.id);

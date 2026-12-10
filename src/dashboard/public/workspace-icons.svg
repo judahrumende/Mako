@@ -25,6 +25,10 @@
   <symbol id="compose" viewBox="0 0 24 24"><path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M10 14l1-4 7-7 3 3-7 7-4 1Z"/></symbol>
   <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
   <symbol id="document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+  <symbol id="file-code" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4m-8 4-2 2 2 2m4-4 2 2-2 2"/></symbol>
+  <symbol id="file-image" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M7 18l4-5 3 3 3-4"/><circle cx="10" cy="10" r="1"/></symbol>
+  <symbol id="file-pdf" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 16c4-1 5-6 3-6s0 6 4 7-3-2-7-1-1 3 1 0"/></symbol>
+  <symbol id="file-archive" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M11 3v2h2v2h-2v2h2v2h-2v2h2m-2 2h2v3h-2z"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="m15 4 5 5-3 1-2 5 1 2H7l-1-1v-1l2-1 5-6 1-3zM9 17l-4 4"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></symbol>

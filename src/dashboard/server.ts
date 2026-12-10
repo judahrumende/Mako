@@ -3,6 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { pipeline } from "node:stream/promises";
+import { WorkspaceReadError } from "../agent/workspace.js";
 import { getDemoPortfolio } from "./demo-data.js";
 import { InferenceStop } from "../inference/openrouter.js";
 import { createLocalAgent, getAgentDetail, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
@@ -78,6 +80,7 @@ assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/java
 assets.set("/workspace-chief.css", { file: "workspace-chief.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-finance.css", { file: "workspace-finance.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-agents.css", { file: "workspace-agents.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-files.js", { file: "workspace-files.js", type: "text/javascript; charset=utf-8" });
 for (const file of ["tokens.css", "assets.css", "components.css", "base.css"]) {
   assets.set(`/design-system/styles/${file}`, { file: `design-system/styles/${file}`, type: "text/css; charset=utf-8" });
 }
@@ -533,12 +536,38 @@ async function handleRequest(
     }
   }
   const workspace = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/workspace$/.exec(pathname);
-  if (workspace && request.method === "GET") {
+  if (workspace?.[1] && request.method === "GET") {
+    if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "")) {
+      return sendJson(response, 403, { error: "Local access only." });
+    }
     try {
-      const { browseWorkspace } = await import("./agent-operations.js");
-      sendJson(response, 200, browseWorkspace(workspace[1]!, searchParams.get("path") ?? ".", searchParams.has("preview")));
-    } catch {
-      sendJson(response, 404, { error: "That workspace item is unavailable." });
+      const { browseWorkspace, downloadWorkspace } = await import("./agent-operations.js");
+      const name = searchParams.get("path") ?? ".";
+      if (searchParams.has("download")) {
+        const { filename, stream } = downloadWorkspace(workspace[1], name);
+        response.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        });
+        await pipeline(stream, response);
+        return;
+      }
+      const data = browseWorkspace(workspace[1], name, searchParams.has("preview"));
+      if (data.unsupported) return sendJson(response, 415, { error: "Preview unavailable for this file type." });
+      sendJson(response, 200, data);
+    } catch (error) {
+      if (response.headersSent || response.destroyed) return;
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const reason = error instanceof WorkspaceReadError ? error.reason : undefined;
+      if (reason === "missing" || code === "ENOENT") return sendJson(response, 404, { error: "Workspace item is missing." });
+      if (reason === "restricted" || code === "EACCES" || code === "EPERM" || code === "ELOOP" || code === "ENOTDIR") {
+        return sendJson(response, 403, { error: "Workspace item is inaccessible." });
+      }
+      if (reason === "too-large") return sendJson(response, 413, { error: "File exceeds the preview size limit." });
+      sendJson(response, 503, { error: "That workspace item is unavailable." });
     }
     return;
   }

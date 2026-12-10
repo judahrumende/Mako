@@ -8,11 +8,27 @@ import { JobStore } from "../state/jobs.js";
 import { checkCredential, keyForTest, probeModel, recordConnectionCheck, replaceCredential } from "../inference/credentials.js";
 import { reconcileUsage } from "../inference/openrouter.js";
 
-export function browseWorkspace(id: string, name: string, preview: boolean) {
+function agentWorkspace(id: string) {
   const directory = agentDirectory(id);
   loadAgent(directory);
-  const workspace = openWorkspace(path.join(directory, "workspace"));
-  return preview ? { text: workspace.read(name) } : { entries: workspace.entries(name) };
+  return openWorkspace(path.join(directory, "workspace"));
+}
+
+export function browseWorkspace(id: string, name: string, preview: boolean) {
+  const workspace = agentWorkspace(id);
+  if (!preview) return { entries: workspace.entries(name, Infinity) };
+  const bytes = workspace.readBytes(name);
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return /[\x00-\x08\x0b\x0e-\x1f\x7f]/u.test(text) ? { unsupported: true } : { text };
+  } catch (error) {
+    if (error instanceof TypeError) return { unsupported: true };
+    throw error;
+  }
+}
+
+export function downloadWorkspace(id: string, name: string) {
+  return { filename: path.basename(name), stream: agentWorkspace(id).download(name) };
 }
 
 export function officeSaveStatus(agentId: string, action: string, target: string, expected: string) {

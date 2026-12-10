@@ -4,61 +4,103 @@ import { randomUUID } from "node:crypto";
 
 const MAX_BYTES = 24_000;
 
+export class WorkspaceReadError extends Error {
+  constructor(readonly reason: "missing" | "restricted" | "too-large", message: string) {
+    super(message);
+  }
+}
+
 export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
   if (!fs.lstatSync(directory).isDirectory()) {
-    throw new Error("Workspace must be a real agent-owned directory.");
+    throw new WorkspaceReadError("restricted", "Workspace must be a real agent-owned directory.");
   }
   const root = fs.realpathSync(directory);
 
   function locate(name: string, missingLeaf = false): string {
-    if (name.length > 240 || name.includes("\\") || path.isAbsolute(name)) throw new Error("Use a workspace-relative path.");
+    if (name.length > 240 || name.includes("\\") || path.isAbsolute(name)) {
+      throw new WorkspaceReadError("restricted", "Use a workspace-relative path.");
+    }
     if (name === ".") return root;
     const parts = name.split("/");
     let target = root;
     for (const [index, part] of parts.entries()) {
-      if (!/^[a-zA-Z0-9._ -]+$/.test(part) || part.startsWith(".")) throw new Error("Invalid workspace path.");
+      if (!/^[a-zA-Z0-9._ -]+$/.test(part) || part.startsWith(".")) {
+        throw new WorkspaceReadError("restricted", "Invalid workspace path.");
+      }
       target = path.join(target, part);
       const info = fs.lstatSync(target, { throwIfNoEntry: false });
       const leaf = index === parts.length - 1;
       if (leaf && missingLeaf && !info) return target;
-      if (!info || (!info.isDirectory() && (!leaf || !info.isFile() || info.nlink !== 1))) {
-        throw new Error("Workspace paths may only use regular files and directories.");
+      if (!info) throw new WorkspaceReadError("missing", "Workspace item is missing.");
+      if (!info.isDirectory() && (!leaf || !info.isFile() || info.nlink !== 1)) {
+        throw new WorkspaceReadError("restricted", "Workspace paths may only use regular files and directories.");
       }
     }
     return target;
   }
 
-  function entries(name: string): Array<{ name: string; directory: boolean }> {
-      const dir = fs.opendirSync(locate(name));
-      const entries: Array<{ name: string; directory: boolean }> = [];
-      try {
-        for (let entry = dir.readSync(); entry && entries.length < 100; entry = dir.readSync()) {
-          if (/^[a-zA-Z0-9._ -]+$/.test(entry.name) && !entry.name.startsWith(".") &&
-              (entry.isDirectory() || entry.isFile())) entries.push({ name: entry.name, directory: entry.isDirectory() });
+  function entries(name: string, limit = 100): Array<{ name: string; directory: boolean }> {
+    const dir = fs.opendirSync(locate(name));
+    const entries: Array<{ name: string; directory: boolean }> = [];
+    try {
+      for (let entry = dir.readSync(); entry && entries.length < limit; entry = dir.readSync()) {
+        if (!/^[a-zA-Z0-9._ -]+$/.test(entry.name) || entry.name.startsWith(".") ||
+            (!entry.isDirectory() && !entry.isFile())) continue;
+        const child = name === "." ? entry.name : `${name}/${entry.name}`;
+        try {
+          const info = fs.lstatSync(locate(child));
+          if (info.isDirectory() || (info.isFile() && info.nlink === 1)) {
+            entries.push({ name: entry.name, directory: info.isDirectory() });
+          }
+        } catch (error) {
+          if (!(error instanceof WorkspaceReadError)) throw error;
         }
-      } finally {
-        dir.closeSync();
       }
-      return entries.sort((a, b) => a.name.localeCompare(b.name));
+    } finally {
+      dir.closeSync();
+    }
+    return entries.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function openFile(name: string): number {
+    const fd = fs.openSync(locate(name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const info = fs.fstatSync(fd);
+      const current = fs.lstatSync(locate(name));
+      if (!info.isFile() || info.nlink !== 1 || current.dev !== info.dev || current.ino !== info.ino) {
+        throw new WorkspaceReadError("restricted", "Expected a regular workspace file.");
+      }
+      return fd;
+    } catch (error) {
+      fs.closeSync(fd);
+      throw error;
+    }
+  }
+
+  function readBytes(name: string): Buffer {
+    const fd = openFile(name);
+    try {
+      if (fs.fstatSync(fd).size > maxReadBytes) throw new WorkspaceReadError("too-large", "Expected a small workspace file.");
+      const buffer = Buffer.alloc(maxReadBytes + 1);
+      const size = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      if (size > maxReadBytes) throw new WorkspaceReadError("too-large", "Workspace file exceeds the read limit.");
+      return buffer.subarray(0, size);
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   return {
     entries,
+    readBytes,
+    download(name: string) {
+      return fs.createReadStream(name, { fd: openFile(name), autoClose: true });
+    },
     list(name: string): string {
       return JSON.stringify(entries(name).map(entry => entry.name).sort());
     },
     read(name: string): string {
-      const fd = fs.openSync(locate(name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      try {
-        const info = fs.fstatSync(fd);
-        if (!info.isFile() || info.nlink !== 1 || info.size > maxReadBytes) throw new Error("Expected a small workspace file.");
-        const buffer = Buffer.alloc(maxReadBytes + 1);
-        const size = fs.readSync(fd, buffer, 0, buffer.length, 0);
-        if (size > maxReadBytes) throw new Error("Workspace file exceeds the read limit.");
-        return buffer.toString("utf8", 0, size);
-      } finally {
-        fs.closeSync(fd);
-      }
+      return readBytes(name).toString("utf8");
     },
     write(name: string, content: string, beforeChange: () => void): string {
       if (Buffer.byteLength(content) > MAX_BYTES) throw new Error("Workspace file exceeds the write limit.");
