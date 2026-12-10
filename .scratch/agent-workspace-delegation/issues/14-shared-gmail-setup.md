@@ -19,4 +19,4 @@
 
 Integrated in `7af87af`. Gmail and Brave setup, sales, and report payment gate fixtures passed after integration, along with typecheck. Ordinary mailbox tools remain tickets 15 and 16.
 
-Review identified connection status classification and in-flight connector refresh issues. A focused fix is in progress.
+Review fix `081fed2` records revoked Gmail authorization as Expired and preserves mounted connector controls through unrelated Sales updates. Integrated Gmail, Brave, sales, and payment gate tests passed.
