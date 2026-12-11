@@ -4,51 +4,35 @@ import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-sidebar-fleet-"));
 const evidence = await mkdtemp(join(tmpdir(), "archipelago-sidebar-proof-"));
 console.log(`Evidence: ${evidence}`);
-process.env.ARCHIPELAGO_HOME = fleet;
-process.env.ARCHIPELAGO_ALLOW_PAID = "1";
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") {
-    return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  }
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-const servers = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  servers.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-sidebar-fleet-", allowPaid: "1", openRouterKeyProbe: true });
+const { fleet } = browserFixture;
 const arrived = Promise.withResolvers();
 const release = Promise.withResolvers();
 let calls = 0;
-let browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (req, res) => {
+  await browserFixture.startProvider(createServer(async (req, res) => {
     for await (const chunk of req) void chunk;
     const call = ++calls;
     if (call === 1) {
       arrived.resolve();
       await release.promise;
     }
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(res, {
       id: `sidebar-fixture-${call}`, model: "z-ai/glm-5.3-flash",
       usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: `Recorded result ${call}` } }],
-    }));
+      message: { content: `Recorded result ${call}` },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const { createDatabase } = await import("../src/state/database.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
   const { agentDirectory, stateFile } = await import("../src/local-config.ts");
   const { withFinance } = await import("../src/manual-finance.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   const get = async path => {
     const response = await fetch(origin + path);
     assert.ok(response.ok, `${path}: ${response.status}`);
@@ -83,9 +67,8 @@ try {
   const wrongAgent = await get(`/api/agents/beta/context?job=${old}`);
   assert.equal(wrongAgent.available, false);
   assert.ok(wrongAgent.groups.every(group => group.jobs.length === 0));
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser(chromium, { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -283,7 +266,5 @@ try {
   console.log("Live sidebar context verified with real dashboard and job records.");
 } finally {
   release.resolve();
-  await browser?.close();
-  await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

@@ -82,6 +82,55 @@ export function saveResponseDraft(db: Database.Database, jobId: string, content:
     ON CONFLICT(job_id) DO UPDATE SET content=excluded.content`).run(jobId, content);
 }
 
+export class JobActivity {
+  private available = true;
+  private draft = "";
+  private lastDraftAt = 0;
+
+  constructor(private readonly db: Database.Database, private readonly jobId: string) {
+    try { this.available = hasTable(db, "chief_activity") && hasTable(db, "chief_response_draft"); }
+    catch { this.available = false; }
+  }
+
+  readonly record = (kind: ActivityKind) => recordChiefActivity(this.db, this.jobId, kind);
+
+  readonly recordBestEffort = (kind: ActivityKind) => {
+    if (!this.available) return;
+    try { this.record(kind); } catch { this.available = false; }
+  };
+
+  textStream(enabled: boolean): ((delta: string) => void) | undefined {
+    if (!enabled || !this.available) return undefined;
+    return delta => {
+      const firstText = !this.draft.trim();
+      this.draft = (this.draft + delta).slice(0, 24_000);
+      if (!this.draft.trim()) return;
+      const now = Date.now();
+      if (this.lastDraftAt && now - this.lastDraftAt < 120) return;
+      this.lastDraftAt = now;
+      try {
+        saveResponseDraft(this.db, this.jobId, this.draft);
+        if (firstText) this.record("writing");
+      } catch { /* Display telemetry only. */ }
+    };
+  }
+
+  readonly clearDraft = () => {
+    if (!this.draft) return;
+    this.draft = "";
+    this.lastDraftAt = 0;
+    try { saveResponseDraft(this.db, this.jobId, ""); } catch { /* Display telemetry only. */ }
+  };
+
+  finish(hasOutput: () => boolean) {
+    if (!this.draft.trim()) return;
+    try {
+      if (hasOutput()) this.db.prepare("DELETE FROM chief_response_draft WHERE job_id=?").run(this.jobId);
+      else saveResponseDraft(this.db, this.jobId, this.draft);
+    } catch { /* Display telemetry only. */ }
+  }
+}
+
 export function responseDraft(db: Database.Database, jobId: string) {
   return hasTable(db, "chief_response_draft")
     ? db.prepare<[string], { content: string }>("SELECT content FROM chief_response_draft WHERE job_id=?").get(jobId)?.content

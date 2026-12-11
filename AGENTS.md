@@ -45,7 +45,7 @@ real behavior.
   Worker task drafts transfer to the existing job review flow.
   `workspace-agent.js` adapts agent detail; `run.js` handles real job launch;
   `work.js` handles supplier comparisons and orders; `workspace-finance.js`
-  handles finance. Server-side workspace reads live in `workspace-reads.ts`.
+  handles finance. Server-side workspace reads live in `src/jobs/workspace-reads.ts`.
 - Empty fleet: “You don’t have any agents yet.” and “Set up an agent” linking
   to `/agents/new`. Distinguish load failures from confirmed empty results.
   Keep actual records visible and do not add sample promotions or placeholder
@@ -154,7 +154,7 @@ real behavior.
   proposal links open the shared guided setup.
 - The Chief of Staff conversation is the default for configured fleets at
   `/chief`; `/workspace` is the previous Home overview.
-  `conversation-admission.ts` owns the atomic acceptance of owner and
+  `src/conversations/conversation-admission.ts` owns the atomic acceptance of owner and
   delegated messages, including replay identity, Work session selection,
   queue admission and file work registration. `conversation-records.ts`
   owns the existing per-agent schema, message-to-job linkage, and read-only
@@ -164,8 +164,9 @@ real behavior.
   automatically; retry an unresolved submission only with its original
   identity and owner action. Restore the editable draft after a definitive
   retry rejection and an absent receipt.
-  `conversation-prompt.ts` builds the saved prompt; `chief-service.ts`
-  reads conversations and dispatches `chief-chat-` and `worker-chat-` jobs.
+  `conversation-prompt.ts` builds the saved prompt; `history.ts` reads
+  conversations, and `src/agent/conversation-dispatch.ts` dispatches
+  `chief-chat-` and `worker-chat-` jobs.
   `work-sessions.ts` groups related
   work until 150 minutes of inactivity; running work stays open and explicit
   chat selection controls continuation. `conversation-memory.ts` retrieves
@@ -186,6 +187,13 @@ real behavior.
   Conversation and Job reads, the inspector, and Chief Worker-history
   inspection use this module. The profile is saved atomically in
   `agent.json`; approved Worker creation records its originating proposal ID.
+  `src/worker-approval.ts` records the exact approved creation intent with
+  its funding reservation before publishing the Worker. Resume that intent
+  through its proposal page; ambiguous publication requires owner resolution.
+  `src/state/database.ts` installs agent domains through versioned migrations.
+  `src/state/agent-snapshot.ts` provides read-only observations and explicit
+  startup upgrades. Provider attempt transitions belong to
+  `src/state/provider-usage.ts`.
   `conversation-tools.ts` prepares authorized conversation work.
   `background-subagents.ts` owns the parent execution loop, helper collection,
   output separation, drainage and checkpoint eligibility. If the parent

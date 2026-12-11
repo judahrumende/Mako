@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail,
   qualifySalesLead, recordDemandEvidence, recordSalesReply, restartSalesDemandTest,
-  salesDemandHistory, salesOfferTerms,
+  salesDemandHistory, salesOfferTerms, salesLead,
 } from "../sales.js";
 
 let home: string;
@@ -76,4 +77,32 @@ it("pins a reduced paid scope only after a changed, approved experiment", () => 
     inputFingerprint: "small-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const };
   expect(() => approvedSalesOrder(terms)).toThrow("match the attributed quote");
   expect(approvedSalesOrder({ ...terms, version: "small" }).acceptance).toMatchObject({ amountCents: 9900 });
+});
+
+it("recovers recognizable legacy terms without rewriting the sent quote or admitting an unknown scope", () => {
+  restartSalesDemandTest({ hypothesis: "Small AUD scope", offerVersion: "small", approved: true });
+  const person = buyer(1);
+  const draft = defaultSalesDraft(person.id, "AUD");
+  claimSalesMail(draft.id, "fixture-mail@example.net", true, true, "AUD");
+  finishSalesMail(draft.id, { id: "legacy-receipt", threadId: "legacy-thread" });
+  recordSalesReply(person.id, { id: "legacy-acceptance", from: person.email, text: "We accept the AUD scope.", receivedAt: Date.now() });
+  const terms = { id: person.id, replyId: "legacy-acceptance", approved: true, terms: salesOfferTerms("audit", null),
+    inputFingerprint: "legacy-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const, version: "small" as const };
+  const original = approvedSalesOrder(terms).acceptance;
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.exec("ALTER TABLE sales_orders DROP COLUMN currency; ALTER TABLE sales_orders DROP COLUMN version;" +
+      "ALTER TABLE sales_messages DROP COLUMN kind; ALTER TABLE sales_messages DROP COLUMN quoteCurrency;" +
+      "ALTER TABLE sales_messages DROP COLUMN quoteVersion; ALTER TABLE sales_messages DROP COLUMN quoteExpiresAt;");
+  } finally { db.close(); }
+  const migrated = salesLead(person.id);
+  expect(migrated.messages[0]).toMatchObject({ kind: "quote", state: "sent", body: draft.body, subject: draft.subject,
+    providerId: "legacy-receipt", threadId: "legacy-thread" });
+  expect(migrated.orderHistory[0]).toMatchObject({ orderId: original.orderId, currency: "AUD", version: "small", scope: original.scope });
+  expect(approvedSalesOrder(terms).acceptance.orderId).toBe(original.orderId);
+  const malformed = new Database(path.join(home, "sales.db"));
+  try { malformed.prepare("UPDATE sales_orders SET scope='Unknown historical scope',currency=NULL,version=NULL WHERE orderId=?").run(original.orderId); }
+  finally { malformed.close(); }
+  expect(salesLead(person.id).orderHistory[0]).toMatchObject({ currency: null, version: null, scope: "Unknown historical scope" });
+  expect(() => approvedSalesOrder(terms)).toThrow("different terms");
 });

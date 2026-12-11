@@ -3,12 +3,15 @@ import type { ChatMessage } from "../types.js";
 import type { SubagentSelection } from "../inference/subagent-model.js";
 import { childFileEvidence, type fileWorkRecords, type FileWorkScope } from "./conversation-files.js";
 import type { PublicActivity } from "./chief-activity.js";
-import type { JobAttempt } from "../inference/openrouter.js";
+import type { JobAttempt } from "./provider-usage.js";
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "blocked" | "interrupted";
+export type SubagentOutcome = { status: "succeeded"; result: string } |
+  { status: "failed" | "blocked" | "interrupted"; error: string };
 export type SubagentRunner = { provider: string; model: string };
 export const maxParallelSubagents = 2;
 export const subagentCapacityReason = `Temporary subagent execution capacity reached (${maxParallelSubagents} active helpers).`;
+type SubagentAdmission = { kind: "admitted" } | { kind: "blocked"; error: string };
 type PublicMessage = Pick<ChatMessage, "role" | "content"> & { tools?: string[]; tool?: string };
 type SubagentRow = {
   id: string; jobId: string; title: string; task: string; provider: string; model: string;
@@ -37,16 +40,6 @@ function hasSubagents(db: Database.Database) {
 
 export function subagentPurpose(id: string) { return `subagent:${id}`; }
 
-export function subagentCheckpointRequest(db: Database.Database, jobId: string, parentRequestId: string) {
-  const row = db.prepare<[string, string], { requestId: string }>(
-    `SELECT request_id AS requestId FROM provider_usage
-     WHERE job_id=? AND purpose LIKE 'subagent:%' AND status='actual' AND answered=1
-     AND rowid > (SELECT rowid FROM provider_usage WHERE request_id=?)
-     ORDER BY rowid DESC LIMIT 1`,
-  ).get(jobId, parentRequestId);
-  return row?.requestId ?? parentRequestId;
-}
-
 function publicMessages(messages: ChatMessage[], allowed = new Set(["list_files", "read_file", "write_file", "mkdir"])): PublicMessage[] {
   const calls = new Map<string, string>();
   return messages.map(message => {
@@ -61,8 +54,8 @@ function publicMessages(messages: ChatMessage[], allowed = new Set(["list_files"
 }
 
 export function startSubagent(db: Database.Database, scope: FileWorkScope, id: string, title: string,
-  task: string, runner: SubagentRunner, messages: ChatMessage[], selection?: SubagentSelection) {
-  return db.transaction(() => {
+  task: string, runner: SubagentRunner, messages: ChatMessage[], selection?: SubagentSelection): SubagentAdmission {
+  return db.transaction((): SubagentAdmission => {
     const running = db.prepare("SELECT COUNT(*) FROM conversation_subagents WHERE jobId=? AND status='running'").pluck().get(scope.jobId);
     const blocked = Number(running) >= maxParallelSubagents;
     const decision: SubagentSelection | undefined = blocked && selection
@@ -72,7 +65,7 @@ export function startSubagent(db: Database.Database, scope: FileWorkScope, id: s
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, scope.jobId, title, task, runner.provider, runner.model,
       blocked ? "blocked" : "running", now, blocked ? now : null, JSON.stringify(publicMessages(messages)),
       decision ? JSON.stringify(decision) : null, blocked ? subagentCapacityReason : null);
-    return !blocked;
+    return blocked ? { kind: "blocked", error: subagentCapacityReason } : { kind: "admitted" };
   }).immediate();
 }
 
@@ -81,8 +74,7 @@ export function saveSubagentMessages(db: Database.Database, id: string, messages
     .run(JSON.stringify(publicMessages(messages, allowed)), id);
 }
 
-export function finishSubagent(db: Database.Database, id: string,
-  outcome: { status: "succeeded"; result: string } | { status: "failed" | "blocked" | "interrupted"; error: string }) {
+export function finishSubagent(db: Database.Database, id: string, outcome: SubagentOutcome) {
   db.prepare(`UPDATE conversation_subagents SET status=?,finishedAt=?,result=?,error=? WHERE id=? AND status='running'`)
     .run(outcome.status, Date.now(), "result" in outcome ? outcome.result : null, "error" in outcome ? outcome.error : null, id);
 }

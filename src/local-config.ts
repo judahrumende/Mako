@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
-import { agentDirectory, fleetDirectory } from "./fleet-paths.js";
+import { agentDirectory, fleetDirectory, isAgentId } from "./fleet-paths.js";
 import { parseBusinessAssignment, type BusinessAssignment } from "./business-playbook.js";
 import { approvedModelSpending, openAiLimits } from "./inference/approved-model-spending.js";
 
@@ -31,7 +31,14 @@ export interface AgentConfig {
 
 export type ProviderId = "openrouter" | "chatgpt" | "openai";
 
-export function canRunUnattended(config: AgentConfig): boolean {
+type ProviderConfiguration =
+  | { providerMode: "openrouter"; providerChain: ["openrouter"]; monthlyLimitNanos?: never }
+  | { providerMode: "chatgpt"; providerChain: ["chatgpt"]; monthlyLimitNanos?: never }
+  | { providerMode: "openai"; providerChain: ["chatgpt", "openai"]; monthlyLimitNanos: number };
+
+export type LoadedAgentConfig = Omit<AgentConfig, "providerChain" | "monthlyLimitNanos"> & ProviderConfiguration;
+
+export function canRunUnattended(config: LoadedAgentConfig): boolean {
   return approvedModelSpending(config).monetary?.automatic ?? false;
 }
 
@@ -59,7 +66,7 @@ function integer(value: unknown, field: string, max: number, min = 1): number {
   return value;
 }
 
-export function loadAgent(directory: string): AgentConfig {
+export function loadAgent(directory: string): LoadedAgentConfig {
   if (!fs.lstatSync(directory).isDirectory()) throw new Error("Agent directory must be a real directory.");
   const data = record(JSON.parse(fs.readFileSync(path.join(directory, "agent.json"), "utf8")));
   if (typeof data.name !== "string" || !data.name.trim() || data.name.length > 120 ||
@@ -83,9 +90,11 @@ export function loadAgent(directory: string): AgentConfig {
   const isOpenAi = savedChain.length === 2 && savedChain.includes("openai") && savedChain.includes("chatgpt");
   if (businessAssignment && !isOpenAi && (businessAssignment.workerCapUsdCents === 0) !== isChatGpt) throw new Error("The worker provider does not match the approved business plan.");
   if (businessAssignment && !isOpenAi && businessAssignment.workerCapUsdCents > 100) throw new Error("The approved worker cap exceeds the legacy provider limit.");
-  const monthlyLimitNanos = isOpenAi
-    ? integer(data.monthlyLimitNanos ?? configuredLifetime, "monthly limit", 1_000_000_000_000)
-    : undefined;
+  const providerConfiguration: ProviderConfiguration = isOpenAi
+    ? { providerMode: "openai", providerChain: ["chatgpt", "openai"],
+        monthlyLimitNanos: integer(data.monthlyLimitNanos ?? configuredLifetime, "monthly limit", 1_000_000_000_000) }
+    : isChatGpt ? { providerMode: "chatgpt", providerChain: ["chatgpt"] }
+      : { providerMode: "openrouter", providerChain: ["openrouter"] };
   const chiefProfile = data.chiefProfile === undefined ? undefined : record(data.chiefProfile);
   if (chiefProfile && (typeof chiefProfile.avatar !== "string" || chiefProfile.avatar.length > 150_000 ||
       typeof chiefProfile.description !== "string" || chiefProfile.description.length > 240 ||
@@ -99,9 +108,8 @@ export function loadAgent(directory: string): AgentConfig {
     keyEnv: wasOpenRouter || isChatGpt || isOpenAi ? data.keyEnv : `${data.keyEnv}_OPENROUTER`,
     createdAt: typeof data.createdAt === "number" && Number.isSafeInteger(data.createdAt) &&
       data.createdAt > 0 ? data.createdAt : undefined,
-    providerChain: isOpenAi ? ["chatgpt", "openai"] : [isChatGpt ? "chatgpt" : "openrouter"], lifetimeLimitNanos,
+    ...providerConfiguration, lifetimeLimitNanos,
     dailyLimitNanos: Math.min(configuredDailyLimitNanos, lifetimeLimitNanos),
-    ...(monthlyLimitNanos !== undefined ? { monthlyLimitNanos } : {}),
     maxTurns: integer(data.maxTurns, "turn limit", 12),
     maxJobTokens: integer(data.maxJobTokens ?? jobDefaults.maxJobTokens, "job token limit", 1_000_000),
     maxJobMs: integer(data.maxJobMs ?? jobDefaults.maxJobMs, "job active time limit", 300_000),
@@ -125,9 +133,8 @@ export function setUnattended(directory: string, limits?:
   { dailyLimitNanos: number; lifetimeLimitNanos: number; maxRequestNanos: number }): void {
   const config = loadAgent(directory);
   if (limits) {
-    const monetary = approvedModelSpending(config).monetary;
-    if (!monetary) throw new Error("ChatGPT plan jobs require a manual start while provider request caps are unavailable.");
-    if (monetary.provider === "openai") {
+    if (config.providerMode === "chatgpt") throw new Error("ChatGPT plan jobs require a manual start while provider request caps are unavailable.");
+    if (config.providerMode === "openai") {
       if (!("monthlyLimitNanos" in limits)) throw new Error("OpenAI uses a monthly spending limit.");
       config.monthlyLimitNanos = integer(limits.monthlyLimitNanos, "monthly limit", 1_000_000_000_000);
       config.unattended = { maxRequestNanos: integer(limits.maxRequestNanos, "request ceiling", Math.min(config.monthlyLimitNanos, 1_000_000_000)) };
@@ -140,7 +147,8 @@ export function setUnattended(directory: string, limits?:
   } else {
     config.unattended = false;
   }
-  saveAgentConfig(directory, config);
+  const { providerMode: _providerMode, ...saved } = config;
+  saveAgentConfig(directory, saved);
 }
 
 function saveAgentConfig(directory: string, config: Partial<AgentConfig>): void {
@@ -208,7 +216,7 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     fs.writeFileSync(path.join(temporary, "agent.json"), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
     const db = createDatabase(stateFile(temporary));
     try {
-      const jobs = new JobStore(db.raw);
+      const jobs = new JobStore(db.raw, false);
       db.setIdentity("archipelago_id", id);
       if (provider === "openai") {
         jobs.enqueueOnce("initial-review", id === "chief-of-staff"
@@ -231,7 +239,7 @@ export async function createConfiguredAgent(input: NewAgentInput): Promise<strin
   const id = input.id.trim();
   const name = input.name.trim();
   const instructions = input.instructions.trim();
-  if (!/^[a-z][a-z0-9-]{0,31}$/.test(id)) throw new Error("Agent ID must use lowercase letters, digits, and hyphens.");
+  if (!isAgentId(id)) throw new Error("Agent ID must use lowercase letters, digits, and hyphens.");
   if (!name || name.length > 120 || !instructions || instructions.length > 8_000) {
     throw new Error("Enter an agent name and instructions within the allowed limits.");
   }

@@ -6,17 +6,17 @@ import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
-import { agentConversation } from "../dashboard/chief-service.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
+import { agentConversation } from "../conversations/history.js";
 import { getAgentDetail } from "../dashboard/agent-service.js";
-import { workspaceActivity, workspaceAgentWork, workspaceJob, workspaceJobPreviews, workspaceJobs } from "../dashboard/workspace-reads.js";
+import { workspaceActivity, workspaceAgentWork, workspaceJob, workspaceJobPreviews, workspaceJobs } from "../jobs/workspace-reads.js";
 import { JobStore } from "../state/jobs.js";
 import { recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
 import * as researchStore from "../state/conversation-research.js";
 import { finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, saveResearchAllowance, citeSource, identifySource } from "../state/conversation-research.js";
 import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose } from "../state/subagents.js";
 import { beginFileOperation, finishFileOperation, registerFileWork } from "../state/conversation-files.js";
-import { initializeDelegations } from "../dashboard/delegation-records.js";
+import { initializeDelegations } from "../state/conversation-schema.js";
 import { createDashboardServer } from "../dashboard/server.js";
 
 it("projects the same durable execution evidence through Conversations, exact Jobs, lists and inspector", async () => {

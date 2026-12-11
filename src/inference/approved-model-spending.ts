@@ -1,5 +1,5 @@
-import type { AgentConfig } from "../local-config.js";
-import type { MonthlyBudget } from "./openrouter.js";
+import type { LoadedAgentConfig } from "../local-config.js";
+import type { MonthlyBudget } from "../state/provider-usage.js";
 
 export const openAiLimits = {
   monthlyLimitNanos: 10_000_000_000,
@@ -19,9 +19,9 @@ export function reviewedJobProvider(policy: ApprovedModelSpending) {
   return policy.monetary?.provider ?? policy.preferred;
 }
 
-export function approvedModelSpending(config: AgentConfig): ApprovedModelSpending {
-  if (config.providerChain.includes("openai")) {
-    const monthlyLimitNanos = config.monthlyLimitNanos ?? config.lifetimeLimitNanos;
+export function approvedModelSpending(config: LoadedAgentConfig): ApprovedModelSpending {
+  if (config.providerMode === "openai") {
+    const monthlyLimitNanos = config.monthlyLimitNanos;
     const approvedPlanLimitNanos = config.businessAssignment
       ? config.businessAssignment.workerCapUsdCents * 10_000_000 : undefined;
     const maxRequestNanos = Math.min(monthlyLimitNanos, approvedPlanLimitNanos ?? monthlyLimitNanos,
@@ -32,7 +32,7 @@ export function approvedModelSpending(config: AgentConfig): ApprovedModelSpendin
         automatic: Boolean(config.unattended) && maxRequestNanos > 0 },
     };
   }
-  if (config.providerChain.includes("openrouter")) {
+  if (config.providerMode === "openrouter") {
     return { preferred: "openrouter", monetary: { provider: "openrouter", automatic: config.unattended !== false } };
   }
   return { preferred: "chatgpt", monetary: null };

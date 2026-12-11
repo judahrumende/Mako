@@ -1,0 +1,2209 @@
+{
+  "head": "835b3a4e0abc863eb14a1061ef3b66abf6e1aae4",
+  "categories": {
+    "entrypoints-tooling": {
+      "files": 40,
+      "lines": 4162
+    },
+    "reference-kit": {
+      "files": 20,
+      "lines": 3829
+    },
+    "tests": {
+      "files": 71,
+      "lines": 20508
+    },
+    "runtime": {
+      "files": 124,
+      "lines": 30498
+    },
+    "browser": {
+      "files": 64,
+      "lines": 18787
+    },
+    "generated": {
+      "files": 6,
+      "lines": 264
+    }
+  },
+  "largest": [
+    {
+      "file": "src/state/database.ts",
+      "category": "runtime",
+      "lines": 2540
+    },
+    {
+      "file": "src/dashboard/public/dashboard.css",
+      "category": "browser",
+      "lines": 1586
+    },
+    {
+      "file": "src/dashboard/public/workspace-chief.js",
+      "category": "browser",
+      "lines": 1403
+    },
+    {
+      "file": "src/types.ts",
+      "category": "runtime",
+      "lines": 1179
+    },
+    {
+      "file": "src/__tests__/memory.test.ts",
+      "category": "tests",
+      "lines": 1109
+    },
+    {
+      "file": "src/sales.ts",
+      "category": "runtime",
+      "lines": 1103
+    },
+    {
+      "file": "src/__tests__/observability.test.ts",
+      "category": "tests",
+      "lines": 1095
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/workspace.css",
+      "category": "reference-kit",
+      "lines": 1011
+    }
+  ],
+  "graph": {
+    "files": 187,
+    "edges": 543,
+    "cycles": [
+      [
+        "src/agent/conversation-tools.ts",
+        "src/agent/delegation-tools.ts",
+        "src/agent/worker.ts",
+        "src/dashboard/chief-service.ts",
+        "src/dashboard/conversation-admission.ts",
+        "src/dashboard/conversation-memory.ts",
+        "src/dashboard/conversation-prompt.ts",
+        "src/dashboard/delegation-service.ts",
+        "src/dashboard/sales-service.ts",
+        "src/dashboard/workspace-reads.ts",
+        "src/supervisor.ts"
+      ]
+    ],
+    "staticCycles": [],
+    "fanIn": [
+      {
+        "file": "src/local-config.ts",
+        "importers": 31
+      },
+      {
+        "file": "src/dashboard/public/workspace-ui.js",
+        "importers": 23
+      },
+      {
+        "file": "src/state/jobs.ts",
+        "importers": 23
+      },
+      {
+        "file": "src/inference/openrouter.ts",
+        "importers": 18
+      },
+      {
+        "file": "src/state/database.ts",
+        "importers": 18
+      },
+      {
+        "file": "src/fleet-paths.ts",
+        "importers": 17
+      },
+      {
+        "file": "src/dispatch-lock.ts",
+        "importers": 16
+      },
+      {
+        "file": "src/manual-finance.ts",
+        "importers": 15
+      },
+      {
+        "file": "src/state/conversation-files.ts",
+        "importers": 14
+      },
+      {
+        "file": "src/supervisor.ts",
+        "importers": 12
+      },
+      {
+        "file": "src/agent/workspace.ts",
+        "importers": 11
+      },
+      {
+        "file": "src/inference/chatgpt-session.ts",
+        "importers": 11
+      },
+      {
+        "file": "src/observability/logger.ts",
+        "importers": 11
+      },
+      {
+        "file": "src/inference/approved-model-spending.ts",
+        "importers": 10
+      },
+      {
+        "file": "src/inference/openai-session.ts",
+        "importers": 10
+      }
+    ],
+    "fanOut": [
+      {
+        "file": "src/dashboard/server.ts",
+        "imports": 30
+      },
+      {
+        "file": "src/agent/worker.ts",
+        "imports": 25
+      },
+      {
+        "file": "src/dashboard/agent-service.ts",
+        "imports": 21
+      },
+      {
+        "file": "src/dashboard/chief-service.ts",
+        "imports": 17
+      },
+      {
+        "file": "src/dashboard/sales-service.ts",
+        "imports": 16
+      },
+      {
+        "file": "src/dashboard/delegation-service.ts",
+        "imports": 14
+      },
+      {
+        "file": "src/agent/local-loop.ts",
+        "imports": 12
+      },
+      {
+        "file": "src/dashboard/workspace-reads.ts",
+        "imports": 12
+      },
+      {
+        "file": "src/agent/conversation-tools.ts",
+        "imports": 11
+      },
+      {
+        "file": "src/index.ts",
+        "imports": 11
+      },
+      {
+        "file": "src/dashboard/public/workspace-agents.js",
+        "imports": 10
+      },
+      {
+        "file": "src/dashboard/conversation-admission.ts",
+        "imports": 9
+      },
+      {
+        "file": "src/memory/retrieval.ts",
+        "imports": 9
+      },
+      {
+        "file": "src/sales.ts",
+        "imports": 9
+      },
+      {
+        "file": "src/dashboard/agent-operations.ts",
+        "imports": 8
+      }
+    ],
+    "runtimeToDashboard": [
+      [
+        "src/agent/conversation-tools.ts",
+        "src/dashboard/growth-service.ts"
+      ],
+      [
+        "src/agent/delegated-file-tools.ts",
+        "src/dashboard/delegated-files.ts"
+      ],
+      [
+        "src/agent/delegation-tools.ts",
+        "src/dashboard/chief-service.ts"
+      ],
+      [
+        "src/agent/delegation-tools.ts",
+        "src/dashboard/delegation-records.ts"
+      ],
+      [
+        "src/agent/delegation-tools.ts",
+        "src/dashboard/delegation-service.ts"
+      ],
+      [
+        "src/agent/local-loop.ts",
+        "src/dashboard/growth-service.ts"
+      ],
+      [
+        "src/agent/ordinary-mail-authority.ts",
+        "src/dashboard/delegation-records.ts"
+      ],
+      [
+        "src/agent/worker.ts",
+        "src/dashboard/delegation-records.ts"
+      ],
+      [
+        "src/agent/worker.ts",
+        "src/dashboard/delegation-service.ts"
+      ],
+      [
+        "src/agent/worker.ts",
+        "src/dashboard/growth-service.ts"
+      ]
+    ]
+  },
+  "files": [
+    {
+      "file": ".github/workflows/ci.yml",
+      "category": "entrypoints-tooling",
+      "lines": 45,
+      "sha256": "6668cf898b048521bca17ba87802528ed1c159ae1ab71abacc87d23272ac6a8d"
+    },
+    {
+      "file": ".github/workflows/release.yml",
+      "category": "entrypoints-tooling",
+      "lines": 19,
+      "sha256": "fc62a9efed5037a9f6e23af0af5dd19218da8f259e0e7c3f7a76d91e9c1b1494"
+    },
+    {
+      "file": "Setup Help.html",
+      "category": "entrypoints-tooling",
+      "lines": 34,
+      "sha256": "885abb504eda0bcc64dc9333709de59d442afdd8b359252f8f1d405ac237989e"
+    },
+    {
+      "file": "Start Archipelago.command",
+      "category": "entrypoints-tooling",
+      "lines": 3,
+      "sha256": "7d57bc612983c8a50a2e18d9292eb2cc4257c2a5aa2baf48a874d111db496f46"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/behavior/dialogs.mjs",
+      "category": "reference-kit",
+      "lines": 18,
+      "sha256": "8a5ac3ea743d504a6b5579b6bbb2dabc8d45ba1ac2edf64449f63a141de363bb"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/behavior/presentation.mjs",
+      "category": "reference-kit",
+      "lines": 51,
+      "sha256": "0363a566c2b59ce51fc4c71b05c7ec2f46fe9d4afab886ab3df02577ff86062d"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/behavior/tabs.mjs",
+      "category": "reference-kit",
+      "lines": 66,
+      "sha256": "08ad6855eefa10047eeedf69189e663d0d8f9a61547bdd6a9f9eb1c621cb630d"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/catalog-page.css",
+      "category": "reference-kit",
+      "lines": 27,
+      "sha256": "d1406f84196786267fe60eb7a36c2c068af7bfb586f266a6ee7be76594024034"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/catalog.html",
+      "category": "reference-kit",
+      "lines": 221,
+      "sha256": "3b995085e2ec876731ecac58f84b667ff26a4e12b6d671ca9a6d9f5a3e7d4540"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/catalog.mjs",
+      "category": "reference-kit",
+      "lines": 56,
+      "sha256": "9a604f2b8e992986b5400a66b65a930f11fc31f4c799a4d9221e77d2c0f956d6"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/workspace-page.css",
+      "category": "reference-kit",
+      "lines": 2,
+      "sha256": "7d9cd271894e7cfaa5d903fc41d628c278954615256edebfca3ea6c4a99292f6"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/workspace.html",
+      "category": "reference-kit",
+      "lines": 130,
+      "sha256": "e308125346b7d1ad15385951328de9a916cdeaeaa594e32e41adbc2236205a25"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/examples/workspace.js",
+      "category": "reference-kit",
+      "lines": 467,
+      "sha256": "ed72b03f2795e0ecbbae4e85919b0a61b7d5029331d37f0540c1131bf97d12e2"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/preview.html",
+      "category": "reference-kit",
+      "lines": 995,
+      "sha256": "4e53a5b6b45bda27b5a14b085b62af62262a6261688aa934e01d01370e52b23e"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/scripts/check.mjs",
+      "category": "reference-kit",
+      "lines": 22,
+      "sha256": "b6e1d07eeb555976b5eb028a14861cff2627b6aa7e2796bbe77a69d052d8bcff"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/scripts/generate-tokens.mjs",
+      "category": "reference-kit",
+      "lines": 87,
+      "sha256": "7db4e24eceef9b5ac6ad7bfca12a0d31f0f9925a603f3cd44bcdececf8b277e0"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/assets.css",
+      "category": "reference-kit",
+      "lines": 63,
+      "sha256": "01cc9dda8129498bbff9d1dce0816c7ecdc54499a6621429493032a818dc98ba"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/base.css",
+      "category": "reference-kit",
+      "lines": 29,
+      "sha256": "5adb4cb93274449a5be96c2c737c9de0e749847e1cbc5c1ea55628aed130d5d0"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/components.css",
+      "category": "reference-kit",
+      "lines": 378,
+      "sha256": "8fc42e58775af4a23dffea62988cc9b3d4955c2d4b73d9d256b9bca722d97bff"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/plain.css",
+      "category": "reference-kit",
+      "lines": 5,
+      "sha256": "c5be91444d9051a8d4dc4386106d538b4fe3b5bb57b0305a53877e559e8b2c89"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/tailwind.css",
+      "category": "reference-kit",
+      "lines": 6,
+      "sha256": "f42479ccdef06ee783f1c9153fb634fca3530dd7901954363bb82a830280b048"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/theme.css",
+      "category": "reference-kit",
+      "lines": 84,
+      "sha256": "e0145dc04c2d7d4e5c81baf3f44647234d41fa228464039521070920979c4b9c"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/tokens.css",
+      "category": "reference-kit",
+      "lines": 111,
+      "sha256": "7ac95d8fe00c8dd489774331e4ee4fb69f2eca1cb094625de3d5144b10717246"
+    },
+    {
+      "file": "design-reference/archipelago-design-system/styles/workspace.css",
+      "category": "reference-kit",
+      "lines": 1011,
+      "sha256": "3bb43421f22e574135f6d1f337cdd5fdb462cf572a55da8eca282b8f93dd42d1"
+    },
+    {
+      "file": "packages/cli/src/commands/logs.ts",
+      "category": "entrypoints-tooling",
+      "lines": 11,
+      "sha256": "76b0b86778fc59feee2f0c5a4ca67db90d7da0fa097c00c82bff214352fd5435"
+    },
+    {
+      "file": "packages/cli/src/commands/status.ts",
+      "category": "entrypoints-tooling",
+      "lines": 11,
+      "sha256": "89f5e525e6643502e7be8ee3cec0889976e20daacb47a0b68ab159f13c55ceae"
+    },
+    {
+      "file": "packages/cli/src/index.ts",
+      "category": "entrypoints-tooling",
+      "lines": 35,
+      "sha256": "30481ac4be984289338f4dd153d08ba6b89d4d08bfdf514af35c981332745033"
+    },
+    {
+      "file": "packages/cli/src/node-shims.d.ts",
+      "category": "entrypoints-tooling",
+      "lines": 5,
+      "sha256": "6410ac5ee5bee6a04a2c26000514f73479ae346b4e6ec2e573147456ac56ce4d"
+    },
+    {
+      "file": "pnpm-workspace.yaml",
+      "category": "entrypoints-tooling",
+      "lines": 2,
+      "sha256": "0fb360452b0231d114d0b0ad6cc76bb48fe528382f55827cf93739bf64ec79e1"
+    },
+    {
+      "file": "scripts/archipelago.sh",
+      "category": "entrypoints-tooling",
+      "lines": 112,
+      "sha256": "8538a1157765fb3c9b69e3b16f12671c5298ad2921b5a8683f2997c9d46b3499"
+    },
+    {
+      "file": "scripts/backup-restore.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 176,
+      "sha256": "20ae2d729e59ce44dcaa84566da997271c7be19b0b3445d4ee26ba67cf435e46"
+    },
+    {
+      "file": "scripts/backup-restore.sh",
+      "category": "entrypoints-tooling",
+      "lines": 3,
+      "sha256": "8b6ab07d43ffa21e96f3182e7fee8f31763d1156242d112faa692affd3e69302"
+    },
+    {
+      "file": "scripts/macos/Setup Help.html",
+      "category": "entrypoints-tooling",
+      "lines": 14,
+      "sha256": "59bfa7e269baca78ec08e6f795d99223b7f92c11730bf494177f96ede0546116"
+    },
+    {
+      "file": "scripts/macos/launch.sh",
+      "category": "entrypoints-tooling",
+      "lines": 22,
+      "sha256": "4016540243b2245ebadcca3a283e401a73c5de30c0a752e47ae8a7199d6d1b8d"
+    },
+    {
+      "file": "scripts/package-macos.sh",
+      "category": "entrypoints-tooling",
+      "lines": 67,
+      "sha256": "9bdc04983dc3434e8fa077ead5aff4cd2b54275143e6d0c7733f53f6497d4b04"
+    },
+    {
+      "file": "scripts/setup-check.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 42,
+      "sha256": "283afdd116708e0f476531d3842ea6ca29df22586eac4b964b5b935ff6d0e7a7"
+    },
+    {
+      "file": "scripts/setup-help/guide.js",
+      "category": "entrypoints-tooling",
+      "lines": 72,
+      "sha256": "7c47f74b889c6469ca4665e254fad6210050c27eded1fa57742a343e1fcd156c"
+    },
+    {
+      "file": "scripts/setup-help/style.css",
+      "category": "entrypoints-tooling",
+      "lines": 38,
+      "sha256": "e351a50d9b58b1bba0a6398d937cfe45f81f28540c845c7433ec31649f359adc"
+    },
+    {
+      "file": "scripts/stageshow/chief-forecast/forecast.css",
+      "category": "entrypoints-tooling",
+      "lines": 54,
+      "sha256": "5803d730ae81df7ca4c82cc75e29835a2aec000b7e274401c4cc511a82483298"
+    },
+    {
+      "file": "scripts/stageshow/chief-forecast/mount.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 69,
+      "sha256": "994a6489472184513c582d5036178b20bf827ba20387658528c42c0f02303a95"
+    },
+    {
+      "file": "scripts/stageshow/job-walkthrough/Scene.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 88,
+      "sha256": "3cfc8903abb595f9349ecab0b04f0d2416ce3c1749d34d8d296b9e8860956bd2"
+    },
+    {
+      "file": "scripts/stageshow/job-walkthrough/index.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 2,
+      "sha256": "70d59f0fca8e095a79d8c06956652c367216977cdb6cf0de98291e9f518b2e99"
+    },
+    {
+      "file": "scripts/stageshow/job-walkthrough/mount.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 35,
+      "sha256": "35b461c2fc8d086f739fb738aefe9ccca6ba717d62c6cd536eb14cdbee50f5e6"
+    },
+    {
+      "file": "scripts/stageshow/job-walkthrough/walkthrough.css",
+      "category": "entrypoints-tooling",
+      "lines": 40,
+      "sha256": "c7e6897790e32f4e2f5248b118dbd67d683910222ff7caaec4f727217c9e96cd"
+    },
+    {
+      "file": "scripts/stageshow/look.ts",
+      "category": "entrypoints-tooling",
+      "lines": 30,
+      "sha256": "2e69ea044fbc4ad5ee42847d8ac5942db1cc0f8c62d97501b695b5a3ee96af31"
+    },
+    {
+      "file": "scripts/stageshow/onlinepay-walkthrough/Scene.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 59,
+      "sha256": "bd11ecf4cf44d88693267225390466338be1fdd80f992caa91057c1d42fa5934"
+    },
+    {
+      "file": "scripts/stageshow/onlinepay-walkthrough/mount.tsx",
+      "category": "entrypoints-tooling",
+      "lines": 25,
+      "sha256": "6555808b7664fd5b0991bdd70705ed9921b5ec899b81441769a1129614f0fdf2"
+    },
+    {
+      "file": "scripts/stageshow/onlinepay-walkthrough/walkthrough.css",
+      "category": "entrypoints-tooling",
+      "lines": 31,
+      "sha256": "6b499407c11e07fca9934ef4a92842d2a0c7b4fe40be605c71d1a6423ede7ac0"
+    },
+    {
+      "file": "scripts/verify-agents-workspace.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 263,
+      "sha256": "51d8d0d087d561dfc8dd4cac768786ad2bda2ea6fc60c34f8fb3e18e6d529938"
+    },
+    {
+      "file": "scripts/verify-commercial-pilot.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 149,
+      "sha256": "92ad295aafcd814a9c65b8f0e96f0f8563eb15ab3fac098c957f81765c879f93"
+    },
+    {
+      "file": "scripts/verify-conversation-files.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 150,
+      "sha256": "c1ccaeef82081400f507635f81af609f2a1826a2963997ce1fac6796baab071e"
+    },
+    {
+      "file": "scripts/verify-dashboard-audit.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 706,
+      "sha256": "2c9676149aa6e5b0a6179ac10018976d44489a4ee08d2e2687d55c075f5e8e7f"
+    },
+    {
+      "file": "scripts/verify-file-explorer.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 177,
+      "sha256": "e7613c3e4c87072af029abff86451a111b0d76d557b8e6200dc6bbb7cf06358b"
+    },
+    {
+      "file": "scripts/verify-parallel-subagents.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 157,
+      "sha256": "355c315b4176db95834deb390c0909b89901f9662c4f907ef4d64cbdf0dca8c7"
+    },
+    {
+      "file": "scripts/verify-sidebar-context.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 289,
+      "sha256": "b859c7cccfe42485af69efcfe0230cc1ad47d862a880cf0f42dbae64bf4d1079"
+    },
+    {
+      "file": "scripts/verify-standalone.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 449,
+      "sha256": "55877b8da90b494920421f41c2ae14229b097e63c4fe81e3726ee0fa67839991"
+    },
+    {
+      "file": "scripts/verify-subagents.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 152,
+      "sha256": "6fe4cec45ac89699b6a471285ab55d0f7d66362e0d52e80bef4f37a12d5d6bbc"
+    },
+    {
+      "file": "scripts/verify-work-sessions.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 238,
+      "sha256": "d574f8d753f9738cddc4d36d437d45b4aedb206a5dcbddc00dc63f67dae192c2"
+    },
+    {
+      "file": "scripts/verify-worker-conversations.mjs",
+      "category": "entrypoints-tooling",
+      "lines": 263,
+      "sha256": "efe8c4d8530fd3fca950db795c6aecdecf22a05987754797b4ebb48982909575"
+    },
+    {
+      "file": "src/__tests__/agent-service.test.ts",
+      "category": "tests",
+      "lines": 28,
+      "sha256": "02fece881b5cc2d6125663cfe4ac977a27ca65f616ad24bda461a7c5add9a3f6"
+    },
+    {
+      "file": "src/__tests__/approved-model-spending.test.ts",
+      "category": "tests",
+      "lines": 165,
+      "sha256": "aefbf5abec552d1179eb2329374758576006ec2cbb8dca347f8c7758d91496b2"
+    },
+    {
+      "file": "src/__tests__/automatic-delegation.test.ts",
+      "category": "tests",
+      "lines": 330,
+      "sha256": "f937a0d373f54e404224449dfd3d6a0702b524c5ad4d53394758db7f405e6b49"
+    },
+    {
+      "file": "src/__tests__/autonomy.test.ts",
+      "category": "tests",
+      "lines": 216,
+      "sha256": "4f043398f183520f2de3015ab6611647d9bc61521fcb2cea3db06abaa50346cb"
+    },
+    {
+      "file": "src/__tests__/background-subagents.test.ts",
+      "category": "tests",
+      "lines": 314,
+      "sha256": "aeec2245e6fbf7e4c275852465d482c9df7a990c3df348924f7426411b60e98a"
+    },
+    {
+      "file": "src/__tests__/brave-connectors-dashboard.test.ts",
+      "category": "tests",
+      "lines": 201,
+      "sha256": "d2c1792ff9d6369110fd1827329efb2dfec2969ce7ec04a5564d9ecb8ad3d475"
+    },
+    {
+      "file": "src/__tests__/business-mcp-sales.test.ts",
+      "category": "tests",
+      "lines": 420,
+      "sha256": "d5f782a3da63337ae877fa4e9f3c8dc31f457aa3af1dc2b288a640dcd24bded9"
+    },
+    {
+      "file": "src/__tests__/business-playbook-dashboard.test.ts",
+      "category": "tests",
+      "lines": 197,
+      "sha256": "27853b59e92dfe2d26e6d080e8671dd5dc087a6452949ef92e4eea6a6e37e4ea"
+    },
+    {
+      "file": "src/__tests__/business-playbook.test.ts",
+      "category": "tests",
+      "lines": 94,
+      "sha256": "96bdab988952248887886e3fe6139faa05066cc603e05d8d7cb171ecd134e0ac"
+    },
+    {
+      "file": "src/__tests__/chatgpt-plan.test.ts",
+      "category": "tests",
+      "lines": 352,
+      "sha256": "d4db011529abea3b9814f2f9554e8499ff401787c9847c51f01c7cac22a6d741"
+    },
+    {
+      "file": "src/__tests__/commercial-work.test.ts",
+      "category": "tests",
+      "lines": 209,
+      "sha256": "99ad873cecc896f870a76cdc6e51a55cf92a6027f85ecedf6365da49b37525e7"
+    },
+    {
+      "file": "src/__tests__/conversation-admission.test.ts",
+      "category": "tests",
+      "lines": 183,
+      "sha256": "13d8abda755598556a495957dc2df3acf7da132f6b7d84b2800aa936efe53bdd"
+    },
+    {
+      "file": "src/__tests__/conversation-files.test.ts",
+      "category": "tests",
+      "lines": 204,
+      "sha256": "fc0f24c1bcd4d7143c72e3cf6e0a350c376180e772712f332fcb4a586910f200"
+    },
+    {
+      "file": "src/__tests__/conversation-mail.test.ts",
+      "category": "tests",
+      "lines": 233,
+      "sha256": "23691de52c73f2b7254ea70623aae37c7fe007fa4bca95b5f7db93fa9f6aa47e"
+    },
+    {
+      "file": "src/__tests__/conversation-memory.test.ts",
+      "category": "tests",
+      "lines": 147,
+      "sha256": "a571b92009c13497fd93f6b5f49c052f03913be57cdea378a4cde4e44c463d7d"
+    },
+    {
+      "file": "src/__tests__/conversation-recovery-ui.test.ts",
+      "category": "tests",
+      "lines": 718,
+      "sha256": "aa735fe08f2c5e8ab2656f222ad66c661f4b1369299436c86230db3ecbcddbb2"
+    },
+    {
+      "file": "src/__tests__/conversation-research.test.ts",
+      "category": "tests",
+      "lines": 194,
+      "sha256": "92c67b594af0ff2d6ace9588409247db7547e70096703349516984fe91c74586"
+    },
+    {
+      "file": "src/__tests__/conversation-sources.test.ts",
+      "category": "tests",
+      "lines": 257,
+      "sha256": "433a4bc249b45e32fe0ceef1a88da825f6f738258650e23cab9bd6412e01581a"
+    },
+    {
+      "file": "src/__tests__/dashboard-fix-guide.test.ts",
+      "category": "tests",
+      "lines": 18,
+      "sha256": "c3f8dd21aee4076ef931f8f2b703abec8095b200bdc986bf4e7c6cae9a96a2fb"
+    },
+    {
+      "file": "src/__tests__/dashboard-landmarks.test.ts",
+      "category": "tests",
+      "lines": 43,
+      "sha256": "035f62ef7aca07dee561eb179c499ef990def99f261e9554fbf54c737f444028"
+    },
+    {
+      "file": "src/__tests__/dashboard-server.test.ts",
+      "category": "tests",
+      "lines": 872,
+      "sha256": "abd1e60fe15a68a026f53bba828167e5e6de1d700bf379104d88cde06b3d0141"
+    },
+    {
+      "file": "src/__tests__/database-search-wildcard.test.ts",
+      "category": "tests",
+      "lines": 220,
+      "sha256": "8eebac7c13d5e2607e62a31b61a49287eef1efb2206ce6e175e5cf11d7a96e3f"
+    },
+    {
+      "file": "src/__tests__/database-transactions.test.ts",
+      "category": "tests",
+      "lines": 369,
+      "sha256": "3cf346c135da208ff2490436db6e64c0f3b88ce71858f958b08a60a720e2937b"
+    },
+    {
+      "file": "src/__tests__/delegated-business-acceptance.test.ts",
+      "category": "tests",
+      "lines": 449,
+      "sha256": "efd4db315cc02168b12a0691559686016f18fca3a8e9aece602161b83cd08dfe"
+    },
+    {
+      "file": "src/__tests__/delegated-files.test.ts",
+      "category": "tests",
+      "lines": 194,
+      "sha256": "3bcca7f0d4f3787c7214d94ef7c1c056d9e25066b6cf69c48cf510136dcd0d90"
+    },
+    {
+      "file": "src/__tests__/delegation-follow-ups.test.ts",
+      "category": "tests",
+      "lines": 247,
+      "sha256": "0d1efce5988953456ac45e23ac45ad7f0fed6cdc0a41e3151eb16d86f6d7a913"
+    },
+    {
+      "file": "src/__tests__/delegation-records.test.ts",
+      "category": "tests",
+      "lines": 278,
+      "sha256": "7f350c015073d5ebb21b0490b37e32d4f627a488c27700e490c7e7c24219cdec"
+    },
+    {
+      "file": "src/__tests__/gmail-connectors-dashboard.test.ts",
+      "category": "tests",
+      "lines": 317,
+      "sha256": "9c493494b4f3ce6a282327200cd0e080aca9baafa1001c765b0a455625bb35f9"
+    },
+    {
+      "file": "src/__tests__/growth-capital-hardening.test.ts",
+      "category": "tests",
+      "lines": 139,
+      "sha256": "bec19dbfb894044f0b4c058562bb34f172ecfbe4b8cedf98c9799e2586a62984"
+    },
+    {
+      "file": "src/__tests__/growth-pilots.test.ts",
+      "category": "tests",
+      "lines": 143,
+      "sha256": "eabba461d4c0fe5038e1540b3bbc6045d88b1aa85fef6b0d92f053e75ae4e5fd"
+    },
+    {
+      "file": "src/__tests__/growth-policy.test.ts",
+      "category": "tests",
+      "lines": 64,
+      "sha256": "f4f169266407942d05afc6cd49adf13c95e1b7f5ad56157255aa62000955aa2e"
+    },
+    {
+      "file": "src/__tests__/growth-review.test.ts",
+      "category": "tests",
+      "lines": 77,
+      "sha256": "d3c9670ed250f3f3bafeb7db64488592f98fa289b155130c9800012fb00d8874"
+    },
+    {
+      "file": "src/__tests__/inbox-processing.test.ts",
+      "category": "tests",
+      "lines": 461,
+      "sha256": "37b78edb122b4d9c5a6411e0d23a80499d2eea6a2481c2bb89f2c2d071d34534"
+    },
+    {
+      "file": "src/__tests__/injection-defense.test.ts",
+      "category": "tests",
+      "lines": 444,
+      "sha256": "62a4448115db43f8cb6deb422c10e60d55e1bd512e6a0f30d695966ef76d9571"
+    },
+    {
+      "file": "src/__tests__/integration/compression-cascade.test.ts",
+      "category": "tests",
+      "lines": 372,
+      "sha256": "93744454c9f8fe49275549c6b1f26a6675af9207ea4dd9354df52cda5caa463e"
+    },
+    {
+      "file": "src/__tests__/integration/memory-retrieval.test.ts",
+      "category": "tests",
+      "lines": 383,
+      "sha256": "d9583b1dfdda1a853e890679aad80d2c24acfbc304c5e6182d5d6b84ac6f357b"
+    },
+    {
+      "file": "src/__tests__/integration/multi-agent-coordination.test.ts",
+      "category": "tests",
+      "lines": 328,
+      "sha256": "7de7718d1b792f423d7c98338f858d5ab1bfb4230f17a1741539ab4dd12a2294"
+    },
+    {
+      "file": "src/__tests__/job-execution-evidence.test.ts",
+      "category": "tests",
+      "lines": 224,
+      "sha256": "21feadb8bd77fbecc29b2d036e290871b476339e2276879524056b4963a5ebb0"
+    },
+    {
+      "file": "src/__tests__/job-export.test.ts",
+      "category": "tests",
+      "lines": 131,
+      "sha256": "0709cb5315b736014521764e503f73367b81e91e81ba7e3a3c23e17171061e39"
+    },
+    {
+      "file": "src/__tests__/jobs.test.ts",
+      "category": "tests",
+      "lines": 190,
+      "sha256": "c19de28e6dfad674512b96031fd5450b9f6b92840ac5a234070045a3eb558c81"
+    },
+    {
+      "file": "src/__tests__/manual-finance.test.ts",
+      "category": "tests",
+      "lines": 88,
+      "sha256": "ed942fea5ef79d3d7ba376fbc33fa36707df77917dbc9d7fc1dbb254fb5b5591"
+    },
+    {
+      "file": "src/__tests__/memory.test.ts",
+      "category": "tests",
+      "lines": 1109,
+      "sha256": "f2475f808fdbe349269971811f1a3dff509866c27c4ba25521e0d1839c744414"
+    },
+    {
+      "file": "src/__tests__/memory/agent-context-aggregator.test.ts",
+      "category": "tests",
+      "lines": 196,
+      "sha256": "ec108ffa885fce874a1dd60153d637c144ab50570a075d0910899b6bd452d625"
+    },
+    {
+      "file": "src/__tests__/memory/compression-engine.test.ts",
+      "category": "tests",
+      "lines": 447,
+      "sha256": "e4f19548e91ed6652ed3d5d08fd120cf8c59830062d8fe531b9cd304da6ca4f5"
+    },
+    {
+      "file": "src/__tests__/memory/context-manager.test.ts",
+      "category": "tests",
+      "lines": 412,
+      "sha256": "c52b354d1f0c4ab6e7474822c6c87629216bb1d2394051a44cddb0ba9bbe38b3"
+    },
+    {
+      "file": "src/__tests__/memory/enhanced-retriever.test.ts",
+      "category": "tests",
+      "lines": 411,
+      "sha256": "01c02702c3ade6093d5ee64093a153342aa87bbf42cf1d5b8a0f3559bb8fc3f0"
+    },
+    {
+      "file": "src/__tests__/memory/event-stream.test.ts",
+      "category": "tests",
+      "lines": 275,
+      "sha256": "89549d40205cb68507b2860acbd486ae8fd4bca8956f6813dae90e8c8b3a3021"
+    },
+    {
+      "file": "src/__tests__/memory/knowledge-store.test.ts",
+      "category": "tests",
+      "lines": 277,
+      "sha256": "e60a69596a07f8942d2f783b1e2a6c91255f2944da7de42fecf6b2b93ced4758"
+    },
+    {
+      "file": "src/__tests__/observability.test.ts",
+      "category": "tests",
+      "lines": 1095,
+      "sha256": "a31f6872f7084fd9e301f0190c21639f560661261b124e39c4227f5d237e8003"
+    },
+    {
+      "file": "src/__tests__/onlinepay.test.ts",
+      "category": "tests",
+      "lines": 304,
+      "sha256": "7a22ee8d14dcaa5af4b2529109f259725a6268404cb27141dc138b7563c43dd9"
+    },
+    {
+      "file": "src/__tests__/openrouter.test.ts",
+      "category": "tests",
+      "lines": 119,
+      "sha256": "dfef8f170231732fdd869841c942f138e55935a5f289ebd4f5722bcf43d4e932"
+    },
+    {
+      "file": "src/__tests__/orchestration/attention.test.ts",
+      "category": "tests",
+      "lines": 233,
+      "sha256": "c125845e74b38be1e62773a7439ddca667fd1deb4a0a397b1c44e5d16d45b399"
+    },
+    {
+      "file": "src/__tests__/orchestration/task-graph.test.ts",
+      "category": "tests",
+      "lines": 731,
+      "sha256": "9770cd29d8c94dbfb57d58c4df985551a186249f802c11dd86ae8ad074488d0f"
+    },
+    {
+      "file": "src/__tests__/orchestration/test-db.ts",
+      "category": "tests",
+      "lines": 15,
+      "sha256": "0a6ca4f01bf8b8daee1b35d2dab3b17090cf2076b0d526f0e732cbb9a7b3485d"
+    },
+    {
+      "file": "src/__tests__/orders.test.ts",
+      "category": "tests",
+      "lines": 178,
+      "sha256": "59ea97dd44ba678eb293117cca16bb3d0fdedd92d40fbc7690831c1ae11e61af"
+    },
+    {
+      "file": "src/__tests__/ordinary-mail-send.test.ts",
+      "category": "tests",
+      "lines": 492,
+      "sha256": "9fdb900ef3d60e443c4b2343b9bfd1dd30a04f7e742306eeb1eded3034d5cc5a"
+    },
+    {
+      "file": "src/__tests__/parallel-execution.test.ts",
+      "category": "tests",
+      "lines": 365,
+      "sha256": "bc2d8692d047996ed6f4bfba77de50cd5252054588723c0a700be1f2ba9818ef"
+    },
+    {
+      "file": "src/__tests__/parallel-subagents.test.ts",
+      "category": "tests",
+      "lines": 226,
+      "sha256": "e6270414d71b5f42fcc77dbacdf9d5d8f9f328bf7f86142e51ee13a88c94a076"
+    },
+    {
+      "file": "src/__tests__/public-page.test.ts",
+      "category": "tests",
+      "lines": 73,
+      "sha256": "485817a4b5f197941393e858281447b8c67be069a023390f829cdade1cfcbe86"
+    },
+    {
+      "file": "src/__tests__/report-order-pay-gate.test.ts",
+      "category": "tests",
+      "lines": 108,
+      "sha256": "20525d48e3e49262a729aaa83152390e08ffe80f1581f043a5a6e97d78a3dec8"
+    },
+    {
+      "file": "src/__tests__/run-detail.test.ts",
+      "category": "tests",
+      "lines": 183,
+      "sha256": "7b07ad972251cffe732ac2ad0a9f63406fc5ba978e25ebd71eae1942edc7975d"
+    },
+    {
+      "file": "src/__tests__/sales-dashboard.test.ts",
+      "category": "tests",
+      "lines": 307,
+      "sha256": "83c1ce91032ef12efea9737c3aee40e66defb2fbf73c1db2945014bd711e79ff"
+    },
+    {
+      "file": "src/__tests__/sales-demand.test.ts",
+      "category": "tests",
+      "lines": 79,
+      "sha256": "3010476d755f324888c9c7a80fc82e4bbb13d3cceb38cb94e3c195f5d57e2659"
+    },
+    {
+      "file": "src/__tests__/setup-launcher.test.ts",
+      "category": "tests",
+      "lines": 107,
+      "sha256": "548f9137b11550da88861e4dd3db46202690c1cf53a69e45faca631a69da216e"
+    },
+    {
+      "file": "src/__tests__/soul.test.ts",
+      "category": "tests",
+      "lines": 818,
+      "sha256": "75325ae56a1318669d4763316b5d9baa929861323d947bbd8ca30a7d9be1bb3d"
+    },
+    {
+      "file": "src/__tests__/spend-tracker.test.ts",
+      "category": "tests",
+      "lines": 350,
+      "sha256": "b7a346b60aa2ac6aba4d45ec58a626a7ce469844ba34125a7cbf5b877ab7286a"
+    },
+    {
+      "file": "src/__tests__/strict-revenue.test.ts",
+      "category": "tests",
+      "lines": 76,
+      "sha256": "018b49ea8422e8911abcc5e91324c3f9f67710787a2d1b3f9d0ede014f037f22"
+    },
+    {
+      "file": "src/__tests__/subagent-capabilities.test.ts",
+      "category": "tests",
+      "lines": 334,
+      "sha256": "b5a1f121e57084220051084fc473bf32a31b3e26b50da41857c808d90a05a330"
+    },
+    {
+      "file": "src/__tests__/subagents.test.ts",
+      "category": "tests",
+      "lines": 444,
+      "sha256": "5241eb35bdfcd3c3bcfdb6b3c49085df3dc92e65beef286e05a51aa44a02be7b"
+    },
+    {
+      "file": "src/__tests__/workspace-activity.test.ts",
+      "category": "tests",
+      "lines": 198,
+      "sha256": "635f8acb1292f29cb3de635f9cb37dea8dd525fd8b9ce1e6e194515d52c2b93a"
+    },
+    {
+      "file": "src/__tests__/workspace.test.ts",
+      "category": "tests",
+      "lines": 33,
+      "sha256": "6e2881813c047c2994c19bbdc8f1c623e14bc06470c7f1491c9b0ba2023ba0b2"
+    },
+    {
+      "file": "src/agent/background-subagents.ts",
+      "category": "runtime",
+      "lines": 161,
+      "sha256": "5deff34589da8071432297048b4cdd60035babff9e7629cded700a119894e70b"
+    },
+    {
+      "file": "src/agent/context.ts",
+      "category": "runtime",
+      "lines": 344,
+      "sha256": "14505b0a01afdc9479264315f25519b2b7dbb4c3cb72235205a27cf33b00b249"
+    },
+    {
+      "file": "src/agent/conversation-files.ts",
+      "category": "runtime",
+      "lines": 102,
+      "sha256": "70104e64f83cccd6cff26867447b21b2623241b4abdcee1e5450188a7b261ed2"
+    },
+    {
+      "file": "src/agent/conversation-mail-tools.ts",
+      "category": "runtime",
+      "lines": 141,
+      "sha256": "d0bb3d9da2247c3ade0b789c462f80dc420a066cc6f4f454fe4665549c5f1e10"
+    },
+    {
+      "file": "src/agent/conversation-sources.ts",
+      "category": "runtime",
+      "lines": 69,
+      "sha256": "9ffd623bb0967c203b4939f53de1fd5d45ad3199d2d18eb9d951041ace3ce4c7"
+    },
+    {
+      "file": "src/agent/conversation-tools.ts",
+      "category": "runtime",
+      "lines": 102,
+      "sha256": "f4405bf04e1bd15f240ebbb9f59c772190b94dca59f9046dbe811d5fd54b36fd"
+    },
+    {
+      "file": "src/agent/delegated-file-tools.ts",
+      "category": "runtime",
+      "lines": 73,
+      "sha256": "9be57b449941c5fdd235af0f8fec4b058b723e13669fd68b823f649342121646"
+    },
+    {
+      "file": "src/agent/delegation-tools.ts",
+      "category": "runtime",
+      "lines": 116,
+      "sha256": "182437fea03fa5c111576c3aa695f5eae44fbf9b5051ce5ddc28e3fa519656e5"
+    },
+    {
+      "file": "src/agent/injection-defense.ts",
+      "category": "runtime",
+      "lines": 520,
+      "sha256": "c7fb473ba8659e19ee1e96fab909170421467da40bfd162de980a05f324fcca4"
+    },
+    {
+      "file": "src/agent/learned-skills.ts",
+      "category": "runtime",
+      "lines": 83,
+      "sha256": "94af4274031d0bb0982f65cf77db26082d97c7b49f00affc0ea7ce8bd0d94231"
+    },
+    {
+      "file": "src/agent/local-loop.ts",
+      "category": "runtime",
+      "lines": 297,
+      "sha256": "bebd182eb444c278a5a06d4820ffe6843ee02cac58cde91302aa2e176ebf55b8"
+    },
+    {
+      "file": "src/agent/ordinary-mail-authority.ts",
+      "category": "runtime",
+      "lines": 49,
+      "sha256": "ccf81ced4f0ebc0fc35e77a66e0d6197520fa24ab09ef200bc548b2e30b4019e"
+    },
+    {
+      "file": "src/agent/ordinary-mail-send.ts",
+      "category": "runtime",
+      "lines": 75,
+      "sha256": "9ced5e561135834e8311689cd66fffab80093ed295eb4956d7163d70f1283ca0"
+    },
+    {
+      "file": "src/agent/provider.ts",
+      "category": "runtime",
+      "lines": 56,
+      "sha256": "6db5fc06969518fb08ba572d4534572a0d6de6cdb9887535cf1e37d193f6db2f"
+    },
+    {
+      "file": "src/agent/spend-tracker.ts",
+      "category": "runtime",
+      "lines": 148,
+      "sha256": "64e1f529ea8cc8a9f6401fded501a6026b472063d7783a08583beeb53992e508"
+    },
+    {
+      "file": "src/agent/subagent-tool.ts",
+      "category": "runtime",
+      "lines": 156,
+      "sha256": "fdff02f05e6c78bb5addcc22d1f2a78c611c007d9a58e11157c18bd94cccb134"
+    },
+    {
+      "file": "src/agent/worker.ts",
+      "category": "runtime",
+      "lines": 311,
+      "sha256": "30f7c065b0618828520aa77e0ce4259fa5cd11a765cbfb7ce1d7ba78db467caf"
+    },
+    {
+      "file": "src/agent/workspace.ts",
+      "category": "runtime",
+      "lines": 140,
+      "sha256": "a216ba16c566efce0944336e9606d7bc44072d7ad410f283f090a76c99674320"
+    },
+    {
+      "file": "src/alerts.ts",
+      "category": "runtime",
+      "lines": 38,
+      "sha256": "d4f26c081004f00724c5daad37f8ecbada6647429880b5aea8ed12e577181772"
+    },
+    {
+      "file": "src/business-playbook-catalog.ts",
+      "category": "runtime",
+      "lines": 153,
+      "sha256": "063a99674e72f20692aacc128180e0c066fb588bb919080655cd0222acceff09"
+    },
+    {
+      "file": "src/business-playbook.ts",
+      "category": "runtime",
+      "lines": 262,
+      "sha256": "843c88a9bbfd3cc7158b2a1331a58663261af3c9ac433beb67d25aaa41dd0fb2"
+    },
+    {
+      "file": "src/card-settlement.ts",
+      "category": "runtime",
+      "lines": 117,
+      "sha256": "0c93c3bc9da9c716e2e33491cc2b8bbd5faf1d4dfae2008551cf49486759d8f1"
+    },
+    {
+      "file": "src/commercial-pilot-cli.ts",
+      "category": "runtime",
+      "lines": 56,
+      "sha256": "d89e5e93e7172c51267f608b75cd61426819a3b5e443b378e601b459ead32d69"
+    },
+    {
+      "file": "src/commercial-pilot-input.ts",
+      "category": "runtime",
+      "lines": 175,
+      "sha256": "b2b20af91c5f910839fabab0747e83d1528014370cacf9f087c0cabf67239180"
+    },
+    {
+      "file": "src/commercial-pilot-storage.ts",
+      "category": "runtime",
+      "lines": 20,
+      "sha256": "b1e25cdcf1b4415bea45e61c406b5c3be0e3e6a65582301b253ea69c87efc52c"
+    },
+    {
+      "file": "src/commercial-pilot.ts",
+      "category": "runtime",
+      "lines": 343,
+      "sha256": "1377c675d015910f59451d80718dbb3e70299f00c49ccea3ff501138e1341ebd"
+    },
+    {
+      "file": "src/config.ts",
+      "category": "runtime",
+      "lines": 2,
+      "sha256": "d4d3a62eae36f6f627d030f522901eba501f7d5085bd23a8854deca2f748d881"
+    },
+    {
+      "file": "src/dashboard/agent-operations.ts",
+      "category": "runtime",
+      "lines": 105,
+      "sha256": "79fb45cf64f6e2cdd524a8bd6d70be6833ea0482ff829a1c3ea21d8eaf92ec30"
+    },
+    {
+      "file": "src/dashboard/agent-service.ts",
+      "category": "runtime",
+      "lines": 425,
+      "sha256": "85665c171dc914791a484a2782407f97ab54a95a532620f36c9dfb80382995a5"
+    },
+    {
+      "file": "src/dashboard/business-review.ts",
+      "category": "runtime",
+      "lines": 154,
+      "sha256": "ed69270c19d6d084f5ee7502af5fd0a1e5730d7b2e593c74bc694dcc048049c2"
+    },
+    {
+      "file": "src/dashboard/checkout-sandbox.ts",
+      "category": "runtime",
+      "lines": 69,
+      "sha256": "c2b9107c86f2cd80c6e072bf9df6d2156ab6a69c2facf42bc0ff70f7475ffe90"
+    },
+    {
+      "file": "src/dashboard/chief-service.ts",
+      "category": "runtime",
+      "lines": 323,
+      "sha256": "9c07bc6105a98ebea362b12f292dac7a415bdf95906fac6609ec05462a04de93"
+    },
+    {
+      "file": "src/dashboard/commercial-work.ts",
+      "category": "runtime",
+      "lines": 113,
+      "sha256": "7a749134c46f28c2e9ae8b97a057ad530bd8f0003155a6d6f86e567049753915"
+    },
+    {
+      "file": "src/dashboard/connector-service.ts",
+      "category": "runtime",
+      "lines": 47,
+      "sha256": "844497a944bedd922af69c977ce357a583771dcfed0f7e06cdb3f818a1b0f458"
+    },
+    {
+      "file": "src/dashboard/conversation-admission.ts",
+      "category": "runtime",
+      "lines": 145,
+      "sha256": "62f41df070bc3f0b145ba2f06179934a8a9fb7911693bfc2c55bb1c6daec72f1"
+    },
+    {
+      "file": "src/dashboard/conversation-memory.ts",
+      "category": "runtime",
+      "lines": 175,
+      "sha256": "b383d83d0356a78963f61b1cda4933c81d2630798b1c2f1a7255201197974b8f"
+    },
+    {
+      "file": "src/dashboard/conversation-prompt.ts",
+      "category": "runtime",
+      "lines": 47,
+      "sha256": "5a0e737bdb36fa7380b6160b8024f90de0d58ed2b5a46d2c6c291ceafe90bb47"
+    },
+    {
+      "file": "src/dashboard/conversation-records.ts",
+      "category": "runtime",
+      "lines": 152,
+      "sha256": "d61ea023310e6c07c7e6bfdd3c00f39e93018f0095bd269f6c4bab91bd303278"
+    },
+    {
+      "file": "src/dashboard/delegated-files.ts",
+      "category": "runtime",
+      "lines": 122,
+      "sha256": "f150a6e058bb150a4c1c2709ca6df3243c85c066ce0f2e4920714055c3afb293"
+    },
+    {
+      "file": "src/dashboard/delegation-records.ts",
+      "category": "runtime",
+      "lines": 245,
+      "sha256": "fceef994ee648bf16421d23be817ab7989646bba98771bd07023641b4f50ce96"
+    },
+    {
+      "file": "src/dashboard/delegation-service.ts",
+      "category": "runtime",
+      "lines": 298,
+      "sha256": "6d68c2db8d0ecd4c837795e532fad8a1dbedda0d3ae96ef6020b2899e3b5314b"
+    },
+    {
+      "file": "src/dashboard/demo-data.ts",
+      "category": "runtime",
+      "lines": 127,
+      "sha256": "4cb56775adf31a1a2de60e66fcc5d7e83b3511483249426eff5ee4bd898c2a0e"
+    },
+    {
+      "file": "src/dashboard/growth-service.ts",
+      "category": "runtime",
+      "lines": 391,
+      "sha256": "9f1416b964064969a8743adb09e0eb268be0ec5d48ac56953c0788a3a06f8837"
+    },
+    {
+      "file": "src/dashboard/job-execution-evidence.ts",
+      "category": "runtime",
+      "lines": 204,
+      "sha256": "c0ebdac71e5bda2eba1cd57c98227b890b4c75de67e3eab94239caad10755ad9"
+    },
+    {
+      "file": "src/dashboard/landmarks.ts",
+      "category": "runtime",
+      "lines": 61,
+      "sha256": "d698d01efc5030772230794f0d35a9b43c5c6da5fea2f19e50e7eb6f353dbd67"
+    },
+    {
+      "file": "src/dashboard/manual-payments.ts",
+      "category": "runtime",
+      "lines": 70,
+      "sha256": "25b94421529859d1c697f3ae49bbf597dd3c8738ef76f5e30f8eb65b0068c271"
+    },
+    {
+      "file": "src/dashboard/onlinepay.ts",
+      "category": "runtime",
+      "lines": 477,
+      "sha256": "944f946e1e8dcad3ae07c08c445611782881b16bd714e2b8e307ae4fe39f2daf"
+    },
+    {
+      "file": "src/dashboard/public/agent.html",
+      "category": "browser",
+      "lines": 163,
+      "sha256": "924aa08726249b152166f1b6a825f9dc65d2327588e8eaa86676019aa30dca06"
+    },
+    {
+      "file": "src/dashboard/public/agent.js",
+      "category": "browser",
+      "lines": 485,
+      "sha256": "f0c2f10e3850b6a6c2ac784930bce415fd9cf786532f2f70d786435ff15d1dd9"
+    },
+    {
+      "file": "src/dashboard/public/chat.js",
+      "category": "browser",
+      "lines": 313,
+      "sha256": "0669c3268d4dfa31c0571f96567e73fc50c73c439b000eed70b03f859c4e494e"
+    },
+    {
+      "file": "src/dashboard/public/chief-forecast-visual.css",
+      "category": "generated",
+      "lines": 1,
+      "sha256": "c3fb99410a495659059b2080169c62229fd31c6f6450333ecbdd95a165c9b7e9"
+    },
+    {
+      "file": "src/dashboard/public/chief-forecast-visual.js",
+      "category": "generated",
+      "lines": 87,
+      "sha256": "bd94804ac53a86cbb1e326dd41793558b11bf503ed11fb6d9187ae0dbf3b3b57"
+    },
+    {
+      "file": "src/dashboard/public/chief-forecast.js",
+      "category": "browser",
+      "lines": 47,
+      "sha256": "e441600d4ae8be6029ff66c24632fd335a6a9900e65c5cd340c7d6638ed5fb76"
+    },
+    {
+      "file": "src/dashboard/public/dashboard.css",
+      "category": "browser",
+      "lines": 1586,
+      "sha256": "51fc54c47a2d9ac5e759a92ba421cfa9ad0b452d00ae2df62d90ababdc10a135"
+    },
+    {
+      "file": "src/dashboard/public/dashboard.js",
+      "category": "browser",
+      "lines": 177,
+      "sha256": "0099fd67362f7408c29e4c872887c2ba04a1192f9e69bed73472caf1469a1705"
+    },
+    {
+      "file": "src/dashboard/public/demo-workspaces.js",
+      "category": "browser",
+      "lines": 37,
+      "sha256": "a9701e91e884adae58e24ecd9fe4da851b15bc24db6d2d3bae35f781a623ff9c"
+    },
+    {
+      "file": "src/dashboard/public/design-system/styles/assets.css",
+      "category": "browser",
+      "lines": 63,
+      "sha256": "01cc9dda8129498bbff9d1dce0816c7ecdc54499a6621429493032a818dc98ba"
+    },
+    {
+      "file": "src/dashboard/public/design-system/styles/base.css",
+      "category": "browser",
+      "lines": 29,
+      "sha256": "5adb4cb93274449a5be96c2c737c9de0e749847e1cbc5c1ea55628aed130d5d0"
+    },
+    {
+      "file": "src/dashboard/public/design-system/styles/components.css",
+      "category": "browser",
+      "lines": 378,
+      "sha256": "8fc42e58775af4a23dffea62988cc9b3d4955c2d4b73d9d256b9bca722d97bff"
+    },
+    {
+      "file": "src/dashboard/public/design-system/styles/tokens.css",
+      "category": "browser",
+      "lines": 111,
+      "sha256": "7ac95d8fe00c8dd489774331e4ee4fb69f2eca1cb094625de3d5144b10717246"
+    },
+    {
+      "file": "src/dashboard/public/finance.js",
+      "category": "browser",
+      "lines": 218,
+      "sha256": "057f6c8cad12a6316c084ee3f371f1e0d938ca2fe3c1dc3ba1f5b65a3a1442a2"
+    },
+    {
+      "file": "src/dashboard/public/fix-guide.js",
+      "category": "browser",
+      "lines": 271,
+      "sha256": "788f3c65cb7ce3d44c9c2e89975105b697c08b7825ecc333286ea4c7edce6406"
+    },
+    {
+      "file": "src/dashboard/public/home.html",
+      "category": "browser",
+      "lines": 373,
+      "sha256": "ea05e7658bfdbeef7e5ff0dbd1c8f711c1be36605a7642138d867c463cf1518c"
+    },
+    {
+      "file": "src/dashboard/public/home.js",
+      "category": "browser",
+      "lines": 574,
+      "sha256": "d28a1c90055214aa4c19d903cd773beab2268a121ece5a9ed21cc26429392c22"
+    },
+    {
+      "file": "src/dashboard/public/index.html",
+      "category": "browser",
+      "lines": 107,
+      "sha256": "c17af5647f4e2e4a89ec04f275716d065ef73f61b470db23b49b3a50cf1dc9a7"
+    },
+    {
+      "file": "src/dashboard/public/job-export.js",
+      "category": "browser",
+      "lines": 224,
+      "sha256": "e55bbf583be13ca931e743c0df7ecca89bb78b2aca3b10bbdeb0845097b93dae"
+    },
+    {
+      "file": "src/dashboard/public/job-walkthrough-scene.css",
+      "category": "browser",
+      "lines": 40,
+      "sha256": "c7e6897790e32f4e2f5248b118dbd67d683910222ff7caaec4f727217c9e96cd"
+    },
+    {
+      "file": "src/dashboard/public/job-walkthrough.css",
+      "category": "generated",
+      "lines": 1,
+      "sha256": "3e3dc05991fa8dff1416176a011cb27de305ba929d0669093cafe2f9f0f6cda2"
+    },
+    {
+      "file": "src/dashboard/public/job-walkthrough.js",
+      "category": "generated",
+      "lines": 87,
+      "sha256": "01051589c09496b88d6adde3085886454cd64eab503791569c44dcfad826d75b"
+    },
+    {
+      "file": "src/dashboard/public/manual-payments.js",
+      "category": "browser",
+      "lines": 233,
+      "sha256": "88eb50c47e0a3f6b98aa4be9af0bf067aeba86a6fee1f9332b06362ea834df7c"
+    },
+    {
+      "file": "src/dashboard/public/onlinepay-walkthrough.css",
+      "category": "generated",
+      "lines": 1,
+      "sha256": "1554d95fa98fec32e48f621028a6816a76ae11f9ac985b4481ea1582b007d1c8"
+    },
+    {
+      "file": "src/dashboard/public/onlinepay-walkthrough.js",
+      "category": "generated",
+      "lines": 87,
+      "sha256": "f977d4ec8f23f7c23ac9b8e132e61858034576377076537e1d7c997538d2688d"
+    },
+    {
+      "file": "src/dashboard/public/revenue-goals.js",
+      "category": "browser",
+      "lines": 227,
+      "sha256": "655d3340ea797cb6116cdd9e818a590178920f77c4211f2389b0ebdd3e49a889"
+    },
+    {
+      "file": "src/dashboard/public/run.html",
+      "category": "browser",
+      "lines": 84,
+      "sha256": "546d660581a45fc9e0b6cef9fe7375ec3d002b372b02f58246c78502cfc266b1"
+    },
+    {
+      "file": "src/dashboard/public/run.js",
+      "category": "browser",
+      "lines": 311,
+      "sha256": "1f74bd9cbbea9329c2bf3744b6d676b6d09439937081163b09902ee130f3f938"
+    },
+    {
+      "file": "src/dashboard/public/sandbox-checkout.html",
+      "category": "browser",
+      "lines": 43,
+      "sha256": "8631822a85f6b911f37271c4f47c9124dc52ad656f393da41467cd14fd7a99f8"
+    },
+    {
+      "file": "src/dashboard/public/sandbox-checkout.js",
+      "category": "browser",
+      "lines": 75,
+      "sha256": "7e2b0017d4a37030217317f82b60ed9ea0345abd52eac24950db02f6c5229643"
+    },
+    {
+      "file": "src/dashboard/public/work.css",
+      "category": "browser",
+      "lines": 221,
+      "sha256": "ce69a24aa973555d15f50c1c45763269288857f8d7de55cee5361dc0e1948832"
+    },
+    {
+      "file": "src/dashboard/public/work.html",
+      "category": "browser",
+      "lines": 99,
+      "sha256": "09d2d1bc5d03d1a3b89cbf9693402c20f8e13e6c33fd1a48b54b095ed8d2bd18"
+    },
+    {
+      "file": "src/dashboard/public/work.js",
+      "category": "browser",
+      "lines": 598,
+      "sha256": "643039efa3fd202976a35554c84aa6a5741c40d37ae299844c4b53f3158ae124"
+    },
+    {
+      "file": "src/dashboard/public/workspace-activity.js",
+      "category": "browser",
+      "lines": 38,
+      "sha256": "d3845c72dbdbf993ebe8ee17f0dc78b976ed1a085228bcaab86551fa48257dc4"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agent-cards.css",
+      "category": "browser",
+      "lines": 128,
+      "sha256": "e91a1df78cbebb0871bcbf6aa6be1b1c753c64fa0ba560c32cfde3f35d6851db"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agent-cards.js",
+      "category": "browser",
+      "lines": 92,
+      "sha256": "9e73a8e735eec11f8ceed53e0528cc9e213364dfba3464a76380f0929e40330f"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agent-id.js",
+      "category": "browser",
+      "lines": 6,
+      "sha256": "259877a6a7cc360fc2ff86dd55c58e176c4a6966fd5ff9989e7e1dbf7386d155"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agent.js",
+      "category": "browser",
+      "lines": 155,
+      "sha256": "8e84a9e5da3eac7a92b87b0fb2a222b001158d0c893500f673bac32978694bc4"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agents.css",
+      "category": "browser",
+      "lines": 253,
+      "sha256": "c71f390439073679a3a8a53427e3473ff23c6b8133cfd14c2800a030deab02d6"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agents.html",
+      "category": "browser",
+      "lines": 4,
+      "sha256": "4e09553fbcd63dd3f84c3d07a1eb4ad83a764be32540a1974776ed8937d81d01"
+    },
+    {
+      "file": "src/dashboard/public/workspace-agents.js",
+      "category": "browser",
+      "lines": 829,
+      "sha256": "20dc28012998c86005ff1fd8f22941ef789aab183138f92d9312442151e705a6"
+    },
+    {
+      "file": "src/dashboard/public/workspace-chat-pages.js",
+      "category": "browser",
+      "lines": 49,
+      "sha256": "436ee7d93cd5b349a35ecaa20bb32ebe01d12718eb4fd5805b3c95cdacee7fc5"
+    },
+    {
+      "file": "src/dashboard/public/workspace-chief-models.js",
+      "category": "browser",
+      "lines": 247,
+      "sha256": "06200e6969abe609600a951d32070b456b21f487231eeb3aed2c2d4b7de7fa01"
+    },
+    {
+      "file": "src/dashboard/public/workspace-chief.css",
+      "category": "browser",
+      "lines": 727,
+      "sha256": "02879d68143c4557a8d146933977b9b9f87498284d495eeb1c4fdbf041172fcb"
+    },
+    {
+      "file": "src/dashboard/public/workspace-chief.html",
+      "category": "browser",
+      "lines": 218,
+      "sha256": "3ab60c3b6c88353e0577391fd6909a0f603848baf5c87261d71d7d9bdc52f23e"
+    },
+    {
+      "file": "src/dashboard/public/workspace-chief.js",
+      "category": "browser",
+      "lines": 1403,
+      "sha256": "0e72e5f398ac13f6524625d8bed13fbc3266253f9f2d7beb5d3657ef722f6200"
+    },
+    {
+      "file": "src/dashboard/public/workspace-connectors.js",
+      "category": "browser",
+      "lines": 222,
+      "sha256": "aa3e80887d727b5d81b57822a2bf0bf826f2ea943e6f99ff617cb523e7d383b0"
+    },
+    {
+      "file": "src/dashboard/public/workspace-conversation.js",
+      "category": "browser",
+      "lines": 480,
+      "sha256": "74c449ba9b82f2e1b825681c7385a9411a60f1c75855321e03c6a3d445ec635e"
+    },
+    {
+      "file": "src/dashboard/public/workspace-files.js",
+      "category": "browser",
+      "lines": 356,
+      "sha256": "b1d45d3815d4cdb485d1d899fbd34da25d6054a401bc7dc4c186678f74351c43"
+    },
+    {
+      "file": "src/dashboard/public/workspace-finance.css",
+      "category": "browser",
+      "lines": 101,
+      "sha256": "b7d6dbf560148c4245cecc3405d9cb8e890f0e0d080c60ed9b5e2ce44b10ae7b"
+    },
+    {
+      "file": "src/dashboard/public/workspace-finance.html",
+      "category": "browser",
+      "lines": 123,
+      "sha256": "9ccd49e2a96f3e57e84379545781b4806c3c76ab2368eac77ad21d44299b685b"
+    },
+    {
+      "file": "src/dashboard/public/workspace-finance.js",
+      "category": "browser",
+      "lines": 346,
+      "sha256": "249111c1ba31aab08e2e2fac2ed5daf7a57e8a940f53e70271c095c98a2809f4"
+    },
+    {
+      "file": "src/dashboard/public/workspace-growth.js",
+      "category": "browser",
+      "lines": 212,
+      "sha256": "96a3f2493c728b6e1ee1c74f26672394a8579b1d1a0acb3797d4b7c3f7d4c046"
+    },
+    {
+      "file": "src/dashboard/public/workspace-onlinepay.js",
+      "category": "browser",
+      "lines": 303,
+      "sha256": "2b3c79e51eb9514f4fef6b9344fcebaf1833938ce96ef97704ca4bb8844e626b"
+    },
+    {
+      "file": "src/dashboard/public/workspace-pages.js",
+      "category": "browser",
+      "lines": 765,
+      "sha256": "db200154c625ba2e01f9f204688ea1a07feb0879ab8974a52d4c9adcd56579b5"
+    },
+    {
+      "file": "src/dashboard/public/workspace-run-activity.css",
+      "category": "browser",
+      "lines": 70,
+      "sha256": "2a31dcb688edc8379f48c87510a50d7902b77492a71d66663f4bb420997efb43"
+    },
+    {
+      "file": "src/dashboard/public/workspace-run-activity.js",
+      "category": "browser",
+      "lines": 231,
+      "sha256": "2316fb3230b4c7344affebe85b914100f44ba0bb83013e01bced6d9c388588b1"
+    },
+    {
+      "file": "src/dashboard/public/workspace-sales.html",
+      "category": "browser",
+      "lines": 14,
+      "sha256": "85a603fa42c3d3f629dbf3b36f66bc35cf045785696f058ad365d156eff26d2d"
+    },
+    {
+      "file": "src/dashboard/public/workspace-sales.js",
+      "category": "browser",
+      "lines": 695,
+      "sha256": "08d87b2de8276a3e8c92c918f3f3ffaf6127d6bf7b071430283ad1dfb11db221"
+    },
+    {
+      "file": "src/dashboard/public/workspace-setup.html",
+      "category": "browser",
+      "lines": 217,
+      "sha256": "0f6361a786765d50cd6d54d55a02a1a7009c984bb1e022c1b601813ea831d9db"
+    },
+    {
+      "file": "src/dashboard/public/workspace-setup.js",
+      "category": "browser",
+      "lines": 840,
+      "sha256": "abf856e975c0beb76c2812dfaa2e0ba22bc38be2deceb167459e13356bfbcb75"
+    },
+    {
+      "file": "src/dashboard/public/workspace-shell.js",
+      "category": "browser",
+      "lines": 185,
+      "sha256": "d9c7d86d53b25bdda4bb457b0bbf7e9d33ab22b36cfb088cb9bfb9cd9654a6e9"
+    },
+    {
+      "file": "src/dashboard/public/workspace-sidebar.js",
+      "category": "browser",
+      "lines": 506,
+      "sha256": "148fd26de7f3995ff68e5a075d94554d1503f53c7c353e40084face185109f50"
+    },
+    {
+      "file": "src/dashboard/public/workspace-theme.css",
+      "category": "browser",
+      "lines": 254,
+      "sha256": "a83bfa3d3fb94081357a9ea128be1fd72f876ba3677958603f1adfff9efd67ba"
+    },
+    {
+      "file": "src/dashboard/public/workspace-theme.js",
+      "category": "browser",
+      "lines": 36,
+      "sha256": "f57d2571b117262364d146b07f2e434c9a52c99acbe3471a2f8c1cb0892f9a41"
+    },
+    {
+      "file": "src/dashboard/public/workspace-ui.js",
+      "category": "browser",
+      "lines": 350,
+      "sha256": "42935c03835e6fe9e1aa0763554507126004ce3d01fb8de6101cad8dc5fec47f"
+    },
+    {
+      "file": "src/dashboard/public/workspace-view.html",
+      "category": "browser",
+      "lines": 4,
+      "sha256": "8172b90a81776dffa8b2408f848a87bc9a11361a155bbf967f757174de52fb02"
+    },
+    {
+      "file": "src/dashboard/public/workspace-walkthrough.html",
+      "category": "browser",
+      "lines": 20,
+      "sha256": "ccf6bb91d505aca4b98195b1f8f2f2f3356fbf5a0319c37fbcad58585eeff390"
+    },
+    {
+      "file": "src/dashboard/public/workspace-worker-chat.js",
+      "category": "browser",
+      "lines": 236,
+      "sha256": "07fc3092ffe69533b2efac6b68b7ad4fc2813dcd26e136e70e3f7e7ea9ad19cb"
+    },
+    {
+      "file": "src/dashboard/public/workspace.css",
+      "category": "browser",
+      "lines": 985,
+      "sha256": "9be04caa603a55ade68d5898252c6a1de54294c414cfc291300120df9133d78b"
+    },
+    {
+      "file": "src/dashboard/revenue-goals.ts",
+      "category": "runtime",
+      "lines": 98,
+      "sha256": "3031511591ba3c07e0266b3b5ff7ee15d7e92370e993bd0a7d392acdd0eb02f1"
+    },
+    {
+      "file": "src/dashboard/sales-service.ts",
+      "category": "runtime",
+      "lines": 364,
+      "sha256": "d3ae85ce3a9aa736566fecbccd0d77309eedd367e1b080c47f0cc76f91536239"
+    },
+    {
+      "file": "src/dashboard/server.ts",
+      "category": "runtime",
+      "lines": 954,
+      "sha256": "0d5778500a600958280803309e34fb5245d92c673b4cd4ded1988c99d0f03b72"
+    },
+    {
+      "file": "src/dashboard/work-sessions.ts",
+      "category": "runtime",
+      "lines": 155,
+      "sha256": "eb64ab252cf77f2ccb94e8cd6219f658eacd51dd74fd3c44da6bf221f317813d"
+    },
+    {
+      "file": "src/dashboard/workspace-reads.ts",
+      "category": "runtime",
+      "lines": 495,
+      "sha256": "e4f47f433e97232668ea0c570044fec55fdb1d9dcb739c8077be60b2b3820251"
+    },
+    {
+      "file": "src/dashboard/workspace-shell.ts",
+      "category": "runtime",
+      "lines": 119,
+      "sha256": "0d026d87903df7f901139234e6f9e55cda4a7a480f784042968030e80d5b19a6"
+    },
+    {
+      "file": "src/dispatch-lock.ts",
+      "category": "runtime",
+      "lines": 79,
+      "sha256": "9610fa3da0bdb12ce0c7f3d09a7d9be8233b7ea2a2b10b1ece89fb06e1a8e448"
+    },
+    {
+      "file": "src/fleet-paths.ts",
+      "category": "runtime",
+      "lines": 15,
+      "sha256": "51aad0fb15afcc5d3df3bb179788bc556ddc113c01e39d5973dbf0747b01859a"
+    },
+    {
+      "file": "src/growth-accounting.ts",
+      "category": "runtime",
+      "lines": 213,
+      "sha256": "450209bd36de38a1f22b854b6c8dffdebe20c455ddb90739aaad6b4c94b4a20f"
+    },
+    {
+      "file": "src/growth-cost-sources.ts",
+      "category": "runtime",
+      "lines": 40,
+      "sha256": "135e9284c06193df777b570f181fbdceeaaba891d76a192dc5a483e863c183c0"
+    },
+    {
+      "file": "src/growth-pilots.ts",
+      "category": "runtime",
+      "lines": 338,
+      "sha256": "07afd95659c88af18410bdf0c897d62eba0a6a2f7bd1dc1c8563b8e520159cd6"
+    },
+    {
+      "file": "src/growth-policy.ts",
+      "category": "runtime",
+      "lines": 98,
+      "sha256": "232ed1d30fce49a0f0aa4666a3f1dfc0586f589e280f48da726ad09083f04472"
+    },
+    {
+      "file": "src/index.ts",
+      "category": "runtime",
+      "lines": 216,
+      "sha256": "6bf6d320bdc225c23064cce1b2f991d7a4b15e8187bf7ef95ea5882c7a5069dd"
+    },
+    {
+      "file": "src/inference/approved-model-spending.ts",
+      "category": "runtime",
+      "lines": 35,
+      "sha256": "7bcb4d1acfcaf2bf9087e2c75135b881c48c7a248f31f45ed2fb727b42e3da56"
+    },
+    {
+      "file": "src/inference/chatgpt-session.ts",
+      "category": "runtime",
+      "lines": 270,
+      "sha256": "5adc9c13fe2be315a653ff4ec552903eb6a16141d655eee96c708293df76843c"
+    },
+    {
+      "file": "src/inference/chatgpt.ts",
+      "category": "runtime",
+      "lines": 240,
+      "sha256": "8716ba490fc15efe8ed764dfe0991522d9015512638855cd4fffd6a1147d926f"
+    },
+    {
+      "file": "src/inference/chief-models.ts",
+      "category": "runtime",
+      "lines": 56,
+      "sha256": "3c09b5830305bb486ddcae576b8dd51552114e42fc156cbca0523ca8b920b319"
+    },
+    {
+      "file": "src/inference/credentials.ts",
+      "category": "runtime",
+      "lines": 183,
+      "sha256": "e25036ac25e086742b4e45e445b6f6ea57a5ad53392ef20fa13eca6b07e371bd"
+    },
+    {
+      "file": "src/inference/openai-session.ts",
+      "category": "runtime",
+      "lines": 49,
+      "sha256": "311d07e9fe3434704d355433d11da1d123ed173cfa128795cc1297079de7e747"
+    },
+    {
+      "file": "src/inference/openrouter.ts",
+      "category": "runtime",
+      "lines": 423,
+      "sha256": "12854356f2bf3037a0732d62ec838060db5ca4927e2945d607fe37611fecf97f"
+    },
+    {
+      "file": "src/inference/provider-capabilities.ts",
+      "category": "runtime",
+      "lines": 39,
+      "sha256": "6d7060dc4fab5a4d5ffc55219eefbee1fc4376b665eae37dece96631439b99e8"
+    },
+    {
+      "file": "src/inference/subagent-model.ts",
+      "category": "runtime",
+      "lines": 60,
+      "sha256": "d23ab2442f0c7609881df08a9c67ece316656f06792ea7609f0eec4b0d30d493"
+    },
+    {
+      "file": "src/integrations/brave-search.ts",
+      "category": "runtime",
+      "lines": 211,
+      "sha256": "c377a85340c215de092d09cb3018e83f855f3c50e709ac019943eb8bfbfd84c8"
+    },
+    {
+      "file": "src/integrations/business-mcp.ts",
+      "category": "runtime",
+      "lines": 253,
+      "sha256": "2914f1fabedcfee938e560950c2c4b3c0c3a60bea9fba8dbdfffbbfe917472d7"
+    },
+    {
+      "file": "src/integrations/business-sales.ts",
+      "category": "runtime",
+      "lines": 313,
+      "sha256": "e8c306da5b81073ce9bb95f7e470da4f0f6919e48cfe32d0116de0ce764157e2"
+    },
+    {
+      "file": "src/integrations/public-page.ts",
+      "category": "runtime",
+      "lines": 135,
+      "sha256": "56fb5c19c4686e94669b7109fd7ef0c776c78aef08f52b84db2c787df3e1a2a0"
+    },
+    {
+      "file": "src/local-config.ts",
+      "category": "runtime",
+      "lines": 277,
+      "sha256": "2bc5c27d106de65a75f724fe5f5cf7a9da8386ea4e6a075f006d463cbc4fd546"
+    },
+    {
+      "file": "src/manual-finance.ts",
+      "category": "runtime",
+      "lines": 326,
+      "sha256": "d3ebbeb6787bb226485dbcdb72b9a155376916fecef131765f16937502cdfb9c"
+    },
+    {
+      "file": "src/memory/agent-context-aggregator.ts",
+      "category": "runtime",
+      "lines": 278,
+      "sha256": "ba5ea329999482656d6902ab22e335c41c8586f8aa07f108a8e6d592261f5cd7"
+    },
+    {
+      "file": "src/memory/budget.ts",
+      "category": "runtime",
+      "lines": 111,
+      "sha256": "3e641dd3bcdf6d608991ede9e384755dde87f5407709a93ec893d5a8d1ccb45e"
+    },
+    {
+      "file": "src/memory/compression-engine.ts",
+      "category": "runtime",
+      "lines": 848,
+      "sha256": "a9973d093f5b79dd20b4532a31a959d3d5a555b71efa3d4863f5e4f47423a19a"
+    },
+    {
+      "file": "src/memory/context-manager.ts",
+      "category": "runtime",
+      "lines": 545,
+      "sha256": "4f4eb42ae992658ab330b6e3d8a7d028eb5bbed3038bc30cef0851dfb9c79762"
+    },
+    {
+      "file": "src/memory/enhanced-retriever.ts",
+      "category": "runtime",
+      "lines": 728,
+      "sha256": "8de2a383f3c1fd9151c24be6dca804b489795227e7dcc715e7f47823277149ac"
+    },
+    {
+      "file": "src/memory/episodic.ts",
+      "category": "runtime",
+      "lines": 182,
+      "sha256": "b5446c5695564aaed745dddac741551a74f4a4fd67e095b6ffaffd522c0202bb"
+    },
+    {
+      "file": "src/memory/event-stream.ts",
+      "category": "runtime",
+      "lines": 205,
+      "sha256": "fd7cfd6b2279ec9c39c79af365b53690763bb86e246b0ca7554366b867a99a31"
+    },
+    {
+      "file": "src/memory/ingestion.ts",
+      "category": "runtime",
+      "lines": 780,
+      "sha256": "ffa159f48eb8faa2754ffdea4eeb3dac548da09cbec50dbd1fa517ef3f2948f0"
+    },
+    {
+      "file": "src/memory/knowledge-store.ts",
+      "category": "runtime",
+      "lines": 236,
+      "sha256": "a42598f11edb71056ff3f5462d0c1a29772ea606442b5e735ea7678f03b945f2"
+    },
+    {
+      "file": "src/memory/procedural.ts",
+      "category": "runtime",
+      "lines": 128,
+      "sha256": "05133abcc28680a50ab2942ef6de983a34fe402e2f24e28dbd8d34b4faca904b"
+    },
+    {
+      "file": "src/memory/relationship.ts",
+      "category": "runtime",
+      "lines": 144,
+      "sha256": "cae9dee54a7a4f9f9d973c7c9ba4a6e7f37bc91c6a0836c800860ba790cad6c7"
+    },
+    {
+      "file": "src/memory/retrieval.ts",
+      "category": "runtime",
+      "lines": 88,
+      "sha256": "9124be09af1c227d262861a6a82b1bbbaa7e2e812b7611468b1418394bd44476"
+    },
+    {
+      "file": "src/memory/semantic.ts",
+      "category": "runtime",
+      "lines": 175,
+      "sha256": "6337dd78016559275bb1f525b60e5e34073109577487c8184d029fb5816ca5d4"
+    },
+    {
+      "file": "src/memory/tools.ts",
+      "category": "runtime",
+      "lines": 293,
+      "sha256": "48750d3e3885411afe8ee2ee593cfc8bdb94d0f6b0701b46abeed34306a88dcc"
+    },
+    {
+      "file": "src/memory/types.ts",
+      "category": "runtime",
+      "lines": 155,
+      "sha256": "034cf0f8d3f56512ec15d4bc9e4e058250e60e5d02d0cfff241bbee4b1257e11"
+    },
+    {
+      "file": "src/memory/working.ts",
+      "category": "runtime",
+      "lines": 174,
+      "sha256": "dbc265a4eb90e27525e9201d1427aed63a6f9e9de008c678fe273752a9c685d3"
+    },
+    {
+      "file": "src/observability/alerts.ts",
+      "category": "runtime",
+      "lines": 174,
+      "sha256": "0af15fa56de2fa97972450cb42723c1e15835c9df9a0f3b4597380700c4bce3f"
+    },
+    {
+      "file": "src/observability/logger.ts",
+      "category": "runtime",
+      "lines": 117,
+      "sha256": "61991a8f2875d43a20e55ddd6fbad256064c53c9c93502a4d24a63ce806e9e07"
+    },
+    {
+      "file": "src/observability/metrics.ts",
+      "category": "runtime",
+      "lines": 162,
+      "sha256": "1259d88c8fe1a7697e9ee367f0b9f3104fd17115f84aa3d9fc8a3259a98a791e"
+    },
+    {
+      "file": "src/observability/pretty-sink.ts",
+      "category": "runtime",
+      "lines": 87,
+      "sha256": "3246c94479a57e1e461f6835c75d8cb9a32b45c4d2afdb9958aa9128f7fe3053"
+    },
+    {
+      "file": "src/orchestration/attention.ts",
+      "category": "runtime",
+      "lines": 82,
+      "sha256": "596f4ea0fb33d8d85dc639bb94afb3ac8b9c189433e8be4f8d1ba3ddc3f54a54"
+    },
+    {
+      "file": "src/orchestration/task-graph.ts",
+      "category": "runtime",
+      "lines": 700,
+      "sha256": "a34ddd06e0e5811de36e753f84b71a25365620c8d3144622fa61c6e2cb8975a3"
+    },
+    {
+      "file": "src/orchestration/types.ts",
+      "category": "runtime",
+      "lines": 27,
+      "sha256": "901898d4d18342c47a774332f5c75cd9f59a86be0112fe208b9a1d2192503517"
+    },
+    {
+      "file": "src/order-operations.ts",
+      "category": "runtime",
+      "lines": 226,
+      "sha256": "44dbe0a1ef58f48a753d066719ae8819e3718811971d67f49d7cd5a3b427338c"
+    },
+    {
+      "file": "src/orders.ts",
+      "category": "runtime",
+      "lines": 317,
+      "sha256": "94bfe9a34e3867e538b7d2f3fc9a48f1749ecc7cb199da299a2554b4452cbd93"
+    },
+    {
+      "file": "src/revenue-milestones.ts",
+      "category": "runtime",
+      "lines": 123,
+      "sha256": "b08a63d8e34e98135100d3668d784e4001ec42d8ed0b193ddadb45d98c7d4ea6"
+    },
+    {
+      "file": "src/sales-demand.ts",
+      "category": "runtime",
+      "lines": 209,
+      "sha256": "b049863f3f2b7ec243ca2e496c5cb0695bd0ef0f276b23359f00c4e09428dc56"
+    },
+    {
+      "file": "src/sales-mail.ts",
+      "category": "runtime",
+      "lines": 649,
+      "sha256": "5d47cc70fbc5b2eb5663428bc40d3672bbea0b2ec0f62730a37cc46c026889f3"
+    },
+    {
+      "file": "src/sales.ts",
+      "category": "runtime",
+      "lines": 1103,
+      "sha256": "b69483bc24e6451a111e1b2dc5371cda9d2d7e187a2ebf23bd370380f9013283"
+    },
+    {
+      "file": "src/skills/catalog-report.ts",
+      "category": "runtime",
+      "lines": 113,
+      "sha256": "b651d06c4abde69deb471147284eb583bf35c5ae71b2a18ff68a04ce8f49b870"
+    },
+    {
+      "file": "src/skills/role-skills.ts",
+      "category": "runtime",
+      "lines": 115,
+      "sha256": "3d3737d0e1916a82b1765792251ce9be22372b459ff4e9538ce6c6c9f24b42fe"
+    },
+    {
+      "file": "src/skills/supplier-export.ts",
+      "category": "runtime",
+      "lines": 41,
+      "sha256": "05ba7165961dcf71797a7688f01431c407144f943d4e5daa1e0ad70277184727"
+    },
+    {
+      "file": "src/soul/model.ts",
+      "category": "runtime",
+      "lines": 349,
+      "sha256": "67939b6e26d047ff7d811e8079252cd88894f31852d40760222c3bab33a31a24"
+    },
+    {
+      "file": "src/soul/reflection.ts",
+      "category": "runtime",
+      "lines": 177,
+      "sha256": "cb75826ee2f42ddda9585321b48c74b4c281ece242abd4b31bc9be84a0d3d324"
+    },
+    {
+      "file": "src/soul/tools.ts",
+      "category": "runtime",
+      "lines": 139,
+      "sha256": "f9a7bd566d9dda99ad0d71e181abcf4c02f6b33c27c36f4c5db24d167c8e1598"
+    },
+    {
+      "file": "src/soul/validator.ts",
+      "category": "runtime",
+      "lines": 204,
+      "sha256": "78d52c15f4fbffa12c1f857e169a5bfbca63a91b8cf8757438e5ee72d63139e1"
+    },
+    {
+      "file": "src/state/chief-activity.ts",
+      "category": "runtime",
+      "lines": 152,
+      "sha256": "a9f49e54c0e653fb7e3ecd8ecd06560e073d0b107f72fc2b7928b3489e8e0917"
+    },
+    {
+      "file": "src/state/conversation-files.ts",
+      "category": "runtime",
+      "lines": 135,
+      "sha256": "0a711498e71741bf25e5a834dd3062c0c91b8dd41cd84d22f3a82362718835f8"
+    },
+    {
+      "file": "src/state/conversation-mail.ts",
+      "category": "runtime",
+      "lines": 124,
+      "sha256": "e4ff46ec2157d6410899cb47eed6d7de98edd25fa1e9a382a80ef2b479e5f2b2"
+    },
+    {
+      "file": "src/state/conversation-research.ts",
+      "category": "runtime",
+      "lines": 290,
+      "sha256": "3e3b6d009b0cb59fb91ca286568c5efe4cc8d9b5345aafcadea1667bb38f4961"
+    },
+    {
+      "file": "src/state/database.ts",
+      "category": "runtime",
+      "lines": 2540,
+      "sha256": "815a608a050149ea2bbd5ecf85f29d8884292ed3bfd02e32c399b88535d6bf89"
+    },
+    {
+      "file": "src/state/delegated-file-reads.ts",
+      "category": "runtime",
+      "lines": 41,
+      "sha256": "45bf7dbe81bd582da1aa4da2c379e8166ed32df6e3e1eb2dfbca2b9ca65fdb24"
+    },
+    {
+      "file": "src/state/jobs.ts",
+      "category": "runtime",
+      "lines": 494,
+      "sha256": "871fe0cc95bec58516dbf47e66f62e98b4488ccb0bed15f341ce31f0301533da"
+    },
+    {
+      "file": "src/state/ordinary-mail.ts",
+      "category": "runtime",
+      "lines": 242,
+      "sha256": "acacc9c26d81e8c42e47cae37847df3d42b4133cbaf592d490ad832669404b21"
+    },
+    {
+      "file": "src/state/schema.ts",
+      "category": "runtime",
+      "lines": 681,
+      "sha256": "468734af1c8dea55233ca140872b299e81353db71ef4a9a3b6cd4bbbfa813753"
+    },
+    {
+      "file": "src/state/subagents.ts",
+      "category": "runtime",
+      "lines": 121,
+      "sha256": "cd6b2adbd22b7f242fe8e76db75ba88c14a3fe87f5696acf4e6b55a77abca635"
+    },
+    {
+      "file": "src/strict-revenue.ts",
+      "category": "runtime",
+      "lines": 170,
+      "sha256": "70b6a38edca69468fa42f563febdf752beb9f35aef5c3f4afad88191ce38621e"
+    },
+    {
+      "file": "src/supervisor.ts",
+      "category": "runtime",
+      "lines": 232,
+      "sha256": "77ddb95e7e39e9c5608d13b8357ac47ad918311074549605f76798445a9e0b29"
+    },
+    {
+      "file": "src/types.ts",
+      "category": "runtime",
+      "lines": 1179,
+      "sha256": "51104407b34efd53575df5d7a0f566482e9bb89d6df871255c2a488b4443a994"
+    },
+    {
+      "file": "vitest.config.ts",
+      "category": "entrypoints-tooling",
+      "lines": 25,
+      "sha256": "f85ee8f218fec8c42fd1dd6e1653d63956cae42ece05ed2286404f7a852d6c44"
+    }
+  ]
+}

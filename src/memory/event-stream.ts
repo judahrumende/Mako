@@ -3,13 +3,13 @@
  */
 
 import type BetterSqlite3 from "better-sqlite3";
-import { ulid } from "ulid";
 import {
+  insertEvent,
   getEventsByGoal,
   getEventsByType,
   getRecentEvents,
   type EventStreamRow,
-} from "../state/database.js";
+} from "../state/event-records.js";
 
 type Database = BetterSqlite3.Database;
 
@@ -58,28 +58,10 @@ export class EventStream {
   constructor(private readonly db: Database) {}
 
   append(event: Omit<StreamEvent, "id" | "createdAt">): string {
-    const id = ulid();
-    const createdAt = new Date().toISOString();
     const tokenCount = event.tokenCount === 0
       ? estimateTokens(event.content)
       : event.tokenCount;
-
-    this.db.prepare(
-      `INSERT INTO event_stream (id, type, agent_address, goal_id, task_id, content, token_count, compacted_to, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      event.type,
-      event.agentAddress,
-      event.goalId,
-      event.taskId,
-      event.content,
-      tokenCount,
-      event.compactedTo,
-      createdAt,
-    );
-
-    return id;
+    return insertEvent(this.db, { ...event, tokenCount });
   }
 
   getRecent(agentAddress: string, limit: number = 50): StreamEvent[] {

@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
 import type { PublicActivity } from "./chief-activity.js";
+import type { WorkScope } from "./work-scope.js";
 
 export type FileOperation = "list_files" | "read_file" | "write_file" | "mkdir";
-export type FileWorkScope = { agentId: string; conversationId: string; jobId: string };
+export type FileWorkScope = WorkScope;
 const fileEvidenceOperations = ["read_file", "write_file", "mkdir"] as const;
 const fileEvidenceStatus = "succeeded";
 export type FileEvidence = FileWorkScope & { path: string; operation: typeof fileEvidenceOperations[number]; at: number };

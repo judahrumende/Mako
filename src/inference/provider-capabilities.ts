@@ -1,11 +1,11 @@
-import type { AgentConfig } from "../local-config.js";
+import type { LoadedAgentConfig } from "../local-config.js";
 import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { approvedModelSpending } from "./approved-model-spending.js";
 import { openAiStatus } from "./openai-session.js";
 
 type CredentialAvailability = { source: "managed" | "external"; configured: boolean };
 
-export function providerCapabilities(config: AgentConfig, directory: string) {
+export function providerCapabilities(config: LoadedAgentConfig, directory: string) {
   const policy = approvedModelSpending(config);
   const monetary = policy.monetary;
   const fixture = Boolean(process.env.ARCHIPELAGO_FIXTURE_URL);

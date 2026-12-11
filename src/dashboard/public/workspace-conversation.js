@@ -15,6 +15,16 @@ export function conversationSelection(params) {
   return { id, automatic: params.get("new") !== "1" && (!id || params.get("auto") === "1") };
 }
 
+export function conversationUrl(base, { id, automatic }) {
+  const url = new URL(base, location.origin);
+  for (const key of ["chat", "auto", "new", "run"]) url.searchParams.delete(key);
+  if (id) {
+    url.searchParams.set("chat", id);
+    if (automatic) url.searchParams.set("auto", "1");
+  } else if (!automatic) url.searchParams.set("new", "1");
+  return url.pathname + url.search + url.hash;
+}
+
 function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
   return Object.freeze({ id, text, workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
@@ -127,7 +137,12 @@ export function createConversation({ agentId, base, initialSelection, changed })
   const unsavedRejections = new Map();
   const rejectionFor = request => request?.retryRejection ?? unsavedRejections.get(request?.id) ??
     stored.pending.find(item => item.id === request?.id)?.retryRejection;
-  const notify = event => { if (!suspended) changed(event); };
+  const notify = type => {
+    if (!suspended) changed({ type,
+      restoreDraft: ["selection", "accepted", "draft", "settled", "recovery"].includes(type),
+      historyChanged: ["selection", "history", "earlier"].includes(type),
+    });
+  };
   const pendingHere = () => stored.pending.find(request => belongsHere(request, selection));
   const currentRequest = () => pendingHere() ?? stored.pending[0];
   const state = {
@@ -175,6 +190,24 @@ export function createConversation({ agentId, base, initialSelection, changed })
       };
     },
   };
+
+  function composer({ ready, observed, paused, allowPaused, canSend, canRetry, canCheck = canRetry, canAuthorize, subscriptionFirst }) {
+    const here = pendingHere();
+    const archived = Boolean(conversation?.archived);
+    const active = Boolean(conversation?.messages.some(message => ["queued", "running"].includes(message.state)));
+    const editorDisabled = (!ready || archived) && !here;
+    const pauseBlocks = paused && !allowPaused;
+    const workMode = state.workMode ?? (subscriptionFirst || !canAuthorize ? "text" : "files");
+    const blockedWork = workMode === "files" && !canAuthorize;
+    const recoveryNotice = state.recoveryNotice;
+    return {
+      editorDisabled, editorReadOnly: Boolean(here), modeLocked: Boolean(editorDisabled || here),
+      workMode, blockedWork, active, recoveryNotice,
+      retryAllowed: Boolean(recoveryNotice.retryVisible && (recoveryNotice.checkOnly ? canCheck : canRetry && !pauseBlocks)),
+      sendAllowed: Boolean(ready && observed && canSend && !pauseBlocks && !historyError && (!selection.id || conversation) && !archived &&
+        !blockedWork && !busy && !stored.pending.length && !awaiting && (selection.automatic || !active) && state.draft.trim()),
+    };
+  }
 
   function invalidateHistory() {
     historyGeneration++;
@@ -496,5 +529,5 @@ export function createConversation({ agentId, base, initialSelection, changed })
   window.addEventListener("beforeunload", suspend);
   window.addEventListener("pagehide", suspend);
   reloadStorage();
-  return { state, select, initialize, refresh, restore, loadEarlier: () => readHistory(true), saveDraft, submit, recover };
+  return { state, composer, select, initialize, refresh, restore, loadEarlier: () => readHistory(true), saveDraft, submit, recover };
 }

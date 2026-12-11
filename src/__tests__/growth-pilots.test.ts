@@ -110,6 +110,19 @@ it("keeps a cancelled paid preorder reserved until the owner confirms the actual
   expect(() => pilots.settle(order.id, payment("new-transaction"))).toThrow();
 });
 
+it("does not authorize a direct-bank pilot using card allocation evidence", () => {
+  const pilot = pilots.issue(monitoring("card-only"), ready);
+  finance.bindCardRoute({ reference: pilot.reference, agent: "chief-of-staff", merchantReference: "merchant-card",
+    amountCents: pilot.amountCents });
+  finance.settleCardBatch({ batchId: "card-batch", statementId: "card-deposit", amountCents: pilot.amountCents - 100,
+    receivedAt: Date.now(), rows: [{ reference: pilot.reference, merchantReference: "merchant-card", transactionId: "card-tx",
+      grossCents: pilot.amountCents, feeCents: 100, verifiedAt: Date.now() }] });
+  expect(finance.exactPayment({ agent: "chief-of-staff", reference: pilot.reference, amountCents: pilot.amountCents }))
+    .toMatchObject({ rail: "card" });
+  expect(pilots.byReference(pilot.reference)).toMatchObject({ activePaid: false });
+  expect(() => pilots.useMonitoring(pilot.id, compare("card-comparison", 2, pilot.customerId))).toThrow("active exact payment");
+});
+
 it("meters only successful authorized current-month comparisons and isolates buyers", () => {
   pilots.issue(monitoring("m1"), ready);
   pilots.issue(monitoring("m2"), ready);

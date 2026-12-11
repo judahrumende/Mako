@@ -7,10 +7,11 @@ import { approvedModelSpending, openAiLimits } from "../inference/approved-model
 import { canRunUnattended, createConfiguredAgent, loadAgent, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { createDatabase } from "../state/database.js";
-import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts } from "../inference/openrouter.js";
+import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts } from "../state/provider-usage.js";
 import { work } from "../agent/worker.js";
-import { agentConversation, dispatchAgentMessage } from "../dashboard/chief-service.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { getAgentDetail } from "../dashboard/agent-service.js";
 
 let home: string;

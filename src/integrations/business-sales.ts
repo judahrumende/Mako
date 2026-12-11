@@ -1,15 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { businessMcpCall, businessMcpConnected, type BusinessMcpTool } from "./business-mcp.js";
+import { businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
 const storage = "business-sales.json";
 const costs = { search: 8, inbox: 2000, send: 2 };
 type Mailbox = { id: string; email: string; expiresAt: number };
-type Pending = { operation: string; mills: number };
+type Pending = { mills: number } & (
+  | { kind: "create"; name: string }
+  | { kind: "renew"; inboxId: string }
+  | { kind: "search"; query: string | null }
+  | { kind: "send"; messageId: string }
+  | { kind: "read-charge" }
+);
 type Settings = {
   market: string; enabled: boolean; allowanceMills: number; reservedMills: number;
   reportedMills?: number; unreportedCalls?: number;
+  unreportedReadCalls?: number;
   pending: Pending | null; mailbox: Mailbox | null; mailboxName: string | null;
   lastPoll: number; cursor: { after: string; before: string; pageToken?: string } | null;
   receivedThrough: string;
@@ -36,16 +43,81 @@ function date(value: unknown): number {
   return time;
 }
 
+function nonnegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function pendingLabel(pending: Pending) {
+  switch (pending.kind) {
+    case "create": return "Create inbox";
+    case "renew": return "Renew inbox";
+    case "search": return "Search";
+    case "send": return `Send email ${pending.messageId}`;
+    case "read-charge": return "Unexpected charge for inbox read";
+  }
+}
+
+function parsePending(value: unknown, mailbox: Mailbox | null, mailboxName: string | null): Pending | null {
+  if (value === null) return null;
+  const p = object(value);
+  if (!nonnegative(p.mills) || !p.mills) throw new Error("Review invalid saved operation costs.");
+  const mills = p.mills;
+  const legacy = !Object.hasOwn(p, "kind");
+  const kind = !legacy ? p.kind : (p.operation === "Create inbox" ? "create" : p.operation === "Renew inbox" ? "renew" :
+    p.operation === "Search" ? "search" : p.operation === "Unexpected charge for inbox read" ? "read-charge" :
+    typeof p.operation === "string" && p.operation.startsWith("Send email ") ? "send" : null);
+  switch (kind) {
+    case "create":
+      if (!mailbox && mailboxName && (legacy ? mailboxName : p.name) === mailboxName && mills === costs.inbox) return { kind: "create", name: mailboxName, mills };
+      break;
+    case "renew":
+      if (mailbox && (legacy ? mailbox.id : p.inboxId) === mailbox.id && mills === costs.inbox) return { kind: "renew", inboxId: mailbox.id, mills };
+      break;
+    case "search":
+      if (mills === costs.search) return { kind: "search", query: p.query == null ? null : text(p.query, 4096), mills };
+      break;
+    case "send":
+      if (mailbox && mills === costs.send) return { kind: "send", messageId: text(
+        legacy && typeof p.operation === "string" ? p.operation.slice("Send email ".length) : p.messageId), mills };
+      break;
+    case "read-charge": return { kind: "read-charge", mills };
+  }
+  throw new Error("Review invalid saved business tool operation before continuing.");
+}
+
 function read(): Settings {
   const raw = privateRead(storage);
   if (raw) {
-    const s = JSON.parse(raw);
-    if (!s || typeof s.market !== "string" || typeof s.enabled !== "boolean" ||
-        !Number.isSafeInteger(s.allowanceMills) || s.allowanceMills < 0 ||
-        !Number.isSafeInteger(s.reservedMills) || s.reservedMills < 0 ||
+    const s = object(JSON.parse(raw));
+    if (typeof s.market !== "string" || typeof s.enabled !== "boolean" ||
+        !nonnegative(s.allowanceMills) || !nonnegative(s.reservedMills) ||
         typeof s.receivedThrough !== "string" || !Number.isFinite(Date.parse(s.receivedThrough)) ||
-        !Number.isSafeInteger(s.lastPoll)) throw new Error("Invalid saved business tool settings.");
-    return s;
+        !nonnegative(s.lastPoll) ||
+        (s.reportedMills !== undefined && !nonnegative(s.reportedMills)) ||
+        (s.unreportedCalls !== undefined && !nonnegative(s.unreportedCalls)) ||
+        (s.unreportedReadCalls !== undefined && !nonnegative(s.unreportedReadCalls)) ||
+        (s.pollError !== undefined && typeof s.pollError !== "boolean")) throw new Error("Invalid saved business tool settings.");
+    const mailboxName = s.mailboxName === null ? null : text(s.mailboxName);
+    if (mailboxName && !/^archipelago-[a-f0-9]{16}$/.test(mailboxName)) throw new Error("Review the saved business inbox name.");
+    const mailbox = s.mailbox === null ? null : (() => {
+      const value = object(s.mailbox);
+      const id = text(value.id), email = text(value.email);
+      if (!/^[a-z0-9._+-]+@composio\.agentmail\.to$/i.test(email) || !id.startsWith(`${email}.`) ||
+          (mailboxName && email !== `${mailboxName}@composio.agentmail.to`) ||
+          !nonnegative(value.expiresAt)) throw new Error("Review the saved business inbox identity.");
+      return { id, email, expiresAt: value.expiresAt };
+    })();
+    const cursor = s.cursor === null ? null : (() => {
+      const value = object(s.cursor);
+      const after = text(value.after), before = text(value.before);
+      if (date(after) > date(before)) throw new Error("Review the saved inbox cursor.");
+      return { after, before, ...(value.pageToken === undefined ? {} : { pageToken: text(value.pageToken, 8192) }) };
+    })();
+    const pending = parsePending(s.pending, mailbox, mailboxName);
+    if (pending && pending.mills > s.reservedMills) throw new Error("Review the unresolved business tool reservation.");
+    return { market: s.market, enabled: s.enabled, allowanceMills: s.allowanceMills, reservedMills: s.reservedMills,
+      reportedMills: s.reportedMills, unreportedCalls: s.unreportedCalls, unreportedReadCalls: s.unreportedReadCalls,
+      pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
   }
   return { market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
     mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 1000).toISOString() };
@@ -62,7 +134,8 @@ export function businessSalesStatus() {
   const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
   return { connected, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
     reservedMills: s.reservedMills, reportedMills: s.reportedMills ?? 0, unreportedCalls: s.unreportedCalls ?? 0,
-    pending: s.pending, email: s.mailbox?.email ?? null,
+    pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
+    unreportedReadCalls: s.unreportedReadCalls ?? 0, email: s.mailbox?.email ?? null,
     expiresAt: s.mailbox?.expiresAt ?? null, mailboxActive: connected && active, mailboxPending: !!s.mailboxName && !s.mailbox,
     costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false };
 }
@@ -82,11 +155,14 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
   return businessSalesStatus();
 }
 
-async function paid(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, mills: number, operation: string) {
+async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: Pending,
+  confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
   const s = read();
+  const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
-  save(lease, { ...s, reservedMills: s.reservedMills + mills, pending: { operation, mills } });
+  save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
+    mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
   const { data, chargeMills } = await businessMcpCall(tool, args);
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
@@ -95,26 +171,40 @@ async function paid(lease: SalesLease, tool: BusinessMcpTool, args: Record<strin
     unreportedCalls: (latest.unreportedCalls ?? 0) + Number(chargeMills === null),
     enabled: overrun ? false : latest.enabled });
   if (overrun) throw new Error("The reported charge exceeded its reservation. Review provider costs before continuing.");
-  return data;
+  const result = confirm(data);
+  const confirmed = read();
+  save(lease, { ...confirmed, pending: null, mailbox: mailboxUpdate ? mailboxUpdate(result) : confirmed.mailbox });
+  return result;
+}
+
+function accountReadCharge(lease: SalesLease, chargeMills: number | null) {
+  const s = read();
+  if (chargeMills === null) {
+    save(lease, { ...s, unreportedReadCalls: (s.unreportedReadCalls ?? 0) + 1 });
+    return;
+  }
+  if (!chargeMills) return;
+  save(lease, { ...s, enabled: false, reservedMills: s.reservedMills + chargeMills,
+    reportedMills: (s.reportedMills ?? 0) + chargeMills,
+    pending: s.pending ?? { kind: "read-charge", mills: chargeMills } });
+  throw new Error("The provider charged for an inbox read. Review business tool costs.");
 }
 
 async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
   assertSalesLease(lease);
-  if (read().pending?.operation === "Unexpected charge for inbox read") throw new Error("Review the unexpected inbox charge first.");
+  if (read().pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
   const { data, chargeMills } = await businessMcpCall(tool, args);
-  if (chargeMills) {
-    const s = read();
-    save(lease, { ...s, enabled: false, reservedMills: s.reservedMills + chargeMills,
-      reportedMills: (s.reportedMills ?? 0) + chargeMills,
-      pending: s.pending ?? { operation: "Unexpected charge for inbox read", mills: chargeMills } });
-    throw new Error("The provider charged for an inbox read. Review business tool costs.");
-  }
+  accountReadCharge(lease, chargeMills);
   return data;
 }
 
-export function businessInboxIdentity() {
+export async function connectBusinessSales(lease: SalesLease, key: string) {
+  assertSalesLease(lease);
   const s = read();
-  return s.mailbox?.id ?? s.mailboxName ?? undefined;
+  if (s.pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
+  const expectedInbox = s.mailbox?.id ?? s.mailboxName;
+  await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: charge => accountReadCharge(lease, charge) } : undefined);
+  return businessSalesStatus();
 }
 
 function finishPaid(lease: SalesLease) {
@@ -125,8 +215,8 @@ function finishPaid(lease: SalesLease) {
 export function acknowledgeBusinessCost(lease: SalesLease, approved: unknown) {
   const s = read();
   if (approved !== true) throw new Error("Confirm you checked the provider's usage records.");
-  if (s.mailboxName && !s.mailbox && s.pending?.operation === "Create inbox") {
-    throw new Error("Check the inbox provisioning result first.");
+  if (s.pending?.kind === "create" || s.pending?.kind === "renew") {
+    throw new Error("Check the inbox provisioning or renewal result first.");
   }
   finishPaid(lease);
 }
@@ -157,18 +247,20 @@ export async function provisionBusinessInbox(lease: SalesLease, approved: unknow
   if (s.mailboxName || s.pending) throw new Error("Check the previous business tool operation first.");
   if (!businessMcpConnected() || s.reservedMills + costs.inbox > s.allowanceMills) throw new Error("Connect business tools and approve at least USD $2.");
   const name = `archipelago-${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-  save(lease, { ...s, mailboxName: name });
-  const mailbox = mailboxValue(await paid(lease, "AGENT_MAIL_CREATE_INBOX", {
+  await paid(lease, "AGENT_MAIL_CREATE_INBOX", {
     username: name, display_name: "Archipelago business", months: 1,
-  }, costs.inbox, "Create inbox"));
-  if (mailbox.email !== `${name}@composio.agentmail.to`) throw new Error("The requested inbox identity is unconfirmed.");
-  save(lease, { ...read(), mailbox, pending: null });
+  }, { kind: "create", name, mills: costs.inbox }, data => {
+    const mailbox = mailboxValue(data);
+    if (mailbox.email !== `${name}@composio.agentmail.to`) throw new Error("The requested inbox identity is unconfirmed.");
+    return mailbox;
+  }, mailbox => mailbox);
   return businessSalesStatus();
 }
 
 export async function recoverBusinessInbox(lease: SalesLease) {
   const s = read();
-  if (!s.mailboxName || s.mailbox && s.pending?.operation !== "Renew inbox") throw new Error("No unresolved business inbox request exists.");
+  if (!s.mailboxName || s.mailbox && s.pending?.kind !== "renew" ||
+      !s.mailbox && s.pending && s.pending.kind !== "create") throw new Error("No unresolved business inbox request exists.");
   if (!s.mailbox && !s.pending) {
     save(lease, { ...s, mailboxName: null });
     return businessSalesStatus();
@@ -179,7 +271,7 @@ export async function recoverBusinessInbox(lease: SalesLease) {
     const candidate = object(value);
     if (typeof candidate.inbox_id !== "string" || !candidate.inbox_id.startsWith(`${s.mailboxName}@composio.agentmail.to.`)) continue;
     const mailbox = mailboxValue(candidate);
-    if (s.mailbox && mailbox.expiresAt <= s.mailbox.expiresAt) throw new Error("The provider has not confirmed the requested renewal.");
+    if (s.mailbox && (mailbox.id !== s.mailbox.id || mailbox.expiresAt <= s.mailbox.expiresAt)) throw new Error("The provider has not confirmed the requested renewal.");
     save(lease, { ...s, mailbox, pending: null });
     return businessSalesStatus();
   }
@@ -189,22 +281,26 @@ export async function recoverBusinessInbox(lease: SalesLease) {
 export async function renewBusinessInbox(lease: SalesLease, approved: unknown) {
   const s = read();
   if (approved !== true || !s.mailbox) throw new Error("Approve the USD $2 inbox renewal.");
-  const mailbox = mailboxValue(await paid(lease, "AGENT_MAIL_EXTEND_INBOX", {
+  const prior = s.mailbox;
+  await paid(lease, "AGENT_MAIL_EXTEND_INBOX", {
     inbox_id: s.mailbox.id, months: 1,
-  }, costs.inbox, "Renew inbox"));
-  if (mailbox.id !== s.mailbox.id || mailbox.expiresAt <= s.mailbox.expiresAt) throw new Error("The inbox renewal is unconfirmed.");
-  save(lease, { ...read(), mailbox, pending: null });
+  }, { kind: "renew", inboxId: prior.id, mills: costs.inbox }, data => {
+    const mailbox = mailboxValue(data);
+    if (mailbox.id !== prior.id || mailbox.expiresAt <= prior.expiresAt) throw new Error("The inbox renewal is unconfirmed.");
+    return mailbox;
+  }, mailbox => mailbox);
   return businessSalesStatus();
 }
 
 export async function searchBusiness(lease: SalesLease, query: string) {
-  const result = object(await paid(lease, "TAVILY_SEARCH", { query, search_depth: "basic", max_results: 8,
-    include_answer: false, include_raw_content: false, include_images: false }, costs.search, "Search"));
-  if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
-  finishPaid(lease);
-  return result.results.slice(0, 8).map(value => {
-    const item = object(value);
-    return { title: item.title, url: item.url, description: item.content };
+  return paid(lease, "TAVILY_SEARCH", { query, search_depth: "basic", max_results: 8,
+    include_answer: false, include_raw_content: false, include_images: false }, { kind: "search", query, mills: costs.search }, data => {
+    const result = object(data);
+    if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
+    return result.results.slice(0, 8).map(value => {
+      const item = object(value);
+      return { title: item.title, url: item.url, description: item.content };
+    });
   });
 }
 
@@ -218,15 +314,16 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
   const mailbox = activeMailbox();
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
-  const response = object(input.replyId ? await paid(lease, "AGENT_MAIL_REPLY_TO_MESSAGE", {
+  return paid(lease, input.replyId ? "AGENT_MAIL_REPLY_TO_MESSAGE" : "AGENT_MAIL_SEND_MESSAGE", input.replyId ? {
     ...common, message_id: input.replyId, to: input.to, reply_all: false,
-  }, costs.send, `Send email ${input.messageId}`) : await paid(lease, "AGENT_MAIL_SEND_MESSAGE", {
+  } : {
     ...common, to: [input.to], subject: input.subject,
-  }, costs.send, `Send email ${input.messageId}`));
-  const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
-  if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
-  finishPaid(lease);
-  return receipt;
+  }, { kind: "send", messageId: input.messageId, mills: costs.send }, data => {
+    const response = object(data);
+    const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
+    if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
+    return receipt;
+  });
 }
 
 export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void) {
@@ -308,6 +405,7 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
       item.subject !== input.subject || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
   const receipt = { id, threadId: text(item.thread_id) };
   if (input.threadId && receipt.threadId !== input.threadId) return null;
-  if (read().pending?.operation === `Send email ${input.messageId}`) finishPaid(lease);
+  const pending = read().pending;
+  if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
   return receipt;
 }

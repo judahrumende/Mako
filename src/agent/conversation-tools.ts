@@ -7,9 +7,16 @@ import { braveSearchStatus, searchBraveForResearch } from "../integrations/brave
 import { researchAllowance } from "../state/conversation-research.js";
 import { delegationTools } from "./delegation-tools.js";
 import { delegatedFileTools } from "./delegated-file-tools.js";
-import { growthStatusForAgent } from "../dashboard/growth-service.js";
+import { growthStatusForAgent } from "../commerce/growth-service.js";
 import type { InferenceToolDefinition } from "../types.js";
 import { runSubagentConversation } from "./background-subagents.js";
+import type Database from "better-sqlite3";
+import type { FileWorkScope } from "../state/conversation-files.js";
+import type { ProviderClient } from "../inference/client.js";
+import type { ProviderId } from "../local-config.js";
+import type { SubagentRunner } from "../state/subagents.js";
+import type { ActivityKind } from "../state/chief-activity.js";
+import type { JobCheckpoint } from "../state/jobs.js";
 
 export type ConversationTool = {
   definition: InferenceToolDefinition;
@@ -20,8 +27,23 @@ export type ConversationTool = {
 
 export type ChildToolScope = { subagentId: string; task: string; draftIds: Set<string> };
 
-type Options = Parameters<typeof runSubagentConversation>[0] & {
+export type ConversationExecutionContext = {
+  db: Database.Database;
+  jobId: string;
+  scope: FileWorkScope;
+  name: string;
+  instructions: string;
   prompt: string;
+  workspace: string;
+  readOnlyFiles: readonly string[];
+  inference: ProviderClient;
+  runner: SubagentRunner;
+  authorizedProviders: ProviderId[];
+  active: () => void;
+  beforeEffect: () => void;
+  clearDraft: () => void;
+  activity: (kind: ActivityKind) => void;
+  checkpoint: (requestId: string, data: JobCheckpoint) => void;
 };
 
 function publicQuery(raw: string): string | null {
@@ -34,11 +56,11 @@ function publicQuery(raw: string): string | null {
   return null;
 }
 
-export function runConversationTools(options: Options): Promise<string> {
+export function runConversationTools(options: ConversationExecutionContext): Promise<string> {
   return runSubagentConversation(options, separateParentOutputs => prepareConversation(options, separateParentOutputs));
 }
 
-function prepareConversation(options: Options, separateParentOutputs: () => boolean) {
+function prepareConversation(options: ConversationExecutionContext, separateParentOutputs: () => boolean) {
   const { active, scope } = options;
   const files = conversationFileExecutor({ ...options, separateParentOutputs });
   const mail = conversationMailExecutor({ ...options, beforeEffect: () => { active(); options.beforeEffect(); } });

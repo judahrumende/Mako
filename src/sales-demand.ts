@@ -185,15 +185,24 @@ export function demandStore(db: Database.Database) {
       db.prepare("INSERT OR IGNORE INTO demand_quotes (messageId,experimentId,organizationId,amountCents,scope,expiresAt) VALUES (?,?,?,?,?,?)")
         .run(messageId, test.id, identity, amountCents, scope, expiresAt);
     },
-    linkOrder(orderId: string, leadId: string, receivedAt: number, amountCents: number, scope: string) {
-      const quote = db.prepare<[string, number], { messageId: string; amountCents: number; scope: string; expiresAt: number | null }>(`
-        SELECT q.messageId,q.amountCents,q.scope,q.expiresAt FROM demand_quotes q JOIN sales_messages m ON m.id=q.messageId
+    linkOrder(orderId: string, leadId: string, receivedAt: number, terms: {
+      amountCents: number; scope: string; currency: "AUD" | "USD"; version: AuditVersion;
+    }) {
+      const quote = db.prepare<[string, number], {
+        messageId: string; amountCents: number; scope: string; expiresAt: number | null;
+        quoteCurrency: string | null; quoteVersion: string | null;
+      }>(`
+        SELECT q.messageId,q.amountCents,q.scope,q.expiresAt,m.quoteCurrency,m.quoteVersion
+        FROM demand_quotes q JOIN sales_messages m ON m.id=q.messageId
         WHERE m.leadId=? AND m.state='sent' AND m.sentAt<=?
         AND NOT EXISTS(SELECT 1 FROM demand_order_links l WHERE l.messageId=q.messageId)
         ORDER BY m.sentAt DESC LIMIT 1`).get(leadId, receivedAt);
       if (!quote) return false;
       if (quote.expiresAt !== null && receivedAt > quote.expiresAt) throw new Error("The quote expired before the buyer's reply. Approve a fresh offer.");
-      if (quote.amountCents !== amountCents || quote.scope !== scope) throw new Error("The accepted invoice must match the attributed quote.");
+      const matches = quote.quoteCurrency !== null && quote.quoteVersion !== null
+        ? quote.quoteCurrency === terms.currency && quote.quoteVersion === terms.version
+        : quote.scope === terms.scope;
+      if (quote.amountCents !== terms.amountCents || !matches) throw new Error("The accepted invoice must match the attributed quote.");
       db.prepare("INSERT INTO demand_order_links VALUES (?,?)").run(orderId, quote.messageId);
       return true;
     },

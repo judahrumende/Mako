@@ -5,9 +5,11 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
-import { enqueueDelegatedMessage, submitAgentMessage, submitAutomaticAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
-import { countUndispatchedConversationMessages, messageForJob, ownerMessageReceipt, unlinkedConversationMessages, withConversationAgent } from "../dashboard/conversation-records.js";
-import { sessionInactivityMs, workSessionEvidence } from "../dashboard/work-sessions.js";
+import { enqueueDelegatedMessage, submitAgentMessage, submitAutomaticAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
+import { countOutstandingTurns, countUndispatchedConversationMessages, messageForJob, ownerMessageReceipt, unlinkedConversationMessages, withConversationAgent } from "../conversations/conversation-records.js";
+import { conversationTurnRelation, dispatchableTurn, projectTurn, type TurnRow } from "../conversations/conversation-turns.js";
+import { agentConversation } from "../conversations/history.js";
+import { sessionInactivityMs, workSessionEvidence } from "../conversations/work-sessions.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { JobStore } from "../state/jobs.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
@@ -140,7 +142,10 @@ it("retains legacy pending messages and separately records blocked delegated ins
   const legacy = { conversationId: randomUUID(), id: randomUUID(), text: "Historic bookkeeping instructions." };
   const db = new Database(stateFile(agentDirectory(agentId)));
   try {
-    db.exec(`CREATE TABLE chief_conversations (
+    db.exec(`DELETE FROM schema_version WHERE version=12;
+    DROP TABLE chief_messages;
+    DROP TABLE chief_conversations;
+    CREATE TABLE chief_conversations (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE chief_messages (
@@ -180,4 +185,52 @@ it("retains legacy pending messages and separately records blocked delegated ins
     expect(new JobStore(records, false).get(`worker-chat-${delegated.workerMessageId}`)).toBeUndefined();
     expect(fileWorkScope(records, `worker-chat-${delegated.workerMessageId}`)).toBeUndefined();
   });
+});
+
+it("distinguishes queue capacity, active Work sessions and due dispatch for every saved turn", () => {
+  const cases = [
+    { kind: "undispatched", state: null, view: "queued", outstanding: true, active: true, due: true },
+    { kind: "blocked", state: null, view: "failed", outstanding: false, active: false, due: false },
+    { kind: "linked", state: "queued", view: "queued", outstanding: true, active: true, due: true },
+    { kind: "linked", state: "queued", view: "queued", outstanding: true, active: true, due: false },
+    { kind: "linked", state: "running", view: "running", outstanding: true, active: true, due: true },
+    { kind: "linked", state: "needs_review", view: "needs_review", outstanding: false, active: true, due: false },
+    { kind: "linked", state: "succeeded", view: "succeeded", outstanding: false, active: false, due: false },
+    { kind: "linked", state: "failed", view: "failed", outstanding: false, active: false, due: false },
+  ].map(test => ({ ...test, id: randomUUID(), conversationId: randomUUID() }));
+  for (const test of cases) updateAgentConversation(agentId, { id: test.conversationId });
+  withConversationAgent(agentId, db => {
+    const jobs = new JobStore(db, false);
+    for (const test of cases) {
+      db.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,dispatchError) VALUES (?,?,?,?,?,?)")
+        .run(test.id, test.conversationId, "Saved instruction.", "Saved prompt.", start, test.kind === "blocked" ? "Blocked" : null);
+      if (test.state) {
+        const jobId = `worker-chat-${test.id}`;
+        jobs.enqueueOnce(jobId, "Saved prompt.");
+        if (test.state === "running") {
+          expect(jobs.claim(start, start + 60_000, true, jobId)).toBeDefined();
+        } else {
+          db.prepare("UPDATE agent_jobs SET state=?,due_at=? WHERE id=?")
+            .run(test.state, test.state === "queued" && !test.due ? start + 60_000 : start, jobId);
+        }
+      }
+    }
+    const relation = conversationTurnRelation(db, "worker-chat-");
+    const due = db.prepare<[number], { id: string }>(`SELECT id FROM ${relation} WHERE ${dispatchableTurn}`).all(start);
+    expect(due.map(row => row.id).sort()).toEqual(cases.filter(test => test.due).map(test => test.id).sort());
+    expect(countUndispatchedConversationMessages(db, agentId)).toBe(1);
+    expect(countOutstandingTurns(db, agentId)).toBe(cases.filter(test => test.outstanding).length);
+    const sessions = workSessionEvidence(db, "worker-chat-");
+    for (const test of cases) {
+      const row = db.prepare<[string], TurnRow>(`SELECT * FROM ${relation} WHERE id=?`).get(test.id)!;
+      expect(projectTurn(row).kind).toBe(test.kind);
+      expect(countOutstandingTurns(db, agentId, test.conversationId)).toBe(Number(test.outstanding));
+      expect(sessions.get(test.conversationId)?.active).toBe(test.active);
+    }
+  });
+  for (const test of cases) {
+    expect(agentConversation(agentId, test.conversationId).messages).toMatchObject([
+      { id: test.id, state: test.view, jobExists: test.kind === "linked" },
+    ]);
+  }
 });

@@ -1,0 +1,172 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { getDemoPortfolio } from "./demo-data.js";
+import { chiefExists } from "./chief-service.js";
+import { existingWorkspacePage, workspacePage, type WorkspaceSection } from "./workspace-shell.js";
+import { agentPagePattern, jobPagePattern, proposalPagePattern } from "./dashboard-paths.js";
+import { send, type RouteContext } from "./dashboard-http.js";
+
+const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
+const assets = new Map([
+  ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
+  ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
+  ["/agents", { file: "agent.html", type: "text/html; charset=utf-8" }],
+  ["/run", { file: "run.html", type: "text/html; charset=utf-8" }],
+  ["/work", { file: "work.html", type: "text/html; charset=utf-8" }],
+  ["/sandbox-checkout", { file: "sandbox-checkout.html", type: "text/html; charset=utf-8" }],
+  ["/sandbox-checkout.js", { file: "sandbox-checkout.js", type: "text/javascript; charset=utf-8" }],
+  ["/work.js", { file: "work.js", type: "text/javascript; charset=utf-8" }],
+  ["/work.css", { file: "work.css", type: "text/css; charset=utf-8" }],
+  ["/run.js", { file: "run.js", type: "text/javascript; charset=utf-8" }],
+  ["/job-export.js", { file: "job-export.js", type: "text/javascript; charset=utf-8" }],
+  ["/agent.js", { file: "agent.js", type: "text/javascript; charset=utf-8" }],
+  ["/dashboard.css", { file: "dashboard.css", type: "text/css; charset=utf-8" }],
+  ["/dashboard-base.css", { file: "dashboard-base.css", type: "text/css; charset=utf-8" }],
+  ["/dashboard-classic.css", { file: "dashboard-classic.css", type: "text/css; charset=utf-8" }],
+  ["/dashboard-forms.css", { file: "dashboard-forms.css", type: "text/css; charset=utf-8" }],
+  ["/fix-guide.js", { file: "fix-guide.js", type: "text/javascript; charset=utf-8" }],
+  ["/home.js", { file: "home.js", type: "text/javascript; charset=utf-8" }],
+  ["/revenue-goals.js", { file: "revenue-goals.js", type: "text/javascript; charset=utf-8" }],
+  ["/manual-payments.js", { file: "manual-payments.js", type: "text/javascript; charset=utf-8" }],
+  ["/favicon.svg", { file: "favicon.svg", type: "image/svg+xml" }],
+  ["/workspace-icons.svg", { file: "workspace-icons.svg", type: "image/svg+xml" }],
+  ["/art/chief-avatar.png", { file: "art/chief-avatar.png", type: "image/png" }],
+  ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
+]);
+
+for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
+  assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
+assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-theme.css", { file: "workspace-theme.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-agent-cards.css", { file: "workspace-agent-cards.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-run-activity.css", { file: "workspace-run-activity.css", type: "text/css; charset=utf-8" });
+assets.set("/fonts/InterVariable.woff2", { file: "fonts/InterVariable.woff2", type: "font/woff2" });
+for (const font of ["InstrumentSans", "IBMPlexMono"]) {
+  for (const subset of ["latin", "latin-ext"]) {
+    const file = `fonts/${font}-${subset}.woff2`;
+    assets.set(`/${file}`, { file, type: "font/woff2" });
+  }
+}
+
+assets.set("/job-walkthrough.js", { file: "job-walkthrough.js", type: "text/javascript; charset=utf-8" });
+assets.set("/kit/job-walkthrough.css", { file: "job-walkthrough.css", type: "text/css; charset=utf-8" });
+assets.set("/job-walkthrough-preview.png", { file: "job-walkthrough-preview.png", type: "image/png" });
+
+assets.set("/job-walkthrough-scene.css", { file: "job-walkthrough-scene.css", type: "text/css; charset=utf-8" });
+assets.set("/onlinepay-walkthrough.js", { file: "onlinepay-walkthrough.js", type: "text/javascript; charset=utf-8" });
+assets.set("/onlinepay-walkthrough.css", { file: "onlinepay-walkthrough.css", type: "text/css; charset=utf-8" });
+assets.set("/chief-forecast-visual.css", { file: "chief-forecast-visual.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-chief.css", { file: "workspace-chief.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-finance.css", { file: "workspace-finance.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-agents.css", { file: "workspace-agents.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-files.js", { file: "workspace-files.js", type: "text/javascript; charset=utf-8" });
+for (const file of ["tokens.css", "assets.css", "components.css", "base.css"]) {
+  assets.set(`/design-system/styles/${file}`, { file: `design-system/styles/${file}`, type: "text/css; charset=utf-8" });
+}
+for (const file of ["geist-variable.woff2", "phosphor.woff2"]) {
+  assets.set(`/design-system/assets/${file}`, { file: `design-system/assets/${file}`, type: "font/woff2" });
+}
+for (const file of ["claude", "codex", "coral", "scout", "review", "ledger", "brief", "docs"]) {
+  assets.set(`/design-system/assets/${file}.png`, { file: `design-system/assets/${file}.png`, type: "image/png" });
+}
+for (const file of ["openai", "openrouter"]) {
+  assets.set(`/design-system/assets/${file}.svg`, { file: `design-system/assets/${file}.svg`, type: "image/svg+xml" });
+}
+assets.set("/workspace-chief-models.js", { file: "workspace-chief-models.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-worker-chat.js", { file: "workspace-worker-chat.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-chat-pages.js", { file: "workspace-chat-pages.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-conversation.js", { file: "workspace-conversation.js", type: "text/javascript; charset=utf-8" });
+
+function workspaceRoute(pathname: string, query: URLSearchParams): {
+  section: WorkspaceSection; file: string; module?: string;
+} | undefined {
+  if (pathname === "/chief") return { section: "Chief of Staff", file: "workspace-chief.html", module: "workspace-chief.js" };
+  if (pathname === "/agents/new" || pathname === "/agents/new/chief-of-staff")
+    return { section: "Agents", file: "workspace-setup.html", module: "workspace-setup.js" };
+  if (proposalPagePattern.test(pathname))
+    return { section: "Inbox", file: "workspace-setup.html", module: "workspace-setup.js" };
+  if ((pathname === "/agents" && query.has("agent")) || agentPagePattern.test(pathname))
+    return { section: "Agents", file: "agent.html" };
+  if (pathname === "/agents") return { section: "Agents", file: "workspace-agents.html", module: "workspace-pages.js" };
+  if (pathname === "/jobs/walkthrough")
+    return { section: "Jobs", file: "workspace-walkthrough.html", module: "job-walkthrough.js" };
+  if (pathname === "/jobs/new" || pathname === "/run")
+    return { section: "Jobs", file: "run.html" };
+  if (pathname === "/work" && query.get("view") === "sales")
+    return { section: "Work", file: "workspace-sales.html", module: "workspace-sales.js" };
+  if (pathname === "/work" || pathname === "/sandbox-checkout")
+    return { section: "Work", file: pathname === "/work" ? "work.html" : "sandbox-checkout.html" };
+  if (pathname === "/finance")
+    return { section: "Finance", file: "workspace-finance.html", module: "workspace-finance.js" };
+  const section = pathname === "/" || pathname === "/workspace" ? "Home" : pathname === "/agents" ? "Agents"
+    : pathname === "/jobs" || jobPagePattern.test(pathname) ? "Jobs"
+    : pathname === "/inbox" ? "Inbox" : pathname === "/settings" ? "Settings"
+    : pathname === "/help" ? "Help" : undefined;
+  return section ? { section, file: "workspace-view.html", module: "workspace-pages.js" } : undefined;
+}
+
+for (const id of ["tidepool", "fieldnotes", "quietcurrent"]) {
+  const file = `art/island-${id}.png`;
+  assets.set(`/${file}`, { file, type: "image/png" });
+}
+
+for (const name of ["islands", "clouds", "market-stall", "print-shop", "storefront", "workshop", "ferris-wheel"]) {
+  const file = `art/${name}.webp`;
+  assets.set(`/${file}`, { file, type: "image/webp" });
+}
+
+export async function pageRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void> {
+  if (request.method !== "GET") {
+    response.setHeader("Allow", ["/api/agents", "/api/revenue-goals"].includes(pathname) ? "GET, POST" : "GET");
+    send(response, 405, "Method not allowed");
+    return;
+  }
+  const oldProposal = searchParams.get("workerProposal");
+  if ((pathname === "/" || pathname === "/classic") && oldProposal && proposalPagePattern.test(`/inbox/worker-proposals/${oldProposal}`)) {
+    response.setHeader("Location", `/inbox/worker-proposals/${oldProposal}`);
+    return send(response, 302, "Open the suggested agent.");
+  }
+  if (pathname === "/" && chiefExists()) {
+    response.setHeader("Location", "/chief");
+    return send(response, 302, "Open your Chief of Staff.");
+  }
+  const page = workspaceRoute(pathname, searchParams);
+  if (page) {
+    try {
+      let html = await readFile(resolve(publicDirectory, page.file), "utf8");
+      if (page.file === "workspace-agents.html") {
+        const chief = await readFile(resolve(publicDirectory, "workspace-chief.html"), "utf8");
+        html += `<template id="agents-chief-template">${chief}</template>`;
+      }
+      const guided = page.file === "workspace-setup.html" || (pathname === "/work" && searchParams.get("view") === "sample");
+      return send(response, 200, page.module
+        ? workspacePage(page.section, html, page.module, guided)
+        : existingWorkspacePage(page.section, html, guided), "text/html; charset=utf-8");
+    } catch {
+      return send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");
+    }
+  }
+  if (pathname === "/api/demo/portfolio") {
+    send(response, 200, JSON.stringify(getDemoPortfolio()), "application/json; charset=utf-8");
+    return;
+  }
+
+  const asset = assets.get(pathname);
+  if (!asset) {
+    send(response, 404, "Not found");
+    return;
+  }
+
+  try {
+    const content = await readFile(resolve(publicDirectory, asset.file));
+    if (pathname === "/classic") {
+      const html = content.toString("utf8").replace("</head>", '<script src="/workspace-theme.js"></script><link rel="stylesheet" href="/workspace-theme.css"></head>');
+      return send(response, 200, html, asset.type);
+    }
+    send(response, 200, content, asset.type);
+  } catch {
+    send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");
+  }
+}

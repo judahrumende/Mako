@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { delegatedOutputPage, inspectDelegatedFile } from "../dashboard/delegated-files.js";
+import { delegatedOutputPage, inspectDelegatedFile } from "../conversations/delegated-files.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { JobStore } from "../state/jobs.js";
 import { recordDelegatedFileRead } from "../state/delegated-file-reads.js";

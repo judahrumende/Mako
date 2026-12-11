@@ -1,8 +1,8 @@
 import type Database from "better-sqlite3";
-import { agentConversations, agentConversation } from "../dashboard/chief-service.js";
-import { delegateWork, reviseDelegatedWork } from "../dashboard/delegation-service.js";
-import { delegationContext } from "../dashboard/delegation-records.js";
-import { agentIds } from "../supervisor.js";
+import { agentConversations, agentConversation } from "../conversations/history.js";
+import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
+import { delegationContext } from "../conversations/delegation-records.js";
+import { agentIds } from "../fleet-paths.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 

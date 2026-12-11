@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
+import { exactPayment } from "./payment-evidence.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 
@@ -67,13 +68,13 @@ type OrderRow = Terms & {
   catalogContract: string | null;
 };
 
-function orderView(row: OrderRow, payment?: PaymentStatus): ReportOrder {
-  const { id, recipient, amountCents, prompt, invoiceId, paid,
+function orderView(row: OrderRow, payment: PaymentStatus): ReportOrder {
+  const { id, recipient, amountCents, prompt, invoiceId,
     jobId, connectorId, deliveryReceipt } = row;
   const { catalogFingerprint, maxDirectCostCents } = row;
   const terms = {
     id, recipient, amountCents, prompt, invoiceId,
-    ...(payment?.cardReference && { cardReference: payment.cardReference }),
+    ...(payment.cardReference && { cardReference: payment.cardReference }),
     bank: { name: row.bankName, bsb: row.bankBsb, accountNumber: row.bankAccount },
     ...(catalogFingerprint !== null && maxDirectCostCents !== null && { catalog: {
       inputFingerprint: catalogFingerprint, maxDirectCostCents, currency: row.catalogCurrency,
@@ -81,8 +82,8 @@ function orderView(row: OrderRow, payment?: PaymentStatus): ReportOrder {
       projectedContributionCents: amountCents - maxDirectCostCents,
     } }),
   };
-  if (payment?.state === "reversed") return { ...terms, state: "reversed" };
-  if (payment?.state === "awaiting" || !paid && payment?.state !== "paid") return { ...terms, state: "awaiting_payment" };
+  if (payment.state === "reversed") return { ...terms, state: "reversed" };
+  if (payment.state === "awaiting") return { ...terms, state: "awaiting_payment" };
   if (jobId === null) return { ...terms, state: "paid" };
   const queued = { ...terms, jobId };
   if (connectorId === null) return { ...queued, state: "queued" };
@@ -152,22 +153,26 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     return row;
   }
 
-  function paymentStates(finance?: ReturnType<typeof financeStore>): Map<string, PaymentStatus> {
-    if (!finance) return withFinance(store => paymentStates(store));
-      const states = new Map<string, PaymentStatus>();
-      for (const route of finance.cardRoutes(agent)) states.set(route.reference, { state: "awaiting", cardReference: route.merchantReference });
-      const payments = new Map(finance.orderPayments(agent).map(receipt => [receipt.reference, receipt.amountCents]));
-      for (const order of db.prepare<[], OrderRow>("SELECT * FROM bank_report_orders").all()) {
-        states.set(order.invoiceId, { ...states.get(order.invoiceId), state: payments.get(order.invoiceId) === order.amountCents ? "paid" : "awaiting" });
-      }
-      for (const reference of finance.orderReversals(agent)) states.set(reference, { ...states.get(reference), state: "reversed" });
-      return states;
+  function paymentProjection(finance: ReturnType<typeof financeStore>) {
+    const now = Date.now();
+    const routes = new Map(finance.cardRoutes(agent).map(route => [route.reference, route.merchantReference]));
+    const payments = finance.orderPayments(agent, now);
+    const reversed = finance.orderReversals(agent, now);
+    return (order: OrderRow): PaymentStatus => ({
+      cardReference: routes.get(order.invoiceId),
+      state: reversed.has(order.invoiceId) ? "reversed" :
+        exactPayment(payments, { agent, reference: order.invoiceId, amountCents: order.amountCents }) ? "paid" : "awaiting",
+    });
+  }
+
+  function paymentState(order: OrderRow, finance?: ReturnType<typeof financeStore>): PaymentStatus {
+    return finance ? paymentProjection(finance)(order) : withFinance(store => paymentProjection(store)(order));
   }
 
   function enqueue(id: string): ReportOrder {
     return withFinanceDatabase((financeDb, finance) => financeDb.transaction(() => {
       const order = requireOrder(id);
-      const payment = paymentStates(finance).get(order.invoiceId);
+      const payment = paymentState(order, finance);
       if (payment?.state !== "paid") throw new Error("Confirm the bank payment before queuing.");
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
@@ -181,7 +186,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
 
   const prepareDelivery = db.transaction((id: string, connectorId: string, finance: ReturnType<typeof financeStore>) => {
     const order = requireOrder(id);
-    if (paymentStates(finance).get(order.invoiceId)?.state !== "paid") throw new Error("The invoice has no active bank payment.");
+    if (paymentState(order, finance).state !== "paid") throw new Error("The invoice has no active bank payment.");
     if (order.catalogArtifact !== null && order.artifact !== null && order.artifact !== order.catalogArtifact) {
       throw new Error("Pinned delivery does not match the verified catalog report.");
     }
@@ -213,7 +218,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     const order = requireOrder(id);
     if (order.connectorId !== connectorId) throw new Error("Delivery must use the original connector ID.");
     if (order.deliveryReceipt !== receipt) throw new Error("Conflicting receipts for one report delivery.");
-    return orderView(order, paymentStates().get(order.invoiceId));
+    return orderView(order, paymentState(order));
   }
 
   return {
@@ -252,22 +257,27 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract) {
         throw new Error("Report order ID already exists with different terms.");
       }
-      return orderView(order, paymentStates().get(order.invoiceId));
+      return orderView(order, paymentState(order));
     },
     get(id: string): ReportOrder | undefined {
       const order = find.get(id);
-      return order && orderView(order, paymentStates().get(order.invoiceId));
+      return order && orderView(order, paymentState(order));
     },
     awaitingDelivery(): ReportOrder[] {
-      const states = paymentStates();
-      return db.prepare<[string], OrderRow>(`SELECT * FROM bank_report_orders WHERE jobId IS NOT NULL
+      return withFinance(finance => {
+        const payment = paymentProjection(finance);
+        return db.prepare<[string], OrderRow>(`SELECT * FROM bank_report_orders WHERE jobId IS NOT NULL
         AND catalogArtifact IS NOT NULL AND deliveryReceipt IS NULL AND connectorId IS NOT ?
-        ORDER BY rowid`).all(manualConnectorId).filter(order => states.get(order.invoiceId)?.state === "paid").map(order => orderView(order, states.get(order.invoiceId)));
+        ORDER BY rowid`).all(manualConnectorId).map(order => orderView(order, payment(order)))
+          .filter(order => order.state !== "reversed" && order.state !== "awaiting_payment");
+      });
     },
     list(): ReportOrder[] {
-      const states = paymentStates();
-      return db.prepare<[], OrderRow>("SELECT * FROM bank_report_orders ORDER BY rowid DESC").all()
-        .map(order => orderView(order, states.get(order.invoiceId)));
+      return withFinance(finance => {
+        const payment = paymentProjection(finance);
+        return db.prepare<[], OrderRow>("SELECT * FROM bank_report_orders ORDER BY rowid DESC").all()
+          .map(order => orderView(order, payment(order)));
+      });
     },
     settle(id: string, payment: { statementId: string; amountCents: number; receivedAt: number }): ReportOrder {
       const order = requireOrder(id);
@@ -292,7 +302,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     },
     recordManualDelivery(id: string, receipt: string): ReportOrder {
       const order = requireOrder(id);
-      if (paymentStates().get(order.invoiceId)?.state !== "paid") throw new Error("The invoice has no active bank payment.");
+      if (paymentState(order).state !== "paid") throw new Error("The invoice has no active bank payment.");
       if (order.connectorId === null || (order.catalogArtifact !== null && order.connectorId !== manualConnectorId)) {
         throw new Error("First prepare manual delivery for this order.");
       }
@@ -300,13 +310,13 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     },
     async deliver(id: string, connector: ReportDelivery): Promise<ReportOrder> {
       const order = requireOrder(id);
-      if (order.deliveryReceipt !== null) return orderView(order, paymentStates().get(order.invoiceId));
+      if (order.deliveryReceipt !== null) return orderView(order, paymentState(order));
       if (order.catalogArtifact === null) throw new Error("Reports without catalog verification require manual review and delivery.");
       if (connector.mode !== "idempotent" || !connector.id.trim() || connector.id === manualConnectorId) {
         throw new Error("Report delivery requires a named connector with durable idempotency.");
       }
       const prepared = prepareWithPayment(id, connector.id);
-      if (prepared.deliveryReceipt !== null) return orderView(prepared, paymentStates().get(prepared.invoiceId));
+      if (prepared.deliveryReceipt !== null) return orderView(prepared, paymentState(prepared));
       if (prepared.artifact === null) throw new Error("No report artifact is ready for delivery.");
       const { receipt } = await connector.deliver({
         idempotencyKey: prepared.deliveryKey, recipient: prepared.recipient, artifact: prepared.artifact,

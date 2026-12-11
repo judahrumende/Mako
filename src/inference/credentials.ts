@@ -5,7 +5,8 @@ import Database from "better-sqlite3";
 import { withFleetLock, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, fleetDirectory, loadAgent, readProviderCredential, stateFile, type ProviderId } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { createOpenRouter, InferenceStop, OPENROUTER_MODEL } from "./openrouter.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "./openrouter.js";
+import { InferenceStop } from "./client.js";
 import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { chatGptStatus } from "./chatgpt-session.js";
 import { openAiStatus } from "./openai-session.js";
@@ -14,7 +15,7 @@ import { approvedModelSpending } from "./approved-model-spending.js";
 export function configuredCredential(directory: string, provider: ProviderId) {
   if (provider !== "openrouter") throw new Error("ChatGPT uses account sign-in.");
   const config = loadAgent(directory);
-  if (!config.providerChain.includes(provider)) throw new Error("Provider is not configured for this agent.");
+  if (config.providerMode !== provider) throw new Error("Provider is not configured for this agent.");
   return { config, keySource: openRouterKeySource(config) };
 }
 

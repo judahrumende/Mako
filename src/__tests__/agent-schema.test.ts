@@ -1,0 +1,114 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { expect, it, vi } from "vitest";
+import { agentSchemaVersion, createDatabase, ensureAgentSchema } from "../state/database.js";
+import { SCHEMA_VERSION } from "../state/schema.js";
+import { JobStore } from "../state/jobs.js";
+import { initializeAgentDomains } from "../state/agent-schema.js";
+import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
+import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { agentDirectory } from "../fleet-paths.js";
+import { workspaceAgentWork } from "../jobs/workspace-reads.js";
+import { registerFileWork } from "../state/conversation-files.js";
+
+it("installs every agent domain once and upgrades a version 11 subset without losing work", () => {
+  const connection = createDatabase(":memory:");
+  try {
+    const db = connection.raw;
+    const schema = () => db.prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+    const initial = schema();
+    expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+    expect(initial.map(row => row.name)).toEqual(expect.arrayContaining([
+      "agent_jobs", "provider_usage", "chief_conversations", "work_sessions", "chief_delegations",
+      "conversation_file_operations", "conversation_mail_operations", "conversation_subagents", "learned_workflows",
+    ]));
+    initializeAgentDomains(db);
+    expect(schema()).toEqual(initial);
+    const id = new JobStore(db, false).enqueue("Keep my existing work.");
+    db.exec(`DROP TABLE conversation_subagents; DROP TABLE chief_delegated_file_reads;
+      DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+    expect(agentSchemaVersion(db)).toBe(11);
+    ensureAgentSchema(db);
+    expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+    expect(schema()).toEqual(initial);
+    expect(new JobStore(db, false).get(id)?.prompt).toBe("Keep my existing work.");
+  } finally {
+    connection.close();
+  }
+});
+
+it("does not publish a successful version after an unexpected migration error", () => {
+  const connection = createDatabase(":memory:");
+  try {
+    const db = connection.raw;
+    db.exec(`DROP TABLE chief_messages;
+      CREATE TABLE chief_messages (id TEXT PRIMARY KEY);
+      DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+    const before = db.prepare("SELECT sql FROM sqlite_master ORDER BY name").all();
+    expect(() => ensureAgentSchema(db)).toThrow();
+    expect(agentSchemaVersion(db)).toBe(11);
+    expect(db.prepare("SELECT sql FROM sqlite_master ORDER BY name").all()).toEqual(before);
+  } finally {
+    connection.close();
+  }
+});
+
+it("does not invent historical execution evidence when migrating absent evidence tables", () => {
+  const connection = createDatabase(":memory:");
+  try {
+    const db = connection.raw;
+    const id = "worker-chat-old";
+    new JobStore(db, false).enqueueOnce(id, "Earlier work", "Saved result");
+    db.exec(`DROP TABLE job_evidence_gaps; DROP TABLE chief_activity; DROP TABLE job_transitions;
+      DROP TABLE chief_response_draft; DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+    const read = (jobId: string) => {
+      const job = new JobStore(db, false).get(jobId);
+      if (!job) throw new Error("Job not found");
+      return jobExecutionEvidence(db, "alpha").detail(job);
+    };
+    const before = read(id);
+    expect(before.partialEvidence).toEqual(expect.arrayContaining(["activity", "transitions", "partialOutput"]));
+    ensureAgentSchema(db);
+    expect(read(id).partialEvidence).toEqual(expect.arrayContaining(before.partialEvidence));
+    expect(read(id).hasCommittedOutput).toBe(true);
+    const fresh = "worker-chat-new";
+    new JobStore(db, false).enqueueOnce(fresh, "New work", "New result");
+    expect(read(fresh).partialEvidence).toEqual([]);
+  } finally {
+    connection.close();
+  }
+});
+
+it("retains scoped historical gaps in both the job and inspector after migration", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-schema-coverage-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Fixture", openRouterKey: "fixture" });
+    const file = stateFile(agentDirectory("alpha"));
+    const db = new Database(file);
+    const jobId = "worker-chat-old";
+    const conversationId = "historical-conversation";
+    try {
+      const jobs = new JobStore(db, false);
+      jobs.enqueueOnce(jobId, "Earlier work", "Saved result");
+      jobs.enqueueOnce("new-job", "Unrelated work", "Other result");
+      db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, "Old work", 1);
+      registerFileWork(db, { jobId, agentId: "alpha", conversationId });
+      db.exec(`DROP TABLE job_evidence_gaps; DROP TABLE conversation_file_operations;
+        DROP TABLE conversation_mail_operations; DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+      const inspector = (id: string) => workspaceAgentWork("alpha", { kind: "job", id });
+      expect(inspector(jobId).evidenceAvailability).toMatchObject({ files: "unavailable", mail: "unavailable" });
+      ensureAgentSchema(db);
+      expect(inspector(jobId).evidenceAvailability).toMatchObject({ files: "unavailable", mail: "unavailable" });
+      expect(inspector("new-job").evidenceAvailability.files).toBe("available");
+      const job = new JobStore(db, false).get(jobId);
+      if (!job) throw new Error("Job not found.");
+      expect(jobExecutionEvidence(db, "alpha").detail(job).evidenceAvailability).toMatchObject({ files: "unavailable", mail: "unavailable" });
+    } finally { db.close(); }
+  } finally {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -230,6 +230,43 @@ export function rowList(rows, empty) {
   return rows.length ? el("ul", "ws-list", ...rows) : el("p", "ws-empty", empty);
 }
 
+export function jobTitle(prompt) {
+  const line = prompt.trim().split(/\r?\n/u)[0].replace(/\s+/gu, " ");
+  const sentence = /^.{8,72}?[.!?](?=\s|$)/u.exec(line)?.[0];
+  if (sentence) return sentence;
+  if (line.length <= 64) return line || "Agent job";
+  const space = line.lastIndexOf(" ", 64);
+  return line.slice(0, space > 35 ? space : 64) + "…";
+}
+
+export function jobRow(job) {
+  const item = row({
+    title: jobTitle(job.title ?? job.prompt ?? ""), subtitle: [job.agentName, job.activity, jobTime(job)].filter(Boolean).join(" · "),
+    href: jobTarget(job), end: jobStatus(job),
+  });
+  item.dataset.jobKey = `${job.agentId}/${job.id}`;
+  return item;
+}
+
+export const jobTarget = job => job.conversationId
+  ? job.agentId === "chief-of-staff" ? `/chief?chat=${encodeURIComponent(job.conversationId)}`
+    : `/agents?bot=${encodeURIComponent(job.agentId)}&chat=${encodeURIComponent(job.conversationId)}`
+  : jobPath(job.agentId, job.id);
+
+export function showWorkspacePage(root, ...nodes) {
+  root.replaceChildren(...nodes.filter(Boolean));
+  root.setAttribute("aria-busy", "false");
+}
+
+export function workspaceTabs(label, items, current) {
+  const result = el("nav", "ws-tabs", ...items.map(([id, text, path]) => {
+    const item = link(text, path);
+    return id === current ? setCurrent(item) : item;
+  }));
+  result.setAttribute("aria-label", label);
+  return result;
+}
+
 export function heading(title, description, action) {
   return el("header", "ws-heading", el("div", "", el("h1", "", title), description ? el("p", "", description) : null), action);
 }

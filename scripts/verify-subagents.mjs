@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
+import { createBrowserFixture, sendChatCompletion, toolCall as tool } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(process.cwd(), ".scratch", "subagent-browser-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const originalFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, "127.0.0.1");
-  return originalFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "subagent-browser-", allowPaid: undefined });
 const model = "z-ai/glm-5.3-flash-20260826";
-const tool = (name, args) => ({
-  id: crypto.randomUUID(), type: "function", function: { name, arguments: JSON.stringify(args) },
-});
 let release;
 const wait = new Promise(resolve => { release = resolve; });
 const requests = [];
@@ -35,21 +26,14 @@ const fixture = createServer(async (request, response) => {
     tool("write_file", { path: "child.txt", content: task }),
   ] : [];
   const content = turn === 3 || turn === 7 ? `Child result: ${task}` : `Parent incorporated: ${task}`;
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify({
+  sendChatCompletion(response, {
     id: `browser-child-${turn}`, model,
     usage: { prompt_tokens: 200, completion_tokens: 50, cost: 0.0000014 },
-    choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
-      message: calls.length ? { tool_calls: calls } : { content } }],
-  }));
+    message: calls.length ? { tool_calls: calls } : { content },
+  });
 });
-const listen = async server => {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let server, browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
+  await browserFixture.startProvider(fixture);
   const { createConfiguredAgent, setUnattended } = await import("../src/local-config.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const worker = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Make notes.", openRouterKey: "fixture" });
@@ -57,12 +41,10 @@ try {
   for (const directory of [worker, chief]) setUnattended(directory, {
     dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000,
   });
-  server = createDashboardServer();
-  const origin = await listen(server);
+  const origin = await browserFixture.listen(createDashboardServer());
   const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
-  browser = await engine.launch(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser(engine, engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -144,9 +126,5 @@ try {
   console.log("Subagents: real Worker and Chief child requests, model selection and budget blockers, live/settled provider identity, keyboard disclosure, focus, file evidence, reload and narrow layout passed.");
 } finally {
   release();
-  await browser?.close();
-  for (const instance of [server, fixture].filter(Boolean)) {
-    await new Promise(resolve => { instance.close(resolve); instance.closeAllConnections(); });
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

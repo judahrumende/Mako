@@ -2,17 +2,23 @@
 import { createRequire } from "node:module";
 import { agentDirectory, fleetDirectory, initializeAgent, loadAgent, setUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
-import { OPENROUTER_MODEL, readUsage, reconcileUsage, usageToReview } from "./inference/openrouter.js";
+import { OPENROUTER_MODEL } from "./inference/openrouter.js";
+import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
+import { agentIds } from "./fleet-paths.js";
+import { pauseFleet } from "./state/fleet-state.js";
+import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
 
 function inspect(id: string) {
   const directory = agentDirectory(id);
-  const { name, dailyLimitNanos, lifetimeLimitNanos, monthlyLimitNanos, businessAssignment } = loadAgent(directory);
+  const config = loadAgent(directory);
+  const { name, dailyLimitNanos, lifetimeLimitNanos } = config;
+  const monetary = approvedModelSpending(config).monetary;
   const db = createDatabase(stateFile(directory));
   try {
-    const jobs = new JobStore(db.raw);
+    const jobs = new JobStore(db.raw, false);
     const paused = jobs.pauseReason();
     const running = jobs.running();
     const next = jobs.next();
@@ -20,10 +26,10 @@ function inspect(id: string) {
       id, name, state: running ? "running" : paused ? "paused" : "waiting", paused,
       runningJob: running?.id, nextJob: next?.id, dueAt: next ? new Date(next.dueAt).toISOString() : null,
       spend: readUsage(db.raw), today: readUsage(db.raw, new Date().toISOString().slice(0, 10)),
-      ...(monthlyLimitNanos === undefined ? { dailyLimitNanos, lifetimeLimitNanos } : {
-        monthlyLimitNanos,
+      ...(monetary?.provider !== "openai" ? { dailyLimitNanos, lifetimeLimitNanos } : {
+        monthlyLimitNanos: monetary.budget.monthlyLimitNanos,
         month: readUsage(db.raw, `${new Date().toISOString().slice(0, 7)}-01`),
-        ...(businessAssignment ? { approvedPlanLimitNanos: businessAssignment.workerCapUsdCents * 10_000_000 } : {}),
+        ...(monetary.budget.approvedPlanLimitNanos === undefined ? {} : { approvedPlanLimitNanos: monetary.budget.approvedPlanLimitNanos }),
       }),
       needsReview: db.raw.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE state = 'needs_review'").pluck().get(),
     };
@@ -74,7 +80,6 @@ async function main(args: string[]): Promise<void> {
   }
   if (command === "fleet-pause" || command === "fleet-resume") {
     if (id) throw new Error("Use fleet-pause or fleet-resume without arguments.");
-    const { pauseFleet } = await import("./supervisor.js");
     pauseFleet(command === "fleet-pause");
     return;
   }
@@ -106,7 +111,6 @@ async function main(args: string[]): Promise<void> {
     return supervise(id === "--once");
   }
   if (command === "list" && !id) {
-    const { agentIds } = await import("./supervisor.js");
     console.log(JSON.stringify(agentIds().map(agent => {
       try { return inspect(agent); } catch { return { id: agent, state: "unavailable" }; }
     }), null, 2));
@@ -123,13 +127,12 @@ async function main(args: string[]): Promise<void> {
     loadAgent(directory);
     const db = createDatabase(stateFile(directory));
     try {
-      const jobs = new JobStore(db.raw);
+      const jobs = new JobStore(db.raw, false);
       switch (command) {
         case "jobs": console.log(JSON.stringify(jobs.recent(), null, 2)); break;
         case "job": {
           const job = jobs.get(value ?? "");
           if (!job) throw new Error("Job not found.");
-          const { jobAttempts } = await import("./inference/openrouter.js");
           console.log(JSON.stringify({ ...job, attempts: jobAttempts(db.raw, job.id) }, null, 2));
           break;
         }
@@ -143,7 +146,7 @@ async function main(args: string[]): Promise<void> {
         case "schedules": console.log(JSON.stringify(jobs.schedules(), null, 2)); break;
         case "skills": {
           const { LearnedSkills } = await import("./agent/learned-skills.js");
-          const skills = new LearnedSkills(db.raw);
+          const skills = new LearnedSkills(db.raw, false);
           if (!value) console.log(JSON.stringify(skills.list(), null, 2));
           else if (source === "off" || (source && /^[1-9]\d*$/.test(source))) {
             skills.select(value, source === "off" ? null : Number(source));

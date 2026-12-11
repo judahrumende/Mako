@@ -6,12 +6,13 @@ import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentConversation, dispatchAgentMessage } from "../dashboard/chief-service.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
-import { jobExecutionEvidence } from "../dashboard/job-execution-evidence.js";
+import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose } from "../state/subagents.js";
 import { citeSource, finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, researchEvidence, saveResearchAllowance, sourceEvidence } from "../state/conversation-research.js";
 import { beginMailOperation, finishMailOperation, initializeConversationMail, mailEvidence } from "../state/conversation-mail.js";
@@ -350,7 +351,9 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       submitAgentMessage("alpha", conversationId, { id: message, text: "Delegate work.", workMode: "files" });
       initializeSubagents(db);
       const jobs = new JobStore(db);
-      const job = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat")!;
+      const receipt = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat");
+      if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+      const job = receipt.job;
       const scope = { agentId: "alpha", conversationId, jobId: job.id };
       const completed = randomUUID(), child = randomUUID();
       startSubagent(db, scope, completed, "Completed sibling", "Review note",

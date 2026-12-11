@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
-import { initializeUsage, readUsage } from "../inference/openrouter.js";
+import { initializeUsage, readUsage, jobChainUsage, accountedCheckpointRow, hasUncheckpointedUsage, hasNonRejectedUsage } from "./provider-usage.js";
+import type { InferenceStop } from "../inference/client.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
-import { markInboxFailed, markInboxProcessed } from "./database.js";
+import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
 import { interruptSubagents } from "./subagents.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
@@ -35,32 +36,41 @@ export interface Job {
   inboxId: string | null;
   output: string | null;
   error: string | null;
+  failureKind?: JobFailureKind | null;
+  resolution?: "owner" | null;
   startedAt: number | null;
   finishedAt: number | null;
   lastEventAt: number | null;
   lastObservedAt: number | null;
 }
 
-interface JobUsage {
-  calls: number;
-  tokens: number;
-  workMs: number;
-  retries: number;
-}
+type JobFailureKind = InferenceStop["kind"] | "definitive-throttle" | "internal" | "recovery";
+export type JobFailure = { description: string; kind: JobFailureKind };
+export type ClaimResult =
+  | { kind: "fresh"; job: Job }
+  | { kind: "replay"; job: Job }
+  | { kind: "blocked"; reason?: "owner-review" };
 
 const fields = `id, trigger, prompt, due_at AS dueAt, state, attempts, claim,
   lease_until AS leaseUntil, effect_started AS effectStarted, inbox_id AS inboxId, output, error`;
 export const executionFreshMs = 20_000;
 const operatorResolution = "Resolved by operator.";
 
-export function jobResolvedByOwner(job: Pick<Job, "state" | "error">): boolean {
-  return (job.state === "succeeded" || job.state === "failed") && job.error === operatorResolution;
+export function jobResolvedByOwner(job: Pick<Job, "state" | "error" | "failureKind" | "resolution">): boolean {
+  return (job.state === "succeeded" || job.state === "failed") &&
+    (job.resolution === "owner" || job.failureKind == null && job.error === operatorResolution);
 }
 
 export function jobEvidenceFields(db: Database.Database): string {
   const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(agent_jobs)").all().map(column => column.name));
+  const failure = columns.has("failure_kind") ? "failure_kind" : "NULL";
+  const transitions = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(job_transitions)").all().map(column => column.name));
+  const resolution = transitions.has("job_id") && transitions.has("kind")
+    ? `CASE WHEN EXISTS (SELECT 1 FROM job_transitions WHERE job_id=agent_jobs.id AND kind='reviewResolved') THEN 'owner' ELSE NULL END`
+    : "NULL";
   return [["started_at", "startedAt"], ["finished_at", "finishedAt"], ["transition_at", "lastEventAt"],
-    ["observed_at", "lastObservedAt"]].map(([column, alias]) => `${columns.has(column!) ? column : "NULL"} AS ${alias}`).join(", ");
+    ["observed_at", "lastObservedAt"]].map(([column, alias]) => `${columns.has(column!) ? column : "NULL"} AS ${alias}`)
+    .concat(`${failure} AS failureKind`, `${resolution} AS resolution`).join(", ");
 }
 
 export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now = Date.now()) {
@@ -75,6 +85,7 @@ export const workerChatJobPrefix = "worker-chat-";
 export const chiefChatPromptLimit = 12_000;
 export type ConversationJobKind = "chief-chat" | "worker-chat";
 type SupervisedJobKind = "dashboard" | ConversationJobKind;
+type SupervisedClaimPolicy = { kind: "direct" } | { kind: "worker"; fleetPaused: boolean };
 
 export function conversationJobKind(agentId: string): ConversationJobKind {
   return agentId === "chief-of-staff" ? "chief-chat" : "worker-chat";
@@ -159,6 +170,7 @@ export class JobStore {
         ["finished_at", "INTEGER"],
         ["transition_at", "INTEGER"],
         ["observed_at", "INTEGER"],
+        ["failure_kind", "TEXT"],
       ]) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE agent_jobs ADD COLUMN ${name} ${definition}`);
       }
@@ -194,7 +206,7 @@ export class JobStore {
   failBeforeStart(id: string, error: string): void {
     this.db.transaction(() => {
       const now = Date.now();
-      const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, finished_at=?, transition_at=?
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, failure_kind='internal', finished_at=?, transition_at=?
         WHERE id=? AND state='queued' AND attempts=0`).run(error, now, now, id).changes;
       if (changed) this.recordTransition(id, null, "fail", "failed", now);
     }).immediate();
@@ -222,7 +234,7 @@ export class JobStore {
       const now = Date.now();
       this.db.prepare(`INSERT INTO job_transitions(job_id,kind,state,at)
         SELECT id,'scheduleStopped','failed',? FROM agent_jobs WHERE schedule_id = ? AND state = 'queued'`).run(now, id);
-      this.db.prepare(`UPDATE agent_jobs SET state = 'failed', error = 'Schedule stopped before dispatch.', finished_at = ?, transition_at = ?
+      this.db.prepare(`UPDATE agent_jobs SET state = 'failed', error = 'Schedule stopped before dispatch.', failure_kind='internal', finished_at = ?, transition_at = ?
         WHERE schedule_id = ? AND state = 'queued'`).run(now, now, id);
     }).immediate();
   }
@@ -319,36 +331,33 @@ export class JobStore {
     return (this.db.prepare("SELECT value FROM kv WHERE key = ?").get(pauseKey) as { value: string } | undefined)?.value;
   }
 
-  usage(id: string): JobUsage {
-    return this.db.prepare(`
-      WITH RECURSIVE history(id, parent_id, work_ms, retry_count) AS (
-        SELECT id, parent_id, work_ms, retry_count FROM agent_jobs WHERE id = ?
-        UNION ALL
-        SELECT p.id, p.parent_id, p.work_ms, p.retry_count FROM agent_jobs p JOIN history h ON p.id = h.parent_id
-      )
-      SELECT
-        (SELECT COUNT(*) FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS calls,
-        (SELECT COALESCE(SUM(MAX(COALESCE(reported_total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0),
-          CASE WHEN status IN ('pending','unresolved') THEN COALESCE(reserved_tokens, 0) ELSE 0 END)), 0)
-          FROM provider_usage WHERE job_id IN (SELECT id FROM history)) AS tokens,
-        COALESCE(SUM(work_ms), 0) AS workMs,
-        COALESCE(SUM(retry_count), 0) AS retries
-      FROM history
-    `).get(id) as JobUsage;
+  usage(id: string) {
+    return jobChainUsage(this.db, id);
   }
 
-  claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: SupervisedJobKind = "dashboard"): Job | undefined {
-    return this.db.transaction(() => {
-      if (this.pauseReason() || this.running()) return undefined;
+  claimQueued(now: number, leaseUntil: number): ClaimResult {
+    const job = this.claim(now, leaseUntil, true);
+    return job ? { kind: "fresh", job } : { kind: "blocked" };
+  }
+
+  claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: SupervisedJobKind = "dashboard",
+    policy: SupervisedClaimPolicy = { kind: "direct" }): ClaimResult {
+    return this.db.transaction((): ClaimResult => {
+      if (policy.kind === "worker") {
+        if (policy.fleetPaused || this.pauseReason() || this.reviews().length) return { kind: "blocked", reason: "owner-review" };
+      } else if (this.pauseReason() || this.running()) return { kind: "blocked" };
       const id = supervisedJobId(requestId, kind);
       const existing = this.get(id);
       if (existing) {
         if (existing.prompt !== prompt) throw new Error("This run ID belongs to a different task.");
-        if (existing.state !== "queued" || kind === "dashboard") return existing;
-      } else {
+        if (existing.state !== "queued" || kind === "dashboard") return { kind: "replay", job: existing };
+      }
+      if (policy.kind === "worker" && (this.pauseReason() || this.running())) return { kind: "blocked" };
+      if (!existing) {
         this.insert("operator", prompt, now, undefined, undefined, id);
       }
-      return this.claim(now, leaseUntil, true, id);
+      const job = this.claim(now, leaseUntil, true, id);
+      return job ? { kind: "fresh", job } : { kind: "blocked" };
     }).immediate();
   }
 
@@ -363,7 +372,7 @@ export class JobStore {
       this.db.prepare(`
         UPDATE agent_jobs SET state = 'running', claim = ?, lease_until = ?, claim_started_at = ?,
           started_at = ?, finished_at = NULL, transition_at = ?, observed_at = ?,
-          attempts = attempts + 1, error = NULL WHERE id = ?
+          attempts = attempts + 1, error = NULL, failure_kind = NULL WHERE id = ?
       `).run(claim, deadline, now, now, now, now, next.id);
       this.recordTransition(next.id, claim, "claim", "running", now);
       return this.get(next.id);
@@ -389,12 +398,9 @@ export class JobStore {
     return typeof row === "string" ? JSON.parse(row) : undefined;
   }
 
-  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint): void {
+  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint, watermark: "response" | "collected-helpers" = "response"): void {
     this.db.transaction(() => {
-      const usage = this.db.prepare(`
-        SELECT rowid FROM provider_usage WHERE job_id = ? AND request_id = ? AND status = 'actual'
-      `).pluck().get(job.id, requestId);
-      if (typeof usage !== "number") throw new Error("Checkpoint requires an accounted response.");
+      const usage = accountedCheckpointRow(this.db, job.id, requestId, watermark);
       const result = this.db.prepare(`
         UPDATE agent_jobs SET effect_started = 0 WHERE id = ? AND state = 'running' AND claim = ?
       `).run(job.id, job.claim);
@@ -416,7 +422,8 @@ export class JobStore {
     assertWorkerLease(lease, this.db.name);
     const job = this.running();
     if (!job) return;
-    this.interrupt(job, "Previous worker stopped before completing this job.", isSupervisedJob(job.id) ? "fail" : "retry", maxRetries, true);
+    this.interrupt(job, { kind: "recovery", description: "Previous worker stopped before completing this job." },
+      isSupervisedJob(job.id) ? "fail" : "retry", maxRetries, true);
     if (readUsage(this.db).unresolved) this.pause("Provider usage needs operator reconciliation.");
   }
 
@@ -425,7 +432,7 @@ export class JobStore {
       const job = this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ? AND state = 'needs_review'`).get(id) as Job | undefined;
       if (!job) throw new Error("No job with that ID needs review.");
       const now = Date.now();
-      this.db.prepare("UPDATE agent_jobs SET state = ?, error = ?, finished_at = ?, transition_at = ? WHERE id = ?").run(state, operatorResolution, now, now, id);
+      this.db.prepare("UPDATE agent_jobs SET state = ?, error = ?, failure_kind = NULL, finished_at = ?, transition_at = ? WHERE id = ?").run(state, operatorResolution, now, now, id);
       this.recordTransition(id, null, "reviewResolved", state, now);
       this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(id);
       if (job.inboxId) {
@@ -438,11 +445,12 @@ export class JobStore {
   retryThrottled(id: string): boolean {
     return this.db.transaction(() => {
       const job = this.db.prepare(`SELECT 1 FROM agent_jobs WHERE id = ? AND state = 'failed'
-        AND effect_started = 0 AND error LIKE '% returned HTTP 429.'
-        AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id = agent_jobs.id AND status <> 'rejected')`).get(id);
-      if (!job) return false;
+        AND effect_started = 0 AND (failure_kind = 'definitive-throttle'
+        OR (failure_kind IS NULL AND error LIKE '% returned HTTP 429.'))
+        AND NOT EXISTS (SELECT 1 FROM job_transitions WHERE job_id=agent_jobs.id AND kind='reviewResolved')`).get(id);
+      if (!job || hasNonRejectedUsage(this.db, id)) return false;
       const now = Date.now();
-      const changed = this.db.prepare(`UPDATE agent_jobs SET state = 'queued', error = NULL, due_at = ?, retry_count = 0,
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state = 'queued', error = NULL, failure_kind = NULL, due_at = ?, retry_count = 0,
         finished_at = NULL, transition_at = ?, observed_at = NULL
         WHERE id = ? AND state = 'failed'`).run(now, now, id).changes === 1;
       if (changed) this.recordTransition(id, null, "retry", "queued", now);
@@ -450,19 +458,18 @@ export class JobStore {
     }).immediate();
   }
 
-  interrupt(job: Job, error: string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {
+  interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {
     return this.db.transaction(() => {
-      const chargedOrUnknown = this.db.prepare(`
-        SELECT 1 FROM provider_usage WHERE job_id = ? AND status IN ('actual', 'pending', 'unresolved')
-          AND rowid > COALESCE((SELECT usage_row FROM job_checkpoints WHERE job_id = ?), 0) LIMIT 1
-      `).get(job.id, job.id);
+      const chargedOrUnknown = hasUncheckpointedUsage(this.db, job.id);
+      const error = typeof failure === "string" ? failure : failure.description;
+      const failureKind = typeof failure === "string" ? null : failure.kind;
       const current = this.running();
       const retries = this.usage(job.id).retries;
       let state: JobState = action === "fail" || (action === "retry" && retries >= maxRetries) ? "failed" : "queued";
       if (chargedOrUnknown || current?.effectStarted) state = "needs_review";
       const retry = action === "retry" && state === "queued";
       const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
-      this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action);
+      this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action, failureKind);
       interruptSubagents(this.db, job.id, error);
       if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
       if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
@@ -480,14 +487,15 @@ export class JobStore {
     this.db.prepare("INSERT INTO job_transitions(job_id,claim,kind,state,at) VALUES (?,?,?,?,?)").run(id, claim, kind, state, at);
   }
 
-  private transition(job: Job, state: JobState, output: string | null, error: string | null = null, dueAt = job.dueAt, kind = "complete"): void {
+  private transition(job: Job, state: JobState, output: string | null, error: string | null = null, dueAt = job.dueAt, kind = "complete",
+    failureKind: JobFailureKind | null = null): void {
     const now = Date.now();
     const result = this.db.prepare(`
-      UPDATE agent_jobs SET state = ?, output = ?, error = ?, due_at = ?, claim = NULL, lease_until = NULL
+      UPDATE agent_jobs SET state = ?, output = ?, error = ?, failure_kind = ?, due_at = ?, claim = NULL, lease_until = NULL
         , work_ms = work_ms + COALESCE(MAX(0, MIN(?, lease_until) - claim_started_at), 0), claim_started_at = NULL,
         finished_at = ?, transition_at = ?, observed_at = NULL
       WHERE id = ? AND state = 'running' AND claim = ?
-    `).run(state, output, error, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
+    `).run(state, output, error, failureKind, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
     if (result.changes !== 1) throw new Error("Job claim lost.");
     this.recordTransition(job.id, job.claim, kind, state, now);
   }

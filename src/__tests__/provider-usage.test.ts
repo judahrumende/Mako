@@ -1,0 +1,97 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDatabase } from "../state/database.js";
+import { JobStore } from "../state/jobs.js";
+import { jobAttempts, readUsage, reconcileUsage, usageToReview } from "../state/provider-usage.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
+import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+
+let home: string;
+beforeEach(() => {
+  home = mkdtempSync(path.join(tmpdir(), "provider-ledger-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  privateWrite("chatgpt-session.json", JSON.stringify({
+    clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
+    refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+    refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+  }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
+
+it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and review evidence on %s across all completion states", async provider => {
+  const db = createDatabase(":memory:");
+  try {
+    const jobs = new JobStore(db.raw);
+    const jobId = jobs.enqueue("Draft the local fixture.");
+    const model = provider === "openrouter" ? OPENROUTER_MODEL : provider === "openai" ? "gpt-6-luna" : "gpt-6.2-sol";
+    for (const result of ["rejected", "answered", "unusable", "partial"] as const) {
+      const requestId = `${provider}-${result}`;
+      const transport: typeof fetch = async input => {
+        if (String(input).endsWith("/input_tokens")) return Response.json({ input_tokens: 40 });
+        if (result === "rejected") return new Response(null, { status: 429 });
+        if (provider === "openrouter") return Response.json({
+          id: requestId, model, usage: {
+            prompt_tokens: 40, completion_tokens: result === "partial" ? undefined : 5,
+            cost: 0.0000075, prompt_tokens_details: { cached_tokens: 2 },
+          }, choices: result === "unusable" ? [] : [{ message: { content: "Done." }, finish_reason: "stop" }],
+        });
+        return new Response(`data: ${JSON.stringify({
+          type: "response.completed", response: {
+            id: requestId, model,
+            usage: { input_tokens: 40, output_tokens: result === "partial" ? undefined : 5, input_tokens_details: { cached_tokens: 2 } },
+            output: result === "unusable" ? [] : [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
+          },
+        })}\n\n`);
+      };
+      const context = { db: db.raw, jobId, transport };
+      const inference = provider === "openrouter"
+        ? createOpenRouter({ ...context, apiKey: "fixture", dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 10_000_000 })
+        : provider === "openai"
+          ? createOpenAi(context, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 })
+          : createChatGpt(context);
+      const request = inference.chat(messages);
+      if (result === "answered") await expect(request).resolves.toMatchObject({ message: { content: "Done." } });
+      else if (result === "rejected") await expect(request).rejects.toMatchObject({ reason: "definitive-throttle" });
+      else await expect(request).rejects.toMatchObject({ kind: result === "partial" ? "usage" : "transport" });
+      const attempts = jobAttempts(db.raw, jobId);
+      const attempt = attempts.at(-1)!;
+      const charged = provider === "chatgpt" ? null : 7_500;
+      expect(attempt).toMatchObject({ provider, requestedModel: model, purpose: "agent_turn",
+        status: result === "rejected" ? "rejected" : result === "partial" ? "unresolved" : "actual",
+        answered: result === "answered" ? 1 : 0,
+      });
+      if (result === "answered" || result === "unusable") {
+        expect(attempt).toMatchObject({ requestId, reportedModel: model, recordedModel: model,
+          costNanos: charged, inputTokens: 40, outputTokens: 5, cachedTokens: 2 });
+      }
+      if (result === "partial" && provider === "openrouter") {
+        expect(attempt).toMatchObject({ requestId, reportedModel: model, inputTokens: 40, outputTokens: null, costNanos: 7_500 });
+      }
+      if (result === "partial" && provider !== "openrouter") {
+        expect(attempt).toMatchObject({ requestId: null, reportedModel: null, costNanos: null });
+      }
+      const reviews = usageToReview(db.raw);
+      expect(reviews.some(row => row.attemptId === attempt.id))
+        .toBe(result === "partial" || provider === "chatgpt" && result !== "rejected");
+      expect(attempt.failureReason !== null).toBe(result !== "answered");
+      if (result === "partial") {
+        await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "usage" });
+        expect(jobAttempts(db.raw, jobId)).toHaveLength(4);
+        reconcileUsage(db.raw, attempt.id, 7_500);
+        expect(jobAttempts(db.raw, jobId).at(-1)).toMatchObject({ status: "actual", answered: 0, costNanos: 7_500 });
+      }
+    }
+    expect(readUsage(db.raw)).toMatchObject({ attempts: 4, calls: 1, unresolved: 0 });
+  } finally {
+    db.close();
+  }
+});

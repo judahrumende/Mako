@@ -12,7 +12,7 @@ import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { work } from "../agent/worker.js";
 import { LearnedSkills } from "../agent/learned-skills.js";
-import { pauseFleet } from "../supervisor.js";
+import { pauseFleet } from "../state/fleet-state.js";
 
 it("runs coalesced recurring jobs and uses a workflow learned from two verified reports", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-runtime-test-"));

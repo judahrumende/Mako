@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { financeStore } from "../manual-finance.js";
+import { growthAccounting } from "../growth-accounting.js";
 
 it("reserves approvals across agents, keeps operating cash, and applies the reinvestment cap", () => {
   const db = new Database(":memory:");
@@ -84,5 +85,39 @@ it("records one net merchant deposit for two exact allocations and retains actua
     expect(finance.orderPayments(agent)).toMatchObject([{ reference: third.reference }]);
     expect(finance.budget()).toMatchObject({ revenueCents: 32442, cardDebitsCents: 30400 });
     expect(finance.receipts(agent)).toHaveLength(2);
+  } finally { db.close(); }
+});
+
+it("uses the same active card evidence for exact order matching and growth acceptance", () => {
+  const db = new Database(":memory:");
+  try {
+    const finance = financeStore(db);
+    const growth = growthAccounting(db);
+    const agent = "chief-of-staff";
+    const reference = "APROUTE";
+    const now = Date.now();
+    finance.bindCardRoute({ reference, agent, merchantReference: "merchant-route", amountCents: 29900 });
+    const batch = finance.settleCardBatch({
+      batchId: "net-route", statementId: "net-statement", amountCents: 29481, receivedAt: now - 1000,
+      rows: [{ reference, merchantReference: "merchant-route", transactionId: "route-transaction",
+        grossCents: 29900, feeCents: 419, verifiedAt: now }],
+    });
+    const invoice = { reference, agent, amountCents: 29900 };
+    expect(finance.exactPayment(invoice, now)).toMatchObject({ rail: "card", feeCents: 419 });
+    expect(finance.exactPayment({ ...invoice, rail: "bank" }, now)).toBeUndefined();
+    expect(finance.exactPayment({ reference: batch, agent, amountCents: 29481 }, now)).toBeUndefined();
+    const accepted = { reference, customerId: "fixture", kind: "audit" as const, period: null,
+      evidence: "Verified customer acceptance", acceptedAt: now, deliveryCostCents: 100, gstCents: 0 };
+    growth.accept(accepted, now);
+    expect(growth.accepted(now)).toMatchObject([{ reference, amountCents: 29900 }]);
+    expect(growth.accepted(now + 300_001)).toEqual([]);
+    expect(finance.exactPayment(invoice, now + 300_001)).toBeUndefined();
+    db.prepare("UPDATE bank_card_routes SET amountCents=29899 WHERE reference=?").run(reference);
+    expect(finance.exactPayment(invoice, now)).toBeUndefined();
+    expect(growth.accepted(now)).toEqual([]);
+    expect(() => growth.accept(accepted, now)).toThrow("active paid delivery");
+    expect(growth.acceptanceHistory()).toMatchObject([{ reference, deliveryCostCents: 100 }]);
+    expect(finance.receipts(agent)).toMatchObject([{ reference: batch, amountCents: 29481 }]);
+    expect(finance.cardFeeHistory()).toMatchObject([{ reference, feeCents: 419 }]);
   } finally { db.close(); }
 });

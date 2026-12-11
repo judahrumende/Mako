@@ -3,7 +3,7 @@ import { requiresCommercialMailReview } from "../sales.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { OrdinarySendBlocked } from "../state/ordinary-mail.js";
 import type { LocalMailDraft } from "../state/conversation-mail.js";
-import { ownerTaskEvidence } from "../dashboard/delegation-records.js";
+import { ownerTaskEvidence } from "../conversations/delegation-records.js";
 
 type Draft = LocalMailDraft & { threadId: string | null; jobId: string };
 

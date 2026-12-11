@@ -1,6 +1,7 @@
-import Database from "better-sqlite3";
+import { createDatabase } from "../state/database.js";
 import { expect, it, vi } from "vitest";
-import { createOpenRouter, OPENROUTER_MODEL, readUsage } from "../inference/openrouter.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
+import { readUsage } from "../state/provider-usage.js";
 
 const messages = [{ role: "user" as const, content: "Fixture" }];
 const usage = {
@@ -13,7 +14,7 @@ const answer = {
 };
 
 it("pins the model, passes tool IDs and planner format, and records actual cost before blocking another call", async () => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   try {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json(answer));
     const inference = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 12_345, lifetimeLimitNanos: 20_000, transport });
@@ -37,7 +38,7 @@ it("pins the model, passes tool IDs and planner format, and records actual cost 
 });
 
 it.each([[401, "auth"], [402, "budget"], [200, "usage"]])("stops after HTTP %i without retrying or finding another key", async (status, kind) => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   try {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...answer, usage: undefined }, { status }));
     const inference = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 20_000, lifetimeLimitNanos: 20_000, transport });
@@ -51,7 +52,7 @@ it.each([[401, "auth"], [402, "budget"], [200, "usage"]])("stops after HTTP %i w
 });
 
 it.each([null, 0.01])("rejects a missing or oversized key cap (%s) before sending a model request", async (limit) => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   try {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: { limit, limit_remaining: limit } }));
     const inference = createOpenRouter({
@@ -67,7 +68,7 @@ it.each([null, 0.01])("rejects a missing or oversized key cap (%s) before sendin
 });
 
 it("records the charge but rejects output without a confirmed model", async () => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   try {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...answer, model: undefined }));
     const inference = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 20_000, lifetimeLimitNanos: 20_000, transport });
@@ -80,7 +81,7 @@ it("records the charge but rejects output without a confirmed model", async () =
 });
 
 it("uses the same capped key for the metadata check and the pinned request", async () => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   try {
     const transport = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ data: { limit: 0.00002, limit_remaining: 0.00002 } }))
@@ -99,7 +100,7 @@ it("uses the same capped key for the metadata check and the pinned request", asy
 });
 
 it("does not treat a pending attempt from another client as a live reservation", async () => {
-  const db = new Database(":memory:");
+  const db = createDatabase(":memory:").raw;
   let release = () => {};
   const wait = new Promise<void>(resolve => { release = resolve; });
   const transport = vi.fn<typeof fetch>(async () => { await wait; return Response.json(answer); });

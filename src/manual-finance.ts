@@ -5,6 +5,7 @@ import { fleetDirectory } from "./fleet-paths.js";
 import { growthAccounting } from "./growth-accounting.js";
 import { growthCostFingerprint } from "./growth-cost-sources.js";
 import { cardSettlement, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
+import { activePayments, exactPayment } from "./payment-evidence.js";
 
 const maxCents = 100_000_000;
 
@@ -52,17 +53,35 @@ export function withFinance<T>(action: (finance: ReturnType<typeof financeStore>
   return withFinanceDatabase((_db, finance) => action(finance));
 }
 
-export function withFinanceDatabase<T>(action: (db: Database.Database, finance: ReturnType<typeof financeStore>) => T): T {
-  const root = fleetDirectory();
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, "manual-finance.db");
-  const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
+function financeFile() { return path.join(fleetDirectory(), "manual-finance.db"); }
+
+function checkFinanceFile(file: string, flags: number) {
+  const fd = fs.openSync(file, flags | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error("Use a dedicated finance database file.");
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function readFinanceDatabase<T>(action: (db: Database.Database) => T): T | undefined {
+  const file = financeFile();
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  checkFinanceFile(file, 0);
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    return db.transaction(() => action(db))();
+  } finally {
+    db.close();
+  }
+}
+
+export function withFinanceDatabase<T>(action: (db: Database.Database, finance: ReturnType<typeof financeStore>) => T): T {
+  const root = fleetDirectory();
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const file = financeFile();
+  checkFinanceFile(file, fs.constants.O_CREAT);
   const db = new Database(file);
   try {
     return action(db, financeStore(db, checkRevenueExpansion, true));
@@ -114,9 +133,9 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     };
   }
 
-  function cashCapital() {
+  function cashCapital(sourceFingerprint = growthCostFingerprint(), now = Date.now()) {
     const base = baseBudget();
-    const capital = growth.capital(base, growthCostFingerprint());
+    const capital = growth.capital(base, sourceFingerprint, now);
     return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
   }
 
@@ -153,11 +172,14 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     bindCardRoute: db.transaction((route: CardRoute) => cards.bind(route)).immediate,
     releaseFailedCardRoute: db.transaction((reference: string, merchantReference: string) => cards.releaseFailed(reference, merchantReference)).immediate,
     markCardPayment: (merchantReference: string, active: boolean) => cards.mark(merchantReference, active),
-    orderPayments(agent: string): { reference: string; amountCents: number; receivedAt: number; feeCents?: number }[] {
-      return [...finance.receipts(agent).filter(row => !row.reference.startsWith("CARD-")), ...cards.active(agent)];
+    orderPayments(agent: string, now = Date.now()) {
+      return activePayments(db, now, { agent });
     },
-    orderReversals(agent: string): Set<string> {
-      return new Set([...finance.reversed(agent), ...cards.reversed(agent).map(row => row.reference)]);
+    exactPayment(terms: Parameters<typeof exactPayment>[1], now = Date.now()) {
+      return exactPayment(activePayments(db, now, terms), terms);
+    },
+    orderReversals(agent: string, now = Date.now()): Set<string> {
+      return new Set([...finance.reversed(agent), ...cards.reversed(agent, now).map(row => row.reference)]);
     },
     settleCardBatch: db.transaction((input: { batchId: string; statementId: string; amountCents: number; receivedAt: number; rows: CardAllocation[];
       adjustments?: Omit<CardAdjustment, "batchReference" | "receivedAt">[] }): string => {

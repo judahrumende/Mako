@@ -1,6 +1,6 @@
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
-import { issueDashboardOrder, runOrders } from "../order-operations.js";
+import { bankPayment, issueDashboardOrder, orderOperations } from "../order-operations.js";
 import { salesInvoiceTexts } from "../sales.js";
 
 export async function manualPayments(agent: string | null, payload?: unknown) {
@@ -11,12 +11,14 @@ export async function manualPayments(agent: string | null, payload?: unknown) {
       budget: finance.budget(),
       purchases: finance.purchases().filter(request => agent === null || request.agent === agent),
     }));
-    const orders = agent === null ? [] : await runOrders(agent, ["list"]);
-    if (agent === "chief-of-staff" && Array.isArray(orders)) {
-      const texts = new Map(salesInvoiceTexts().map(row => [row.orderId, row.body]));
+    const orders = agent === null ? [] : await orderOperations(agent).list();
+    if (agent === "chief-of-staff") {
+      const texts = new Map(salesInvoiceTexts().map(row => [row.orderId, row]));
       return { ...overview, orders: orders.map(order => {
-        const body = texts.get(order.id);
-        return { ...order, invoiceText: order.cardReference && !body?.includes(order.cardReference) ? null : body ?? null };
+        const invoice = texts.get(order.id);
+        const matches = order.cardReference ? invoice?.paymentRoute === "card" && invoice.cardReference === order.cardReference
+          : invoice?.paymentRoute === "bank";
+        return { ...order, invoiceText: matches ? invoice?.body ?? null : null };
       }) };
     }
     return { ...overview, orders };
@@ -36,23 +38,23 @@ export async function manualPayments(agent: string | null, payload?: unknown) {
     case "confirm":
       if (agent !== null && typeof fields.id === "string" && typeof fields.statementId === "string" &&
           typeof fields.amount === "string" && typeof fields.date === "string" && fields.confirmed === true) {
-        return runOrders(agent, ["confirm-payment", fields.id, fields.statementId, fields.amount, fields.date]);
+        return orderOperations(agent).settle(fields.id, bankPayment(fields.statementId, fields.amount, fields.date));
       }
       break;
     case "prepare-delivery":
-      if (agent !== null && typeof fields.id === "string") return runOrders(agent, ["prepare-delivery", fields.id]);
+      if (agent !== null && typeof fields.id === "string") return orderOperations(agent).prepareDelivery(fields.id);
       break;
     case "retry":
-      if (agent !== null && typeof fields.id === "string") return runOrders(agent, ["retry", fields.id]);
+      if (agent !== null && typeof fields.id === "string") return orderOperations(agent).retry(fields.id);
       break;
     case "reverse":
       if (agent !== null && typeof fields.id === "string" && typeof fields.reason === "string" && fields.confirmed === true) {
-        return runOrders(agent, ["reverse-payment", fields.id, fields.reason]);
+        return orderOperations(agent).reverse(fields.id, fields.reason);
       }
       break;
     case "record-delivery":
       if (agent !== null && typeof fields.id === "string" && typeof fields.receipt === "string") {
-        return runOrders(agent, ["record-delivery", fields.id, fields.receipt]);
+        return orderOperations(agent).recordDelivery(fields.id, fields.receipt);
       }
       break;
     case "approved":

@@ -11,6 +11,8 @@ import { agentDirectory, createConfiguredAgent, initializeAgent, setUnattended, 
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { saveResearchAllowance } from "../state/conversation-research.js";
+import { JobStore } from "../state/jobs.js";
+import { pauseFleet } from "../state/fleet-state.js";
 
 it("keeps worker response links focused while streaming and preserves saved conversations when source storage fails", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-conversation-recovery-"));
@@ -754,3 +756,196 @@ it("retains loaded row order through transcript gaps and ignores obsolete earlie
     expect(after).toEqual({ selection: { id: second, automatic: false }, texts: ["Current selection"], cursor: null });
   });
 }, 90000);
+
+
+it("keeps separate Jobs rows across repeated polls, reordering and status changes", async () => {
+  await withRecoveryDashboard(async (page, origin) => {
+    const now = Date.now();
+    const conversationId = randomUUID();
+    const job = (id: string, title: string, agentId = "alpha", finishedAt: number | null = now) => ({ id, title, agentId, agentName: agentId,
+      conversationId, state: "succeeded", dueAt: now - 10000, finishedAt, hasCommittedOutput: true });
+    const first = job("first", "First message"), second = job("second", "Second message");
+    const other = job("first", "Other agent message", "beta");
+    const moving = { ...job("moving", "Moving job"), state: "queued", finishedAt: null, hasCommittedOutput: false };
+    let records = [first, second, other, moving];
+    let reads = 0;
+    await page.route(`${origin}/api/jobs?group=all`, route => {
+      reads++;
+      return route.fulfill({ json: { jobs: records, partial: [], next: null } });
+    });
+    await page.goto(`${origin}/jobs`);
+    const list = page.locator("#workspace-view .ws-list li");
+    const secondLink = list.filter({ hasText: "Second message" }).locator("a");
+    await secondLink.waitFor();
+    const saved = await secondLink.elementHandle();
+    if (!saved) throw new Error("Expected a visible second row");
+    const movingLink = list.filter({ hasText: "Moving job" }).locator("a");
+    const movingNode = await movingLink.elementHandle();
+    if (!movingNode) throw new Error("Expected a visible moving row");
+    await secondLink.focus();
+    async function poll() {
+      const response = page.waitForResponse(response => response.url() === `${origin}/api/jobs?group=all`);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await response;
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    }
+    for (let i = 0; i < 4; i++) {
+      await poll();
+      expect(await list.count()).toBe(4);
+      expect(await secondLink.getAttribute("href")).toBe(`/agents?bot=alpha&chat=${conversationId}`);
+      expect(await list.filter({ hasText: "First message" }).locator("a").getAttribute("href")).toBe(await secondLink.getAttribute("href"));
+      expect(await saved.evaluate(node => node.isConnected && document.activeElement === node)).toBe(true);
+    }
+    records = [{ ...moving, state: "succeeded", finishedAt: now + 2000, hasCommittedOutput: true }, second, other];
+    await movingLink.focus();
+    await poll();
+    expect(await list.locator("strong").allTextContents()).toEqual(["Moving job", "Second message", "Other agent message"]);
+    expect(await saved.evaluate(node => node.isConnected)).toBe(true);
+    expect(await movingNode.evaluate(node => node.isConnected && document.activeElement === node)).toBe(true);
+    expect(reads).toBeGreaterThanOrEqual(6);
+
+    const db = new Database(stateFile(agentDirectory("alpha")));
+    try {
+      const jobs = new JobStore(db);
+      jobs.enqueueOnce("record-one", "Recorded first", "Actual first result");
+      jobs.enqueueOnce("record-two", "Recorded second");
+      jobs.failBeforeStart("record-two", "Fixture failure");
+    } finally { db.close(); }
+    let redundantReads = 0;
+    await page.route(`${origin}/api/jobs?agent=alpha`, route => {
+      redundantReads++;
+      return route.fulfill({ json: { jobs: [{ ...first, id: "record-two" }, { ...moving, id: "record-one" }], partial: [] } });
+    });
+    await page.goto(`${origin}/agents/alpha?tab=jobs`);
+    const recent = page.locator("#job-list .job-entry");
+    await recent.filter({ hasText: "Recorded first" }).waitFor();
+    const one = recent.filter({ hasText: "Recorded first" });
+    const two = recent.filter({ hasText: "Recorded second" });
+    expect(await one.locator(".ws-status").textContent()).toBe("Completed");
+    expect(await two.locator(".ws-status").textContent()).toBe("Failed");
+    await one.getByText("View result", { exact: true }).click();
+    expect(await one.locator(".job-draft").textContent()).toBe("Actual first result");
+    await expect.poll(() => page.locator("#agent-overview").textContent()).toContain("Recent outputs");
+    expect(redundantReads).toBe(0);
+    expect(await one.getByRole("link", { name: "Open job" }).getAttribute("href")).toBe("/jobs/alpha/record-one");
+    const resultNode = await one.elementHandle();
+    if (!resultNode) throw new Error("Expected a recorded result row");
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Pause future jobs" }).click();
+    await page.getByRole("button", { name: "Resume jobs" }).waitFor();
+    expect(await resultNode.evaluate(node => node.isConnected && node.querySelector("details")?.open)).toBe(true);
+    expect(await one.locator(".job-draft").textContent()).toBe("Actual first result");
+  });
+}, 30000);
+
+it("shares Chief overview requests, retains the confirmed record after failure and resumes on visibility", async () => {
+  await withRecoveryDashboard(async (page, origin) => {
+    const { post, read } = api(origin);
+    const id = randomUUID();
+    await post("/api/chief/conversations", { id, title: "Retained fixture conversation" });
+    const initial = await read("/api/chief/overview");
+    const now = Date.now();
+    const snapshot = { ...initial, active: [{ id: "fixture-active", agentId: "chief-of-staff", agentName: "Chief of Staff", title: "Recorded work", state: "running", fresh: true, activity: "Preparing response", dueAt: now, startedAt: now, lastObservedAt: now }] };
+    for (const routePath of ["/chief", "/agents?bot=chief-of-staff"]) {
+      let active = 0, maximum = 0, requests = 0;
+      let release!: () => void;
+      const first = new Promise<void>(resolve => { release = resolve; });
+      let fail = false;
+      const overviewRoute = `${origin}/api/chief/overview`;
+      await page.route(overviewRoute, async route => {
+        requests++; active++; maximum = Math.max(active, maximum);
+        try {
+          if (requests === 1) await first;
+          if (fail) { fail = false; await route.abort(); }
+          else await route.fulfill({ json: { ...snapshot, checkedAt: Date.now() } });
+        } finally { active--; }
+      });
+      await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => requests).toBeGreaterThan(0);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      release();
+      await expect.poll(() => page.locator("#chief-status").textContent()).toContain("Running");
+      const status = routePath === "/chief" ? page.locator(".ws-chief-status") : page.locator(".agents-bot-row[aria-current=true]");
+      expect(await status.textContent()).toMatch(/Running|working/i);
+      const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+      await editor.fill("Preserve this unsent draft.");
+      // Hold the failed observation until the next visibility event, not the active polling clock.
+      await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect.poll(() => active).toBe(0);
+      fail = true;
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: false });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await expect.poll(() => page.locator("#chief-status").textContent()).toBe("Status unavailable");
+      await expect.poll(() => status.textContent()).toContain("Status unavailable");
+      expect(await editor.inputValue()).toBe("Preserve this unsent draft.");
+      expect(await page.getByRole("link", { name: "Retained fixture conversation", exact: true }).count()).toBeGreaterThan(0);
+      await expect.poll(() => page.locator("#chief-status").textContent(), { timeout: 10000 }).toContain("Running");
+      expect(maximum).toBe(1);
+      await page.unroute(overviewRoute);
+    }
+  });
+}, 30000);
+
+it("keeps the intentional Chief and Worker pause policies for new and recovered messages", async () => {
+  await withRecoveryDashboard(async (page, origin) => {
+    pauseFleet(true);
+    for (const { agentId, canSend } of [{ agentId: "chief-of-staff", canSend: false }, { agentId: "alpha", canSend: true }]) {
+      const chief = agentId === "chief-of-staff";
+      const base = chief ? "/api/chief/conversations" : `/api/agents/${agentId}/conversations`;
+      const route = chief ? "/chief" : `/agents?bot=${agentId}`;
+      await page.goto(`${origin}${route}`);
+      const editor = page.getByRole("textbox", { name: chief ? "Message your Chief of Staff" : `Message ${agentId}` });
+      const send = page.getByRole("button", { name: "Send message" });
+      const retry = page.getByRole("button", { name: "Retry same message" });
+      await page.getByText(chief ? "Work is paused." : "Agent paused or needs review. Messages will wait for dispatch.", { exact: true }).waitFor();
+      await page.getByLabel("Conversation work mode").selectOption("text");
+      const text = `  A paused ${agentId} message.  `;
+      await editor.fill(text);
+      await expect.poll(() => send.isEnabled()).toBe(canSend);
+      expect(await editor.isEditable()).toBe(true);
+      let payload: unknown;
+      await page.route(`${origin}${base}/messages`, async intercepted => {
+        payload = intercepted.request().postDataJSON();
+        await intercepted.abort();
+      });
+      if (canSend) {
+        await send.click();
+        await retry.waitFor();
+        expect(await retry.isEnabled()).toBe(true);
+        expect(payload).toMatchObject({ text, workMode: "text", modelSelection: null });
+        expect(await editor.isEditable()).toBe(false);
+      } else {
+        expect(payload).toBeUndefined();
+        pauseFleet(false);
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await expect.poll(() => send.isEnabled()).toBe(true);
+        await send.click();
+        await retry.waitFor();
+        pauseFleet(true);
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await expect.poll(() => retry.isDisabled()).toBe(true);
+        expect(payload).toMatchObject({ text, workMode: "text", modelSelection: null });
+      }
+      await page.unroute(`${origin}${base}/messages`);
+    }
+  });
+}, 30000);
+
+
+it("serves the real workspace and practice modules but not the retired demo entry point", async () => {
+  await withRecoveryDashboard(async (_page, origin) => {
+    for (const route of ["/classic", "/chief", "/agents", "/jobs", "/jobs/walkthrough", "/work?view=sample", "/finance",
+      "/workspace-chief-panels.js", "/workspace-job-pages.js", "/workspace-pages.js", "/workspace-finance.js", "/home.js"]) {
+      expect((await fetch(origin + route)).status, route).toBe(200);
+    }
+    for (const path of ["/index.html", "/dashboard.js", "/chat.js", "/finance.js", "/demo-workspaces.js"]) {
+      expect((await fetch(origin + path)).status, path).toBe(404);
+    }
+  });
+}, 30000);

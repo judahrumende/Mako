@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { merchantVerificationMaxAge } from "./payment-evidence.js";
 
 export type CardRoute = {
   reference: string; agent: string; merchantReference: string; amountCents: number;
@@ -52,20 +53,12 @@ export function cardSettlement(db: Database.Database) {
           saved.merchantReference !== input.merchantReference) throw new Error("This invoice already has a different payment route.");
       return saved;
     },
-    active(agent: string) {
-      return db.prepare<[string, number], { reference: string; amountCents: number; receivedAt: number; feeCents: number }>(`
-        SELECT a.reference,a.grossCents AS amountCents,r.receivedAt,a.feeCents FROM bank_card_allocations a
-        JOIN bank_card_routes c ON c.reference=a.reference JOIN bank_receipts r ON r.reference=a.batchReference
-        WHERE c.agent=? AND a.active=1 AND a.grossCents=c.amountCents AND a.verifiedAt>=?
-        AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
-        AND NOT EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference)`).all(agent, Date.now() - 5 * 60_000);
-    },
-    reversed(agent: string) {
+    reversed(agent: string, now: number) {
       return db.prepare<[string, number], { reference: string }>(`
         SELECT a.reference FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
         WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
           OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
-          OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`).all(agent, Date.now() - 5 * 60_000);
+          OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`).all(agent, now - merchantVerificationMaxAge);
     },
     mark(merchantReference: string, active: boolean) {
       db.prepare(`UPDATE bank_card_allocations SET active=?,verifiedAt=CASE WHEN ?=1 THEN ? ELSE verifiedAt END
@@ -89,7 +82,7 @@ export function cardSettlement(db: Database.Database) {
     },
     allocate(batchReference: string, rows: CardAllocation[], adjustmentCount = 0) {
       const now = Date.now();
-      if (rows.some(row => !Number.isSafeInteger(row.verifiedAt) || row.verifiedAt > now || row.verifiedAt < now - 5 * 60_000)) {
+      if (rows.some(row => !Number.isSafeInteger(row.verifiedAt) || row.verifiedAt > now || row.verifiedAt < now - merchantVerificationMaxAge)) {
         throw new Error("Merchant verification is stale. Check the captured payments again.");
       }
       for (const row of rows) {

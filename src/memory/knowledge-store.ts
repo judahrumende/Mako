@@ -12,7 +12,7 @@ import {
   searchKnowledge,
   updateKnowledge,
   type KnowledgeStoreRow,
-} from "../state/database.js";
+} from "../state/knowledge-records.js";
 
 type Database = BetterSqlite3.Database;
 

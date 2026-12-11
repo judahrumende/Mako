@@ -1,5 +1,6 @@
+import { currentChiefOverview } from "./workspace-activity.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, jobStatus, jobTime, link, recordedTime, primary, quiet, row, rowList, setCurrent } from "./workspace-ui.js";
+import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, quiet, row, rowList, setCurrent } from "./workspace-ui.js";
 import { agentCardSection, agentJobRow, agentRole, agentScope, dispatchLabel } from "./workspace-agent-cards.js";
 
 const id = agentIdFromLocation();
@@ -84,19 +85,18 @@ if (id) {
       rowList(agent.schedules.map(item => row({
         title: item.id, subtitle: item.enabled ? `Next due ${recordedTime(item.nextDueAt) ?? "time unavailable"}` : "Paused",
       })), "No recurring jobs are scheduled."));
-    const [fleet, records, team] = await Promise.all([
+    const [fleet, team] = await Promise.all([
       get("/api/agents").catch(() => null),
-      get(`/api/jobs?agent=${encodeURIComponent(id)}`).catch(() => null),
-      get("/api/chief/overview").catch(() => null),
+      currentChiefOverview(),
     ]);
     if (current !== revision) return;
     const summary = fleet?.agents.find(item => item.id === id);
-    const dispatcher = team?.dispatcher?.agents.find(item => item.agentId === id);
+    const dispatcher = team?.stale ? undefined : team?.dispatcher?.agents.find(item => item.agentId === id);
     if (id === "chief-of-staff" && team?.profile) chiefAvatar = team.profile.avatar;
     refreshContent(avatar, agentAvatar(agent, chiefAvatar));
     scope.textContent = agentScope(summary ?? agent) ?? "Scope unavailable";
     dispatch.textContent = `Local workspace · ${dispatchLabel(dispatcher)}`;
-    const jobs = agent.jobs.map(job => ({ ...job, ...records?.jobs.find(item => item.id === job.id) }));
+    const jobs = agent.jobs;
     const active = jobs.find(job => job.state === "running") ?? team?.active?.find(job => job.agentId === id && job.state === "running");
     const finished = jobs.filter(job => ["succeeded", "failed"].includes(job.state))
       .sort((a, b) => (new Date(b.finishedAt ?? 0).getTime() || 0) - (new Date(a.finishedAt ?? 0).getTime() || 0));
@@ -136,20 +136,9 @@ if (id) {
       agentCardSection("Next", queued.length ? rowList(queued.slice(0, 3).map(jobRow), "") :
         el("p", "ws-meta", summary?.nextJobAt ? `Next job ${recordedTime(summary.nextJobAt) ?? "time unavailable"}` : "No future job recorded."), link("View jobs and schedules", path("jobs"))),
       notice,
-      el("p", "ws-meta", `${!records || records.partial?.length || !dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`),
+      el("p", "ws-meta", `${!dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`),
       first ? link("Preview first job", run, quiet) : null);
     refreshContent($("agent-overview"), overview);
-    const list = $("job-list");
-    for (const [index, entry] of [...list.children].entries()) {
-      const job = jobs[index];
-      if (!job) continue;
-      const marker = entry.querySelector(".job-state");
-      const label = jobStatus(job);
-      marker.className = label.className;
-      marker.textContent = label.textContent;
-      marker.dataset.tone = label.dataset.tone ?? "neutral";
-      entry.querySelector(".finance-muted").textContent = jobTime(job);
-    }
     $("usage-warning").href = `${path("jobs")}#reviews`;
   });
 }

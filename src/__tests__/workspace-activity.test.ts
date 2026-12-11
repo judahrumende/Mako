@@ -5,11 +5,12 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
-import { workspaceActivity, workspaceJobPreviews } from "../dashboard/workspace-reads.js";
+import { workspaceActivity, workspaceJobPreviews } from "../jobs/workspace-reads.js";
 import { chiefOverview } from "../dashboard/chief-service.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { recordChiefActivity } from "../state/chief-activity.js";
-import { observeDispatcher, pauseFleet } from "../supervisor.js";
+import { pauseFleet } from "../state/fleet-state.js";
+import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 
 it("counts work independently of the list limit and separates historical, fresh and unavailable observations", async () => {

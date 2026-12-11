@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
-import { link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
+import { createBrowserFixture } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(process.cwd(), ".scratch/file-explorer-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-delete process.env.ARCHIPELAGO_FIXTURE_URL;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-let server, browser;
+const browserFixture = await createBrowserFixture({ prefix: "file-explorer-", allowPaid: undefined });
+const { fleet } = browserFixture;
 try {
   const { createConfiguredAgent, agentDirectory, stateFile } = await import("../src/local-config.ts");
   const { createDatabase } = await import("../src/state/database.ts");
@@ -42,9 +35,7 @@ try {
   const job = jobs.enqueueOnce("legacy-result", "Legacy text result", "A result with no file");
   const pendingJob = jobs.enqueue("Future file work", Date.now() + 3_600_000);
   db.close();
-  server = createDashboardServer();
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = await browserFixture.listen(createDashboardServer());
   const endpoint = (agent, path = ".", mode) => `${origin}/api/agents/${agent}/workspace?${new URLSearchParams({ path, ...(mode ? { [mode]: "1" } : {}) })}`;
   const get = async (agent, path, mode) => {
     const response = await fetch(endpoint(agent, path, mode));
@@ -66,9 +57,8 @@ try {
     for (const mode of ["preview", "download"]) assert.equal((await fetch(endpoint("alpha", path, mode))).ok, false, `${path} ${mode}`);
   }
   const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
-  browser = await engine.launch({ ...(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {}), downloadsPath: fleet });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce", acceptDownloads: true });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser(engine, { ...(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {}), downloadsPath: fleet });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce", acceptDownloads: true });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -171,7 +161,5 @@ try {
   assert.deepEqual(errors, []);
   console.log("File explorer: authorized listing, exact download, preview, live refresh, keyboard, scopes and drawer passed.");
 } finally {
-  await browser?.close();
-  if (server) await new Promise(resolve => server.close(resolve));
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

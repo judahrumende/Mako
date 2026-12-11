@@ -1,18 +1,12 @@
-import type { ConversationTool } from "./conversation-tools.js";
-import { subagentTool } from "./subagent-tool.js";
-import { InferenceStop } from "../inference/openrouter.js";
-import { subagentCheckpointRequest } from "../state/subagents.js";
-import type { ActivityKind } from "../state/chief-activity.js";
-import type { JobCheckpoint } from "../state/jobs.js";
+import type { ConversationExecutionContext, ConversationTool } from "./conversation-tools.js";
+import { helperToolResult, subagentTool, type ChildOutcome, type AcceptedHelper } from "./subagent-tool.js";
+import { InferenceStop } from "../inference/client.js";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 
-type Outcome = { subagentId: string; result: string } | { subagentId: string; error: unknown };
-
-type Options = Omit<Parameters<typeof subagentTool>[0], "registry" | "startBackground" | "subagentId" | "separateParentOutputs"> & {
-  clearDraft: () => void;
-  activity: (kind: ActivityKind) => void;
-  checkpoint: (requestId: string, data: JobCheckpoint) => void;
-};
+type DeliveryOutcome = { result: ChildOutcome } | { error: unknown };
+type HelperDelivery =
+  | { kind: "running"; completion: Promise<string> }
+  | { kind: "completed"; order: number; outcome: DeliveryOutcome };
 
 type ParentConversation = {
   registry: Map<string, ConversationTool>;
@@ -20,7 +14,7 @@ type ParentConversation = {
   files: (name: string, raw: string) => string;
 };
 
-export async function runSubagentConversation(options: Options, prepare: (separateParentOutputs: () => boolean) => ParentConversation) {
+export async function runSubagentConversation(options: ConversationExecutionContext, prepare: (separateParentOutputs: () => boolean) => ParentConversation) {
   const lifecycle = new SubagentLifecycle(options);
   try {
     return await lifecycle.run(prepare(lifecycle.separateParentOutputs));
@@ -30,46 +24,59 @@ export async function runSubagentConversation(options: Options, prepare: (separa
 }
 
 class SubagentLifecycle {
-  private pending = new Map<string, Promise<Outcome>>();
-  private ready = new Map<string, Outcome>();
-  private failure?: { error: unknown };
+  private helpers = new Map<string, HelperDelivery>();
+  private completionOrder = 0;
 
-  constructor(private readonly options: Options) {}
+  constructor(private readonly options: ConversationExecutionContext) {}
 
-  private get hasUncollected() { return this.pending.size > 0; }
+  private get hasUncollected() { return this.helpers.size > 0; }
 
   readonly separateParentOutputs = () => this.hasUncollected;
 
-  private start(subagentId: string, execute: () => Promise<string>) {
+  private start(subagentId: string, execute: () => Promise<ChildOutcome>): AcceptedHelper {
     const completion = execute().then(
-      result => ({ subagentId, result }),
-      error => ({ subagentId, error }),
+      result => ({ result }),
+      error => ({ error }),
     ).then(outcome => {
-      this.ready.set(subagentId, outcome);
-      if ("error" in outcome) this.failure ??= outcome;
-      return outcome;
+      this.helpers.set(subagentId, { kind: "completed", order: ++this.completionOrder, outcome });
+      return subagentId;
     });
-    this.pending.set(subagentId, completion);
-    return JSON.stringify({ subagentId, status: "accepted", message: "Background work accepted, not a result. Use collect_subagent to receive its actual outcome." });
+    this.helpers.set(subagentId, { kind: "running", completion });
+    return { status: "accepted", message: "Background work accepted, not a result. Use collect_subagent to receive its actual outcome." };
+  }
+
+  private completed() {
+    const completed: { id: string; order: number; outcome: DeliveryOutcome }[] = [];
+    for (const [id, state] of this.helpers) {
+      if (state.kind === "completed") completed.push({ id, order: state.order, outcome: state.outcome });
+    }
+    return completed.sort((a, b) => a.order - b.order);
+  }
+
+  private inFlight() {
+    return [...this.helpers.values()].flatMap(state => state.kind === "running" ? [state.completion] : []);
   }
 
   private assertActive() {
     this.options.active();
-    if (this.failure) throw this.failure.error;
+    const failure = this.completed().find(entry => "error" in entry.outcome)?.outcome;
+    if (failure && "error" in failure) throw failure.error;
   }
 
   async drain() {
-    await Promise.all(this.pending.values());
+    await Promise.all(this.inFlight());
   }
 
-  private async collect(requested?: Promise<Outcome>) {
-    const outcome = requested ? await requested
-      : this.ready.values().next().value ?? await Promise.race(this.pending.values());
+  private async collect(requested?: string) {
+    const state = requested === undefined ? undefined : this.helpers.get(requested);
+    const id = requested !== undefined ? await (state?.kind === "running" ? state.completion : requested)
+      : this.completed()[0]?.id ?? await Promise.race(this.inFlight());
     this.assertActive();
-    this.pending.delete(outcome.subagentId);
-    this.ready.delete(outcome.subagentId);
-    if ("error" in outcome) throw outcome.error;
-    return outcome.result;
+    const completed = this.helpers.get(id);
+    if (completed?.kind !== "completed") throw new Error("Helper delivery has not completed.");
+    this.helpers.delete(id);
+    if ("error" in completed.outcome) throw completed.outcome.error;
+    return helperToolResult(id, completed.outcome.result);
   }
 
   private readonly collectTool: ConversationTool = {
@@ -90,10 +97,9 @@ class SubagentLifecycle {
           id = value.subagentId;
         }
       } catch { return "Expected an optional exact accepted subagentId."; }
-      const requested = id === undefined ? undefined : this.pending.get(id);
-      if (id !== undefined && !requested) return "No uncollected background helper with that ID in this job.";
-      if (!this.pending.size) return "No uncollected background helpers in this job.";
-      return this.collect(requested);
+      if (id !== undefined && !this.helpers.has(id)) return "No uncollected background helper with that ID in this job.";
+      if (!this.hasUncollected) return "No uncollected background helpers in this job.";
+      return this.collect(id);
     },
   };
 
@@ -123,7 +129,7 @@ class SubagentLifecycle {
 
   async run(conversation: ParentConversation): Promise<string> {
     const { registry, messages } = conversation;
-    const { inference, scope, db, activity, clearDraft, checkpoint } = this.options;
+    const { inference, activity, clearDraft, checkpoint } = this.options;
     registry.set("spawn_subagent", subagentTool({ ...this.options, registry, separateParentOutputs: this.separateParentOutputs,
       startBackground: (id, execute) => this.start(id, execute) }));
     registry.set("collect_subagent", this.collectTool);
@@ -155,7 +161,7 @@ class SubagentLifecycle {
         return response.message.content;
       }
       this.assertActive();
-      if (!this.hasUncollected) checkpoint(subagentCheckpointRequest(db, scope.jobId, response.id), { messages });
+      if (!this.hasUncollected) checkpoint(response.id, { messages });
     }
   }
 }

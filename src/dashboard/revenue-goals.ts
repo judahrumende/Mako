@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
-import { agentIds } from "../supervisor.js";
+import { agentIds } from "../fleet-paths.js";
 import { withFinance } from "../manual-finance.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
 

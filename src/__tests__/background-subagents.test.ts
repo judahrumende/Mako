@@ -3,8 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import path from "node:path";
 import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
-import { agentConversation, dispatchAgentMessage } from "../dashboard/chief-service.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { agentDirectory, createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { JobStore } from "../state/jobs.js";

@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import { audCents, withFinance } from "../manual-finance.js";
 import { withFleetLock } from "../dispatch-lock.js";
-import { bankPayment, runOrders } from "../order-operations.js";
+import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
 import type { CardAllocation, CardAdjustment } from "../card-settlement.js";
 
@@ -419,7 +419,7 @@ async function settleBatch(db: Database.Database, fields: Record<string, unknown
   }
   withFinance(finance => finance.settleCardBatch({ batchId, ...payment, rows, adjustments }));
   for (const invoice of adjustedInvoices) mark(db, invoice, "held", "Actual adjustment included in a later bank settlement.");
-  for (const id of orderIds) await runOrders("chief-of-staff", ["retry", id]);
+  for (const id of orderIds) await orderOperations("chief-of-staff").retry(id);
 }
 
 function recordAdjustment(db: Database.Database, fields: Record<string, unknown>) {

@@ -1,5 +1,5 @@
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   assignTask,
   completeTask,
@@ -20,7 +20,7 @@ import {
   insertGoal,
   insertTask,
 } from "../../state/database.js";
-import { createInMemoryDb } from "./test-db.js";
+import { testDatabase } from "../test-database.js";
 
 type DecomposeTaskInput = Omit<TaskNode, "id" | "metadata">;
 
@@ -56,11 +56,7 @@ describe("orchestration/task-graph", () => {
   let db: BetterSqlite3.Database;
 
   beforeEach(() => {
-    db = createInMemoryDb();
-  });
-
-  afterEach(() => {
-    db.close();
+    db = testDatabase().raw;
   });
 
   describe("createGoal", () => {

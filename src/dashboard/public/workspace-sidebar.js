@@ -1,6 +1,6 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, quiet, primary, workspaceIcon as svgIcon } from "./workspace-ui.js";
-import { teamStatus } from "./workspace-activity.js";
+import { observeChiefOverview, teamStatus } from "./workspace-activity.js";
 
 const storageKey = "archipelago.sidebar.records.v1";
 const agentPattern = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -84,8 +84,6 @@ export function initializeSidebar(sidebar) {
   let visitRecorded = false;
   let chiefOverview;
   let chiefSnapshot;
-  let chiefLoading = false;
-  let chiefTimer;
   let searchSignature;
 
   function changeSaved(update) {
@@ -262,25 +260,6 @@ export function initializeSidebar(sidebar) {
       history.length ? group("Conversations", history, null) : el("p", "ws-meta ws-panel-text", "Your conversations will appear here."));
     if (focused) [...chiefContainer.querySelectorAll("[data-focus]")].find(item => item.dataset.focus === focused)?.focus({ preventScroll: true });
     scroll.scrollTop = scrollTop;
-  }
-
-  async function refreshChief() {
-    clearTimeout(chiefTimer);
-    if (chiefLoading || document.hidden) return;
-    if (location.pathname === "/chief" && chiefOverview !== undefined) return;
-    chiefLoading = true;
-    try { chiefOverview = await get("/api/chief/overview"); }
-    catch {
-      chiefOverview = chiefOverview?.profile ? { ...chiefOverview, active: [], operation: undefined,
-        searchStatus: null, partial: true, stale: true } : null;
-    }
-    finally {
-      chiefLoading = false;
-      renderChief();
-      render();
-      if (search.open) renderSearch();
-      if (location.pathname !== "/chief") chiefTimer = setTimeout(refreshChief, chiefOverview?.active.length || chiefOverview?.searchStatus?.state === "running" ? 1500 : 10000);
-    }
   }
 
   async function refresh(force = false) {
@@ -490,16 +469,12 @@ export function initializeSidebar(sidebar) {
   }
   window.addEventListener("focus", refreshWhenVisible);
   document.addEventListener("visibilitychange", refreshWhenVisible);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshChief(); else clearTimeout(chiefTimer); });
-  window.addEventListener("focus", refreshChief);
-  document.addEventListener("chief-changed", refreshChief);
-  document.addEventListener("chief-overview", event => {
-    chiefOverview = event.detail;
+  observeChiefOverview(data => {
+    chiefOverview = data;
     renderChief();
     render();
     if (search.open) renderSearch();
-  });
-  void refreshChief();
+  }, data => data?.stale ? 5000 : data?.active.length || data?.searchStatus?.state === "running" ? 1500 : 10000);
   setInterval(refreshWhenVisible, 30000);
   if (currentJob) void refresh();
   return { refresh };

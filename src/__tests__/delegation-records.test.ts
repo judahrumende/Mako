@@ -5,15 +5,16 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chromium } from "playwright";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
-import { agentConversation, chiefConversation } from "../dashboard/chief-service.js";
-import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
-import { withConversationAgent } from "../dashboard/conversation-records.js";
-import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../dashboard/delegation-service.js";
-import { inspectDelegatedFile } from "../dashboard/delegated-files.js";
+import { agentConversation } from "../conversations/history.js";
+import { chiefConversation } from "../dashboard/chief-service.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
+import { withConversationAgent } from "../conversations/conversation-records.js";
+import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conversations/delegation-service.js";
+import { inspectDelegatedFile } from "../conversations/delegated-files.js";
 import { conversationFileExecutor } from "../agent/conversation-files.js";
 import { JobStore } from "../state/jobs.js";
 import { fileWorkScope } from "../state/conversation-files.js";
-import { sessionInactivityMs } from "../dashboard/work-sessions.js";
+import { sessionInactivityMs } from "../conversations/work-sessions.js";
 import { createDashboardServer } from "../dashboard/server.js";
 
 const chief = "chief-of-staff";
@@ -45,7 +46,9 @@ function assign(task: string, conversationId = chat) {
     const jobs = new JobStore(db);
     const job = jobs.get(`chief-chat-${id}`)!;
     const now = Date.now();
-    const claim = jobs.claimDashboardJob(id, job.prompt, now, now + 60_000, "chief-chat")!;
+    const receipt = jobs.claimDashboardJob(id, job.prompt, now, now + 60_000, "chief-chat");
+    if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    const claim = receipt.job;
     const scope = fileWorkScope(db, claim.id)!;
     const assignment = delegateWork(db, scope, "alpha", task, () => jobs.markEffect(claim));
     expect(assignment.state).toBe("queued");
@@ -91,7 +94,9 @@ it("recovers a committed Worker admission after an interrupted Chief link and no
     const jobs = new JobStore(db);
     const queued = jobs.get(`chief-chat-${id}`)!;
     const now = Date.now();
-    const claim = jobs.claimDashboardJob(id, queued.prompt, now, now + 60_000, "chief-chat")!;
+    const receipt = jobs.claimDashboardJob(id, queued.prompt, now, now + 60_000, "chief-chat");
+    if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    const claim = receipt.job;
     const scope = fileWorkScope(db, claim.id)!;
     const row = delegateWork(db, scope, "alpha", task, () => {
       jobs.markEffect(claim);
@@ -124,6 +129,33 @@ it("recovers a committed Worker admission after an interrupted Chief link and no
   });
 });
 
+it("retains a confirmed outcome when result notification fails and retries the same review", () => {
+  const assignment = assign("Prepare stockroom notes.");
+  writeOutput(assignment, "notes.md", "Stockroom notes.");
+  withConversationAgent(chief, db => db.exec(`
+    CREATE TRIGGER interrupt_review_scope BEFORE INSERT ON conversation_file_work
+      BEGIN SELECT RAISE(ABORT, 'Review scope temporarily unavailable'); END;
+  `));
+  reconcileDelegations();
+  withConversationAgent(chief, db => {
+    expect(db.prepare("SELECT state,output FROM chief_delegations WHERE id=?").get(assignment.id))
+      .toEqual({ state: "succeeded", output: "Output written." });
+    expect(db.prepare("SELECT 1 FROM chief_messages WHERE id=?").get(assignment.resultMessageId)).toBeUndefined();
+    expect(new JobStore(db, false).get(`chief-chat-${assignment.resultMessageId}`)).toBeUndefined();
+    db.exec("DROP TRIGGER interrupt_review_scope");
+  });
+  reconcileDelegations();
+  reconcileDelegations();
+  expect(chiefConversation(chat).messages.map(message => message.id)).toEqual([
+    assignment.originJobId.replace(/^chief-chat-/, ""), assignment.resultMessageId,
+  ]);
+  withConversationAgent(chief, db => {
+    const id = `chief-chat-${assignment.resultMessageId}`;
+    expect(new JobStore(db, false).get(id)?.state).toBe("queued");
+    expect(fileWorkScope(db, id)).toEqual({ agentId: chief, conversationId: chat, jobId: id });
+  });
+});
+
 it("links direct owner intervention and records a stale Chief revision as blocked without creating a job", () => {
   const assignment = assign("Prepare office inventory notes.");
   writeOutput(assignment, "inventory.md", "Initial notes.");
@@ -137,7 +169,9 @@ it("links direct owner intervention and records a stale Chief revision as blocke
     const jobs = new JobStore(db);
     const review = jobs.get(`chief-chat-${assignment.resultMessageId}`)!;
     const now = Date.now();
-    const claim = jobs.claimDashboardJob(assignment.resultMessageId, review.prompt, now, now + 60_000, "chief-chat")!;
+    const receipt = jobs.claimDashboardJob(assignment.resultMessageId, review.prompt, now, now + 60_000, "chief-chat");
+    if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    const claim = receipt.job;
     const scope = fileWorkScope(db, claim.id)!;
     const row = reviseDelegatedWork(db, scope, assignment.id, "Add the cupboard count.", () => jobs.markEffect(claim));
     expect(row).toMatchObject({ parentId: assignment.id, state: "blocked", workerConversationId: conversationId });
@@ -170,7 +204,9 @@ it("records an owner-resolved Worker job without inventing a committed Worker re
     const jobs = new JobStore(db);
     const now = Date.now();
     const queued = jobs.get(assignment.workerJobId)!;
-    const claim = jobs.claimDashboardJob(assignment.workerMessageId, queued.prompt, now, now + 60_000, "worker-chat")!;
+    const receipt = jobs.claimDashboardJob(assignment.workerMessageId, queued.prompt, now, now + 60_000, "worker-chat");
+    if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    const claim = receipt.job;
     jobs.markEffect(claim);
     expect(jobs.interrupt(claim, "Outcome needs owner confirmation.", "fail")).toBe("needs_review");
     jobs.review(claim.id, "succeeded");
@@ -221,7 +257,9 @@ function writeOutput(assignment: ReturnType<typeof assign>, filename: string, co
     const jobs = new JobStore(db);
     const now = Date.now();
     const queued = jobs.get(assignment.workerJobId)!;
-    const claim = jobs.claimDashboardJob(assignment.workerMessageId, queued.prompt, now, now + 60_000, "worker-chat")!;
+    const receipt = jobs.claimDashboardJob(assignment.workerMessageId, queued.prompt, now, now + 60_000, "worker-chat");
+    if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    const claim = receipt.job;
     const execute = conversationFileExecutor({
       db, jobId: claim.id, workspace: path.join(agentDirectory("alpha"), "workspace"),
       beforeEffect: () => jobs.markEffect(claim), readOnlyFiles: [],

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
   reference: string;
@@ -25,6 +26,13 @@ export type GrowthReconciliation = {
 export type GrowthCostAllocation = {
   sourceId: string; target: string; category: "cash" | "labor"; amountCents: number; evidence: string;
 };
+
+export function growthWorkerCommitments(db: Database.Database) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='growth_worker_commitments'").get()) return [];
+  return db.prepare<[], {
+    jobId: string; agentId: string; reference: string; amountCents: number; actualCents: number; evidence: string | null; closedAt: number | null;
+  }>("SELECT * FROM growth_worker_commitments ORDER BY agentId").all();
+}
 
 export function growthAccounting(db: Database.Database) {
   db.exec(`
@@ -62,28 +70,25 @@ export function growthAccounting(db: Database.Database) {
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(growth_sale_tax)").all().some(column => column.name === "evidence")) {
     db.exec("ALTER TABLE growth_sale_tax ADD COLUMN evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'");
   }
-  const accepted = () => db.prepare<[number], GrowthAcceptance & { amountCents: number }>(`
-    SELECT a.*, r.amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_acceptances a JOIN bank_receipts r USING(reference)
-      LEFT JOIN growth_sale_tax t ON t.reference=a.reference
-    WHERE NOT EXISTS (SELECT 1 FROM bank_reversals v WHERE v.reference=a.reference)
-    UNION ALL SELECT a.*, c.grossCents AS amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_card_acceptances a
-    JOIN bank_card_allocations c USING(reference) JOIN bank_receipts r ON r.reference=c.batchReference
+  const accepted = (now = Date.now()) => db.prepare<[ReturnType<typeof activePaymentParameters>], GrowthAcceptance & { amountCents: number }>(`
+    WITH payments AS (${activePaymentRelation})
+    SELECT a.*, p.amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_acceptances a
+    JOIN payments p ON p.reference=a.reference AND p.rail='bank'
     LEFT JOIN growth_sale_tax t ON t.reference=a.reference
-    WHERE c.active=1 AND c.verifiedAt>=? AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
-      AND NOT EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=c.reference)
-    ORDER BY reference`).all(Date.now() - 5 * 60_000);
+    UNION ALL SELECT a.*, p.amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_card_acceptances a
+    JOIN payments p ON p.reference=a.reference AND p.rail='card'
+    LEFT JOIN growth_sale_tax t ON t.reference=a.reference
+    ORDER BY reference`).all(activePaymentParameters(now));
   const reconciliation = () => db.prepare<[], GrowthReconciliation>(`
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
     FROM growth_reconciliation WHERE id=1`).get();
-  const allocations = () => db.prepare<[], {
-    jobId: string; agentId: string; reference: string; amountCents: number; actualCents: number; evidence: string | null; closedAt: number | null;
-  }>("SELECT * FROM growth_worker_commitments ORDER BY agentId").all();
+  const allocations = () => growthWorkerCommitments(db);
   const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
   function capital(policy: {
     seedCents: number; reserveCents: number; reinvestPercent: number;
     revenueCents: number; committedCents: number; spentCents: number; availableCents: number;
-  }, sourceFingerprint?: string | null) {
-    const sales = accepted();
+  }, sourceFingerprint?: string | null, now = Date.now()) {
+    const sales = accepted(now);
     const review = reconciliation();
     const acceptedCents = sales.reduce((sum, sale) => sum + sale.amountCents, 0);
     const gstCents = sales.reduce((sum, sale) => sum + (sale.gstCents ?? 0), 0);
@@ -159,18 +164,12 @@ export function growthAccounting(db: Database.Database) {
       if (total + record.amountCents > limit) throw new Error("Allocations exceed the reconciled cost total.");
       db.prepare("INSERT INTO growth_cost_allocations VALUES (@sourceId,@target,@category,@amountCents,@evidence)").run(record);
     },
-    accept(record: GrowthAcceptance & { gstCents: number }) {
-      const table = db.prepare("SELECT 1 FROM bank_card_allocations WHERE reference=?").get(record.reference)
-        ? "growth_card_acceptances" : "growth_acceptances";
-      const payment = db.prepare<[string, string, number], { amountCents: number }>(`
-        SELECT r.amountCents FROM bank_receipts r WHERE r.reference=? AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
-        UNION ALL SELECT c.grossCents FROM bank_card_allocations c JOIN bank_receipts r ON r.reference=c.batchReference
-        WHERE c.reference=? AND c.active=1 AND c.verifiedAt>=?
-        AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
-        AND NOT EXISTS(SELECT 1 FROM bank_card_adjustments d WHERE d.reference=c.reference)`).get(record.reference, record.reference, Date.now() - 5 * 60_000);
+    accept(record: GrowthAcceptance & { gstCents: number }, now = Date.now()) {
+      const payment = activePayments(db, now, { reference: record.reference })[0];
       if (!payment || !Number.isSafeInteger(record.gstCents) || record.gstCents < 0 || record.gstCents > payment.amountCents) {
         throw new Error("Accept only an active paid delivery with confirmed GST treatment.");
       }
+      const table = payment.rail === "card" ? "growth_card_acceptances" : "growth_acceptances";
       db.prepare(`INSERT INTO ${table} VALUES
         (@reference,@customerId,@kind,@period,@evidence,@acceptedAt,@deliveryCostCents)
         ON CONFLICT(reference) DO NOTHING`).run(record);

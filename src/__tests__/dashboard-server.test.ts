@@ -11,7 +11,7 @@ import Database from "better-sqlite3";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
-import { pauseFleet } from "../supervisor.js";
+import { pauseFleet } from "../state/fleet-state.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -101,12 +101,33 @@ describe("local agent dashboard server", () => {
 
   it("rejects cross-origin writes and unsupported methods", async () => {
     const origin = await startServer();
-    const crossOrigin = await fetch(`${origin}/api/agents`, {
-      method: "POST",
-      headers: { Origin: "http://attacker.example", "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(crossOrigin.status).toBe(403);
+    for (const route of [
+      "/api/agents", "/api/agents/alpha/run", "/api/chief/conversations", "/api/agents/alpha/conversations",
+      "/api/connectors", "/api/chatgpt/sign-in", "/api/chatgpt/models", "/api/openai",
+      "/api/growth", "/api/sales", "/api/onlinepay", "/api/sandbox-checkout",
+      "/api/usd-revenue-goals", "/api/revenue-goals", "/api/work", "/api/payments", "/api/payments/alpha",
+    ]) {
+      const crossOrigin = await fetch(origin + route, {
+        method: "POST",
+        headers: { Origin: "http://attacker.example", "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(crossOrigin.status, route).toBe(403);
+    }
+    for (const route of [
+      "/api/chief/overview", "/api/agents/alpha/conversations", "/api/connectors", "/api/chatgpt", "/api/openai",
+      "/api/growth", "/api/sales", "/api/onlinepay", "/api/work", "/api/payments", "/api/jobs?title=report",
+      "/api/workspace-sidebar/jobs", "/api/agents/alpha/context", "/api/agents/alpha/workspace",
+      "/auth/callback", "/auth/gmail/callback",
+    ]) {
+      const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
+        httpGet(origin + route, { headers: { Host: "example.com" } }, response => {
+          response.resume();
+          resolve(response.statusCode);
+        }).on("error", reject);
+      });
+      expect(wrongHost, route).toBe(403);
+    }
 
     const unsupported = await fetch(`${origin}/api/agents`, { method: "DELETE" });
     expect(unsupported.status).toBe(405);
@@ -478,6 +499,48 @@ describe("local agent dashboard server", () => {
       expect(await blocked.json()).toMatchObject({ rejection: true });
       expect((await read(`${chief}/${accepted.conversationId}`)).messages).toMatchObject([{ id: request.id, state: "queued" }]);
       expect((await read(`${alpha}/${selected}`)).messages).toMatchObject([{ id: worker.id, state: "queued" }]);
+    } finally {
+      pauseFleet(false);
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves the Chief and Worker conversation aliases' method and origin contracts", async () => {
+    const origin = await startServer();
+    const chief = "/api/chief/conversations";
+    const worker = "/api/agents/chief-of-staff/conversations";
+    const chat = randomUUID();
+    const message = randomUUID();
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+    pauseFleet(true);
+    try {
+      expect((await fixtureAgent(origin, { id: "chief-of-staff", name: "Chief", instructions: "Draft locally.", openRouterKey: "fixture" })).status).toBe(201);
+      const send = (route: string, method: string, body?: unknown, allowed = true) => fetch(origin + route, {
+        method, headers: { Origin: allowed ? origin : "http://localhost:1", "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      for (const [route, method, expected] of [
+        [chief, "PUT", 404], [worker, "PUT", 405],
+        [`${chief}/messages/${message}`, "POST", 404], [`${worker}/messages/${message}`, "POST", 405],
+        [`${chief}/${chat}/messages`, "GET", 404], [`${worker}/${chat}/messages`, "GET", 405],
+      ] as const) {
+        expect((await send(route, method)).status, `${method} ${route}`).toBe(expected);
+      }
+      for (const alias of [chief, worker]) {
+        expect((await send(alias, "POST", { id: chat }, false)).status).toBe(403);
+        expect((await send(alias, "POST", { id: chat })).status).toBe(200);
+        const bad = await send(`${alias}/${chat}/messages`, "POST", { id: "bad", text: "Draft." });
+        expect(bad.status).toBe(400);
+        expect(await bad.json()).toMatchObject({ rejection: true, error: "Invalid conversation or message ID." });
+      }
+      const chiefList = await (await fetch(origin + chief)).json();
+      const workerList = await (await fetch(origin + worker)).json();
+      expect(chiefList).not.toHaveProperty("canSend");
+      expect(workerList).toMatchObject({ ...chiefList, canSend: true, paused: true });
+      expect((await send(`${chief}/${chat}/messages`, "POST", { id: message, text: "Draft." })).status).toBe(202);
+      expect(await (await fetch(`${origin}${chief}/messages/${message}`)).json())
+        .toEqual(await (await fetch(`${origin}${worker}/messages/${message}`)).json());
     } finally {
       pauseFleet(false);
       vi.unstubAllEnvs();

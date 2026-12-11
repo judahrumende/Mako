@@ -1,24 +1,15 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
+import { createBrowserFixture, sendChatCompletion, toolCall as tool } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(process.cwd(), ".scratch", "parallel-subagent-browser-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-process.env.ARCHIPELAGO_ALLOW_PAID = "0";
-const originalFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, "127.0.0.1");
-  return originalFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "parallel-subagent-browser-", allowPaid: "0" });
 const model = "z-ai/glm-5.3-flash-20260826";
 const tasks = ["Prepare supplier note", "Prepare invoice note"];
 const automatic = process.env.SUBAGENT_COLLECTION === "automatic";
 const earlyAnswer = "The notes are ready, without reviewing either result.";
-const tool = (name, args) => ({
-  id: crypto.randomUUID(), type: "function", function: { name, arguments: JSON.stringify(args) },
-});
 const gates = tasks.map(() => {
   let release;
   const ready = new Promise(resolve => { release = resolve; });
@@ -57,21 +48,14 @@ const fixture = createServer(async (request, response) => {
     received.push(...results.map(result => JSON.parse(result.content)));
     content = "Reviewed both independent notes.";
   }
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify({
+  sendChatCompletion(response, {
     id: crypto.randomUUID(), model,
     usage: { prompt_tokens: 200, completion_tokens: 50, cost: 0.0000014 },
-    choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
-      message: calls.length ? { tool_calls: calls } : { content } }],
-  }));
+    message: calls.length ? { tool_calls: calls } : { content },
+  });
 });
-const listen = async server => {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let server, browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
+  await browserFixture.startProvider(fixture);
   const { createConfiguredAgent, setUnattended } = await import("../src/local-config.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const worker = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare business notes.", openRouterKey: "fixture" });
@@ -80,12 +64,10 @@ try {
     await writeFile(config, JSON.stringify({ ...JSON.parse(await readFile(config, "utf8")), maxTurns: 8 }));
   }
   setUnattended(worker, { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 10_000_000, maxRequestNanos: 1_000_000 });
-  server = createDashboardServer();
-  const origin = await listen(server);
+  const origin = await browserFixture.listen(createDashboardServer());
   const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
-  browser = await engine.launch(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser(engine, engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -149,9 +131,5 @@ try {
   console.log(`Parallel subagents (${automatic ? "automatic collection" : "synchronous collection"}): simultaneous real requests, independent live cards, completion during sibling work, reload, exact parent results and narrow layout passed.`);
 } finally {
   for (const gate of gates) gate.release();
-  await browser?.close();
-  for (const instance of [server, fixture].filter(Boolean)) {
-    await new Promise(resolve => { instance.close(resolve); instance.closeAllConnections(); });
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

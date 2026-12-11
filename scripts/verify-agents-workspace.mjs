@@ -1,49 +1,33 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-agents-fleet-"));
 const evidence = await mkdtemp(join(tmpdir(), "archipelago-agents-proof-"));
 console.log(`Evidence: ${evidence}`);
-process.env.ARCHIPELAGO_HOME = fleet;
-process.env.ARCHIPELAGO_ALLOW_PAID = "1";
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-const listeners = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
-  listeners.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let browser;
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-agents-fleet-", allowPaid: "1", openRouterKeyProbe: true });
 let page;
 let calls = 0;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (req, res) => {
+  await browserFixture.startProvider(createServer(async (req, res) => {
     for await (const chunk of req) void chunk;
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(res, {
       id: `workspace-visual-fixture-${++calls}`, model: "z-ai/glm-5.3-flash", usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." } }],
-    }));
+      message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     assert.ok(response.ok, `${path} ${response.status}: ${await response.clone().text()}`);
     return response.json();
   };
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
+  await browserFixture.launchBrowser(chromium, { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -257,7 +241,5 @@ try {
   console.error(await page?.locator("main").innerText());
   throw error;
 } finally {
-  await browser?.close();
-  await Promise.all(listeners.map(server => new Promise(resolve => server.close(resolve))));
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

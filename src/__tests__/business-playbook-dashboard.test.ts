@@ -8,6 +8,9 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { createConfiguredAgent, loadAgent, stateFile } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
+import { parseCreateAgentPayload } from "../dashboard/agent-service.js";
+import { prepareWorkerCreation, workerCreation } from "../worker-approval.js";
+import { withFinanceDatabase } from "../manual-finance.js";
 
 describe("business playbook approval and successor lessons", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-playbook-"));
@@ -181,6 +184,62 @@ describe("business playbook approval and successor lessons", () => {
     });
     expect(forged.status).toBe(400);
     expect(fs.existsSync(agentDirectory("forged"))).toBe(false);
+
+    const resumedJob = insertSucceededJob("chief-of-staff", output);
+    const evidence = new Database(stateFile(chief));
+    try {
+      evidence.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, status, answered, cost_nanos)
+        VALUES (?, ?, ?, 'agent_turn', 'fixture', 'actual', 1, 5000000)`).run("resumed-attempt", new Date().toISOString(), resumedJob);
+    } finally { evidence.close(); }
+    const resumedReview = await (await fetch(`${origin}/api/playbook-proposals/${resumedJob}`)).json();
+    const retry = {
+      id: "resumed", name: "Resumed", instructions: "Work on the approved method.", openRouterKey: "fixture-key",
+      proposalApproval: { jobId: resumedJob, fingerprint: resumedReview.fingerprint, method: 1, plan: 3, lessonIds: [] },
+    };
+    const parsed = parseCreateAgentPayload(retry);
+    if (!parsed.proposalApproval) throw new Error("Expected a parsed proposal approval.");
+    prepareWorkerCreation(parsed, parsed.proposalApproval);
+    expect(workerCreation(resumedJob)).toMatchObject({ confirmedAt: null, reserved: false, request: { id: "resumed" } });
+    expect(fs.existsSync(agentDirectory("resumed"))).toBe(false);
+    expect((await post("/api/agents", { ...retry, id: "different" })).status).toBe(400);
+    fs.mkdirSync(agentDirectory("resumed"));
+    expect(await (await fetch(`${origin}/api/playbook-proposals/${resumedJob}`)).json())
+      .toEqual({ kind: "creation", state: "needs_review", id: "resumed" });
+    expect((await post("/api/agents", retry)).status).toBe(400);
+    expect(workerCreation(resumedJob)?.confirmedAt).toBeNull();
+    fs.rmdirSync(agentDirectory("resumed"));
+    const resumeBrowser = await chromium.launch({ headless: true });
+    try {
+      const page = await resumeBrowser.newPage();
+      await page.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+      await page.route("**/api/chatgpt", route => route.fulfill({ json: { connected: false, fixture: false } }));
+      await page.goto(`${origin}/inbox/worker-proposals/${resumedJob}`);
+      await page.getByText("This recorded approval uses a legacy provider.", { exact: false }).waitFor();
+      await page.getByRole("button", { name: "Retire unpublished approval" }).waitFor();
+      await page.unroute("**/api/chatgpt");
+      await page.reload();
+      await page.getByRole("heading", { name: "Resume approved agent setup" }).waitFor();
+      await page.getByRole("button", { name: "Retire unpublished approval" }).waitFor();
+      await page.getByLabel("OpenRouter API key", { exact: true }).fill("fixture-key");
+      await page.getByRole("button", { name: "Review setup" }).click();
+      expect(await page.locator("#review-name").textContent()).toBe("Resumed");
+      const saved = page.waitForResponse(response => response.url().endsWith("/api/agents") && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Resume approved setup" }).click();
+      const result = await saved;
+      expect(result.status()).toBe(201);
+      expect(result.request().postDataJSON()).toMatchObject(retry);
+      await page.getByRole("heading", { name: "Resumed", exact: true }).waitFor();
+    } finally {
+      await resumeBrowser.close();
+    }
+    expect(loadAgent(agentDirectory("resumed")).proposalJobId).toBe(resumedJob);
+    withFinanceDatabase(db => db.prepare("UPDATE worker_approvals SET confirmedAt=NULL WHERE jobId=?").run(resumedJob));
+    expect(await (await fetch(`${origin}/api/playbook-proposals/${resumedJob}`)).json())
+      .toEqual({ kind: "creation", state: "created", id: "resumed" });
+    await vi.waitFor(() => expect(workerCreation(resumedJob)?.confirmedAt).toEqual(expect.any(Number)), { timeout: 5000 });
+    expect((await post("/api/agents", retry)).status).toBe(201);
+    expect(workerCreation(resumedJob)?.confirmedAt).toEqual(expect.any(Number));
+    expect(fs.existsSync(agentDirectory("different"))).toBe(false);
   });
 });
 

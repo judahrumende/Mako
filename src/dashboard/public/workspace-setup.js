@@ -45,6 +45,7 @@ let idEdited = chief;
 let saving = false;
 let uncertainId;
 let activeBusinessReview;
+let recordedApproval;
 let savedFinance;
 let renderForecast;
 let loadingForecast;
@@ -175,7 +176,7 @@ function clearDraft() {
 }
 
 function saveDraft() {
-  if (!defaults) return;
+  if (!defaults || recordedApproval) return;
   const values = Object.fromEntries(Object.entries(draftFields).map(([field, input]) => [field, input.value]));
   if (!uncertainId && current === flow()[0] && selectedTask === "prices" &&
       form.elements.task.value === "prices" && Object.entries(values).every(([field, value]) => defaults[field] === value)) {
@@ -190,6 +191,7 @@ function saveDraft() {
 }
 
 function flow() {
+  if (recordedApproval) return ["connection", "review"];
   if (chief) return ["name", "investment", "bank", "spending", "connection", "optional-connections", "review"];
   if (proposalId) return ["proposal", "name", "connection", "review"];
   return ["task", ...(selectedTask === "custom" ? ["instructions"] : []), "name", "connection", "review"];
@@ -249,7 +251,8 @@ function selectStep(step, focus = true) {
   $("setup-progress").max = path.length;
   $("setup-progress").value = completed;
   back.hidden = position === 0 && !returnToReview;
-  next.textContent = returnToReview ? "Save and return to review" : nextLabels[step];
+  next.textContent = returnToReview ? "Save and return to review"
+    : recordedApproval && step === "review" ? "Resume approved setup" : nextLabels[step];
   if (step === "optional-connections") void loadOptionalConnections();
   if (step === "investment") {
     refreshForecast();
@@ -337,6 +340,15 @@ function showIssue(code, fieldId) {
       target.focus();
     } : undefined,
     onCheck: uncertainId ? async () => {
+      if (proposalId) {
+        const record = await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`);
+        if (record.kind === "creation" && record.state === "created") {
+          clearDraft();
+          return agentPath(record.id);
+        }
+        location.reload();
+        return null;
+      }
       try {
         const found = await get(`/api/agents/${encodeURIComponent(uncertainId)}`);
         if (found.id === uncertainId) {
@@ -553,7 +565,10 @@ async function submit(event) {
     delete payload.openRouterKey;
     payload.provider = planOnly ? "chatgpt" : "openai";
   }
-  if (activeBusinessReview) {
+  if (recordedApproval) {
+    payload.proposalApproval = recordedApproval.approval;
+    payload.provider = recordedApproval.provider;
+  } else if (activeBusinessReview) {
     const [method, plan] = $("business-plan-choice").value.split(":").map(Number);
     payload.proposalApproval = {
       jobId: activeBusinessReview.jobId, fingerprint: activeBusinessReview.fingerprint, method, plan,
@@ -613,19 +628,7 @@ async function submit(event) {
   }
 }
 
-async function init() {
-  try {
-    [chatGptConnection, openAiConnection] = await Promise.all([get("/api/chatgpt"), get("/api/openai")]);
-    legacyConnection = chatGptConnection.fixture;
-    if (proposalId) {
-      const chiefAgent = await get("/api/agents/chief-of-staff");
-      legacyProposal = chiefAgent.providerChain.includes("openrouter") && !chatGptConnection.fixture;
-      legacyConnection = chatGptConnection.fixture && chiefAgent.providerChain.includes("openrouter");
-      planOnly = chiefAgent.providerChain.includes("chatgpt") && !chiefAgent.providerChain.includes("openai");
-    }
-  } catch {
-    $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
-  }
+function renderSetupConnection() {
   $("legacy-connection").hidden = !legacyConnection;
   $("openai-connection").hidden = legacyConnection || planOnly;
   $("chatgpt-connection").hidden = legacyConnection;
@@ -639,6 +642,48 @@ async function init() {
   } else if (!legacyConnection) {
     $("chatgpt-connection-status").textContent = "Not connected";
   }
+}
+
+function retirementControl(onError) {
+  const retire = button("Retire unpublished approval", async () => {
+    if (!confirm("Confirm no Worker was published. Retire this approval and release its unused reservation?")) return;
+    retire.disabled = true;
+    try {
+      await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retire", approved: true }),
+      });
+      location.reload();
+    } catch (error) {
+      onError(error.message);
+    } finally { retire.disabled = false; }
+  });
+  return retire;
+}
+
+function showApprovalReview(message, canRetire) {
+  const loading = $("setup-loading");
+  loading.replaceChildren(message, " ", link("Open originating job", jobPath("chief-of-staff", proposalId)));
+  if (canRetire) {
+    loading.append(el("br"), el("span", "ws-meta", "If you decide not to resume this unpublished setup, you can retire its saved approval."),
+      el("br"), retirementControl(message => loading.append(el("br"), el("span", "", message))));
+  }
+}
+
+async function init() {
+  try {
+    [chatGptConnection, openAiConnection] = await Promise.all([get("/api/chatgpt"), get("/api/openai")]);
+    legacyConnection = chatGptConnection.fixture;
+    if (proposalId) {
+      const chiefAgent = await get("/api/agents/chief-of-staff");
+      legacyProposal = chiefAgent.providerChain.includes("openrouter") && !chatGptConnection.fixture;
+      legacyConnection = chatGptConnection.fixture && chiefAgent.providerChain.includes("openrouter");
+      planOnly = chiefAgent.providerChain.includes("chatgpt") && !chiefAgent.providerChain.includes("openai");
+    }
+  } catch {
+    $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
+  }
+  renderSetupConnection();
   if (!chief && !proposalId) {
     $("setup-layout").hidden = true;
     $("setup-loading").hidden = false;
@@ -694,6 +739,43 @@ async function init() {
     $("setup-loading").textContent = "Loading proposal…";
     try {
       const proposal = await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`);
+      if (proposal.kind === "creation") {
+        clearDraft();
+        if (proposal.state === "created") {
+          $("setup-loading").replaceChildren("This agent was already created. ", link("Open agent", agentPath(proposal.id)));
+          return;
+        }
+        if (proposal.state === "retired") {
+          $("setup-loading").replaceChildren("This Worker approval was retired. ", link("Return to Inbox", "/inbox?group=proposals"));
+          return;
+        }
+        if (proposal.state === "needs_review") {
+          showApprovalReview("The recorded Worker approval needs your review before setup can continue.", proposal.canRetire);
+          return;
+        }
+        recordedApproval = proposal.request;
+        if (recordedApproval.provider === "openrouter" && !chatGptConnection.fixture) {
+          showApprovalReview("This recorded approval uses a legacy provider. Review a plan under the current spending policy.", proposal.canRetire);
+          return;
+        }
+        legacyConnection = recordedApproval.provider === "openrouter" && chatGptConnection.fixture;
+        planOnly = recordedApproval.provider === "chatgpt";
+        renderSetupConnection();
+        name.value = recordedApproval.name;
+        id.value = recordedApproval.id;
+        instructions.value = recordedApproval.instructions;
+        name.readOnly = id.readOnly = instructions.readOnly = true;
+        $("review-edit-instructions").hidden = $("review-edit-name").hidden = true;
+        $("setup-title").textContent = "Resume approved agent setup";
+        $("setup-layout").hidden = false;
+        $("setup-loading").hidden = true;
+        if (proposal.canRetire) discard.before(retirementControl(message => {
+          issue.textContent = message;
+          issue.hidden = false;
+        }));
+        selectStep("connection", false);
+        return;
+      }
       if (proposal.kind === "business" && legacyProposal) {
         $("setup-loading").replaceChildren("This plan used a legacy provider. New workers need a plan reviewed under the current spending policy. ",
           link("Open the originating job", jobPath("chief-of-staff", proposalId)));

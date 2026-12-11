@@ -1,5 +1,6 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { jobPath, proposalPath } from "./workspace-ui.js";
+import { jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
+import { executionPresentation } from "./workspace-run-activity.js";
 import { copyJob, downloadJob, renderJobDraft, workerProposal } from "./job-export.js";
 import { fixNotice, readDashboardAction, setupNotice } from "./fix-guide.js";
 
@@ -12,7 +13,6 @@ const billingLinks = {
   openai: "https://platform.openai.com/usage",
   chatgpt: "https://chatgpt.com/settings/usage",
 };
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const id = agentIdFromLocation();
 const api = `/api/agents/${encodeURIComponent(id ?? "")}`;
 let workspacePath = ".";
@@ -229,56 +229,83 @@ function attemptDetails(attempts) {
   return details;
 }
 
+function jobEntry(job, agent) {
+  const item = document.createElement("li");
+  item.className = "job-entry";
+  const heading = document.createElement("div");
+  heading.className = "job-entry-heading";
+  const title = document.createElement("strong");
+  title.textContent = job.prompt;
+  item.dataset.jobKey = `${agent.id}/${job.id}`;
+  const state = jobStatus(job);
+  const open = element("a", "Open job", "ws-link");
+  open.href = jobPath(agent.id, job.id);
+  heading.append(title, state, open);
+  const meta = document.createElement("p");
+  meta.className = "finance-muted";
+  meta.textContent = jobTime(job);
+  item.append(heading, meta);
+  if (job.error) item.append(fixNotice({ error: job.error, agent }));
+  if (executionPresentation(job).result.kind === "committed") {
+    const details = element("details");
+    const draft = element("div", undefined, "workspace-preview job-draft");
+    draft.tabIndex = 0;
+    draft.setAttribute("aria-label", "Draft text");
+    renderJobDraft(draft, job.output);
+    details.append(element("summary", "View result"), draft);
+    const actions = element("div", undefined, "agent-action");
+    const copyStatus = element("span", "", "finance-muted");
+    copyStatus.setAttribute("role", "status");
+    actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
+      button("Download Markdown", () => downloadJob(job.output)), copyStatus);
+    if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
+      const review = element("a", "Review worker setup", "button button-quiet");
+      review.href = proposalPath(job.id);
+      actions.prepend(review);
+    }
+    details.append(actions);
+    item.append(details);
+  }
+  if (job.id.startsWith("dashboard-") && job.state === "failed") {
+    const link = element("a", "Set up a new run", "agent-text-link");
+    link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
+    item.append(link);
+  }
+  if (job.attempts.length) item.append(attemptDetails(job.attempts));
+  return item;
+}
+
+const jobEntrySignatures = new WeakMap();
 function renderJobs(jobs, agent) {
+  const list = $("#job-list");
   $("#no-jobs").hidden = jobs.length > 0;
-  $("#job-list").hidden = jobs.length === 0;
-  $("#job-list").replaceChildren(...jobs.map(job => {
-    const item = document.createElement("li");
-    item.className = "job-entry";
-    const heading = document.createElement("div");
-    heading.className = "job-entry-heading";
-    const title = document.createElement("strong");
-    title.textContent = job.prompt;
-    const state = document.createElement("span");
-    state.className = "job-state";
-    state.dataset.state = job.state;
-    state.textContent = job.ownerResolved ? "Resolved by owner" : job.state.replaceAll("_", " ");
-    const open = element("a", "Open job", "ws-link");
-    open.href = jobPath(agent.id, job.id);
-    heading.append(title, state, open);
-    const meta = document.createElement("p");
-    meta.className = "finance-muted";
-    meta.textContent = dateTime.format(new Date(job.dueAt));
-    item.append(heading, meta);
-    if (job.error) item.append(fixNotice({ error: job.error, agent }));
-    if (job.output) {
-      const details = element("details");
-      const draft = element("div", undefined, "workspace-preview job-draft");
-      draft.tabIndex = 0;
-      draft.setAttribute("aria-label", "Draft text");
-      renderJobDraft(draft, job.output);
-      details.append(element("summary", "View result"), draft);
-      const actions = element("div", undefined, "agent-action");
-      const copyStatus = element("span", "", "finance-muted");
-      copyStatus.setAttribute("role", "status");
-      actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
-        button("Download Markdown", () => downloadJob(job.output)), copyStatus);
-      if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
-        const review = element("a", "Review worker setup", "button button-quiet");
-        review.href = proposalPath(job.id);
-        actions.prepend(review);
+  list.hidden = jobs.length === 0;
+  const existing = new Map([...list.children].map(item => [item.dataset.jobKey, item]));
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  let focusTarget = focused;
+  for (const [index, job] of jobs.entries()) {
+    const key = `${agent.id}/${job.id}`;
+    const { checkedAt, ...record } = job;
+    const signature = JSON.stringify([record, jobStatus(job).textContent, jobTime(job), agent.providerChain, agent.credentials]);
+    let item = existing.get(key);
+    existing.delete(key);
+    if (!item) item = jobEntry(job, agent);
+    else if (jobEntrySignatures.get(item) !== signature) {
+      const expanded = new Set([...item.querySelectorAll("details[open]")].map(detail => detail.className));
+      const next = jobEntry(job, agent);
+      if (focused && item.contains(focused)) {
+        focusTarget = [...next.querySelectorAll("a, button, summary, [tabindex]")].find(control =>
+          control.tagName === focused.tagName && control.textContent === focused.textContent && control.href === focused.href)
+          ?? next.querySelector(".job-entry-heading a");
       }
-      details.append(actions);
-      item.append(details);
+      item.replaceChildren(...next.childNodes);
+      for (const detail of item.querySelectorAll("details")) detail.open = expanded.has(detail.className);
     }
-    if (job.id.startsWith("dashboard-") && job.state === "failed") {
-      const link = element("a", "Set up a new run", "agent-text-link");
-      link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
-      item.append(link);
-    }
-    if (job.attempts.length) item.append(attemptDetails(job.attempts));
-    return item;
-  }));
+    jobEntrySignatures.set(item, signature);
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+  }
+  for (const item of existing.values()) item.remove();
+  if (focusTarget?.isConnected && document.activeElement !== focusTarget) focusTarget.focus({ preventScroll: true });
 }
 
 function providerSettings({ provider, source, configured }) {

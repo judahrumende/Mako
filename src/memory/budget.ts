@@ -6,7 +6,7 @@
  */
 
 import type { MemoryBudget, MemoryRetrievalResult } from "../types.js";
-import { estimateTokens } from "../agent/context.js";
+import { estimateTokens } from "./token-counter.js";
 
 export class MemoryBudgetManager {
   constructor(private budget: MemoryBudget) {}

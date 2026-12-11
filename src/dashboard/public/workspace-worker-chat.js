@@ -1,9 +1,8 @@
-import { el, link, button, jobEvidenceNotices, jobPath, localTime, ownerResolutionLabel, saveAgentJobDraft } from "./workspace-ui.js";
-import { createRunActivity, providerLabel } from "./workspace-run-activity.js";
+import { el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { createRunActivity, executionPresentation, providerLabel } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
-import { conversationSelection, createConversation } from "./workspace-conversation.js";
+import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
 
-const pendingStates = ["queued", "running"];
 const meta = value => el("p", "agents-meta", value);
 const ph = name => { const icon = el("i", `ph ph-${name}`); icon.setAttribute("aria-hidden", "true"); return icon; };
 
@@ -69,45 +68,33 @@ export function mountWorkerChat(stage, agent, changed) {
   scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
   new ResizeObserver(syncScrollEdge).observe(scroll);
 
-  function selectionUrl({ id, automatic }) {
-    const url = new URL(location.href);
-    url.searchParams.delete("auto");
-    url.searchParams.delete("new");
-    if (id) {
-      url.searchParams.set("chat", id);
-      if (automatic) url.searchParams.set("auto", "1");
-    } else {
-      url.searchParams.delete("chat");
-      if (!automatic) url.searchParams.set("new", "1");
-    }
-    return url;
-  }
+  const selectionUrl = selection => conversationUrl(location.href, selection);
 
   function restoreDraft() {
     if (editor.value !== thread.draft) editor.value = thread.draft;
   }
 
   function syncComposer() {
-    const { conversation, pending, pendingHere, busy, awaiting, recoveryNotice } = thread;
-    const { id: chatId, automatic } = thread.selection;
+    const { conversation, pendingHere, awaiting } = thread;
+    const { automatic } = thread.selection;
     const stale = listUnavailable || Boolean(thread.historyError);
-    const active = conversation?.messages.some(message => pendingStates.includes(message.state));
-    const available = list && !stale && (!chatId || conversation);
-    editor.disabled = !initialized || Boolean(conversation?.archived);
-    editor.readOnly = Boolean(pendingHere);
-    mode.disabled = editor.disabled || editor.readOnly;
+    const eligibility = controller.composer({ ready: initialized, observed: Boolean(list && !listUnavailable),
+      paused: list?.paused, allowPaused: true, canSend: list?.canSend, canRetry: list?.canSend, canCheck: true, canAuthorize, subscriptionFirst });
+    const { active, blockedWork, recoveryNotice } = eligibility;
+    editor.disabled = eligibility.editorDisabled;
+    editor.readOnly = eligibility.editorReadOnly;
+    mode.disabled = eligibility.modeLocked;
     mode.options[0].disabled = !canAuthorize;
-    mode.value = thread.workMode ?? (subscriptionFirst || !canAuthorize ? "text" : "files");
-    const blockedWork = mode.value === "files" && !canAuthorize;
+    mode.value = eligibility.workMode;
     model.textContent = mode.value === "files" ? workModel : textModel;
     model.title = model.textContent;
-    send.disabled = !available || !list?.canSend || blockedWork || busy || Boolean(pending.length || awaiting || (!automatic && active) || conversation?.archived) || !editor.value.trim();
+    send.disabled = !eligibility.sendAllowed;
     review.disabled = Boolean(pendingHere);
     retry.hidden = !recoveryNotice.retryVisible;
     retry.textContent = recoveryNotice.checkOnly ? "Check submission" : "Retry same message";
-    retry.disabled = !recoveryNotice.checkOnly && !list?.canSend;
+    retry.disabled = !eligibility.retryAllowed;
     recoverLink.hidden = !recoveryNotice.linkSelection;
-    if (recoveryNotice.linkSelection) recoverLink.href = selectionUrl(recoveryNotice.linkSelection).href;
+    if (recoveryNotice.linkSelection) recoverLink.href = selectionUrl(recoveryNotice.linkSelection);
     feedback.textContent = recoveryNotice.message || (!list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
@@ -159,28 +146,18 @@ export function mountWorkerChat(stage, agent, changed) {
         turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
         turns.set(message.id, turn);
       }
-      const unconfirmed = message.state === "running" && (thread.historyError || !message.fresh);
-      const state = unconfirmed ? "unconfirmed" : message.state;
-      const label = ownerResolutionLabel(message) ?? (unconfirmed ? "Execution unconfirmed" : {
-        queued: list?.paused ? "Queued · Agent paused or needs review" : "Waiting to start",
-        running: message.currentActivity || "Working", succeeded: message.hasCommittedOutput === false ? "Completed · No committed response" : "Response completed",
-        failed: !message.jobExists && message.delegation ? "Assignment blocked" : "Couldn’t finish", needs_review: "Needs review",
-      }[state]);
-      turn.activity.update({ ...message, state, label, events: message.activity, subagentsStale: message.staleEvidence?.includes("subagents"),
-        waiting: state === "running" && label === "Waiting for response",
+      const presentation = executionPresentation(message, { stale, paused: list?.paused });
+      turn.activity.update({ ...presentation,
         outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
-      const output = message.output ?? message.partialOutput ?? "";
-      renderConversationAnswer(turn, output, message.sources);
-      const notices = jobEvidenceNotices(message);
+      renderConversationAnswer(turn, presentation.result.text, message.sources);
+      const notices = presentation.notices;
       const noticeSignature = JSON.stringify(notices);
       if (turn.sourceNotice.dataset.signature !== noticeSignature) {
         turn.sourceNotice.replaceChildren(...notices.map(text => meta(text)));
         turn.sourceNotice.dataset.signature = noticeSignature;
       }
       turn.sourceNotice.hidden = !notices.length;
-      turn.provisional.textContent = !message.output && output
-        ? message.staleEvidence?.includes("partialOutput") ? "Last confirmed provisional response · Current evidence unavailable"
-          : "Provisional response · No committed result" : "";
+      turn.provisional.textContent = presentation.result.qualifier;
       turn.error.textContent = message.error || "";
       turn.error.hidden = !message.error;
       turn.recovery.hidden = !message.recovery;
@@ -202,17 +179,18 @@ export function mountWorkerChat(stage, agent, changed) {
     list = nextList; listUnavailable = unavailable;
     if (list) controller.initialize(list.conversations[0]?.id);
     initialized = Boolean(list || thread.selection.id || !thread.selection.automatic);
+    syncComposer();
     await controller.refresh();
     renderHistory(); syncComposer();
   }
 
-  function conversationChanged(event) {
+  function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
     if (event === "selection") {
       turns.clear(); history.replaceChildren();
       window.history.replaceState(null, "", selectionUrl(thread.selection));
     }
-    if (["selection", "accepted", "draft", "settled", "recovery"].includes(event)) restoreDraft();
-    if (["selection", "history", "earlier"].includes(event)) renderHistory();
+    if (draftChanged) restoreDraft();
+    if (historyChanged) renderHistory();
     syncComposer();
     if (["selection", "accepted", "settled"].includes(event)) changed();
   }

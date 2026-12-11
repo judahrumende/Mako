@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
 const root = resolve(".");
 const playwright = process.env.PLAYWRIGHT_MODULE ?? "playwright";
@@ -11,18 +12,8 @@ const browserEngine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? "webkit" : "c
 const { [browserEngine]: launcher } = await import(isAbsolute(playwright) ? pathToFileURL(playwright) : playwright);
 const out = await mkdtemp(join(tmpdir(), "archipelago-dashboard-proof-"));
 console.log(`Evidence: ${out}`);
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-dashboard-fleet-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") {
-    return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  }
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-dashboard-fleet-", allowPaid: "1", openRouterKeyProbe: true });
+const { fleet } = browserFixture;
 const incoming = Promise.withResolvers();
 const release = Promise.withResolvers();
 const chatIncoming = Promise.withResolvers();
@@ -38,30 +29,16 @@ const fixture = createServer(async (req, res) => {
     chatIncoming.resolve();
     await chatRelease.promise;
   }
-  res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+  sendChatCompletion(res, {
     id: `local-draft-${call}`, model: "z-ai/glm-5.3-flash",
     usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-    choices: [{ finish_reason: "stop", message: { content: "# The original fixture draft" } }],
-  }));
-});
-const listeners = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
+    message: { content: "# The original fixture draft" },
   });
-  listeners.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let browser;
+});
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
-  process.env.ARCHIPELAGO_ALLOW_PAID = "1";
+  await browserFixture.startProvider(fixture);
   const { createDashboardServer } = await import(pathToFileURL(join(root, "src/dashboard/server.ts")));
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   assert.equal((await fetch(origin + "/index.html")).status, 404);
   assert.equal((await fetch(origin + "/missing")).status, 404);
   assert.deepEqual((await (await fetch(origin + "/api/agents")).json()).agents, []);
@@ -76,12 +53,11 @@ try {
     });
     assert.equal(response.status, 201);
   };
-  browser = await launcher.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
+  const browser = await browserFixture.launchBrowser(launcher, { channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
   const desktop = { width: 1440, height: 900 };
   const phone = { width: 390, height: 844 };
   const tabToLink = browserEngine === "webkit" ? "Alt+Tab" : "Tab";
-  const context = await browser.newContext({ viewport: desktop, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  const context = await browserFixture.newContext(origin, { viewport: desktop, reducedMotion: "reduce" });
   const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", error => browserErrors.push(error.message));
@@ -447,7 +423,8 @@ try {
   })));
   for (const [size, viewport] of [["desktop", desktop], ["phone", phone], ["narrow", { width: 320, height: 640 }]]) {
     const device = size !== "desktop";
-    const guided = await browser.newPage({ viewport, reducedMotion: "reduce", isMobile: device, hasTouch: device });
+    const guidedContext = await browserFixture.newContext(origin, { viewport, reducedMotion: "reduce", isMobile: device, hasTouch: device });
+    const guided = await guidedContext.newPage();
     const activate = control => device ? control.tap() : control.click();
     guided.setDefaultTimeout(7500);
     guided.on("pageerror", error => browserErrors.push(error.message));
@@ -508,7 +485,7 @@ try {
     await guided.getByText("View daily amounts", { exact: true }).click();
     assert.equal(await guided.locator(".ws-receipt-days li").count(), 30);
     assert.ok(await guided.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-    await guided.close();
+    await guidedContext.close();
   }
   await page.setViewportSize(desktop);
   await page.goto(origin + "/chief?new=1");
@@ -696,11 +673,5 @@ try {
 } finally {
   release.resolve();
   chatRelease.resolve();
-  await browser?.close();
-  for (const listener of listeners.reverse()) {
-    const closed = new Promise(resolve => listener.close(resolve));
-    listener.closeAllConnections();
-    await closed;
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

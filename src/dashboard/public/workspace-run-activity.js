@@ -1,4 +1,4 @@
-import { el, jobEvidenceNotices, link, workspaceIcon as icon } from "./workspace-ui.js";
+import { el, jobEvidenceNotices, link, ownerResolutionLabel, workspaceIcon as icon } from "./workspace-ui.js";
 
 const states = {
   queued: "activity", running: "activity", streaming: "compose", succeeded: "check",
@@ -6,6 +6,46 @@ const states = {
 };
 const eventIcons = { file: "document", search: "search", writing: "compose", result: "check", warning: "alert" };
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+export function executionPresentation(record, { stale = false, paused = false } = {}) {
+  const conversation = Array.isArray(record.activity);
+  const events = conversation ? record.activity : record.events ?? [];
+  const recordedActivity = conversation ? record.currentActivity : record.activity;
+  const active = record.state === "running" || record.state === "queued";
+  const unconfirmed = active && (stale || record.state === "running" && record.fresh !== true);
+  const pendingAssignment = conversation && record.jobExists === false && record.delegation && record.state === "queued";
+  const scheduled = record.state === "queued" && new Date(record.dueAt).getTime() > Date.now();
+  const hasCommittedOutput = record.state === "succeeded" && (record.hasCommittedOutput ?? Boolean(record.output?.trim()));
+  const committed = hasCommittedOutput && Boolean(record.output?.trim());
+  const provisional = !committed && Boolean(record.partialOutput);
+  const provisionalStale = record.staleEvidence?.includes("partialOutput") || record.evidenceAvailability?.partialOutput === "unavailable";
+  const activity = recordedActivity === "Writing response" && provisionalStale ? "Current activity unavailable" : recordedActivity;
+  const recovering = record.state === "running" && /recovery/i.test(activity || "");
+  const state = unconfirmed ? "unconfirmed"
+    : record.state === "running" && provisional && !provisionalStale && activity === "Writing response" ? "streaming"
+    : conversation && record.proposal ? "needs_review" : record.state;
+  const waiting = !committed && !provisional && !recovering && !pendingAssignment && (state === "queued" && !scheduled && !paused || state === "running" && activity === "Waiting for response");
+  const label = ownerResolutionLabel(record) ?? {
+    unconfirmed: conversation ? "Execution unconfirmed" : "Status unconfirmed",
+    queued: pendingAssignment ? "Assignment pending confirmation" : scheduled ? "Scheduled" : paused ? "Queued · Agent paused or needs review" : "Waiting to start",
+    running: recovering ? "Checking recovery…" : activity || "Running",
+    streaming: conversation ? "Answering" : "Writing response",
+    succeeded: !hasCommittedOutput ? "Completed · No committed response" : conversation ? "Response completed" : "Completed",
+    failed: conversation ? !record.jobExists && record.delegation ? "Assignment blocked" : "Couldn’t finish" : "Failed",
+    needs_review: conversation && record.proposal ? "Worker proposal needs review" : "Needs review",
+  }[state];
+  const result = {
+    kind: committed ? "committed" : provisional ? "provisional" : provisionalStale || hasCommittedOutput ? "unavailable" : "none",
+    text: committed ? record.output : provisional ? record.partialOutput : "",
+    qualifier: provisional ? provisionalStale ? "Last confirmed provisional response · Current evidence unavailable"
+      : unconfirmed ? "Last observed provisional response · Execution unconfirmed"
+      : "Provisional response · No committed result" : "",
+  };
+  return { state, label, events, waiting, scheduled, result, notices: jobEvidenceNotices(record),
+    ownerResolved: record.ownerResolved, attempts: record.attempts, subagents: record.subagents,
+    staleEvidence: record.staleEvidence, subagentsStale: record.staleEvidence?.includes("subagents"),
+    startedAt: record.startedAt, finishedAt: record.finishedAt, lastObservedAt: record.lastObservedAt };
+}
 
 export function durationLabel(startedAt, endedAt) {
   if (startedAt == null || endedAt == null) return "";
@@ -56,7 +96,7 @@ function createSubagentCard(runKey, id) {
   let signature;
   const section = (heading, ...content) => el("section", "ws-run-section", el("h3", "", heading), ...content);
   function update(child, parentState, stale) {
-    const current = child.status === "running" && (stale || !["running", "streaming", "waiting"].includes(parentState)) ? "unconfirmed" : child.status;
+    const current = child.status === "running" && (stale || !["running", "streaming"].includes(parentState)) ? "unconfirmed" : child.status;
     const visual = {
       running: ["running", "Working", "ac-spinner"], succeeded: ["done", "Completed", "ph ph-check-circle"],
       failed: ["failed", "Failed", "ph ph-x-circle"], blocked: ["attention", "Blocked", "ph ph-warning-circle"],

@@ -1,8 +1,8 @@
-import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, link, localTime, ownerResolutionLabel, readAgentJobDraft, retainDelegatedOutput, retainJobEvidence, saveAgentJobDraft } from "./workspace-ui.js";
+import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
+import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, link, localTime, readAgentJobDraft, retainDelegatedOutput, retainJobEvidence, saveAgentJobDraft } from "./workspace-ui.js";
 import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
-import { confirmedRunning } from "./workspace-activity.js";
-import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
-import { renderJobDraft } from "./job-export.js";
+import { createRunActivity, executionPresentation, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
+import { renderConversationAnswer } from "./job-export.js";
 import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gmailConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
@@ -27,12 +27,11 @@ const stateLabels = { running: "Working", waiting: "Waiting", attention: "Needs 
   planned: "Planned", blocked: "Blocked", done: "Completed", failed: "Failed", unavailable: "Status unavailable" };
 
 function stateOf(job, stale, pauseReason) {
-  if (job.state === "running") {
-    return stale || !confirmedRunning(job) ? "unavailable" : job.activity === "Waiting for response" ? "waiting" : "running";
-  }
-  if (job.state === "queued" && new Date(job.dueAt).getTime() > Date.now()) return "planned";
-  if (job.state === "queued" && pauseReason) return "blocked";
-  return { queued: "queued", succeeded: "done", failed: "failed", needs_review: "attention" }[job.state] ?? "unavailable";
+  const { state, scheduled, waiting } = executionPresentation(job, { stale, paused: Boolean(pauseReason) });
+  if (scheduled) return "planned";
+  if (state === "queued" && pauseReason) return "blocked";
+  if (state === "running" && waiting) return "waiting";
+  return { queued: "queued", running: "running", streaming: "running", succeeded: "done", failed: "failed", needs_review: "attention" }[state] ?? "unavailable";
 }
 
 function mark(state, label = stateLabels[state]) {
@@ -160,7 +159,7 @@ export async function mountAgents(root) {
   const tabScroll = new Map();
   let activeWorkTab;
   let workerChats, workerChatsError = false, workerChat, chatPages;
-  let jobActivity, jobTitle, jobPrompt, jobAnswer, jobFeedback, jobFooter, chips, nextProvider, profileControl;
+  let jobActivity, jobTitle, jobPrompt, jobResult, jobFeedback, chips, nextProvider, profileControl;
 
   function route(bot, options = {}) {
     const search = new URLSearchParams();
@@ -255,7 +254,8 @@ export async function mountAgents(root) {
       const live = working(agent);
       select.append(...[identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "agents-truncate", agent.name), meta(agentLabel(agent))),
         live ? mark("running") : null, live ? meta(String(live)) : null].filter(Boolean));
-      const pin = key(button(ph("crosshair"), () => { toggleAgentPin(agent.id); renderTree(); }, "agents-pin agents-mini-action"), `pin-${agent.id}`);
+      const pin = key(el("button", "agents-pin agents-mini-action", ph("crosshair")), `pin-${agent.id}`);
+      pin.type = "button"; pin.dataset.agentsAction = "pin"; pin.dataset.agentId = agent.id;
       pin.setAttribute("aria-label", `${agentPinned(agent.id) ? "Unpin" : "Pin"} ${agent.name}`);
       pin.setAttribute("aria-pressed", String(agentPinned(agent.id)));
       const details = key(link(ph("gear"), agentPath(agent.id), "agents-mini-action agents-agent-settings"), `detail-${agent.id}`); details.setAttribute("aria-label", `${agent.name} details`);
@@ -353,9 +353,11 @@ export async function mountAgents(root) {
     (origin || inspectorTabs.querySelector('[aria-selected="true"]'))?.focus({ preventScroll: true });
   });
   function sourceButton(source, chip = false) {
-    const node = key(button(chip ? el("span", "ac-chip__label", source.title || source.domain) : el("span", "", el("span", "ac-source__title", source.title || source.domain), el("span", "ac-source__meta", `${source.domain} · ${sourceStatus(source)}`)),
-      event => openSource(sources().find(item => item.identity === source.identity) ?? source, event.currentTarget), chip ? "ac-chip" : "ac-source"), `source-${source.identity}`);
-    node.prepend(ph("globe")); return node;
+    const node = key(el("button", chip ? "ac-chip" : "ac-source", ph("globe"),
+      chip ? el("span", "ac-chip__label", source.title || source.domain) : el("span", "", el("span", "ac-source__title", source.title || source.domain),
+        el("span", "ac-source__meta", `${source.domain} · ${sourceStatus(source)}`))), `source-${source.identity}`);
+    node.type = "button"; node.dataset.agentsAction = "source"; node.dataset.sourceId = source.identity;
+    return node;
   }
   const research = () => contextSnapshot()?.data?.research ?? [];
   const researchSources = () => (contextSnapshot()?.data?.sourceEvidence?.sources ?? [])
@@ -412,6 +414,26 @@ export async function mountAgents(root) {
       `${agentPath(selected.id)}?tab=settings`, "agents-task-row"), "missing-key"));
     return rows;
   }
+  function chatAction(label, action) {
+    const node = key(el("button", "ac-button", label), action);
+    node.type = "button"; node.dataset.agentsAction = action;
+    return node;
+  }
+  root.addEventListener("click", event => {
+    const control = event.target.closest("[data-agents-action]");
+    if (!control) return;
+    switch (control.dataset.agentsAction) {
+      case "pin": toggleAgentPin(control.dataset.agentId); renderTree(); break;
+      case "source": {
+        const source = sources().find(item => item.identity === control.dataset.sourceId);
+        if (source) openSource(source, control);
+        break;
+      }
+      case "all-chats": scope.value = "agent"; scope.dispatchEvent(new Event("change")); break;
+      case "older-chats-true": void chatPages.load(true); break;
+      case "older-chats-false": void chatPages.load(false); break;
+    }
+  });
   function renderInspector() {
     if (!selected) return;
     renderScope();
@@ -517,13 +539,9 @@ export async function mountAgents(root) {
           }),
           ...(chats.length ? [] : [empty(chatUnavailable || unavailable || (work && !data) ? "Chat status unavailable." : work ? "No conversation linked to this work." : "No conversations yet.")]),
           ...(chats.length && chatUnavailable ? [empty("Last confirmed conversations. Current status unconfirmed.")] : []),
-          ...(work ? [key(button("View all chats", () => {
-            scope.value = "agent";
-            scope.dispatchEvent(new Event("change"));
-          }, "ac-button"), "all-chats")] : [false, true].flatMap(archived => {
+          ...(work ? [chatAction("View all chats", "all-chats")] : [false, true].flatMap(archived => {
             const page = chatPages.page(archived);
-            const more = key(button(page.loading ? "Loading older chats…" : archived ? "Load older archived chats" : "Load older chats",
-              () => void chatPages.load(archived), "ac-button"), `older-chats-${archived}`);
+            const more = chatAction(page.loading ? "Loading older chats…" : archived ? "Load older archived chats" : "Load older chats", `older-chats-${archived}`);
             more.disabled = page.loading;
             return [page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
           })),
@@ -638,9 +656,9 @@ export async function mountAgents(root) {
       });
     } else {
       const scroll = el("div", "agents-run-scroll");
-      jobTitle = el("h2", "", "Checking work…"); jobPrompt = el("div", "agents-job-prompt"); jobAnswer = el("div", "agents-job-answer ac-prose");
+      jobTitle = el("h2", "", "Checking work…"); jobPrompt = el("div", "agents-job-prompt"); jobResult = { answer: el("div", "agents-job-answer ac-prose") };
       jobActivity = createRunActivity(`${selected.id}/${runId || "home"}`); jobFeedback = el("p", "agents-meta");
-      scroll.append(jobTitle, jobPrompt, jobActivity.element, jobAnswer, jobFeedback);
+      scroll.append(jobTitle, jobPrompt, jobActivity.element, jobResult.answer, jobFeedback);
       const draft = el("textarea");
       draft.rows = 2;
       draft.maxLength = 4000;
@@ -659,7 +677,7 @@ export async function mountAgents(root) {
         saveAgentJobDraft(selected.id, draft.value);
         location.assign(`/jobs/new?agent=${encodeURIComponent(selected.id)}&draft=1`);
       });
-      jobFooter = el("div", "agents-run-footer", composer,
+      const jobFooter = el("div", "agents-run-footer", composer,
         el("div", "agents-composer-context", meta(`Local workspace · ${selected.name}`), meta("Local")));
       stage.append(scroll, jobFooter);
     }
@@ -671,8 +689,7 @@ export async function mountAgents(root) {
       jobTitle.textContent = runId ? "Selected job unavailable" : "No jobs recorded";
       jobActivity.element.hidden = true;
       jobPrompt.textContent = "";
-      jobAnswer.replaceChildren();
-      delete jobAnswer.dataset.output;
+      renderConversationAnswer(jobResult, "", []);
       jobFeedback.textContent = "";
       return;
     }
@@ -680,19 +697,13 @@ export async function mountAgents(root) {
     const prompt = job.prompt || job.title;
     if (jobPrompt.textContent !== prompt) jobPrompt.textContent = prompt;
     jobPrompt.hidden = prompt === title(job);
-    const state = stateOf(job, runStale);
+    const presentation = executionPresentation(job, { stale: runStale, paused: Boolean(contextSnapshot()?.data?.pauseReason) });
     jobActivity.element.hidden = false;
-    jobActivity.update({ state: state === "done" ? "succeeded" : state === "attention" ? "needs_review" : state === "unavailable" ? "unconfirmed" : state,
-      label: ownerResolutionLabel(job) ?? (state === "unavailable" ? "Status unavailable" : job.activity || stateLabels[state]),
-      events: job.events || [], attempts: job.attempts, subagents: job.subagents, ownerResolved: job.ownerResolved,
-      subagentsStale: job.staleEvidence?.includes("subagents"), staleEvidence: job.staleEvidence,
-      startedAt: job.startedAt, finishedAt: job.finishedAt, lastObservedAt: job.lastObservedAt, waiting: state === "waiting",
+    jobActivity.update({ ...presentation,
       outputLink: { label: "View job record", href: jobPath(selected.id, job.id) } });
-    const output = job.output || job.partialOutput || "";
-    const signature = JSON.stringify([output, job.sources]);
-    if (jobAnswer.dataset.output !== signature) { renderJobDraft(jobAnswer, output, job.sources); jobAnswer.dataset.output = signature; }
-    jobFeedback.textContent = [job.ownerResolved ? "" : job.error || (job.partialOutput && !job.output ? "Provisional response · No committed result" : !job.output ? "No committed result yet." : ""),
-      ...jobEvidenceNotices(job)].filter(Boolean).join(" · ");
+    renderConversationAnswer(jobResult, presentation.result.text, job.sources);
+    jobFeedback.textContent = [job.ownerResolved ? "" : job.error, presentation.result.qualifier || (presentation.result.kind === "none" ? "No committed result yet." : ""),
+      ...presentation.notices].filter(Boolean).join(" · ");
   }
   function render() {
     renderTree();
@@ -789,11 +800,11 @@ export async function mountAgents(root) {
     if (refreshing || document.hidden || leaving) return;
     refreshing = true;
     try {
-      const next = await Promise.allSettled([get("/api/agents"), get("/api/chief/overview")]);
+      const next = await Promise.allSettled([get("/api/agents"), currentChiefOverview()]);
       if (leaving) return;
-      stale = next[0].status === "rejected" || next[1].status === "rejected";
+      stale = next[0].status === "rejected";
       if (next[0].status === "fulfilled") fleet = next[0].value;
-      acceptOverview(next[1].status === "fulfilled" ? next[1].value : null);
+
       if (!fleet) { root.querySelector(".agents-loading")?.replaceChildren("Agent status unavailable. Retrying…"); return; }
       if (!fleet.agents.length) {
         if (!initialized) {
@@ -830,26 +841,12 @@ export async function mountAgents(root) {
     history.replaceState(null, "", url); render();
   });
   document.addEventListener("sidebar-records-changed", renderTree);
-  function acceptOverview(data) {
-    if (!data || data.stale) {
-      if (overview) overview = { ...overview, stale: true, partial: true, searchUnavailable: true };
-      return;
-    }
-    if (overview?.checkedAt > data.checkedAt) return;
-    const previous = overview;
+  observeChiefOverview(data => {
     overview = data;
-    if (overview.searchUnavailable && previous?.sources?.length) overview.sources = previous.sources;
-    if (overview.conversationsUnavailable && previous) {
-      overview.conversations = previous.conversations;
-      overview.archivedConversations = previous.archivedConversations;
-    }
-  }
-  document.addEventListener("chief-overview", event => {
-    if (!chiefMounted) return;
-    acceptOverview(event.detail);
+    if (!initialized) return;
     render();
     if (!contextSnapshot()) void refreshContext();
-  });
+  }, data => data?.stale ? 5000 : data?.active.length ? 2500 : 10000);
   document.addEventListener("chief-changed", () => { if (chiefMounted) void refreshContext(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
   await refresh();

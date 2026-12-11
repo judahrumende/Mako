@@ -1,15 +1,19 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import { salesOrderHistory } from "../sales.js";
-import { growthWorkerActive, reserveGrowthWorker } from "../dashboard/growth-service.js";
+import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesTick } from "../dashboard/sales-service.js";
-import { createConfiguredAgent } from "../local-config.js";
-import { withFinance } from "../manual-finance.js";
+import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
+import { agentDirectory } from "../fleet-paths.js";
+import { JobStore } from "../state/jobs.js";
+import { reviewWorkerProposal } from "../commerce/business-review.js";
+import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 
 const schemas = {
   TAVILY_SEARCH: { query: "string", max_results: "integer", search_depth: "string", include_answer: "boolean", include_raw_content: "boolean", include_images: "boolean" },
@@ -37,6 +41,8 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const server = createDashboardServer();
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
+  const replacementKey = "fixture-replacement-secret";
+  let replacementCharge: string | null = "0.005";
   let connections = 0;
   let searches = 0;
   let inboxes = 0;
@@ -67,7 +73,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
     expect(url.origin).toBe("https://backend.composio.dev");
-    expect(new Headers(init?.headers).get("x-api-key")).toBe(key);
+    expect([key, replacementKey]).toContain(new Headers(init?.headers).get("x-api-key"));
     if (url.pathname === "/api/v3.1/tool_router/session") {
       connections++;
       const request = JSON.parse(String(init?.body));
@@ -86,8 +92,8 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     if (request.method === "tools/list") return response({ tools });
     expect(request.method).toBe("tools/call");
     const { name, arguments: args } = request.params;
-    const result = (data: unknown, charge = "0") => response({ content: [{ type: "text", text: JSON.stringify({
-      successful: true, data: JSON.stringify(data), instant_charge: { amount: charge, currency: "USD" },
+    const result = (data: unknown, charge: string | null = "0") => response({ content: [{ type: "text", text: JSON.stringify({
+      successful: true, data: JSON.stringify(data), ...(charge === null ? {} : { instant_charge: { amount: charge, currency: "USD" } }),
     }) }] });
     if (name === "TAVILY_SEARCH") {
       searches++;
@@ -104,6 +110,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       email = `${args.username}@composio.agentmail.to`;
       signedId = `${email}.fixture-signature`;
       return result({ inbox_id: signedId, email, deactivate_at: new Date(Date.now() + 30 * 86400000).toISOString() }, "2");
+    }
+    if (name === "AGENT_MAIL_LIST_POD_INBOXES") {
+      expect(args.limit).toBe(100);
+      return result({ inboxes: [{ inbox_id: signedId, email, deactivate_at: new Date(Date.now() + 30 * 86400000).toISOString() }] }, replacementCharge);
     }
     expect(args.inbox_id).toBe(signedId);
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
@@ -383,10 +393,41 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await payment({ action: "confirm", id: third.id, statementId: "third-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
     const thirdDelivery = await (await post({ action: "draft-delivery", id: lead.id, orderId: third.id })).json();
     expect(thirdDelivery.body).toContain("sku,old_aud_unit_price,new_aud_unit_price");
+    const proposalJob = "fixture-worker-proposal";
+    const proposal = { name: "Funded Worker", instructions: "Prepare the approved report.", business: {
+      availableBudget: 100, maxLoss: 200, candidates: [{ method: 9, plan: 1, evidence: "funded",
+        evidenceRef: third.invoiceId, assessedOn: new Date().toISOString().slice(0, 10),
+        expectedReceipts: 1000, downsideReceipts: 0, maxSpend: 100, workerCap: 100, daysToCash: 14,
+        costs: { workerOpenRouter: 100, managementOpenRouter: 0, acquisition: 0, tools: 0, fees: 0,
+          refunds: 0, laborAndSupport: 0, other: 0 } }],
+    } };
+    const chiefDb = new Database(stateFile(agentDirectory("chief-of-staff")));
+    try {
+      new JobStore(chiefDb, false).enqueueOnce(proposalJob, "Review funded work.",
+        `\`\`\`worker-proposal\n${JSON.stringify(proposal)}\n\`\`\``);
+      chiefDb.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,model,status,answered,cost_nanos)
+        VALUES ('fixture-approval-cost',?,?, 'agent_turn','fixture','actual',1,0)`).run(new Date().toISOString(), proposalJob);
+    } finally { chiefDb.close(); }
     expect((await growth({ action: "reconcile", evidence: "Fixture charges and dated AUD conversion", cashExpensesCents: 2200,
       laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
-    reserveGrowthWorker({ jobId: "fixture-worker-proposal", agentId: "fixture-worker", method: 9,
-      reference: third.invoiceId, maxSpend: 100 });
+    const reservation = { jobId: "fixture-worker-proposal", agentId: "fixture-worker", method: 9,
+      reference: third.invoiceId, maxSpend: 100 };
+    expect(() => withFinanceDatabase((db, finance) => db.transaction(() => {
+      expect(reserveGrowthWorkerInTransaction(db, finance, reservation)).toBe(true);
+      throw new Error("Fixture creation intent rolled back");
+    }).immediate())).toThrow("Fixture creation intent rolled back");
+    expect((await (await growth()).json()).workers).toEqual([]);
+    const review = reviewWorkerProposal(proposalJob);
+    if (review?.kind !== "business") throw new Error("Expected funded business proposal.");
+    const approval = { jobId: proposalJob, fingerprint: review.fingerprint, method: 9, plan: 1, lessonIds: [] };
+    const input = { id: "fixture-worker", name: proposal.name, instructions: proposal.instructions, openRouterKey: "fixture-model" };
+    const prepared = prepareWorkerCreation(input, approval);
+    expect(prepared.reserved).toBe(true);
+    expect(workerCreation(proposalJob)).toMatchObject({ confirmedAt: null, reserved: true });
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    expect(prepareWorkerCreation(input, approval)).toMatchObject({ reserved: true });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");
+    expect(loadAgent(agentDirectory("fixture-worker")).proposalJobId).toBe(proposalJob);
     expect(growthWorkerActive("fixture-worker")).toBe(true);
     expect((await (await growth()).json()).workers).toMatchObject([{ agentId: "fixture-worker", amountCents: 160 }]);
     expect(() => reserveGrowthWorker({ jobId: "another-proposal", agentId: "other-worker", method: 9,
@@ -396,6 +437,40 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(beforeReversalSends);
+    await appendReply("<fourth-accept@example.net>", "We accept another AUD 299 comparison.");
+    const fourth = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<fourth-accept@example.net>",
+      before: "price,code\n15.00,ABC", after: "code,price\nABC,16.00" })).json();
+    expect(fourth).toMatchObject({ amountCents: 29900 });
+    expect((await payment({ action: "confirm", id: fourth.id, statementId: "fourth-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
+    const retireJob = "fixture-retired-proposal";
+    const retiredProposal = { ...proposal, name: "Unpublished Worker", business: { ...proposal.business,
+      candidates: proposal.business.candidates.map(candidate => ({ ...candidate, evidenceRef: fourth.invoiceId })) } };
+    const retireDb = new Database(stateFile(agentDirectory("chief-of-staff")));
+    try {
+      new JobStore(retireDb, false).enqueueOnce(retireJob, "Review funded work.", `\`\`\`worker-proposal\n${JSON.stringify(retiredProposal)}\n\`\`\``);
+      retireDb.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,model,status,answered,cost_nanos)
+        VALUES ('fixture-retirement-cost',?,?, 'agent_turn','fixture','actual',1,0)`).run(new Date().toISOString(), retireJob);
+    } finally { retireDb.close(); }
+    expect((await growth({ action: "reconcile", evidence: "Fixture charges including the new work", cashExpensesCents: 2200,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
+    const retireReview = reviewWorkerProposal(retireJob);
+    if (retireReview?.kind !== "business") throw new Error("Expected funded proposal for retirement.");
+    const retireApproval = { ...approval, jobId: retireJob, fingerprint: retireReview.fingerprint };
+    const retiring = prepareWorkerCreation({ ...input, id: "unpublished-worker", name: retiredProposal.name }, retireApproval);
+    expect(retiring.reserved).toBe(true);
+    expect((await payment({ action: "reverse", id: fourth.id, reason: "Fixture withdrawal", confirmed: true })).status).toBe(200);
+    await expect(publishWorkerCreation(retiring, input.openRouterKey)).rejects.toThrow("owner resolution");
+    await page.goto(`${origin}/inbox/worker-proposals/${retireJob}`);
+    await page.getByRole("button", { name: "Retire unpublished approval" }).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Retire unpublished approval" }).click();
+    await page.getByText("This Worker approval was retired.").waitFor();
+    expect(workerCreation(retireJob)?.retiredAt).toEqual(expect.any(Number));
+    expect(fs.existsSync(agentDirectory("unpublished-worker"))).toBe(false);
+    expect((await (await growth()).json()).workers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ jobId: retireJob, amountCents: 160, actualCents: 0, closedAt: expect.any(Number) }),
+    ]));
+    await page.goto(`${origin}/work?view=sales`);
     await appendReply("<unsubscribe@example.net>", "Unsubscribe");
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
     expect((await state()).leads.find((item: { id: string }) => item.id === lead.id).stage).toBe("declined");
@@ -410,6 +485,21 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    const beforeReconnect = (await state()).business;
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
+    expect((await state()).business).toMatchObject({
+      email, enabled: false, pending: { operation: "Unexpected charge for inbox read", mills: 5 },
+      reservedMills: beforeReconnect.reservedMills + 5, reportedMills: beforeReconnect.reportedMills + 5,
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(home, "business-mcp.json"), "utf8")).key).toBe(key);
+    const beforeBlockedReconnect = connections;
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
+    expect(connections).toBe(beforeBlockedReconnect);
+    expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    replacementCharge = null;
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
+    expect(inboxes).toBe(1);
   } finally {
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
