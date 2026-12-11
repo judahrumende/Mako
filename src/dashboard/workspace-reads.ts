@@ -108,7 +108,7 @@ export function workspaceJobs(group: JobGroup, selected: string | null, cursor?:
               .normalize("NFKC").toLocaleLowerCase().includes(query) ? 1 : 0);
         }
         const records = db.prepare(`SELECT id, state, due_at AS dueAt, substr(${displayPrompt}, 1, 96) AS title,
-          error, output, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${groupFilters[group]}
+          error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${groupFilters[group]}
           ${query ? `AND matches_sidebar_title(${displayPrompt}) = 1` : ""}
           AND (@due IS NULL OR due_at < @due OR (due_at = @due
             AND (@agent < @cursorAgent OR (@agent = @cursorAgent AND id < @cursorId))))
@@ -149,7 +149,7 @@ export function workspaceJobPreviews(refs: readonly { agentId: string; id: strin
         const reader = jobExecutionEvidence(db, agentId, now);
         const read = db.prepare<[string], WorkRow>(
           `SELECT id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
-            error, output, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE id = ?`,
+            error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE id = ?`,
         );
         return Array.from(ids).flatMap(id => {
           const record = read.get(id);
@@ -217,7 +217,7 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
     ).all({ id }).map(row => row.id) : undefined;
     const connectors = reader.connectors(jobIds);
     const fields = `id,state,due_at AS dueAt,substr(${jobTitleExpression(db)},1,96) AS title,
-      error,output,lease_until AS leaseUntil,${jobEvidenceFields(db)}`;
+      error,output,attempts,lease_until AS leaseUntil,${jobEvidenceFields(db)}`;
     const closedOrder = "finishedAt IS NULL,finishedAt DESC,dueAt DESC,id DESC";
     const states = [
       { name: "review", where: "state='needs_review'", order: "dueAt ASC,id" },
@@ -400,7 +400,7 @@ export function workspaceActivity(at?: number) {
           chatAvailable };
         const prefix = conversationJobPrefix(agentId);
         const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
-          error, output, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
+          error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
         const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
           `SELECT ${fields} FROM agent_jobs WHERE ${where} ORDER BY ${order} LIMIT ${limit}`,
         ).all();
@@ -429,7 +429,7 @@ export function workspaceActivity(at?: number) {
           startedAt: null, finishedAt: null, lastEventAt: message.createdAt, lastObservedAt: null,
           fresh: false, execution: "inactive" as const, activity: undefined, checkedAt,
           ownerResolved: false, hasCommittedOutput: false,
-          evidenceAvailability: { activity: "not-applicable" as const, attempts: "not-applicable" as const, files: "not-applicable" as const, partialOutput: "not-applicable" as const }, partialEvidence: [],
+          evidenceAvailability: { activity: "not-applicable" as const, transitions: "not-applicable" as const, attempts: "not-applicable" as const, files: "not-applicable" as const, partialOutput: "not-applicable" as const }, partialEvidence: [],
         }));
         const active = [...read(`state='running' OR (state='queued' AND due_at<=${checkedAt})`,
           "CASE WHEN state='running' THEN 0 ELSE 1 END,dueAt ASC,id", 30).map(present), ...pending];

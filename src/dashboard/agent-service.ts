@@ -8,9 +8,9 @@ import { withFleetLock } from "../dispatch-lock.js";
 import type { jobAttempts, usageToReview } from "../inference/openrouter.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
-import { approvedModelSpending } from "../inference/approved-model-spending.js";
+import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
-import { OPENAI_MODEL, openAiStatus } from "../inference/openai-session.js";
+import { OPENAI_MODEL } from "../inference/openai-session.js";
 import type { LearnedSkills } from "../agent/learned-skills.js";
 import { executionStatus, type JobStore } from "../state/jobs.js";
 import { fleetPaused } from "../supervisor.js";
@@ -76,6 +76,8 @@ export interface AgentDetail {
   preferredProvider: ProviderId;
   nextProvider: ProviderId;
   nextModel?: string;
+  nextModelUnavailableReason: string | null;
+  nextJob: { provider: ProviderId; model: string | null; unavailableReason: string | null };
   connectionCheckedAt: number | null;
   monthTokens: number;
   todayTokens: number;
@@ -317,10 +319,17 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
       const execution = running ? executionStatus(running, checkedAt) : "inactive";
       const credentials = config.providerChain.map(provider => ({ provider, ...credentialStatus(directory, provider) }));
       const missing = credentials.find(credential => credential.source === "managed" && !credential.configured);
-      const policy = approvedModelSpending(config);
-      const planModel = chatGptStatus().model;
+      const { policy, monetaryReason, canAuthorizeWork } = providerCapabilities(config, directory);
+      const plan = chatGptStatus();
+      const planModel = plan.model;
       const nextProvider = policy.preferred === "chatgpt" && !planModel && policy.monetary?.provider === "openai" &&
-        policy.monetary.automatic && openAiStatus().connected ? "openai" : policy.preferred;
+        canAuthorizeWork ? "openai" : policy.preferred;
+      const model = (provider: ProviderId) => provider === "openrouter" ? OPENROUTER_MODEL : provider === "openai" ? OPENAI_MODEL : planModel;
+      const unavailableReason = (provider: ProviderId) => provider !== "chatgpt" ? monetaryReason || null
+        : process.env.ARCHIPELAGO_FIXTURE_URL ? "ChatGPT requests are disabled in the local fixture."
+        : !plan.connected ? "Connect your ChatGPT account to use its plan."
+        : !planModel ? "No eligible account model was recorded." : null;
+      const jobProvider = reviewedJobProvider(policy);
       const providers = db.raw.prepare(`SELECT provider, COUNT(*) AS calls,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens,
@@ -346,7 +355,9 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         providerChain: config.providerChain,
         preferredProvider: policy.preferred,
         nextProvider,
-        nextModel: nextProvider === "openrouter" ? OPENROUTER_MODEL : nextProvider === "openai" ? OPENAI_MODEL : planModel ?? undefined,
+        nextModel: model(nextProvider) ?? undefined,
+        nextModelUnavailableReason: unavailableReason(nextProvider),
+        nextJob: { provider: jobProvider, model: model(jobProvider), unavailableReason: unavailableReason(jobProvider) },
         connectionCheckedAt: connectionCheckedAt(db.raw, directory, config),
         monthTokens: tokenTotal(monthUsage),
         todayTokens: tokenTotal(todayUsage),

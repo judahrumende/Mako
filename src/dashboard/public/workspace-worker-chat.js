@@ -35,7 +35,7 @@ export function mountWorkerChat(stage, agent, changed) {
   mode.title = "Use workspace files, enabled public research and shared Gmail within approved limits.";
   const subscriptionFirst = agent.preferredProvider === "chatgpt";
   let canAuthorize = Boolean(agent.canAuthorizeWork);
-  let nextModel = providerLabel(agent.preferredProvider);
+  let textModel = "Text reply · Model unavailable", workModel = "Authorized work · Model unavailable";
   if (subscriptionFirst) {
     mode.value = "text";
     mode.title = "Authorized work requires the capped OpenAI API backup.";
@@ -99,11 +99,13 @@ export function mountWorkerChat(stage, agent, changed) {
     mode.options[0].disabled = !canAuthorize;
     mode.value = thread.workMode ?? (subscriptionFirst || !canAuthorize ? "text" : "files");
     const blockedWork = mode.value === "files" && !canAuthorize;
-    model.textContent = subscriptionFirst && mode.value === "files" && canAuthorize ? "Next · GPT-6 Luna API" : nextModel;
+    model.textContent = mode.value === "files" ? workModel : textModel;
+    model.title = model.textContent;
     send.disabled = !available || !list?.canSend || blockedWork || busy || Boolean(pending.length || awaiting || (!automatic && active) || conversation?.archived) || !editor.value.trim();
     review.disabled = Boolean(pendingHere);
     retry.hidden = !recoveryNotice.retryVisible;
-    retry.disabled = !list?.canSend;
+    retry.textContent = recoveryNotice.checkOnly ? "Check submission" : "Retry same message";
+    retry.disabled = !recoveryNotice.checkOnly && !list?.canSend;
     recoverLink.hidden = !recoveryNotice.linkSelection;
     if (recoveryNotice.linkSelection) recoverLink.href = selectionUrl(recoveryNotice.linkSelection).href;
     feedback.textContent = recoveryNotice.message || (!list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
@@ -234,5 +236,5 @@ export function mountWorkerChat(stage, agent, changed) {
   });
   restoreDraft();
   syncComposer();
-  return { refresh, setModel: (value, authorized) => { nextModel = value; canAuthorize = Boolean(authorized); syncComposer(); } };
+  return { refresh, setModels: (text, work, authorized) => { textModel = text; workModel = work; canAuthorize = Boolean(authorized); syncComposer(); } };
 }

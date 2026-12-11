@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { JobStore } from "../state/jobs.js";
 import { createConfiguredAgent, loadAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -344,11 +344,19 @@ describe("local agent dashboard server", () => {
       refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
       refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
     }));
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
       const directories = await Promise.all(["chief-of-staff", "alpha"].map(id => createConfiguredAgent({
         id, name: id, instructions: "Draft local work.", provider: "openai",
       })));
       await createConfiguredAgent({ id: "plan", name: "Plan only", instructions: "Draft local work.", provider: "chatgpt" });
+      const db = new Database(stateFile(directories[1]!));
+      const historical = new JobStore(db).enqueueOnce("reviewed-job", "Draft local work", "Historical result");
+      db.close();
+      browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+      const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      const caption = page.locator(".agents-job-action .agents-next-provider");
       async function expectCapability(authorized: boolean, apiAvailable: boolean, fallback = authorized) {
         const fleet = await (await fetch(`${origin}/api/agents`)).json();
         const chief = (await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels;
@@ -363,10 +371,29 @@ describe("local agent dashboard server", () => {
           ...["chief-of-staff", "alpha"].map(id => expect.objectContaining({ id, canAuthorizeWork: authorized })),
           expect.objectContaining({ id: "plan", canAuthorizeWork: false }),
         ]));
+        const detail = await (await fetch(`${origin}/api/agents/alpha`)).json();
+        expect(detail).toMatchObject({ nextProvider: "chatgpt", nextModel: "gpt-6.2-sol",
+          nextJob: { provider: "openai", model: "gpt-6-luna", unavailableReason: apiAvailable ? null : expect.any(String) } });
       }
       await expectCapability(false, false);
+      await page.goto(`${origin}/agents?bot=alpha&run=${historical}`);
+      await caption.getByText("Next job · gpt-6-luna · OpenAI API · Unavailable", { exact: true }).waitFor();
       privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
       await expectCapability(true, true);
+      await caption.getByText("Next job · gpt-6-luna · OpenAI API", { exact: true }).waitFor();
+      await page.goto(`${origin}/agents?bot=alpha&new=1`);
+      const mode = page.getByLabel("Conversation work mode");
+      await caption.getByText("Text reply · gpt-6.2-sol · ChatGPT plan", { exact: true }).waitFor();
+      await mode.selectOption("files");
+      await caption.getByText("Authorized work · gpt-6-luna · OpenAI API", { exact: true }).waitFor();
+      await page.setViewportSize({ width: 390, height: 789 });
+      fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
+      await caption.getByText("Authorized work · gpt-6-luna · OpenAI API · Unavailable", { exact: true }).waitFor();
+      expect(await caption.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+      await mode.selectOption("text");
+      await caption.getByText("Text reply · gpt-6.2-sol · ChatGPT plan", { exact: true }).waitFor();
       vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
       expect((await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels)
         .toMatchObject({ canAuthorizeWork: false, fallbackAvailable: false, options: expect.arrayContaining([
@@ -385,6 +412,7 @@ describe("local agent dashboard server", () => {
       }
       await expectCapability(false, false);
     } finally {
+      await browser?.close();
       fs.rmSync(path.join(testHome, "chatgpt-session.json"), { force: true });
       fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
       pauseFleet(false);
@@ -475,7 +503,7 @@ describe("local agent dashboard server", () => {
     const deferred = new Promise<void>(resolve => { release = resolve; });
     let calls = 0;
     const fixture = createServer(async (request, response) => {
-      for await (const _chunk of request) { /* Consume the request. */ }
+      for await (const _chunk of request) {}
       calls++;
       await deferred;
       response.writeHead(200, { "Content-Type": "application/json" });

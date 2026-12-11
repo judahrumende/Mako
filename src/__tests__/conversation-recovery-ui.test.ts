@@ -108,7 +108,7 @@ it("keeps worker response links focused while streaming and preserves saved conv
       await page.setViewportSize({ width, height: 789 });
       for (const chat of chats) {
         await page.goto(chat.url);
-        await expect.poll(() => page.locator(chat.answer).textContent()).toContain("The completed response.");
+        await page.locator(chat.answer).getByText(/The completed response/).waitFor();
         const warning = page.getByText("Source records unavailable.", { exact: true });
         if (chat.sourcesApplicable) await warning.waitFor();
         else expect(await warning.count()).toBe(0);
@@ -145,7 +145,7 @@ async function withRecoveryDashboard(test: (page: Page, origin: string, provider
     return actualFetch(input, init);
   });
   const fixture = createServer(async (request, response) => {
-    for await (const _chunk of request) { /* Consume the fixture request. */ }
+    for await (const _chunk of request) {}
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
       id: `fixture-${randomUUID()}`, model: OPENROUTER_MODEL, usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
       choices: [{ finish_reason: "stop", message: { content: "Saved fixture answer." } }],
@@ -398,7 +398,6 @@ it("migrates multiple Worker requests, recovers them across chats, and refuses t
     expect(await editor.isEditable()).toBe(true);
     await page.reload();
     await expect.poll(() => editor.inputValue()).toBe("Updated unrelated draft.");
-    // Reopening a cached page must re-read storage before its composer can act.
     await page.evaluate(unrelated => {
       const key = "archipelago.conversation:gamma:v1";
       const state = JSON.parse(sessionStorage.getItem(key)!);
@@ -432,6 +431,7 @@ it("restores an editable draft only after an explicit retry is rejected and its 
       const send = page.getByRole("button", { name: "Send message" });
       const retry = page.getByRole("button", { name: "Retry same message" });
       const postRoute = new RegExp(`^${origin}${base}/[a-f0-9-]{36}/messages$`);
+      const lookupRoute = `${origin}${base}/messages/*`;
       const attempts: { id: string; text: string; workMode: string }[] = [];
       await page.route(postRoute, async route => {
         attempts.push(route.request().postDataJSON());
@@ -442,6 +442,7 @@ it("restores an editable draft only after an explicit retry is rejected and its 
           providers(true);
           expect(response.status()).toBe(409);
           expect(await response.json()).toMatchObject({ rejection: true });
+          if (!chief) await page.route(lookupRoute, route => route.abort());
           return route.fulfill({ response });
         }
         return route.continue();
@@ -458,6 +459,16 @@ it("restores an editable draft only after an explicit retry is rejected and its 
       expect(attempts).toHaveLength(1);
       expect(await mode.inputValue()).toBe("files");
       await retry.click();
+      if (!chief) {
+        await page.getByText(/The earlier submission is still unconfirmed/).waitFor();
+        expect(await editor.isEditable()).toBe(false);
+        await page.reload();
+        await page.getByText(/The earlier submission is still unconfirmed/).waitFor();
+        await page.getByRole("button", { name: "Check submission" }).click();
+        expect(attempts).toHaveLength(2);
+        expect(await editor.isEditable()).toBe(false);
+        await page.unroute(lookupRoute);
+      }
       await expect.poll(() => editor.isEditable()).toBe(true);
       await page.getByText("Connect an inference provider before sending a message.", { exact: true }).waitFor();
       expect(await editor.inputValue()).toBe(original);
@@ -509,6 +520,7 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
       setUnattended(directory, { monthlyLimitNanos: 100_000_000, maxRequestNanos: 2_000_000 });
     }
     const { read } = api(origin);
+    const earlierChats = new Map<string, string>();
     for (const agentId of ["chief-of-staff", "alpha"]) for (const automatic of [true, false]) {
       const chief = agentId === "chief-of-staff";
       const base = chief ? "/api/chief/conversations" : `/api/agents/${agentId}/conversations`;
@@ -567,6 +579,31 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
       await page.goto(acceptedUrl);
       await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
       expect(await mode.inputValue()).toBe("files");
+      if (automatic) earlierChats.set(agentId, acceptedId!);
+      else {
+        const earlierId = earlierChats.get(agentId)!;
+        const earlierUrl = `${origin}${route}chat=${earlierId}`;
+        const originUrl = `${origin}${route}chat=${acceptedId}&auto=1`;
+        for (const draft of ["", "Unrelated unsent text draft."]) {
+          await page.goto(earlierUrl);
+          await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
+          await mode.selectOption("text");
+          if (draft) await editor.fill(draft);
+          await page.goto(originUrl);
+          await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
+          await mode.selectOption("files");
+          await editor.fill("Draft a venue inventory.");
+          await send.click();
+          await expect.poll(() => new URL(page.url()).searchParams.get("chat")).toBe(earlierId);
+          await expect.poll(async () => (await read(`${base}/${earlierId}`)).messages.at(-1)?.hasCommittedOutput, { timeout: 10000 }).toBe(true);
+          await expect.poll(() => mode.inputValue()).toBe(draft ? "text" : "files");
+          expect(await editor.inputValue()).toBe(draft);
+          await page.reload();
+          await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
+          expect(await mode.inputValue()).toBe(draft ? "text" : "files");
+          expect(await editor.inputValue()).toBe(draft);
+        }
+      }
     }
   });
 }, 90000);
@@ -615,14 +652,15 @@ it("lets a late matching receipt win over a rejected retry and keeps a mismatche
           expect(await mode.inputValue()).toBe("text");
         } else {
           await page.getByText("The saved message does not match this request. No new message has been sent.", { exact: true }).waitFor();
-          await retry.waitFor();
+          const check = page.getByRole("button", { name: "Check submission" });
+          await check.waitFor();
           expect(await editor.inputValue()).toBe(text);
           expect(await editor.isEditable()).toBe(false);
           expect(await send.isDisabled()).toBe(true);
           const lookup = page.waitForResponse(response => response.url() === `${origin}${base}/messages/${attempts[0]!.id}` && response.ok());
-          await retry.click();
+          await check.click();
           await lookup;
-          await retry.waitFor();
+          await check.waitFor();
           expect(await send.isDisabled()).toBe(true);
         }
         expect(attempts).toEqual([attempts[0], attempts[0]]);

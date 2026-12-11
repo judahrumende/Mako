@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -136,7 +136,7 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     expect((await read(`/api/agents/chief-of-staff/context?job=${snapshot.messages[1].jobId}`)).delegatedOutputs).toEqual(chiefContext.delegatedOutputs);
     expect((await read(`/api/agents/beta/context`)).delegatedOutputs).toEqual([]);
 
-    browser = await chromium.launch({ headless: true });
+    browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 850 }, reducedMotion: "reduce" });
     await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
     await page.goto(`${origin}/chief?chat=${chat}`);
@@ -156,13 +156,26 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     await page.getByRole("tab", { name: "Files", exact: true }).click();
     const inspector = page.getByLabel("Agent context", { exact: true });
     const referenceLink = inspector.getByRole("link", { name: filename, exact: true });
+    const transcript = page.locator("#chief-history");
+    const transcriptLink = transcript.getByRole("link", { name: filename, exact: true });
     await referenceLink.waitFor();
+    await transcriptLink.waitFor();
     const workerDB = new Database(stateFile(agentDirectory("alpha")));
     try {
       workerDB.exec("ALTER TABLE conversation_file_operations RENAME COLUMN status TO broken_status");
       await inspector.getByText("Last confirmed writes · Current references unavailable", { exact: true }).waitFor();
       await referenceLink.waitFor();
       expect(await referenceLink.getAttribute("href")).toContain(assignment.workerJobId);
+      await transcript.getByText(/Last confirmed Worker file writes/).waitFor();
+      expect(await transcriptLink.getAttribute("href")).toContain(assignment.workerJobId);
+      workerDB.prepare("UPDATE chief_messages SET delegationId=NULL WHERE id=?").run(assignment.workerMessageId);
+      try {
+        await transcriptLink.waitFor({ state: "hidden" });
+        await referenceLink.waitFor({ state: "hidden" });
+        await transcript.getByText("Worker output references are not authorized.", { exact: true }).waitFor();
+      } finally {
+        workerDB.prepare("UPDATE chief_messages SET delegationId=? WHERE id=?").run(delegationId, assignment.workerMessageId);
+      }
     } finally {
       workerDB.exec("ALTER TABLE conversation_file_operations RENAME COLUMN broken_status TO status");
       workerDB.close();
@@ -216,4 +229,4 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
-}, 45000);
+}, 75000);

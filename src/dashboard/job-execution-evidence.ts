@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { connectorWorkActivity, recordedJobActivity, responseDraft, type PublicActivity } from "../state/chief-activity.js";
+import { connectorWorkActivity, recordedJobOperations, recordedJobTransitions, responseDraft, type PublicActivity } from "../state/chief-activity.js";
 import { fileWorkActivity, fileWorkRecords, fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { delegatedFileReadActivity } from "../state/delegated-file-reads.js";
 import { researchAndSourceEvidence, type researchEvidence, type sourceEvidence } from "../state/conversation-research.js";
@@ -9,14 +9,14 @@ import { executionStatus, isSupervisedJob, jobResolvedByOwner, type Job } from "
 import { jobAttempts, type JobAttempt } from "../inference/openrouter.js";
 
 export type EvidenceAvailability = "available" | "not-applicable" | "unavailable";
-export type ExecutionJob = Pick<Job, "id" | "state" | "error" | "output" | "startedAt" | "finishedAt" | "lastObservedAt" | "lastEventAt" | "leaseUntil">;
+export type ExecutionJob = Pick<Job, "id" | "state" | "error" | "output" | "startedAt" | "finishedAt" | "lastObservedAt" | "lastEventAt" | "leaseUntil" | "attempts">;
 type Evidence<T> = { value: T; availability: EvidenceAvailability };
 type ConnectorSnapshot = {
   research: Evidence<ReturnType<typeof researchEvidence>>;
   mail: Evidence<ReturnType<typeof mailEvidence>>;
   sources: Evidence<ReturnType<typeof sourceEvidence>>;
 };
-type ActivityCategory = "activity" | "delegatedActivity" | "files" | "attempts" | "research" | "mail" | "sources" | "job";
+type ActivityCategory = "activity" | "transitions" | "delegatedActivity" | "files" | "attempts" | "research" | "mail" | "sources" | "job";
 type EvidenceActivity = PublicActivity & { evidenceCategory: ActivityCategory; observation?: true };
 
 function activityFrom(evidenceCategory: ActivityCategory, events: PublicActivity[]): EvidenceActivity[] {
@@ -130,8 +130,14 @@ export function jobExecutionEvidence(db: Database.Database, agentId: string, che
     const ownerResolved = jobResolvedByOwner(job);
     const hasCommittedOutput = job.state === "succeeded" && Boolean(job.output?.trim());
     const scope = scopeFor(job.id);
-    const history = readEvidence([], () => recordedJobActivity(db, job.id));
-    if (!tables.has("chief_activity") && !tables.has("job_transitions")) history.availability = "unavailable";
+    const notStarted = job.state === "queued" && job.startedAt === null && job.attempts === 0;
+    const operations = readEvidence([], () => recordedJobOperations(db, job.id), tables.has("chief_activity") || !notStarted);
+    const transitions = readEvidence([], () => recordedJobTransitions(db, job.id), tables.has("job_transitions") || !notStarted);
+    const history = [
+      ...activityFrom("transitions", transitions.value.filter(event => event.boundary === "start")),
+      ...activityFrom("activity", operations.value),
+      ...activityFrom("transitions", transitions.value.filter(event => event.boundary !== "start")),
+    ].sort((a, b) => a.at - b.at).slice(-60);
     const files = scope.value ? readEvidence([], () => fileWorkRecords(db, job.id))
       : scope.availability === "unavailable" ? unavailable<ReturnType<typeof fileWorkRecords>>([]) : absent<ReturnType<typeof fileWorkRecords>>([]);
     const delegated = readEvidence([], () => delegatedFileReadActivity(db, job.id), tables.has("chief_delegated_file_reads"));
@@ -139,10 +145,10 @@ export function jobExecutionEvidence(db: Database.Database, agentId: string, che
     const draft = tables.has("chief_response_draft") ? readEvidence(undefined, () => responseDraft(db, job.id))
       : { value: undefined, availability: isSupervisedJob(job.id) ? "unavailable" : "not-applicable" } satisfies Evidence<undefined>;
     const events = [
-      ...activityFrom("activity", history.value.filter(event => event.boundary !== "finish")),
+      ...history.filter(event => event.boundary !== "finish"),
       ...activityFrom("files", fileWorkActivity(files.value)),
       ...activityFrom("delegatedActivity", delegated.value),
-      ...activityFrom("activity", history.value.filter(event => event.boundary === "finish")),
+      ...history.filter(event => event.boundary === "finish"),
     ].sort((a, b) => a.at - b.at);
     const last = events.at(-1);
     const recentAttempts = attempts.value.slice(-60);
@@ -156,18 +162,17 @@ export function jobExecutionEvidence(db: Database.Database, agentId: string, che
       if (typeof at === "number" && Number.isFinite(at)) lastEventAt = Math.max(lastEventAt ?? at, at);
     }
     const evidenceAvailability = {
-      activity: history.availability, delegatedActivity: delegated.availability,
+      activity: operations.availability, transitions: transitions.availability, delegatedActivity: delegated.availability,
       attempts: attempts.availability, files: files.availability, partialOutput: draft.availability,
     };
     const activity = execution === "unconfirmed" ? "Last activity unconfirmed" : !fresh ? undefined
-      : history.availability === "unavailable" || delegated.availability === "unavailable" ||
+      : operations.availability === "unavailable" || transitions.availability === "unavailable" || delegated.availability === "unavailable" ||
         files.availability === "unavailable" || attempts.availability === "unavailable" || draft.availability === "unavailable"
         ? "Current activity unavailable"
       : pending ? pending.purpose.startsWith("subagent:") ? "Waiting for subagent response"
         : draft.value?.trim() ? "Writing response" : "Waiting for response"
       : last && last.at >= (job.startedAt ?? Infinity) && last.at <= checkedAt ? last.label
       : "Claim acquired";
-    // Shared Job observation covers locally recorded execution, not Connector timelines read only in detail.
     const summary = { checkedAt, startedAt: job.startedAt, finishedAt: job.finishedAt, lastEventAt,
       lastObservedAt: job.lastObservedAt, fresh, execution, activity, ownerResolved, hasCommittedOutput,
       evidenceAvailability, partialEvidence: notices(evidenceAvailability) };

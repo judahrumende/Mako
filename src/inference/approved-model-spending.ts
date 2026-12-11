@@ -15,6 +15,10 @@ export type ApprovedModelSpending = {
   monetary: MonetaryProvider | null;
 };
 
+export function reviewedJobProvider(policy: ApprovedModelSpending) {
+  return policy.monetary?.provider ?? policy.preferred;
+}
+
 export function approvedModelSpending(config: AgentConfig): ApprovedModelSpending {
   if (config.providerChain.includes("openai")) {
     const monthlyLimitNanos = config.monthlyLimitNanos ?? config.lifetimeLimitNanos;

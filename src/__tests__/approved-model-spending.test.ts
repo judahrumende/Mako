@@ -11,6 +11,7 @@ import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts
 import { work } from "../agent/worker.js";
 import { agentConversation, dispatchAgentMessage } from "../dashboard/chief-service.js";
 import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { getAgentDetail } from "../dashboard/agent-service.js";
 
 let home: string;
 beforeEach(() => {
@@ -117,6 +118,36 @@ it.each([
     expect(jobAttempts(db.raw, result.jobId!)).toEqual([
       expect.objectContaining({ provider: "chatgpt", status: scenario.status }),
       ...(scenario.paid ? [expect.objectContaining({ provider: "openai", costNanos: 7500, reservedCostNanos: 1_029_000 })] : []),
+    ]);
+  } finally { db.close(); }
+});
+
+it("reports and uses the capped API for a manually reviewed Job while the ChatGPT plan is connected", async () => {
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft locally.", provider: "openai" });
+  expect(await getAgentDetail("alpha")).toMatchObject({
+    nextProvider: "chatgpt", nextModel: "gpt-6.2-sol",
+    nextJob: { provider: "openai", model: "gpt-6-luna", unavailableReason: null },
+  });
+  let requests = 0;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture-api");
+    if (url === "https://api.openai.com/v1/responses/input_tokens") return Response.json({ input_tokens: 40 });
+    if (url !== "https://api.openai.com/v1/responses") throw new Error("Unexpected outbound request.");
+    requests++;
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: "manual-answer", model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Confirmed draft." }] }],
+    } })}\n\n`);
+  });
+  const result = await work("alpha", false, { requestId: randomUUID(), prompt: "Draft a checklist." });
+  expect(result.state).toBe("succeeded");
+  expect(requests).toBe(1);
+  const db = createDatabase(stateFile(directory));
+  try {
+    expect(jobAttempts(db.raw, result.jobId!)).toEqual([
+      expect.objectContaining({ provider: "openai", requestedModel: "gpt-6-luna", status: "actual" }),
     ]);
   } finally { db.close(); }
 });

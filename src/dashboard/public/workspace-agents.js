@@ -1,4 +1,4 @@
-import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, link, localTime, ownerResolutionLabel, readAgentJobDraft, retainJobEvidence, saveAgentJobDraft } from "./workspace-ui.js";
+import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, link, localTime, ownerResolutionLabel, readAgentJobDraft, retainDelegatedOutput, retainJobEvidence, saveAgentJobDraft } from "./workspace-ui.js";
 import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
 import { confirmedRunning } from "./workspace-activity.js";
 import { createRunActivity, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
@@ -15,6 +15,9 @@ const title = job => (job.title || job.prompt || "Agent job").trim().split(/\r?\
 const meta = text => el("span", "agents-meta", text);
 const empty = text => el("p", "agents-empty", text);
 const ph = name => { const node = el("i", `ph ph-${name}`); node.setAttribute("aria-hidden", "true"); return node; };
+const modelCaption = (label, selection) => selection
+  ? [label, selection.model, providerLabel(selection.provider), selection.unavailableReason ? "Unavailable" : null].filter(Boolean).join(" · ")
+  : `${label} · Model unavailable`;
 const key = (node, value) => { node.dataset.agentsKey = value; return node; };
 const jobKey = job => job.id;
 const rendered = new WeakMap();
@@ -551,7 +554,8 @@ export async function mountAgents(root) {
               ...(output.files.length ? [meta(output.status === "unavailable" || data.staleEvidence?.includes("delegatedOutputs")
                 ? "Last confirmed writes · Current references unavailable" : "Recorded writes · Contents verified when opened"),
                 ...output.files.map(file => el("div", "agents-file-path", link(file.path, fileWorkPath(file))))] :
-                [empty(output.status === "unavailable" ? "Output references unavailable." : "No output file recorded.")]),
+                [empty(output.status === "unavailable" ? "Output references unavailable."
+                  : output.status === "restricted" ? "Output references are not authorized." : "No output file recorded.")]),
               output.workerConversationId ? link("View Worker conversation", route(output.workerId, { chat: output.workerConversationId }), "ws-link") : null),
             `delegated-files-${output.delegationId}`)),
           evidenceUnavailable("delegatedOutputs") || !data ? "Delegated output references unavailable." :
@@ -694,13 +698,18 @@ export async function mountAgents(root) {
     renderTree();
     if (!selected) return;
     renderTabs(); renderInspector(); renderRun();
-    const model = detail?.nextProvider === "openai" && selected.preferredProvider === "chatgpt"
-      ? "Next · GPT-6 Luna API backup" : `Next · ${detail?.nextModel || providerLabel(selected.preferredProvider)}`;
+    const current = detailStale ? null : detail;
     if (nextProvider) {
+      const model = modelCaption("Next job", current?.nextJob);
       if (nextProvider.textContent !== model) nextProvider.textContent = model;
-      nextProvider.title = `Configured next request. Historical requests retain their recorded model.`;
+      nextProvider.title = current?.nextJob?.unavailableReason || "Configured next job. Historical requests retain their recorded model.";
     }
-    if (workerChat) workerChat.setModel(model, selected.canAuthorizeWork);
+    if (workerChat) {
+      const textModel = current && { provider: current.nextProvider, model: current.nextModel, unavailableReason: current.nextModelUnavailableReason };
+      const workModel = current?.nextJob?.provider !== "chatgpt" && current?.nextJob
+        ? { ...current.nextJob, unavailableReason: current.nextJob.unavailableReason || (!selected.canAuthorizeWork ? "Authorized work unavailable." : null) } : null;
+      workerChat.setModels(modelCaption("Text reply", textModel), modelCaption("Authorized work", workModel), selected.canAuthorizeWork);
+    }
   }
   function initialize() {
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
@@ -729,13 +738,8 @@ export async function mountAgents(root) {
             data.staleEvidence.push(category);
           }
           if (data.evidenceAvailability?.delegatedOutputs === "available") {
-            data.delegatedOutputs = data.delegatedOutputs.map(output => {
-              if (output.status !== "unavailable") return output;
-              const previous = prior?.delegatedOutputs?.find(record => record.delegationId === output.delegationId &&
-                record.originJobId === output.originJobId && record.originConversationId === output.originConversationId &&
-                record.workerId === output.workerId && record.workerJobId === output.workerJobId && record.workerConversationId === output.workerConversationId);
-              return previous?.files.length ? { ...output, files: previous.files } : output;
-            });
+            const previous = new Map((prior?.delegatedOutputs ?? []).map(output => [output.delegationId, output]));
+            data.delegatedOutputs = data.delegatedOutputs.map(output => retainDelegatedOutput(previous.get(output.delegationId), output));
           }
           contextRead = { url, data, error: false };
         }

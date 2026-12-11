@@ -6,7 +6,7 @@ import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { createOpenRouter, InferenceStop, ProviderUnavailable } from "../inference/openrouter.js";
 import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
-import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
+import { approvedModelSpending, reviewedJobProvider, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { requireChiefModel, type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
@@ -182,8 +182,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           if (id !== "chief-of-staff") throw new InferenceStop("auth", "Model selection is available only for Chief conversations.");
           requireChiefModel(selection, config, directory);
         }
-        const boundedWork = Boolean(fileWork || !dashboardRun || !dashboardRun.kind && policy.monetary);
-        const providerId = selection?.provider ?? (boundedWork ? policy.monetary?.provider : policy.preferred);
+        const reviewedJob = dashboardRun && !dashboardRun.kind;
+        const boundedWork = Boolean(fileWork || !dashboardRun || reviewedJob && policy.monetary);
+        const providerId = selection?.provider ?? (reviewedJob ? reviewedJobProvider(policy) : boundedWork ? policy.monetary?.provider : policy.preferred);
         if (!providerId || boundedWork && providerId === "chatgpt") {
           throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
         }

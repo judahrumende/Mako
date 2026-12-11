@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
@@ -146,10 +146,12 @@ it("retains legacy Job records with no optional evidence stores or execution tim
   try {
     const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare notes.", openRouterKey: "fixture" });
     const db = new Database(stateFile(directory));
-    let jobId: string;
+    let jobId: string, retryId: string;
     try {
       const jobs = new JobStore(db);
       jobId = jobs.enqueueOnce("old-finished", "Historical completed job", "Actual saved result");
+      retryId = jobs.enqueue("Previously attempted job");
+      expect(jobs.interrupt(jobs.claim(Date.now(), Date.now() + 60_000, true, retryId)!, "Retry later", "retry")).toBe("queued");
       db.pragma("foreign_keys = OFF");
       db.exec(`DROP TABLE IF EXISTS provider_usage; DROP TABLE IF EXISTS job_transitions;
         DROP TABLE IF EXISTS chief_activity; DROP TABLE IF EXISTS chief_response_draft;
@@ -163,14 +165,129 @@ it("retains legacy Job records with no optional evidence stores or execution tim
     expect(workspaceJob("alpha", jobId)).toMatchObject({ id: jobId, output: "Actual saved result",
       hasCommittedOutput: true, ownerResolved: false, execution: "inactive", lastEventAt: null,
       startedAt: null, finishedAt: null, lastObservedAt: null, events: [], attempts: [],
-      evidenceAvailability: { activity: "unavailable", attempts: "unavailable", sources: "not-applicable" },
-      partialEvidence: expect.arrayContaining(["activity", "attempts"]) });
+      evidenceAvailability: { activity: "unavailable", transitions: "unavailable", attempts: "unavailable", sources: "not-applicable" },
+      partialEvidence: expect.arrayContaining(["activity", "transitions", "attempts"]) });
     expect(workspaceJobPreviews([{ agentId: "alpha", id: jobId }]).jobs[0]).toMatchObject({ id: jobId, lastEventAt: null });
+    expect(workspaceJob("alpha", retryId)).toMatchObject({
+      state: "queued", evidenceAvailability: { activity: "unavailable", transitions: "unavailable" },
+    });
     expect(workspaceAgentWork("alpha", { kind: "job", id: jobId })).toMatchObject({
       available: true, jobIds: [jobId], historicalPartial: true, schedules: [],
       evidenceAvailability: { schedules: "not-applicable", chargeReviews: "not-applicable", delegatedOutputs: "not-applicable" },
     });
   } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("retains the readable local execution category when either activity store is missing or unreadable", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "independent-activity-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  try {
+    const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare notes.", openRouterKey: "fixture" });
+    const conversationId = randomUUID(), messageId = randomUUID();
+    updateAgentConversation("alpha", { id: conversationId });
+    submitAgentMessage("alpha", conversationId, { id: messageId, text: "Review catalogue", workMode: "files" });
+    const id = `worker-chat-${messageId}`;
+    const db = new Database(stateFile(directory));
+    try {
+      const jobs = new JobStore(db);
+      const claim = jobs.claim(started, started + 60_000, true, id)!;
+      const queued = jobs.enqueue("Not started yet");
+      clock.mockReturnValue(started + 100);
+      recordChiefActivity(db, id, "writing");
+      clock.mockReturnValue(started + 200);
+      jobs.observe(claim, started + 200);
+      for (const { table, column, lost, readable, label } of [
+        { table: "chief_activity", column: "kind", lost: "activity", readable: "transitions", label: "Claim acquired" },
+        { table: "job_transitions", column: "kind", lost: "transitions", readable: "activity", label: "Writing response" },
+      ]) for (const missing of [false, true]) {
+        const breakStore = missing ? `ALTER TABLE ${table} RENAME TO unavailable_store`
+          : `ALTER TABLE ${table} RENAME COLUMN ${column} TO broken_column`;
+        const restoreStore = missing ? `ALTER TABLE unavailable_store RENAME TO ${table}`
+          : `ALTER TABLE ${table} RENAME COLUMN broken_column TO ${column}`;
+        db.exec(breakStore);
+        try {
+          const detail = workspaceJob("alpha", id)!;
+          expect(detail).toMatchObject({
+            activity: "Current activity unavailable",
+            evidenceAvailability: { [lost]: "unavailable", [readable]: "available" },
+            partialEvidence: expect.arrayContaining([lost]),
+            events: expect.arrayContaining([expect.objectContaining({ label, evidenceCategory: readable })]),
+          });
+          expect(detail.events.some(event => event.evidenceCategory === lost)).toBe(false);
+          expect(workspaceJobPreviews([{ agentId: "alpha", id }]).jobs[0]).toMatchObject({
+            activity: detail.activity, evidenceAvailability: { [lost]: "unavailable", [readable]: "available" },
+          });
+          expect(workspaceJob("alpha", queued)).toMatchObject({
+            state: "queued", events: [], evidenceAvailability: {
+              [lost]: missing ? "not-applicable" : "unavailable", [readable]: "available",
+            },
+          });
+          if (!missing) expect(agentConversation("alpha", conversationId).messages[0]).toMatchObject({
+            activity: detail.events, evidenceAvailability: detail.evidenceAvailability,
+          });
+        } finally { db.exec(restoreStore); }
+      }
+    } finally { db.close(); }
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("reports the same scoped successful file operations for a child and the Job inspector", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "child-file-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare notes.", openRouterKey: "fixture" });
+    const conversationId = randomUUID(), messageId = randomUUID();
+    updateAgentConversation("alpha", { id: conversationId });
+    submitAgentMessage("alpha", conversationId, { id: messageId, text: "Review catalogue", workMode: "files" });
+    const jobId = `worker-chat-${messageId}`, childId = randomUUID();
+    const scope = { agentId: "alpha", conversationId, jobId };
+    const db = new Database(stateFile(directory));
+    try {
+      initializeSubagents(db);
+      startSubagent(db, scope, childId, "Catalogue helper", "Prepare notes", { provider: "openai", model: "fixture-selected" }, []);
+      const operations = [
+        ["mkdir", "reports", "succeeded"],
+        ["write_file", "reports/summary.md", "succeeded"],
+        ["read_file", "input.csv", "succeeded"],
+        ["write_file", "reports/summary.md", "succeeded"],
+        ["list_files", "reports", "succeeded"],
+        ["write_file", "failed.md", "failed"],
+        ["read_file", "pending.csv", "pending"],
+        ["mkdir", ".", "succeeded"],
+        ["read_file", "", "succeeded"],
+        ["read_file", null, "succeeded"],
+        ["unavailable", "unavailable.md", "failed"],
+      ] as const;
+      for (const [index, [operation, filename, status]] of operations.entries()) {
+        clock.mockReturnValue(now + (index === 3 ? 0 : index));
+        const record = beginFileOperation(db, jobId, operation, filename, childId);
+        if (status !== "pending") finishFileOperation(db, record, status, "Fixture operation");
+      }
+      const parent = beginFileOperation(db, jobId, "read_file", "parent.csv");
+      finishFileOperation(db, parent, "succeeded", "Parent input");
+      const expected = [
+        { ...scope, path: "reports/summary.md", operation: "write_file", at: now + 1 },
+        { ...scope, path: "input.csv", operation: "read_file", at: now + 2 },
+        { ...scope, path: "reports", operation: "mkdir", at: now },
+      ];
+      expect(workspaceJob("alpha", jobId)?.subagents[0]?.files).toEqual(expected);
+      expect(workspaceAgentWork("alpha", { kind: "job", id: jobId }).files).toEqual([
+        { ...scope, path: "parent.csv", operation: "read_file", at: now + 10 }, ...expected,
+      ]);
+    } finally { db.close(); }
+  } finally {
+    clock.mockRestore();
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
@@ -317,7 +434,7 @@ it("keeps last confirmed scoped activity, attempts and files visible through par
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Expected local server.");
       const origin = `http://127.0.0.1:${address.port}`;
-      browser = await chromium.launch();
+      browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
       await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       const page = await context.newPage();
@@ -378,6 +495,16 @@ it("keeps last confirmed scoped activity, attempts and files visible through par
       await runActivity.getByText("Step completed", { exact: true }).waitFor();
       await runActivity.getByText(/newer.md.*Newer file evidence/).waitFor();
       expect(await runActivity.getByText("Step completed", { exact: true }).count()).toBe(1);
+      await runActivity.getByText("Claim acquired", { exact: true }).waitFor();
+      db.exec(`ALTER TABLE chief_activity RENAME COLUMN broken_kind TO kind;
+        ALTER TABLE job_transitions RENAME COLUMN kind TO broken_kind;`);
+      recordChiefActivity(db, id, "writing");
+      await page.getByRole("button", { name: "Check status" }).click();
+      await page.getByText("Job transition records unavailable. Showing last confirmed records.", { exact: true }).waitFor();
+      await runActivity.getByText("Claim acquired", { exact: true }).waitFor();
+      expect(await runActivity.getByText("Execution started", { exact: true }).count()).toBe(0);
+      expect(await runActivity.getByText("Writing response", { exact: true }).count()).toBe(2);
+      db.exec("ALTER TABLE job_transitions RENAME COLUMN broken_kind TO kind");
 
       await chat.getByLabel("Work context").selectOption("agent");
       const inspector = chat.locator(".agents-inspector");

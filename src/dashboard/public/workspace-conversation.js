@@ -15,9 +15,10 @@ export function conversationSelection(params) {
   return { id, automatic: params.get("new") !== "1" && (!id || params.get("auto") === "1") };
 }
 
-function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text }) {
+function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
   return Object.freeze({ id, text, workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
-    origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText });
+    origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
+    ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
 
 function validRequest(request) {
@@ -26,6 +27,7 @@ function validRequest(request) {
     request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
       : request.route?.kind === "selected" && uuid(request.route.conversationId)) &&
+    (request.retryRejection === undefined || typeof request.retryRejection === "string" && request.retryRejection.length > 0) &&
     (request.draft === "new" || uuid(request.draft)) && typeof request.draftText === "string";
 }
 
@@ -122,6 +124,9 @@ export function createConversation({ agentId, base, initialSelection, changed })
   let historyTask, historyError = "", earlierError = "", submissionError = "", storageReadError = "", storageWriteError = "";
   let busy = false, recoveryTask, awaiting = null;
   const outcomes = new Map();
+  const unsavedRejections = new Map();
+  const rejectionFor = request => request?.retryRejection ?? unsavedRejections.get(request?.id) ??
+    stored.pending.find(item => item.id === request?.id)?.retryRejection;
   const notify = event => { if (!suspended) changed(event); };
   const pendingHere = () => stored.pending.find(request => belongsHere(request, selection));
   const currentRequest = () => pendingHere() ?? stored.pending[0];
@@ -135,6 +140,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     get composerError() {
       return storageReadError || storageWriteError ||
         (outcomes.get(currentRequest()?.id) === "mismatch" ? "The saved message does not match this request. No new message has been sent." : "") ||
+        (rejectionFor(currentRequest()) ? `${rejectionFor(currentRequest())} The earlier submission is still unconfirmed.` : "") ||
         submissionError || earlierError;
     },
     get pending() { return stored.pending; },
@@ -153,15 +159,18 @@ export function createConversation({ agentId, base, initialSelection, changed })
       const count = stored.pending.length;
       const request = here ?? stored.pending[0];
       const status = outcomes.get(request?.id);
+      const checkOnly = Boolean(rejectionFor(request));
       const prefix = count > 1 ? `${count} messages awaiting confirmation. ` : "";
       const message = busy ? "Saving message…" : here
-        ? status === "unavailable" ? "Couldn’t check the submission. Retry uses the same message ID."
+        ? checkOnly ? "Waiting to confirm the earlier submission before editing or sending again."
+          : status === "unavailable" ? "Couldn’t check the submission. Retry uses the same message ID."
           : status === "absent" ? "No saved message found yet. Retry uses the same message ID."
           : "Message not yet confirmed. Retry uses the same message ID."
         : count ? "A message in another chat is awaiting confirmation." : "";
       return {
         message: prefix + message,
         retryVisible: Boolean(here && !busy),
+        checkOnly,
         linkSelection: !here && request ? request.create ? { id: request.route.conversationId, automatic: false } : request.origin : null,
       };
     },
@@ -194,11 +203,14 @@ export function createConversation({ agentId, base, initialSelection, changed })
 
   function commit(change) {
     if (!reloadStorage()) return false;
-    const next = { drafts: { ...stored.drafts }, draftModes: { ...stored.draftModes }, pending: [...stored.pending] };
+    const next = { drafts: { ...stored.drafts }, draftModes: { ...stored.draftModes },
+      pending: stored.pending.map(item => unsavedRejections.has(item.id)
+        ? makeRequest({ ...item, retryRejection: unsavedRejections.get(item.id) }) : item) };
     change(next);
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(next));
       stored = next;
+      unsavedRejections.clear();
       storageWriteError = "";
       return true;
     } catch {
@@ -316,14 +328,14 @@ export function createConversation({ agentId, base, initialSelection, changed })
           if (request.draft === "new") delete next.draftModes[request.draft];
         }
         const target = accepted.conversationId;
-        if (!Object.hasOwn(next.drafts, target) && !Object.hasOwn(next.draftModes, target)) {
+        if (!next.drafts[target] && !volatileDrafts.has(target)) {
           next.draftModes[target] = request.workMode;
         }
       } else {
         const target = request.create && request.route.conversationId === selection.id
           ? request.route.conversationId : request.draft;
         if (!Object.hasOwn(next.drafts, target) || target === request.draft && draftUnchanged) {
-          next.drafts[target] = request.text;
+          next.drafts[target] = request.draftText;
           next.draftModes[target] = request.workMode;
           if (target !== request.draft && draftUnchanged) {
             delete next.drafts[request.draft];
@@ -367,12 +379,17 @@ export function createConversation({ agentId, base, initialSelection, changed })
     if (suspended || life !== lifecycle) return "unavailable";
     outcomes.set(request.id, receipt.status);
     if (receipt.status === "accepted") confirm(request, receipt, version);
+    else if (receipt.status === "absent" && rejectionFor(request)) {
+      const error = rejectionFor(request);
+      if (settle(request, false) && belongsHere(request, selection)) submissionError = error;
+    }
     return receipt.status;
   }
 
   async function refresh() {
     if (suspended) return;
     if (reloadStorage() && !busy && stored.pending.length && !recoveryTask) {
+      if (unsavedRejections.size) commit(() => {});
       const version = generation;
       recoveryTask = (async () => {
         try {
@@ -404,7 +421,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
     try {
       if (retry) {
         const status = await check(request, version);
-        if (departed() || status === "accepted" || status === "mismatch") return;
+        if (departed() || rejectionFor(request) || status === "accepted" || status === "mismatch" ||
+            !stored.pending.some(item => item.id === request.id)) return;
       }
       if (request.create) {
         const created = await post(base, { id: request.route.conversationId });
@@ -427,16 +445,18 @@ export function createConversation({ agentId, base, initialSelection, changed })
       if (error.rejection && !retry) {
         if (settle(request, false)) submissionError = error.message;
       } else {
+        if (postingMessage && error.rejection) {
+          request = makeRequest({ ...request, retryRejection: error.message || "The retry was rejected." });
+          unsavedRejections.set(request.id, request.retryRejection);
+          commit(() => {});
+        }
         const status = await check(request, version);
         if (departed()) return;
-        if (postingMessage && error.rejection && status === "absent") {
-          if (settle(request, false)) submissionError = error.message;
-        } else if (status !== "accepted" && status !== "mismatch") submissionError = error.rejection
+        if (!rejectionFor(request) && status !== "accepted" && status !== "mismatch" && stored.pending.some(item => item.id === request.id)) submissionError = error.rejection
           ? `${error.message} The earlier submission is still unconfirmed.`
           : "The message may have been accepted. Check the conversation or retry the same message.";
       }
     } finally {
-      // Finish any in-flight read, then fetch again after the write or recovery.
       if (!departed()) {
         if (historyTask) await historyTask;
         await readHistory();

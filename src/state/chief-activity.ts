@@ -88,15 +88,18 @@ export function responseDraft(db: Database.Database, jobId: string) {
     : undefined;
 }
 
-export function recordedJobActivity(db: Database.Database, jobId: string): PublicActivity[] {
-  const events = hasTable(db, "chief_activity") ? db.prepare<[string], { kind: ActivityKind; at: number }>(
+export function recordedJobOperations(db: Database.Database, jobId: string): PublicActivity[] {
+  const events = db.prepare<[string], { kind: ActivityKind; at: number }>(
     "SELECT kind,at FROM chief_activity WHERE job_id=? ORDER BY sequence DESC LIMIT 60",
-  ).all(jobId).reverse() : [];
-  const operations = events.flatMap(event => Object.hasOwn(labels, event.kind) ? [{ ...labels[event.kind], at: event.at }] : []);
-  const transitions = hasTable(db, "job_transitions") ? db.prepare<[string], { kind: string; state: string; at: number }>(
+  ).all(jobId).reverse();
+  return events.flatMap(event => Object.hasOwn(labels, event.kind) ? [{ ...labels[event.kind], at: event.at }] : []);
+}
+
+export function recordedJobTransitions(db: Database.Database, jobId: string): PublicActivity[] {
+  const transitions = db.prepare<[string], { kind: string; state: string; at: number }>(
     "SELECT kind,state,at FROM job_transitions WHERE job_id=? ORDER BY sequence DESC LIMIT 60",
-  ).all(jobId).reverse() : [];
-  const lifecycle: PublicActivity[] = transitions.map(event => ({
+  ).all(jobId).reverse();
+  return transitions.map(event => ({
     label: event.kind === "claim" ? "Claim acquired"
       : event.kind === "reviewResolved" ? "Review resolved by owner"
       : event.kind === "recovery" ? `Previous claim recovered · ${event.state === "queued" ? "retry scheduled" : event.state === "needs_review" ? "review required" : "failed"}`
@@ -112,8 +115,6 @@ export function recordedJobActivity(db: Database.Database, jobId: string): Publi
       : event.state === "succeeded" || event.state === "failed" ? "finish" : undefined,
     at: event.at,
   }));
-  return [...lifecycle.filter(event => event.boundary === "start"), ...operations,
-    ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
 }
 
 export function connectorWorkActivity(evidence: {

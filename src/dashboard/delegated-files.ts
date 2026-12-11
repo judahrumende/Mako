@@ -14,8 +14,9 @@ type OutputFile = FileEvidence & { operation: "write_file" };
 
 type OutputAssociation = Omit<Assignment, "id" | "workerMessageId" | "resultMessageId"> & { delegationId: string };
 export type DelegatedOutputs = OutputAssociation & {
-  status: "recorded" | "not-recorded" | "unavailable";
+  status: "recorded" | "not-recorded" | "unavailable" | "restricted";
   files: OutputFile[];
+  retentionPaths?: string[];
 };
 
 export function delegatedOutputs(row: Assignment): DelegatedOutputs {
@@ -24,8 +25,9 @@ export function delegatedOutputs(row: Assignment): DelegatedOutputs {
     workerId: row.workerId, workerName: row.workerName, workerJobId: row.workerJobId,
     workerConversationId: row.workerConversationId,
   };
-  const absent = (status: "not-recorded" | "unavailable"): DelegatedOutputs => ({ ...association, status, files: [] });
+  const absent = (status: Exclude<DelegatedOutputs["status"], "recorded">): DelegatedOutputs => ({ ...association, status, files: [] });
   if (!row.workerConversationId) return absent("not-recorded");
+  if (row.workerJobId !== `worker-chat-${row.workerMessageId}`) return absent("restricted");
   try {
     const directory = agentDirectory(row.workerId);
     loadAgent(directory);
@@ -33,7 +35,7 @@ export function delegatedOutputs(row: Assignment): DelegatedOutputs {
     try {
       const scope = fileWorkScope(db, row.workerJobId);
       if (scope?.agentId !== row.workerId || scope.conversationId !== row.workerConversationId ||
-          !hasLinkedWorkerMessage(db, row)) return absent("unavailable");
+          !hasLinkedWorkerMessage(db, row)) return absent("restricted");
       const files = fileWorkEvidence(db, row.workerId, [row.workerJobId])
         .filter((file): file is OutputFile => file.operation === "write_file" && file.conversationId === row.workerConversationId);
       return { ...association, status: files.length ? "recorded" : "not-recorded", files };
@@ -59,9 +61,11 @@ export function delegatedOutputsForJobs(db: Database.Database, jobIds?: readonly
     }).map(row => {
       const output = delegatedOutputs(row);
       if (!jobIds || jobIds.includes(row.originJobId) || jobIds.includes(`chief-chat-${row.resultMessageId}`)) return output;
-      const files = output.files.filter(file => inspected.some(reference => reference.delegationId === row.id &&
-        reference.workerId === file.agentId && reference.workerJobId === file.jobId && reference.path === file.path));
-      return { ...output, files, status: files.length ? output.status : "unavailable" as const };
+      const paths = inspected.filter(reference => reference.delegationId === row.id &&
+        reference.workerId === row.workerId && reference.workerJobId === row.workerJobId).map(reference => reference.path);
+      if (output.status === "unavailable") return { ...output, retentionPaths: paths };
+      const files = output.files.filter(file => paths.includes(file.path));
+      return { ...output, files, status: files.length ? output.status : output.status === "restricted" ? "restricted" as const : "not-recorded" as const };
     });
 }
 

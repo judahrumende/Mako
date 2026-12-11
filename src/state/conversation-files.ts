@@ -3,7 +3,9 @@ import type { PublicActivity } from "./chief-activity.js";
 
 export type FileOperation = "list_files" | "read_file" | "write_file" | "mkdir";
 export type FileWorkScope = { agentId: string; conversationId: string; jobId: string };
-export type FileEvidence = FileWorkScope & { path: string; operation: FileOperation; at: number };
+const fileEvidenceOperations = ["read_file", "write_file", "mkdir"] as const;
+const fileEvidenceStatus = "succeeded";
+export type FileEvidence = FileWorkScope & { path: string; operation: typeof fileEvidenceOperations[number]; at: number };
 type FileWorkRecord = {
   operation: FileOperation | "unavailable"; path: string | null; at: number; status: string; detail: string; subagentId: string | null;
 };
@@ -111,12 +113,13 @@ export function fileWorkActivity(events: FileWorkRecord[]): PublicActivity[] {
 export function childFileEvidence(scope: FileWorkScope, records: FileWorkRecord[], subagentId: string): FileEvidence[] {
   const files = new Map<string, FileEvidence>();
   for (const { path, operation, at, status, subagentId: child } of records) {
-    if (child !== subagentId || !path || path === "." || status !== "succeeded" ||
-        operation === "list_files" || operation === "unavailable") continue;
-    const key = JSON.stringify([path, operation]);
+    if (child !== subagentId || !path || path === "." || status !== fileEvidenceStatus) continue;
+    const recordedOperation = fileEvidenceOperations.find(value => value === operation);
+    if (!recordedOperation) continue;
+    const key = JSON.stringify([path, recordedOperation]);
     const latest = Math.max(files.get(key)?.at ?? at, at);
     files.delete(key);
-    files.set(key, { ...scope, path, operation, at: latest });
+    files.set(key, { ...scope, path, operation: recordedOperation, at: latest });
   }
   return [...files.values()].reverse();
 }
@@ -124,12 +127,13 @@ export function childFileEvidence(scope: FileWorkScope, records: FileWorkRecord[
 export function fileWorkEvidence(db: Database.Database, agentId: string, jobIds?: readonly string[], subagentId?: string): FileEvidence[] {
   if (!hasFileWork(db)) return [];
   if (subagentId && !db.prepare("SELECT 1 FROM pragma_table_info('conversation_file_operations') WHERE name='subagentId'").get()) return [];
-  return db.prepare<{ agent: string; jobs: string | null; child?: string }, FileEvidence>(
+  return db.prepare<{ agent: string; jobs: string | null; operations: string; status: string; child?: string }, FileEvidence>(
     `SELECT w.agentId,w.conversationId,w.jobId,o.path,o.operation,MAX(o.at) AS at
      FROM conversation_file_operations o JOIN conversation_file_work w ON w.jobId=o.jobId
-     WHERE w.agentId=@agent AND o.status='succeeded' AND o.path<>'.' AND o.operation IN ('read_file','write_file','mkdir')
+     WHERE w.agentId=@agent AND o.status=@status AND o.path NOT IN ('','.') AND o.operation IN (SELECT value FROM json_each(@operations))
      AND (@jobs IS NULL OR w.jobId IN (SELECT value FROM json_each(@jobs)))
      ${subagentId ? "AND o.subagentId=@child" : ""}
      GROUP BY w.jobId,o.path,o.operation ORDER BY MAX(o.id) DESC`,
-  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds), ...(subagentId ? { child: subagentId } : {}) });
+  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds), operations: JSON.stringify(fileEvidenceOperations),
+    status: fileEvidenceStatus, ...(subagentId ? { child: subagentId } : {}) });
 }

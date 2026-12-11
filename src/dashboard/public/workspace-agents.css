@@ -133,7 +133,7 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-job-answer { font-size: var(--ac-prose); line-height: var(--ac-prose-line); overflow-wrap: anywhere; }
 .agents-job-answer p { margin: 6px 0; }
 .agents-run-footer { padding: 8px 16px 10px; width: 100%; max-width: var(--ac-reading); margin-inline: auto; }
-.agents-job-action { display: grid; gap: 4px; min-height: 88px; padding: 10px 8px 6px; border: 1px solid var(--ac-edge); border-radius: var(--ac-r-composer); background: var(--ac-surface); }
+.agents-job-action { display: grid; container-type: inline-size; gap: 4px; min-height: 88px; padding: 10px 8px 6px; border: 1px solid var(--ac-edge); border-radius: var(--ac-r-composer); background: var(--ac-surface); }
 .agents-source-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
 .agents-source-chips:empty { display: none; }
 .agents-source-chips .ac-chip { max-width: 100%; }
@@ -227,8 +227,13 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .worker-chat-footer { position: relative; }
 .worker-chat-jump-row { position: absolute; inset: auto 0 calc(100% + 8px); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
 .worker-chat-jump-row button { pointer-events: auto; background: var(--ac-surface); }
-.agents-job-action-tools > .agents-next-provider { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents-job-action-tools > .agents-next-provider { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: end; }
 .agents-job-action-tools > .ac-send { flex: none; }
+@container (max-width: 460px) {
+  .agents-job-action-tools { flex-wrap: wrap; }
+  .agents-job-action-tools > .agents-next-provider { order: 1; flex-basis: 100%; margin-inline-start: 0; text-align: start; }
+  .agents-job-action-tools > .ac-send { margin-inline-start: auto; }
+}
 @media (pointer: coarse), (max-width: 767px) { .agents-job-action .ac-send { width: 44px; height: 44px; } }
 @media (pointer: coarse), (max-width: 767px) { .workspace-ui select.agents-work-mode { min-height: 44px; } }
 

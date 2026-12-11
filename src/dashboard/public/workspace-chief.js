@@ -672,9 +672,11 @@ function renderTurn(turn, message) {
         row.workerConversationId && row.state !== "blocked" ? focusKey(link("View Worker job", jobPath(row.workerId, row.workerJobId), "ws-link"), `worker-job-${row.id}`) : null,
         row.reviewJobId ? focusKey(link("View Chief review job", jobPath("chief-of-staff", row.reviewJobId), "ws-link"), `review-job-${row.id}`) : null,
         row.recovery ? focusKey(link(row.recovery.label, row.recovery.href, "ws-link"), `worker-recovery-${row.id}`) : null,
-        files.length ? el("div", "chief-meta", "Recorded Worker file writes · Contents verified when opened",
+        files.length ? el("div", "chief-meta", row.outputs.status === "unavailable"
+          ? "Last confirmed Worker file writes · Current references unavailable" : "Recorded Worker file writes · Contents verified when opened",
           ...files.map(file => el("div", "", focusKey(link(file.path, fileWorkPath(file)), `delegated-file-${row.id}-${file.path}`))))
-          : row.outputs?.status === "unavailable" ? el("p", "chief-meta", "Worker output references unavailable.") : null),
+          : row.outputs?.status === "unavailable" ? el("p", "chief-meta", "Worker output references unavailable.")
+          : row.outputs?.status === "restricted" ? el("p", "chief-meta", "Worker output references are not authorized.") : null),
       row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
         `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
   });
@@ -814,7 +816,8 @@ function renderComposer() {
   const unavailable = !overview?.profile || overview.paused || overview.canSend === false || Boolean(overviewError || thread.historyError || (chatId && !conversation) || conversation?.archived);
   $("pending").hidden = !pending.length;
   $("retry").hidden = !recoveryNotice.retryVisible;
-  $("retry").disabled = !overview?.profile || overview.paused || Boolean(overviewError);
+  text("retry", recoveryNotice.checkOnly ? "Check submission" : "Retry same message");
+  $("retry").disabled = !overview?.profile || (!recoveryNotice.checkOnly && overview.paused) || Boolean(overviewError);
   const target = recoveryNotice.linkSelection;
   $("recover-link").hidden = !target;
   if (target) $("recover-link").href = chatUrl(target.id, target.automatic, !target.automatic);

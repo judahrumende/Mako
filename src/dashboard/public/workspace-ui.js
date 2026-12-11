@@ -97,19 +97,33 @@ function sameEvidenceScope(previous, current) {
     previous.agentId === current.agentId && previous.conversationId === current.conversationId;
 }
 
+export function retainDelegatedOutput(previous, current) {
+  if (current?.status !== "unavailable" || !previous?.files?.length ||
+      previous.delegationId !== current.delegationId || previous.originJobId !== current.originJobId ||
+      previous.originConversationId !== current.originConversationId || previous.workerId !== current.workerId ||
+      previous.workerJobId !== current.workerJobId || previous.workerConversationId !== current.workerConversationId) return current;
+  const files = current.retentionPaths ? previous.files.filter(file => current.retentionPaths.includes(file.path)) : previous.files;
+  return files.length ? { ...current, files } : current;
+}
+
 function retainActivity(previous, current, unavailable, staleEvidence) {
   const key = event => event.boundary ? JSON.stringify([event.boundary, event.at, event.subagentId])
     : JSON.stringify([event.evidenceCategory, event.at, event.subagentId, event.label, event.kind, event.status, event.detail]);
-  const known = new Set(current.map(key));
+  const known = new Map(current.map(event => [key(event), event]));
   const retained = [];
+  const replaced = new Set();
   for (const event of previous) {
     const category = event.evidenceCategory;
-    if (!category || !unavailable(category) || event.observation || known.has(key(event))) continue;
+    if (!category || !unavailable(category) || event.observation) continue;
+    const identity = key(event);
+    const replacement = known.get(identity);
+    if (replacement && replacement.evidenceCategory !== "job") continue;
+    if (replacement) replaced.add(identity);
     staleEvidence.add(category);
     retained.push({ ...event, stale: true,
       detail: category === "attempts" && /^Waiting for .*response$/.test(event.detail || "") ? "Request outcome unconfirmed" : event.detail });
   }
-  return retained.length ? [...retained, ...current].sort((left, right) => left.at - right.at) : current;
+  return retained.length ? [...retained, ...current.filter(event => !replaced.has(key(event)))].sort((left, right) => left.at - right.at) : current;
 }
 
 function retainEvidence(previous, current) {
@@ -142,7 +156,11 @@ function retainEvidence(previous, current) {
 
 export function retainJobEvidence(previous, current) {
   if (!sameEvidenceScope(previous, current)) return current;
-  const retained = retainEvidence(previous, current);
+  let retained = retainEvidence(previous, current);
+  if (current.delegations?.length) {
+    const prior = new Map((previous.delegations ?? []).map(row => [row.id, row.outputs]));
+    retained = { ...retained, delegations: current.delegations.map(row => ({ ...row, outputs: retainDelegatedOutput(prior.get(row.id), row.outputs) })) };
+  }
   if (current.evidenceAvailability?.subagents !== "unavailable" && current.subagents?.length) {
     const prior = new Map((previous.subagents ?? []).map(child => [child.id, child]));
     return { ...retained, subagents: current.subagents.map(child => {
@@ -154,7 +172,7 @@ export function retainJobEvidence(previous, current) {
 }
 
 export function jobEvidenceNotices(job, categories) {
-  const labels = { activity: "Activity records", delegatedActivity: "Delegated file read records", attempts: "Provider attempts",
+  const labels = { activity: "Activity records", transitions: "Job transition records", delegatedActivity: "Delegated file read records", attempts: "Provider attempts",
     files: "File records", partialOutput: "Provisional response", research: "Research records",
     mail: "Gmail records", sources: "Source records", subagents: "Subagent records",
     delegatedOutputs: "Delegated output references", schedules: "Schedule records", chargeReviews: "Model charge review records" };
