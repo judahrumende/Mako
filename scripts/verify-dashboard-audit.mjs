@@ -520,7 +520,10 @@ try {
     return { toolbarLeft: header.left, toolbarHeight: header.height, railWidth: rail.width, sidebarWidth: sidebar.width,
       cardLeft: card.left, cardWidth: card.width, composerRight: composer.right, composerWidth: composer.width,
       composerHeight: composer.height, avatarWidth: rect("#chief-card-avatar").width,
-      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer")).borderRadius) };
+      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer")).borderRadius),
+      scrollWidth: rect(".chief-scroll").width, scrollClientWidth: document.querySelector(".chief-scroll").clientWidth,
+      scrollbarGutter: getComputedStyle(document.querySelector(".chief-scroll")).scrollbarGutter,
+      threadWidth: rect(".chief-thread").width };
   });
   assert.equal(chiefGeometry.toolbarLeft, 272);
   assert.equal(chiefGeometry.toolbarHeight, 36);
@@ -528,7 +531,7 @@ try {
   assert.equal(chiefGeometry.railWidth, 0);
   assert.equal(chiefGeometry.cardWidth, 392);
   assert.equal(chiefGeometry.avatarWidth, 36);
-  assert.ok(Math.abs(chiefGeometry.composerWidth - 744) <= 1);
+  assert.ok(Math.abs(chiefGeometry.composerWidth - 744) <= 1, `Expected 744px Chief composer: ${JSON.stringify(chiefGeometry)}`);
   assert.ok(chiefGeometry.cardLeft >= chiefGeometry.composerRight);
   assert.ok(chiefGeometry.composerHeight >= 80);
   assert.equal(chiefGeometry.composerRadius, 14);
