@@ -531,7 +531,10 @@ try {
   assert.equal(chiefGeometry.railWidth, 0);
   assert.equal(chiefGeometry.cardWidth, 392);
   assert.equal(chiefGeometry.avatarWidth, 36);
-  assert.ok(Math.abs(chiefGeometry.composerWidth - 744) <= 1, `Expected 744px Chief composer: ${JSON.stringify(chiefGeometry)}`);
+  assert.equal(chiefGeometry.scrollWidth, desktop.width - 272 - 392);
+  const expectedChiefWidth = Math.min(744, chiefGeometry.scrollClientWidth - 32);
+  assert.ok(Math.abs(chiefGeometry.threadWidth - expectedChiefWidth) <= 1, `Expected Chief reading column ${expectedChiefWidth}px: ${JSON.stringify(chiefGeometry)}`);
+  assert.ok(Math.abs(chiefGeometry.composerWidth - expectedChiefWidth) <= 1, `Expected Chief composer ${expectedChiefWidth}px: ${JSON.stringify(chiefGeometry)}`);
   assert.ok(chiefGeometry.cardLeft >= chiefGeometry.composerRight);
   assert.ok(chiefGeometry.composerHeight >= 80);
   assert.equal(chiefGeometry.composerRadius, 14);
