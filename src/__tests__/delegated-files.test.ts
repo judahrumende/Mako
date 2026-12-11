@@ -2,9 +2,10 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
-import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 
 it("inspects recorded Worker output in Chief follow-up work and opens the original file as owner", async () => {
@@ -142,7 +143,7 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     const outputLink = page.getByRole("link", { name: filename, exact: true });
     await outputLink.waitFor();
     await outputLink.click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(actual);
+    await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 5_000 }).toBe(actual);
     const download = await page.getByRole("link", { name: "Download file" }).getAttribute("href");
     expect(await (await fetch(new URL(download!, origin))).text()).toBe(actual);
     expect(page.url()).toContain(`bot=alpha`);
@@ -153,8 +154,32 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     await outputLink.waitFor();
     await page.goto(`${origin}/agents?bot=chief-of-staff&chat=${chat}`);
     await page.getByRole("tab", { name: "Files", exact: true }).click();
-    await page.getByLabel("Agent context", { exact: true }).getByRole("link", { name: filename, exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(actual);
+    const inspector = page.getByLabel("Agent context", { exact: true });
+    const referenceLink = inspector.getByRole("link", { name: filename, exact: true });
+    await referenceLink.waitFor();
+    const workerDB = new Database(stateFile(agentDirectory("alpha")));
+    try {
+      workerDB.exec("ALTER TABLE conversation_file_operations RENAME COLUMN status TO broken_status");
+      await inspector.getByText("Last confirmed writes · Current references unavailable", { exact: true }).waitFor();
+      await referenceLink.waitFor();
+      expect(await referenceLink.getAttribute("href")).toContain(assignment.workerJobId);
+    } finally {
+      workerDB.exec("ALTER TABLE conversation_file_operations RENAME COLUMN broken_status TO status");
+      workerDB.close();
+    }
+    await inspector.getByText("Recorded writes · Contents verified when opened", { exact: true }).waitFor();
+    const chiefDB = new Database(stateFile(agentDirectory("chief-of-staff")));
+    try {
+      chiefDB.exec("ALTER TABLE chief_delegations RENAME COLUMN originJobId TO broken_origin");
+      await inspector.getByText("Delegated output references unavailable. Showing last confirmed records.", { exact: true }).waitFor();
+      await referenceLink.waitFor();
+    } finally {
+      chiefDB.exec("ALTER TABLE chief_delegations RENAME COLUMN broken_origin TO originJobId");
+      chiefDB.close();
+    }
+    await inspector.getByText("Recorded writes · Contents verified when opened", { exact: true }).waitFor();
+    await referenceLink.click();
+    await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 5_000 }).toBe(actual);
     writeFileSync(workerFile, "Stocktake notes revised by owner.");
     await page.goto(outputPreview);
     await page.getByText("Recorded output contents could not be verified. Browse All agent work to inspect current workspace files.", { exact: true }).waitFor();

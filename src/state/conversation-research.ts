@@ -143,12 +143,22 @@ export function finishResearch(id: number | bigint, outcome: Outcome) {
 }
 
 function readResearch(db: Database.Database, agentId: string, jobIds?: readonly string[]): ResearchEvidence[] {
+  const args = { agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) };
   const searches = db.prepare<{ agent: string; jobs: string | null }, SearchRow>(
     `SELECT id,agentId,conversationId,jobId,subagentId,query,at,finishedAt,status,detail FROM research_searches
      WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id DESC`,
-  ).all({ agent: agentId, jobs: jobIds === undefined ? null : JSON.stringify(jobIds) });
-  const sources = db.prepare<[number], DiscoveredSource>("SELECT title,url,snippet FROM research_sources WHERE searchId=? ORDER BY rank");
-  return searches.map(search => ({ ...search, sources: sources.all(search.id).map(source => identifySource(search, source)) }));
+  ).all(args);
+  const discoveries = db.prepare<typeof args, DiscoveredSource & { searchId: number }>(
+    `SELECT s.searchId,s.title,s.url,s.snippet FROM research_sources s JOIN research_searches r ON r.id=s.searchId
+     WHERE r.agentId=@agent AND (@jobs IS NULL OR r.jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY s.searchId,s.rank`,
+  ).all(args);
+  const bySearch = new Map<number, DiscoveredSource[]>();
+  for (const { searchId, ...source } of discoveries) {
+    const entries = bySearch.get(searchId) ?? [];
+    entries.push(source);
+    bySearch.set(searchId, entries);
+  }
+  return searches.map(search => ({ ...search, sources: (bySearch.get(search.id) ?? []).map(source => identifySource(search, source)) }));
 }
 
 export function researchEvidence(agentId: string, jobIds?: readonly string[]): ResearchEvidence[] {
@@ -156,9 +166,10 @@ export function researchEvidence(agentId: string, jobIds?: readonly string[]): R
   return withResearch(db => db.transaction(() => readResearch(db, agentId, jobIds))());
 }
 
-function readSources(db: Database.Database, agentId: string, jobIds?: readonly string[]) {
+function readSources(db: Database.Database, agentId: string, jobIds?: readonly string[],
+  searches = readResearch(db, agentId, jobIds)) {
   const sources = new Map<string, SourceRecord>();
-  for (const search of readResearch(db, agentId, jobIds).reverse()) {
+  for (const search of [...searches].reverse()) {
     for (const source of search.sources) {
       const existing = sources.get(source.sourceId);
       const discovery = { searchId: search.id, query: search.query, at: search.finishedAt };
@@ -177,7 +188,7 @@ function readSources(db: Database.Database, agentId: string, jobIds?: readonly s
   const unassociated: SourceAttempt[] = [];
   for (const attempt of attempts) {
     const source = attempt.sourceId && sources.get(attempt.sourceId);
-    if (source) source.attempts.push(attempt);
+    if (source && source.jobId === attempt.jobId && source.conversationId === attempt.conversationId) source.attempts.push(attempt);
     else unassociated.push(attempt);
   }
   return { sources: [...sources.values()], unassociated };
@@ -186,6 +197,24 @@ function readSources(db: Database.Database, agentId: string, jobIds?: readonly s
 export function sourceEvidence(agentId: string, jobIds?: readonly string[]) {
   if (!fs.existsSync(file())) return { sources: [], unassociated: [] };
   return withResearch(db => db.transaction(() => readSources(db, agentId, jobIds))());
+}
+
+export function researchAndSourceEvidence(agentId: string, jobIds: readonly string[]) {
+  const empty = { research: [], sources: { sources: [], unassociated: [] } };
+  if (!jobIds.length) return empty;
+  try { fs.lstatSync(file()); }
+  catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return empty;
+    throw error;
+  }
+  return withResearch(db => db.transaction(() => {
+    const research = readResearch(db, agentId, jobIds);
+    try {
+      return { research, sources: readSources(db, agentId, jobIds, research) };
+    } catch {
+      return { research, sources: null };
+    }
+  })());
 }
 
 function inScope(db: Database.Database, scope: FileWorkScope) {

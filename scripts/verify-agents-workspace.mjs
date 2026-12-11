@@ -61,7 +61,7 @@ try {
   await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history").getByText(/I reviewed the owner’s requested comparison/).waitFor({ timeout: 20000 });
-  await page.locator("#chief-message").fill("Keep the surcharge separate until I've checked it.");
+  await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.\nKeep the surcharge separate until I've checked it.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history .chief-answer").nth(1).getByText(/Keep/).waitFor({ timeout: 20000 });
   await page.locator("#chief-message").fill("Unsaved follow-up");
@@ -216,8 +216,8 @@ try {
   assert.equal(await live.evaluate((node, original) => node === original, liveNode), true);
   await capture("agents-stale-visual-fixture");
   await page.unroute("**/api/chief/overview");
-  await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
-  await page.goto(origin + "/agents?bot=supplier-scout");
+  const launched = await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
+  await page.goto(origin + `/agents?bot=supplier-scout&run=${encodeURIComponent(launched.id)}`);
   await page.locator(".agents-job-answer").getByText(/I reviewed/).waitFor();
   await capture("agents-worker-run");
   await page.getByRole("textbox", { name: "Draft a job for Supplier Scout" }).fill("Review the next quote before dispatch.");

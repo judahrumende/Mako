@@ -1,7 +1,9 @@
-import { createServer } from "node:http";
+import { createServer, get as httpGet } from "node:http";
 import { randomUUID } from "node:crypto";
 import { JobStore } from "../state/jobs.js";
-import { stateFile } from "../local-config.js";
+import { createConfiguredAgent, loadAgent, setUnattended, stateFile } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { chromium } from "playwright";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +11,7 @@ import Database from "better-sqlite3";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
+import { pauseFleet } from "../supervisor.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -36,6 +39,27 @@ describe("local agent dashboard server", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected a local TCP address");
     return `http://127.0.0.1:${address.port}`;
+  }
+
+  async function fixtureAgent(origin: string, payload: object) {
+    const saved = process.env.ARCHIPELAGO_FIXTURE_URL;
+    process.env.ARCHIPELAGO_FIXTURE_URL = "http://127.0.0.1:1";
+    try {
+      return await fetch(`${origin}/api/agents`, { method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    } finally {
+      if (saved === undefined) delete process.env.ARCHIPELAGO_FIXTURE_URL;
+      else process.env.ARCHIPELAGO_FIXTURE_URL = saved;
+    }
+  }
+
+  function allowLoopbackFetchOnly() {
+    const localFetch = fetch;
+    vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const target = new URL(input instanceof Request ? input.url : input);
+      if (target.hostname !== "127.0.0.1") throw new Error(`Unexpected outbound request: ${target.hostname}`);
+      return localFetch(input, init);
+    });
   }
 
   it("serves the real fleet Home, empty state, agent page, and localhost API", async () => {
@@ -98,7 +122,7 @@ describe("local agent dashboard server", () => {
       method: "POST", headers: { Origin: source, "Content-Type": "application/json" }, body: JSON.stringify(value),
     });
     const pathPrefix = "/api/agents/draft-agent";
-    expect((await post("/api/agents", {
+    expect((await fixtureAgent(origin, {
       id: "draft-agent", name: "Draft agent", instructions: "Use plain language.",
       openRouterKey: "fixture-openrouter",
     })).status).toBe(201);
@@ -183,12 +207,261 @@ describe("local agent dashboard server", () => {
     }
   });
 
+  it("opens guided ChatGPT setup from each Classic creation entry point and existing proposals", async () => {
+    const origin = await startServer();
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    allowLoopbackFetchOnly();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(5_000);
+      await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+      for (const selector of ["#add-agent", "#first-audit a", "#office-empty [data-action=setup]",
+        "#directory-create", "#agent-sidebar [data-action=setup]"]) {
+        await page.goto(`${origin}/classic`);
+        await page.locator("#portfolio-content").waitFor();
+        if (selector.startsWith("#agent-sidebar")) await page.locator("#open-sidebar").click();
+        await page.locator(selector).click();
+        await page.waitForURL("**/agents/new/chief-of-staff");
+        await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${origin}/classic`);
+      await page.locator("#portfolio-content").waitFor();
+      await page.locator("#open-sidebar").click();
+      await page.locator("#agent-sidebar [data-action=setup]").click();
+      await page.waitForURL("**/agents/new/chief-of-staff");
+      await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      expect((await (await fetch(`${origin}/api/agents`)).json()).agents).toEqual([]);
+      const directory = await createConfiguredAgent({
+        id: "chief-of-staff", name: "Legacy Chief", instructions: "Plan local work.", openRouterKey: "fixture-key",
+      });
+      const db = new Database(stateFile(directory));
+      let proposal: string;
+      try {
+        proposal = new JobStore(db).enqueue("Propose a planner.");
+        const output = `\`\`\`worker-proposal\n${JSON.stringify({ name: "Planner", instructions: "Draft plans." })}\n\`\`\``;
+        db.prepare("UPDATE agent_jobs SET state='succeeded', output=? WHERE id=?").run(output, proposal);
+      } finally { db.close(); }
+      await page.goto(`${origin}/classic`);
+      await page.locator("#agent-list").getByText("Legacy Chief", { exact: true }).waitFor();
+      await page.locator("#add-agent").click();
+      await page.getByRole("heading", { name: "What should your agent do?" }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/agents/new");
+
+      await page.goto(`${origin}/classic?workerProposal=${encodeURIComponent(proposal)}`);
+      await page.waitForURL(`**/inbox/worker-proposals/${proposal}`);
+      await page.getByRole("heading", { name: "Review suggested agent" }).waitFor();
+      await page.getByRole("button", { name: "Use this plan" }).click();
+      expect(await page.getByLabel("Agent name", { exact: true }).inputValue()).toBe("Planner");
+      await page.getByRole("button", { name: "Continue to connection" }).click();
+      await page.getByRole("heading", { name: "Connect ChatGPT" }).waitFor();
+      expect(await page.getByLabel("OpenRouter API key").isVisible()).toBe(false);
+    } finally {
+      await browser.close();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("advertises the same authorized-work capability for Chief and legacy Workers", async () => {
+    const origin = await startServer();
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
+    vi.stubEnv("ARCHIPELAGO_SECRETS_DIR", undefined);
+    vi.stubEnv("ARCHIPELAGO_KEY_CHIEF_OF_STAFF", undefined);
+    vi.stubEnv("ARCHIPELAGO_KEY_ALPHA", undefined);
+    allowLoopbackFetchOnly();
+    const directories = await Promise.all(["chief-of-staff", "alpha"].map(id => createConfiguredAgent({
+      id, name: id, instructions: "Draft local work.", openRouterKey: "fixture-key",
+    })));
+    async function expectCapability(authorized: boolean, modelAvailable: boolean) {
+      const fleet = await (await fetch(`${origin}/api/agents`)).json();
+      const chief = (await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels;
+      expect(chief).toMatchObject({ canAuthorizeWork: authorized, options: expect.arrayContaining([
+        expect.objectContaining({ provider: "openrouter", state: modelAvailable ? "available" : "unavailable" }),
+      ]) });
+      expect(fleet.agents).toEqual(expect.arrayContaining(["chief-of-staff", "alpha"].map(id =>
+        expect.objectContaining({ id, canAuthorizeWork: authorized }))));
+    }
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    try {
+      await expectCapability(false, true);
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+      await page.goto(`${origin}/agents?bot=alpha`);
+      const mode = page.getByLabel("Conversation work mode");
+      await expect.poll(() => mode.inputValue()).toBe("text");
+      expect(await mode.locator('option[value="files"]').isDisabled()).toBe(true);
+      await browser.close();
+      browser = undefined;
+      for (const directory of directories) {
+        fs.writeFileSync(path.join(directory, "agent.json"), JSON.stringify({ ...loadAgent(directory), unattended: undefined }));
+      }
+      await expectCapability(false, true);
+      for (const directory of directories) {
+        setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+      }
+      await expectCapability(true, true);
+      vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+      await expectCapability(false, false);
+      vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
+      for (const directory of directories) fs.rmSync(path.join(directory, "credentials/openrouter.key"));
+      await expectCapability(false, false);
+      const secrets = path.join(testHome, "fixture-secrets");
+      fs.mkdirSync(secrets, { mode: 0o700 });
+      vi.stubEnv("ARCHIPELAGO_SECRETS_DIR", secrets);
+      for (const directory of directories) {
+        const key = path.join(secrets, loadAgent(directory).keyEnv);
+        fs.writeFileSync(key, "fixture-key", { mode: 0o644 });
+        fs.chmodSync(key, 0o644);
+      }
+      await expectCapability(false, false);
+      for (const directory of directories) fs.chmodSync(path.join(secrets, loadAgent(directory).keyEnv), 0o600);
+      await expectCapability(true, true);
+      for (const directory of directories) setUnattended(directory, undefined);
+      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+      await expectCapability(true, true);
+    } finally {
+      await browser?.close();
+      fs.rmSync(path.join(testHome, "fixture-secrets"), { recursive: true, force: true });
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("requires a connected capped API for authorized work, without changing text model selections", async () => {
+    const origin = await startServer();
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    allowLoopbackFetchOnly();
+    pauseFleet(true);
+    privateWrite("chatgpt-session.json", JSON.stringify({
+      clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
+      refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+      refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+    }));
+    try {
+      const directories = await Promise.all(["chief-of-staff", "alpha"].map(id => createConfiguredAgent({
+        id, name: id, instructions: "Draft local work.", provider: "openai",
+      })));
+      await createConfiguredAgent({ id: "plan", name: "Plan only", instructions: "Draft local work.", provider: "chatgpt" });
+      async function expectCapability(authorized: boolean, apiAvailable: boolean, fallback = authorized) {
+        const fleet = await (await fetch(`${origin}/api/agents`)).json();
+        const chief = (await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels;
+        expect(chief).toMatchObject({
+          defaultProvider: "chatgpt", defaultModel: "gpt-6.2-sol", canAuthorizeWork: authorized, fallbackAvailable: fallback,
+          options: expect.arrayContaining([
+            expect.objectContaining({ provider: "chatgpt", model: "gpt-6.2-sol", state: "available" }),
+            expect.objectContaining({ provider: "openai", model: "gpt-6-luna", state: apiAvailable ? "available" : "unavailable" }),
+          ]),
+        });
+        expect(fleet.agents).toEqual(expect.arrayContaining([
+          ...["chief-of-staff", "alpha"].map(id => expect.objectContaining({ id, canAuthorizeWork: authorized })),
+          expect.objectContaining({ id: "plan", canAuthorizeWork: false }),
+        ]));
+      }
+      await expectCapability(false, false);
+      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+      await expectCapability(true, true);
+      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+      expect((await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels)
+        .toMatchObject({ canAuthorizeWork: false, fallbackAvailable: false, options: expect.arrayContaining([
+          expect.objectContaining({ provider: "chatgpt", state: "unavailable" }),
+          expect.objectContaining({ provider: "openai", state: "unavailable" }),
+        ]) });
+      expect((await (await fetch(`${origin}/api/agents`)).json()).agents).toEqual(expect.arrayContaining(["chief-of-staff", "alpha", "plan"].map(id =>
+        expect.objectContaining({ id, canAuthorizeWork: false }))));
+      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+      for (const directory of directories) setUnattended(directory, undefined);
+      await expectCapability(false, true, false);
+      const assignment = { method: 1, plan: 1, revision: "fixture", procedure: "Draft locally.", lessons: [], workerCapUsdCents: 0 };
+      for (const directory of directories) {
+        fs.writeFileSync(path.join(directory, "agent.json"), JSON.stringify({ ...loadAgent(directory),
+          businessAssignment: assignment, unattended: { maxRequestNanos: 20_000_000 } }));
+      }
+      await expectCapability(false, false);
+    } finally {
+      fs.rmSync(path.join(testHome, "chatgpt-session.json"), { force: true });
+      fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
+      pauseFleet(false);
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("looks up exact owner admission receipts without inference access or peer identity", async () => {
+    const origin = await startServer();
+    const post = (route: string, value: unknown) => fetch(origin + route, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    });
+    const read = async (route: string) => {
+      const response = await fetch(origin + route);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+    pauseFleet(true);
+    try {
+      for (const id of ["chief-of-staff", "alpha", "beta"]) {
+        expect((await post("/api/agents", { id, name: id, instructions: "Draft locally.", openRouterKey: "fixture" })).status).toBe(201);
+      }
+      const chief = "/api/chief/conversations";
+      const alpha = "/api/agents/alpha/conversations";
+      const beta = "/api/agents/beta/conversations";
+      const selected = randomUUID();
+      expect((await post(alpha, { id: selected })).status).toBe(200);
+      const request = { id: randomUUID(), text: "  Exact draft instructions.\nKeep whitespace.  ", workMode: "files" };
+      const worker = { ...request, id: randomUUID() };
+      const response = await post(`${chief}/messages`, request);
+      expect(response.status).toBe(202);
+      const accepted = await response.json();
+      expect((await post(`${alpha}/${selected}/messages`, worker)).status).toBe(202);
+      expect(await (await post(`${chief}/messages`, request)).json()).toEqual(accepted);
+      expect((await post(`${alpha}/${selected}/messages`, { ...worker, text: "Different" })).status).toBe(400);
+
+      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+      expect(await read(`${chief}/messages/${request.id}`)).toEqual({
+        status: "accepted", ...accepted, text: request.text, workMode: "files", modelSelection: null,
+        route: { kind: "automatic", contextConversationId: null },
+      });
+      expect(await read(`${alpha}/messages/${worker.id}`)).toEqual({
+        status: "accepted", id: worker.id, conversationId: selected, text: worker.text, workMode: "files",
+        modelSelection: null, route: { kind: "selected", conversationId: selected },
+      });
+      for (const path of [`${beta}/messages/${worker.id}`, `${chief}/messages/${worker.id}`,
+        `${alpha}/messages/${request.id}`, `${alpha}/messages/${randomUUID()}`]) {
+        expect(await read(path)).toEqual({ status: "absent" });
+      }
+      expect((await fetch(`${origin}/api/agents/missing/conversations/messages/${request.id}`)).status).not.toBe(200);
+      const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
+        httpGet(origin + `${chief}/messages/${request.id}`, { headers: { Host: "example.com" } }, response => {
+          response.resume();
+          resolve(response.statusCode);
+        }).on("error", reject);
+      });
+      expect(wrongHost).toBe(403);
+      const blocked = await post(`${chief}/messages`, request);
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({ rejection: true });
+      expect((await read(`${chief}/${accepted.conversationId}`)).messages).toMatchObject([{ id: request.id, state: "queued" }]);
+      expect((await read(`${alpha}/${selected}`)).messages).toMatchObject([{ id: worker.id, state: "queued" }]);
+    } finally {
+      pauseFleet(false);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps Chief conversations and live work durable without repeating a provider request", async () => {
     const origin = await startServer();
     const post = (route: string, value: unknown) => fetch(origin + route, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
     });
-    expect((await post("/api/agents", {
+    expect((await fixtureAgent(origin, {
       id: "chief-of-staff", name: "Chief of Staff", instructions: "Use plain language.", openRouterKey: "fixture-chief",
     })).status).toBe(201);
     const redirect = await fetch(origin, { redirect: "manual" });
@@ -287,7 +560,7 @@ describe("local agent dashboard server", () => {
       return response.json();
     };
     for (const [id, name] of [["chief-of-staff", "Chief"], ["alpha", "Alpha"], ["beta", "Private Beta"]]) {
-      expect((await post("/api/agents", {
+      expect((await fixtureAgent(origin, {
         id, name, instructions: `Draft for ${name}.`, openRouterKey: `fixture-${id}`,
       })).status).toBe(201);
     }
@@ -417,9 +690,9 @@ describe("local agent dashboard server", () => {
     const origin = await startServer();
     const base = origin + "/api/agents";
     const headers = { Origin: origin, "Content-Type": "application/json" };
-    expect((await fetch(base, { method: "POST", headers, body: JSON.stringify({
+    expect((await fixtureAgent(origin, {
       id: "save-check", name: "Save check", instructions: "Wait.", openRouterKey: "test-key",
-    }) })).status).toBe(201);
+    })).status).toBe(201);
     const db = new Database(stateFile(path.join(testHome, "agents", "save-check")));
     try {
       const jobs = new JobStore(db);
@@ -451,13 +724,18 @@ describe("local agent dashboard server", () => {
 
   it("creates an idle agent with only a private OpenRouter key", async () => {
     const origin = await startServer();
-    const response = await fetch(`${origin}/api/agents`, {
+    const retired = await fetch(`${origin}/api/agents`, {
       method: "POST",
       headers: { Origin: origin, "Content-Type": "application/json" },
       body: JSON.stringify({
         id: "research", name: "Research", instructions: "Summarize source material.",
         openRouterKey: "test-openrouter",
       }),
+    });
+    expect(retired.status).toBe(400);
+    expect((await retired.json()).error).toContain("New agents use ChatGPT");
+    const response = await fixtureAgent(origin, {
+      id: "research", name: "Research", instructions: "Summarize source material.", openRouterKey: "test-openrouter",
     });
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: "research", name: "Research" });
@@ -519,11 +797,7 @@ describe("local agent dashboard server", () => {
 
   it("keeps an existing agent visible and asks for OpenRouter without reusing its retired credential", async () => {
     const origin = await startServer();
-    const response = await fetch(`${origin}/api/agents`, {
-      method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ id: "existing", name: "Existing", instructions: "Wait.", openRouterKey: "retired-key" }),
-    });
+    const response = await fixtureAgent(origin, { id: "existing", name: "Existing", instructions: "Wait.", openRouterKey: "retired-key" });
     expect(response.status).toBe(201);
     const directory = path.join(testHome, "agents", "existing");
     const file = path.join(directory, "agent.json");
@@ -558,11 +832,7 @@ describe("local agent dashboard server", () => {
   it("reports an uncertain model test without retrying or exposing provider details", async () => {
     const origin = await startServer();
     const headers = { Origin: origin, "Content-Type": "application/json" };
-    const created = await fetch(`${origin}/api/agents`, {
-      method: "POST", headers, body: JSON.stringify({
-        id: "probe", name: "Probe", instructions: "Wait.", openRouterKey: "test-key",
-      }),
-    });
+    const created = await fixtureAgent(origin, { id: "probe", name: "Probe", instructions: "Wait.", openRouterKey: "test-key" });
     expect(created.status).toBe(201);
     const localFetch = fetch;
     let providerCalls = 0;

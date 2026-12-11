@@ -7,7 +7,6 @@ import type { ProviderId } from "../local-config.js";
 import { finishSubagent, initializeSubagents, maxParallelSubagents, saveSubagentMessages, startSubagent, subagentCapacityReason, subagentPurpose, type SubagentRunner } from "../state/subagents.js";
 import { fileWorkEvidence, type FileWorkScope } from "../state/conversation-files.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
-import type { BackgroundSubagents } from "./background-subagents.js";
 
 type Options = Parameters<typeof conversationFileExecutor>[0] & {
   scope: FileWorkScope;
@@ -18,7 +17,7 @@ type Options = Parameters<typeof conversationFileExecutor>[0] & {
   inference: OpenRouterClient;
   active: () => void;
   registry: ReadonlyMap<string, ConversationTool>;
-  background: BackgroundSubagents;
+  startBackground: (id: string, execute: () => Promise<string>) => string;
 };
 
 const definition: InferenceToolDefinition = {
@@ -151,7 +150,7 @@ export function subagentTool(options: Options) {
             files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) });
         }
       };
-      return task.background ? options.background.start(id, execute) : execute();
+      return task.background ? options.startBackground(id, execute) : execute();
     },
   };
 }

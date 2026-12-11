@@ -7,13 +7,16 @@ import { loadAgent, stateFile, type NewAgentInput, type ProviderId } from "../lo
 import { withFleetLock } from "../dispatch-lock.js";
 import type { jobAttempts, usageToReview } from "../inference/openrouter.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
-import { OPENAI_MODEL } from "../inference/openai-session.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
+import { approvedModelSpending } from "../inference/approved-model-spending.js";
+import { providerCapabilities } from "../inference/provider-capabilities.js";
+import { OPENAI_MODEL, openAiStatus } from "../inference/openai-session.js";
 import type { LearnedSkills } from "../agent/learned-skills.js";
 import { executionStatus, type JobStore } from "../state/jobs.js";
 import { fleetPaused } from "../supervisor.js";
 import { parseProposalApproval, type ProposalApproval } from "../business-playbook.js";
-import { publicExecution, visibleJobPrompt } from "./workspace-reads.js";
+import { visibleJobPrompt } from "./workspace-reads.js";
+import { jobExecutionEvidence } from "./job-execution-evidence.js";
 
 export interface AgentSummary {
   id: string;
@@ -25,6 +28,8 @@ export interface AgentSummary {
   execution: "fresh" | "unconfirmed" | "inactive";
   lastObservedAt: number | null;
   providerChain: ProviderId[];
+  preferredProvider?: ProviderId;
+  canAuthorizeWork?: boolean;
   connectionCheckedAt: number | null;
   monthTokens: number;
   todayTokens: number;
@@ -68,6 +73,8 @@ export interface AgentDetail {
   fresh: boolean;
   execution: AgentSummary["execution"];
   providerChain: ProviderId[];
+  preferredProvider: ProviderId;
+  nextProvider: ProviderId;
   nextModel?: string;
   connectionCheckedAt: number | null;
   monthTokens: number;
@@ -75,6 +82,7 @@ export interface AgentDetail {
   unresolvedUsage: number;
   unattended: boolean;
   monthlyLimitNanos?: number;
+  maxRequestNanos?: number;
   approvedPlanLimitNanos?: number;
   jobs: AgentJob[];
   reviews: AgentJob[];
@@ -92,7 +100,7 @@ export interface AgentDetail {
   }>;
 }
 
-interface AgentJob {
+interface AgentJob extends ReturnType<ReturnType<typeof jobExecutionEvidence>["summary"]> {
     id: string;
     state: string;
     trigger: string;
@@ -101,12 +109,6 @@ interface AgentJob {
     error: string | null;
     dueAt: string;
     attempts: ReturnType<typeof jobAttempts>;
-    startedAt: number | null;
-    finishedAt: number | null;
-    lastEventAt: number | null;
-    lastObservedAt: number | null;
-    fresh: boolean;
-    execution: AgentSummary["execution"];
 }
 
 export type CreateAgentPayload = NewAgentInput & { proposalApproval?: ProposalApproval };
@@ -188,8 +190,10 @@ async function summaryFor(id: string): Promise<{ agent: AgentSummary; finance: A
       const latest = jobs.recent()[0];
       const execution = running ? executionStatus(running) : "inactive";
       const needsReview = jobs.reviews().length;
-      const primary = config.providerChain[0];
-      const key = !running ? credentialStatus(directory, primary) : undefined;
+      const { policy, credential, canAuthorizeWork } = providerCapabilities(config, directory);
+      const key = !running ? config.providerChain.map(provider => provider === policy.monetary?.provider && credential
+        ? credential : credentialStatus(directory, provider))
+        .find(credential => credential.source === "managed" && !credential.configured) : undefined;
       const usageReviewCount = usageToReview(db.raw, execution === "fresh" ? running : undefined).length;
       const attentionCount = needsReview + usageReviewCount +
         Number(key?.source === "managed" && !key.configured);
@@ -201,6 +205,8 @@ async function summaryFor(id: string): Promise<{ agent: AgentSummary; finance: A
         state: running ? "running" : jobs.pauseReason() || fleetPaused() ? "paused" : next ? "queued" : "idle",
         fresh: execution === "fresh", execution, lastObservedAt: running?.lastObservedAt ?? null,
         providerChain: config.providerChain,
+        preferredProvider: policy.preferred,
+        canAuthorizeWork,
         connectionCheckedAt: connectionCheckedAt(db.raw, directory, config),
         monthTokens: tokenTotal(monthUsage),
         todayTokens: tokenTotal(todayUsage),
@@ -284,7 +290,7 @@ export async function getFleetOverview(): Promise<FleetOverview> {
 export async function getAgentDetail(id: string): Promise<AgentDetail | undefined> {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(id)) return undefined;
   try {
-    const [{ canRunUnattended, loadAgent, stateFile }, { createDatabase }, { JobStore }, { readUsage, jobAttempts, usageToReview },
+    const [{ canRunUnattended, loadAgent, stateFile }, { createDatabase }, { JobStore }, { readUsage, usageToReview },
       { connectionCheckedAt, credentialStatus }, { LearnedSkills }] = await Promise.all([
       import("../local-config.js"),
       import("../state/database.js"),
@@ -307,15 +313,21 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
       const todayUsage = readUsage(db.raw, new Date().toISOString().slice(0, 10));
       const allUsage = readUsage(db.raw);
       const state: AgentSummary["state"] = running ? "running" : jobs.pauseReason() || fleetPaused() ? "paused" : next ? "queued" : "idle";
-      const execution = running ? executionStatus(running) : "inactive";
+      const checkedAt = Date.now();
+      const execution = running ? executionStatus(running, checkedAt) : "inactive";
       const credentials = config.providerChain.map(provider => ({ provider, ...credentialStatus(directory, provider) }));
-      const primary = credentials[0];
+      const missing = credentials.find(credential => credential.source === "managed" && !credential.configured);
+      const policy = approvedModelSpending(config);
+      const planModel = chatGptStatus().model;
+      const nextProvider = policy.preferred === "chatgpt" && !planModel && policy.monetary?.provider === "openai" &&
+        policy.monetary.automatic && openAiStatus().connected ? "openai" : policy.preferred;
       const providers = db.raw.prepare(`SELECT provider, COUNT(*) AS calls,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens,
         CASE WHEN COUNT(cost_nanos) = COUNT(*) THEN SUM(cost_nanos) ELSE NULL END AS costNanos
         FROM provider_usage WHERE started_at >= ? AND status = 'actual'
         GROUP BY provider ORDER BY provider`).all(month.toISOString()) as AgentDetail["providers"];
+      const reader = jobExecutionEvidence(db.raw, id, checkedAt);
       const toView = (job: import("../state/jobs.js").Job): AgentJob => ({
         id: job.id,
         state: job.state,
@@ -324,8 +336,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         output: job.output,
         error: job.error,
         dueAt: new Date(job.dueAt).toISOString(),
-        attempts: jobAttempts(db.raw, job.id),
-        ...publicExecution(db.raw, job, Date.now()),
+        ...reader.withAttempts(job),
       });
       return {
         id,
@@ -333,20 +344,19 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         state,
         fresh: execution === "fresh", execution,
         providerChain: config.providerChain,
-        nextModel: config.providerChain[0] === "openrouter" ? OPENROUTER_MODEL
-          : config.providerChain[0] === "openai" ? OPENAI_MODEL : chatGptStatus().model ?? undefined,
+        preferredProvider: policy.preferred,
+        nextProvider,
+        nextModel: nextProvider === "openrouter" ? OPENROUTER_MODEL : nextProvider === "openai" ? OPENAI_MODEL : planModel ?? undefined,
         connectionCheckedAt: connectionCheckedAt(db.raw, directory, config),
         monthTokens: tokenTotal(monthUsage),
         todayTokens: tokenTotal(todayUsage),
         unresolvedUsage: allUsage.unresolved,
         unattended: canRunUnattended(config),
-        ...(config.monthlyLimitNanos !== undefined ? { monthlyLimitNanos: config.monthlyLimitNanos,
-          ...(config.businessAssignment ? { approvedPlanLimitNanos: config.businessAssignment.workerCapUsdCents * 10_000_000 } : {}),
-        } : {}),
+        ...(policy.monetary?.provider === "openai" ? policy.monetary.budget : {}),
         jobs: jobs.recent().map(toView),
         reviews: jobs.reviews().map(toView),
         usageReviews: usageToReview(db.raw, execution === "fresh" ? running : undefined),
-        missingPrimaryKey: !running && primary.source === "managed" && !primary.configured ? primary.provider : null,
+        missingPrimaryKey: !running ? missing?.provider ?? null : null,
         skills: new LearnedSkills(db.raw).list(),
         schedules: jobs.schedules(),
         credentials,
@@ -362,6 +372,13 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
 
 export async function createLocalAgent(payload: CreateAgentPayload): Promise<{ id: string; name: string }> {
   const approval = payload.proposalApproval;
+  if (payload.provider !== "openai" && payload.provider !== "chatgpt" && !process.env.ARCHIPELAGO_FIXTURE_URL) {
+    throw new Error("New agents use ChatGPT. Existing OpenRouter agents can continue their work.");
+  }
+  if (approval && !process.env.ARCHIPELAGO_FIXTURE_URL &&
+      approvedModelSpending(loadAgent(agentDirectory("chief-of-staff"))).preferred === "openrouter") {
+    throw new Error("This business plan uses a legacy provider. New workers need a plan reviewed under the current spending policy.");
+  }
   if (!approval) return createAgentRecord(payload);
   const saved = await withFleetLock(fleetDirectory(), "worker-approval", async () => {
     const alreadyCreated = localAgentIds().some(id => {

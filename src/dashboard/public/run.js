@@ -102,7 +102,7 @@ function syncMode() {
     empty: noAgentsMessage,
     failed: "Couldn’t check real jobs.",
     available: runtimeMode === "fixture" ? "This workspace uses a test fixture."
-      : "Uses your agent’s configured provider. ChatGPT plan usage is subject to your account’s allowance and credit settings.",
+      : "Uses the agent’s approved spending policy. Bounded jobs use the capped API; subscription-only agents can run manual text drafts under their ChatGPT plan.",
   };
   $("run-mode-hint").textContent = messages[availability];
   $("run-agent-status").textContent = availability === "available" && !agentSelect.value ? "Choose an agent to enter your task." : "";

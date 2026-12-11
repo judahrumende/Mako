@@ -8,6 +8,8 @@ import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile 
 import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
 import { JobStore, executionFreshMs, type Job } from "./state/jobs.js";
 import { randomUUID } from "node:crypto";
+import { approvedModelSpending } from "./inference/approved-model-spending.js";
+import { openAiStatus } from "./inference/openai-session.js";
 
 type DispatcherKind = "dashboard" | "supervisor";
 type DispatcherObservation = { at: number; session: string; automatic: boolean; chat: boolean };
@@ -78,8 +80,9 @@ function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: n
       const file = stateFile(agentDirectory(id));
       if (!fs.existsSync(file)) continue;
       const config = loadAgent(agentDirectory(id));
-      if (!canRunUnattended(config)) continue;
-      if (openAiOnly && config.providerChain[0] !== "openai") continue;
+      const monetary = approvedModelSpending(config).monetary;
+      if (!monetary?.automatic) continue;
+      if (openAiOnly && monetary.provider !== "openai") continue;
       const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
       try {
         const jobs = new JobStore(db, false);
@@ -87,6 +90,7 @@ function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: n
           due.push({ id, at: -1 });
           continue;
         }
+        if (monetary.provider === "openai" && !openAiStatus().connected) continue;
         if (jobs.pauseReason()) continue;
         const next: Job | undefined = jobs.next(false);
         const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);

@@ -21,11 +21,11 @@ function node(tag, text, className) {
 }
 
 export function fixNotice({ error, missingProvider, agent, onFixed }) {
-  if (["chatgpt", "openai"].includes(missingProvider) || ["chatgpt", "openai"].includes(agent.providerChain?.[0])) {
+  if (["chatgpt", "openai"].includes(missingProvider) || agent.providerChain?.some(provider => provider === "chatgpt" || provider === "openai")) {
     const notice = node("div", "", "fix-notice");
     notice.append(node("p", error || "Connect your AI provider.", "setup-error"));
     const connection = node("a", "Manage connection", "button");
-    connection.href = `/agents/${encodeURIComponent(agent.id)}?tab=settings#providers`;
+    connection.href = "/settings#connections";
     notice.append(connection);
     return notice;
   }

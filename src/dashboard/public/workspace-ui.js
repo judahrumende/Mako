@@ -47,7 +47,9 @@ export const proposalPath = id => `/inbox/worker-proposals/${encodeURIComponent(
 export async function get(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000), ...options });
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw Object.assign(new Error(data?.error ?? "Couldn’t check the local workspace."), { status: response.status });
+  if (!response.ok || !data) throw Object.assign(new Error(data?.error ?? "Couldn’t check the local workspace."), {
+    status: response.status, rejection: !response.ok && data?.rejection === true,
+  });
   return data;
 }
 
@@ -73,14 +75,95 @@ export function agentStatus(agent) {
 }
 
 export function jobStatus(job) {
+  if (job.ownerResolved) return badge("Resolved by owner");
   switch (job.state) {
     case "running": return job.fresh === true ? badge(job.activity === "Waiting for response" ? job.activity : "Running", "active") : badge("Unconfirmed", "warn");
-    case "succeeded": return badge("Completed", "success");
+    case "succeeded": return badge(job.hasCommittedOutput === false ? "Completed · No result" : "Completed", "success");
     case "failed": return badge("Failed", "error");
     case "needs_review": return badge("Needs review", "warn");
     case "queued": return badge(new Date(job.dueAt).getTime() > Date.now() ? "Scheduled" : "Queued");
     default: return badge("Check required", "warn");
   }
+}
+
+export function ownerResolutionLabel(job) {
+  if (!job.ownerResolved) return null;
+  const committed = job.hasCommittedOutput ?? Boolean(job.output);
+  return `Marked ${job.state} by owner${committed ? "" : " · No committed response"}`;
+}
+
+function sameEvidenceScope(previous, current) {
+  return previous && current && previous.id === current.id && previous.jobId === current.jobId &&
+    previous.agentId === current.agentId && previous.conversationId === current.conversationId;
+}
+
+function retainActivity(previous, current, unavailable, staleEvidence) {
+  const key = event => event.boundary ? JSON.stringify([event.boundary, event.at, event.subagentId])
+    : JSON.stringify([event.evidenceCategory, event.at, event.subagentId, event.label, event.kind, event.status, event.detail]);
+  const known = new Set(current.map(key));
+  const retained = [];
+  for (const event of previous) {
+    const category = event.evidenceCategory;
+    if (!category || !unavailable(category) || event.observation || known.has(key(event))) continue;
+    staleEvidence.add(category);
+    retained.push({ ...event, stale: true,
+      detail: category === "attempts" && /^Waiting for .*response$/.test(event.detail || "") ? "Request outcome unconfirmed" : event.detail });
+  }
+  return retained.length ? [...retained, ...current].sort((left, right) => left.at - right.at) : current;
+}
+
+function retainEvidence(previous, current) {
+  const staleEvidence = new Set();
+  const retained = { ...current };
+  const unavailable = category => current.evidenceAvailability?.[category] === "unavailable" || category === "sources" && current.sourcesUnavailable;
+  for (const [category, fields] of [
+    ["sources", ["sources", "unassociatedSources"]],
+    ["attempts", ["attempts"]],
+    ["files", ["files"]],
+    ["subagents", ["subagents"]],
+    ["partialOutput", ["partialOutput"]],
+  ]) {
+    if (!unavailable(category) || category === "partialOutput" && current.output || !fields.some(field => previous[field]?.length)) continue;
+    for (const field of fields) {
+      if (!current[field]?.length && previous[field]?.length) {
+        retained[field] = previous[field];
+        staleEvidence.add(category);
+      }
+    }
+  }
+  for (const field of ["activity", "events"]) {
+    if (Array.isArray(previous[field]) && Array.isArray(current[field]))
+      retained[field] = retainActivity(previous[field], current[field], unavailable, staleEvidence);
+  }
+  if (staleEvidence.has("attempts") && previous.actualRunner && previous.attempts?.length && !current.actualRunner)
+    retained.actualRunner = previous.actualRunner;
+  return staleEvidence.size ? { ...retained, staleEvidence: [...staleEvidence] } : current;
+}
+
+export function retainJobEvidence(previous, current) {
+  if (!sameEvidenceScope(previous, current)) return current;
+  const retained = retainEvidence(previous, current);
+  if (current.evidenceAvailability?.subagents !== "unavailable" && current.subagents?.length) {
+    const prior = new Map((previous.subagents ?? []).map(child => [child.id, child]));
+    return { ...retained, subagents: current.subagents.map(child => {
+      const record = prior.get(child.id);
+      return sameEvidenceScope(record, child) ? retainEvidence(record, child) : child;
+    }) };
+  }
+  return retained;
+}
+
+export function jobEvidenceNotices(job, categories) {
+  const labels = { activity: "Activity records", delegatedActivity: "Delegated file read records", attempts: "Provider attempts",
+    files: "File records", partialOutput: "Provisional response", research: "Research records",
+    mail: "Gmail records", sources: "Source records", subagents: "Subagent records",
+    delegatedOutputs: "Delegated output references", schedules: "Schedule records", chargeReviews: "Model charge review records" };
+  const unavailable = new Set([...(job.partialEvidence ?? []), ...(job.sourcesUnavailable ? ["sources"] : []),
+    ...Object.entries(job.evidenceAvailability ?? {}).filter(([, status]) => status === "unavailable").map(([category]) => category)]);
+  return [...unavailable].filter(category => !categories || categories.includes(category)).map(category => {
+    const label = labels[category] ?? "Work evidence";
+    return `${label} unavailable.${job.staleEvidence?.includes(category) ? " Showing last confirmed records." : ""}`;
+  });
 }
 
 export function recordedTime(value) {
@@ -94,7 +177,7 @@ export function jobTime(job) {
   if (job.state === "running") {
     const latest = recordedTime(job.lastEventAt);
     const started = recordedTime(job.startedAt);
-    return latest ? `Last event ${latest}` : started ? `Started ${started}` : "Execution time unavailable";
+    return latest ? `Last execution event ${latest}` : started ? `Started ${started}` : "Execution time unavailable";
   }
   if (job.state === "needs_review") return "Owner decision required";
   const due = recordedTime(job.dueAt);

@@ -161,22 +161,25 @@ try {
 
   // The request's selected routing, not the latest chat, survives a lost response.
   let lostResponse;
+  let lostPosts = 0;
   await page.route("**/api/chief/conversations/messages", async route => {
+    lostPosts++;
     const response = await route.fetch();
     lostResponse = await response.json();
     await route.abort();
-  }, { times: 1 });
+  });
   await chiefEditor.fill("Research Quarterly Zenith expenses.");
   await send.click();
-  await page.getByRole("button", { name: "Retry same message" }).waitFor();
-  assert.ok(lostResponse.conversationId);
+  await page.waitForURL(url => lostResponse && url.searchParams.get("chat") === lostResponse.conversationId);
   await page.reload();
-  await page.getByRole("button", { name: "Retry same message" }).click();
   await page.waitForURL(url => url.searchParams.get("chat") === lostResponse.conversationId);
   await page.locator(".chief-bubble").getByText("Research Quarterly Zenith expenses.", { exact: true }).waitFor();
   await page.locator(".chief-answer").getByText("A recorded answer.", { exact: true }).waitFor();
   assert.equal(chatId(), lostResponse.conversationId);
   assert.equal((await read(`${chief}/${chatId()}`)).messages.length, 1);
+  assert.equal(lostPosts, 1);
+  assert.equal(await page.getByRole("button", { name: "Retry same message" }).count(), 0);
+  await page.unroute("**/api/chief/conversations/messages");
   assert.equal(calls.filter(call => call.messages?.at(-1)?.content?.includes("Current owner message:\nResearch Quarterly Zenith expenses.")).length, 1);
 
   const activeRequest = { id: crypto.randomUUID(), text: "Research Zeta market outlook" };

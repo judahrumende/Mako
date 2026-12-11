@@ -13,7 +13,7 @@ import { compareSupplierExports } from "../skills/supplier-export.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
 import { existingWorkspacePage, workspacePage, type WorkspaceSection } from "./workspace-shell.js";
 import { RevenueExpansionPaused } from "../strict-revenue.js";
-import { beginChatGptSignIn, chatGptStatus, completeChatGptSignIn, refreshChatGptModels } from "../inference/chatgpt-session.js";
+import { beginChatGptSignIn, chatGptStatus, completeChatGptSignIn, firstChatGptSignInUrl, refreshChatGptModels } from "../inference/chatgpt-session.js";
 import { maxConcurrentWorkers, withProviderAccount, withFleetLock, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
@@ -22,7 +22,9 @@ import { completeMailSignIn } from "../sales-mail.js";
 import { salesService, salesTick, salesDecisions } from "./sales-service.js";
 import { connectorService } from "./connector-service.js";
 import { growthService, recordGrowthReview } from "./growth-service.js";
-import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, updateChiefConversation, submitChiefMessage, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation, updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "./chief-service.js";
+import { chiefExists, chiefOverview, chiefProfile, chiefConversations, chiefConversation, saveChiefProfile, dispatchAgentMessage, workspaceOwnerDecisions, agentConversations, agentConversation } from "./chief-service.js";
+import { updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "./conversation-admission.js";
+import { ConversationRejected, ownerMessageReceipt } from "./conversation-records.js";
 import { reconcileDelegations } from "./delegation-service.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
@@ -97,6 +99,7 @@ for (const file of ["openai", "openrouter"]) {
 assets.set("/workspace-chief-models.js", { file: "workspace-chief-models.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-worker-chat.js", { file: "workspace-worker-chat.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chat-pages.js", { file: "workspace-chat-pages.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-conversation.js", { file: "workspace-conversation.js", type: "text/javascript; charset=utf-8" });
 
 const agentIdPattern = "[a-z][a-z0-9-]{0,31}";
 const jobIdPattern = "[a-zA-Z0-9-]{1,128}";
@@ -183,33 +186,37 @@ async function handleRequest(
         return sendJson(response, 200, await saveChiefProfile(await readJsonBody(request, 170_000)));
       }
       if (request.method === "POST" && pathname === "/api/chief/conversations") {
-        return sendJson(response, 200, updateChiefConversation(await readJsonBody(request)));
+        return sendJson(response, 200, updateAgentConversation("chief-of-staff", await readJsonBody(request)));
       }
       if (request.method === "POST" && pathname === "/api/chief/conversations/messages") {
-        if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
+        if (!dashboardRunsEnabled()) return sendJson(response, 409, { rejection: true, error: "Connect an inference provider before sending a message." });
         return sendJson(response, 202, submitAutomaticAgentMessage("chief-of-staff", await readJsonBody(request)));
       }
+      const receipt = /^\/api\/chief\/conversations\/messages\/([a-f0-9-]{36})$/i.exec(pathname);
+      if (request.method === "GET" && receipt?.[1]) return sendJson(response, 200, ownerMessageReceipt("chief-of-staff", receipt[1]));
       const conversation = /^\/api\/chief\/conversations\/([a-f0-9-]{36})(\/messages)?$/i.exec(pathname);
       if (conversation?.[1] && request.method === "GET" && !conversation[2]) {
         return sendJson(response, 200, chiefConversation(conversation[1], searchParams.get("before") ?? undefined));
       }
       if (conversation?.[1] && request.method === "POST" && conversation[2]) {
-        if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
-        return sendJson(response, 202, submitChiefMessage(conversation[1], await readJsonBody(request)));
+        if (!dashboardRunsEnabled()) return sendJson(response, 409, { rejection: true, error: "Connect an inference provider before sending a message." });
+        return sendJson(response, 202, submitAgentMessage("chief-of-staff", conversation[1], await readJsonBody(request)));
       }
       return sendJson(response, 404, { error: "Chief of Staff action not found." });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      return sendJson(response, 400, { error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent|Your Chief|Your team)/.test(message)
+      return sendJson(response, 400, { ...(error instanceof ConversationRejected ? { rejection: true } : {}), error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent|Your Chief|Your team)/.test(message)
         ? message : "Could not confirm the conversation change. Check its saved state before retrying." });
     }
   }
-  const agentChat = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/conversations(?:\/([a-f0-9-]{36}))?(\/messages)?$/i.exec(pathname);
+  const agentChat = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/conversations(?:(?:\/([a-f0-9-]{36}))?(\/messages)?|\/messages\/([a-f0-9-]{36}))$/i.exec(pathname);
   if (agentChat?.[1]) {
     if (!/^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "") ||
         (request.method !== "GET" && !sameLocalOrigin(request))) return sendJson(response, 403, { error: "Local access only." });
-    const [, agentId, conversationId, messages] = agentChat;
+    const [, agentId, conversationId, messages, messageId] = agentChat;
     try {
+      if (request.method === "GET" && messageId) return sendJson(response, 200, ownerMessageReceipt(agentId!, messageId));
+      if (messageId) return sendJson(response, 405, { error: "Conversation action unavailable." });
       if (request.method === "GET" && !messages) {
         return sendJson(response, 200, conversationId
           ? agentConversation(agentId!, conversationId, searchParams.get("before") ?? undefined)
@@ -219,7 +226,7 @@ async function handleRequest(
         return sendJson(response, 200, updateAgentConversation(agentId!, await readJsonBody(request)));
       }
       if (request.method === "POST" && messages) {
-        if (!dashboardRunsEnabled()) return sendJson(response, 409, { error: "Connect an inference provider before sending a message." });
+        if (!dashboardRunsEnabled()) return sendJson(response, 409, { rejection: true, error: "Connect an inference provider before sending a message." });
         const data = await readJsonBody(request);
         return sendJson(response, 202, conversationId ? submitAgentMessage(agentId!, conversationId, data)
           : submitAutomaticAgentMessage(agentId!, data));
@@ -227,7 +234,7 @@ async function handleRequest(
       return sendJson(response, 405, { error: "Conversation action unavailable." });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      return sendJson(response, 400, { error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent)/.test(message)
+      return sendJson(response, 400, { ...(error instanceof ConversationRejected ? { rejection: true } : {}), error: /^(Enter|Choose|Invalid|Set up|Conversation|This message|Open a new|Wait|Your agent)/.test(message)
         ? message : "Could not confirm the conversation change. Check its saved state before retrying." });
     }
   }
@@ -288,6 +295,7 @@ async function handleRequest(
   }
   if (pathname === "/api/openai" && request.method === "POST") {
     if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });
+    if (process.env.ARCHIPELAGO_FIXTURE_URL) return sendJson(response, 409, { error: "OpenAI API connections are disabled in fixture mode." });
     try {
       const body = await readJsonBody(request);
       if (!body || typeof body !== "object" || !("key" in body) || typeof body.key !== "string" ||
@@ -314,10 +322,12 @@ async function handleRequest(
   }
   if (pathname === "/api/chatgpt/sign-in" && request.method === "POST") {
     if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });
+    if (process.env.ARCHIPELAGO_FIXTURE_URL) return sendJson(response, 409, { error: "ChatGPT sign-in is disabled in fixture mode." });
     try {
       const body = await readJsonBody(request);
       const returnPath = body && typeof body === "object" && "returnPath" in body ? body.returnPath : null;
       if (typeof returnPath !== "string" || !(returnPath === "/agents/new" || returnPath === "/agents/new/chief-of-staff" ||
+          returnPath === "/settings" || returnPath === "/settings#connections" ||
           agentPagePattern.test(returnPath) || proposalPagePattern.test(returnPath) || chiefChatReturnPattern.test(returnPath))) throw new Error("Invalid return page.");
       return sendJson(response, 200, { url: beginChatGptSignIn(`http://${request.headers.host}`, returnPath) });
     } catch {
@@ -726,6 +736,9 @@ async function handleRequest(
       if (message === "Another worker approval is being saved. Check the workspace before retrying.") {
         return sendJson(response, 409, { error: message, issue: "proposal-save" });
       }
+      if (message.startsWith("New agents use ChatGPT.") || message.startsWith("This business plan uses a legacy provider.")) {
+        return sendJson(response, 400, { error: message });
+      }
       const systemCode = (error as NodeJS.ErrnoException | null)?.code ?? "";
       const database = /^SQLITE_/.test(systemCode) || /NODE_MODULE_VERSION|better_sqlite3\.node/.test(message);
       const storage = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EROFS", "ENOTDIR"].includes(systemCode);
@@ -752,7 +765,7 @@ async function handleRequest(
     return;
   }
   const oldProposal = searchParams.get("workerProposal");
-  if (pathname === "/" && oldProposal && proposalPagePattern.test(`/inbox/worker-proposals/${oldProposal}`)) {
+  if ((pathname === "/" || pathname === "/classic") && oldProposal && proposalPagePattern.test(`/inbox/worker-proposals/${oldProposal}`)) {
     response.setHeader("Location", `/inbox/worker-proposals/${oldProposal}`);
     return send(response, 302, "Open the suggested agent.");
   }
@@ -907,6 +920,10 @@ export function createDashboardServer() {
   return server;
 }
 
+export function dashboardLaunchUrl(origin: string): string {
+  return firstChatGptSignInUrl(origin, agentIds().length ? "/settings#connections" : "/agents/new/chief-of-staff") ?? origin;
+}
+
 export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): void {
   const server = createDashboardServer();
   server.on("error", (error: NodeJS.ErrnoException) => {
@@ -923,8 +940,8 @@ export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): v
     if (address && typeof address !== "string") {
       const url = `http://127.0.0.1:${address.port}`;
       console.log(`Archipelago dashboard ready at ${url}`);
-      if (process.platform === "darwin" && process.env.ARCHIPELAGO_OPEN_BROWSER === "1") {
-        const browser = spawn("/usr/bin/open", [url], { stdio: "ignore" });
+      if (process.platform === "darwin" && process.env.ARCHIPELAGO_OPEN_BROWSER === "1" && !process.env.ARCHIPELAGO_FIXTURE_URL) {
+        const browser = spawn("/usr/bin/open", [dashboardLaunchUrl(url)], { stdio: "ignore" });
         browser.on("error", () => {});
         browser.unref();
       }

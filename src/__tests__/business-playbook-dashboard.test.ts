@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { chromium } from "playwright";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { createConfiguredAgent, loadAgent, stateFile } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
@@ -22,6 +22,7 @@ describe("business playbook approval and successor lessons", () => {
     })));
     fs.rmSync(path.join(home, "agents"), { recursive: true, force: true });
     process.env.ARCHIPELAGO_HOME = home;
+    vi.unstubAllEnvs();
   });
 
   afterAll(() => {
@@ -53,6 +54,7 @@ describe("business playbook approval and successor lessons", () => {
 
   it("lets the owner choose a ranked plan and explicit same-method lessons without queuing work", async () => {
     process.env.ARCHIPELAGO_HOME = home;
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
     const origin = await start();
     const post = (route: string, body: unknown) => fetch(origin + route, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -81,11 +83,11 @@ describe("business playbook approval and successor lessons", () => {
       "```",
     ].join("\n"));
 
-    const chief = await post("/api/agents", {
+    const chief = await createConfiguredAgent({
       id: "chief-of-staff", name: "Chief of Staff", instructions: "Plan work.",
       openRouterKey: "fixture-key",
     });
-    expect(chief.status).toBe(201);
+    expect(loadAgent(chief).providerChain).toEqual(["openrouter"]);
     const candidates = [
       { method: 1, plan: 1, evidence: "qualified", expectedReceipts: 20_000 },
       { method: 1, plan: 2, evidence: "funded", expectedReceipts: 30_000 },

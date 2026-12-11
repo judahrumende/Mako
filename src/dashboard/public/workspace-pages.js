@@ -1,6 +1,6 @@
-import { agentPath, agentSetupEmpty, agentStatus, aud, badge, button, el, get, heading, jobPath, jobStatus, jobTime, link, localTime, recordedTime, primary, proposalPath, quiet, readPendingRun, row, rowList, section, setCurrent, warning } from "./workspace-ui.js";
+import { agentPath, agentSetupEmpty, agentStatus, aud, badge, button, el, get, heading, jobEvidenceNotices, jobPath, jobStatus, jobTime, link, localTime, ownerResolutionLabel, recordedTime, primary, proposalPath, quiet, readPendingRun, retainJobEvidence, row, rowList, section, setCurrent, warning } from "./workspace-ui.js";
 import { copyJob, downloadJob, renderJobDraft } from "./job-export.js";
-import { createRunActivity } from "./workspace-run-activity.js";
+import { createRunActivity, providerLabel } from "./workspace-run-activity.js";
 
 const root = document.getElementById("workspace-view");
 const [, page = "", agentId, jobId] = location.pathname.split("/");
@@ -167,8 +167,8 @@ async function home() {
       ? ["Open Chief of Staff", "The connection is checked. Review its first job when you’re ready.", "/chief"]
       : ["Check the connection", "Check its connection and give it its first job.", `${agentPath(chief.id)}?tab=settings#providers`]
     : chief && sales?.growth?.hasObligations ? ["Review paid work", sales.growth.nextAction, "/finance?tab=growth"]
-    : chief?.providerChain[0] === "openai" && sales && !sales.configured ? ["Open sales", sales.growth?.configured ? sales.growth.nextAction : "Connect business tools and approve a bounded customer test.", "/work?view=sales"]
-    : chief?.providerChain[0] === "openai" && sales?.configured ? ["Review growth", sales.growth?.nextAction ?? "Review funded work and accepted deliveries.", "/finance?tab=growth"]
+    : chief?.providerChain.includes("openai") && sales && !sales.configured ? ["Open sales", sales.growth?.configured ? sales.growth.nextAction : "Connect business tools and approve a bounded customer test.", "/work?view=sales"]
+    : chief?.providerChain.includes("openai") && sales?.configured ? ["Review growth", sales.growth?.nextAction ?? "Review funded work and accepted deliveries.", "/finance?tab=growth"]
     : ["Run a job", "Give an agent a task and review the instructions before it starts.", "/jobs/new"];
   const action = pendingRun ? ["Check status", "A job was started in this tab. Check its status before starting another.", "/jobs/new"]
     : requiresAction
@@ -315,7 +315,7 @@ function runActivity(job, unconfirmed = false) {
   const state = unconfirmed || job.state === "running" && !job.fresh ? "unconfirmed"
     : job.state === "running" && partial && job.activity === "Writing response" ? "streaming" : job.state;
   const due = job.state === "queued" && job.dueAt > Date.now();
-  const label = {
+  const label = ownerResolutionLabel(job) ?? {
     queued: due ? "Scheduled" : "Waiting to start",
     running: job.activity || "Running",
     streaming: "Writing response",
@@ -326,6 +326,8 @@ function runActivity(job, unconfirmed = false) {
   }[state];
   return {
     state, label, events: job.events ?? [],
+    ownerResolved: job.ownerResolved, subagents: job.subagents, subagentsStale: job.staleEvidence?.includes("subagents"), staleEvidence: job.staleEvidence,
+    startedAt: job.startedAt, finishedAt: job.finishedAt, lastObservedAt: job.lastObservedAt,
     waiting: !partial && (state === "queued" && !due || state === "running" && job.activity === "Waiting for response"),
   };
 }
@@ -335,9 +337,9 @@ function jobView(job) {
   const set = ["running", "queued"].includes(job.state);
   const due = job.dueAt > Date.now();
   const attempts = job.attempts ?? [];
-  const message = job.state === "running" && job.fresh !== true ? "Current execution could not be confirmed."
-    : job.state === "succeeded" && !job.output ? (job.partialOutput ? "No final result was committed." : "")
-    : statusText[job.state] ?? (job.state === "queued" && due ? `Scheduled for ${localTime(job.dueAt)}.` : "");
+  const message = job.ownerResolved ? "" : (job.state === "running" && job.fresh !== true ? "Current execution could not be confirmed."
+    : job.state === "succeeded" && !job.output ? "No final result was committed."
+    : statusText[job.state] ?? (job.state === "queued" && due ? `Scheduled for ${localTime(job.dueAt)}.` : ""));
   if (!jobRegions) {
     const header = heading(jobTitle(job.prompt), job.agentName);
     const activity = createRunActivity(`${job.agentId}/${job.id}`);
@@ -350,6 +352,7 @@ function jobView(job) {
     output.tabIndex = -1;
     const feedback = el("p", "ws-meta");
     feedback.setAttribute("role", "status");
+    const sourceNotice = el("div", "ws-meta");
     const exports = el("div", "ws-actions",
       button("Copy result", async () => { feedback.textContent = await copyJob(lastJob.output); }),
       button("Download result", () => downloadJob(lastJob.output)));
@@ -363,9 +366,9 @@ function jobView(job) {
     const requests = el("ol", "ws-timeline");
     const dates = el("ol", "ws-timeline");
     const costs = el("details", "ws-job-history", el("summary", "", "Model costs"), cost, requests);
-    const statusPanel = el("section", "ws-primary ws-job-status", announcement, activity.element, result, message, actions);
+    const statusPanel = el("section", "ws-primary ws-job-status", announcement, activity.element, result, sourceNotice, message, actions);
     const body = el("div", "ws-body ws-stack", detail, error, related);
-    jobRegions = { activity, announcement, message, checked, actions, result, output, exports, feedback,
+    jobRegions = { activity, announcement, message, checked, actions, result, output, exports, feedback, sourceNotice,
       related, instructions, error, errorMessage, dates, requests, cost };
     show(link("Back to Jobs", "/jobs", "ws-breadcrumb"), header,
       el("div", "ws-grid ws-job-grid",
@@ -390,6 +393,13 @@ function jobView(job) {
   view.result.querySelector("h2").textContent = partialOutput ? "Provisional response" : "Result";
   view.result.hidden = !text && set;
   view.exports.hidden = !finalOutput;
+  const notices = jobEvidenceNotices(job);
+  view.sourceNotice.hidden = !notices.length;
+  const noticeSignature = JSON.stringify(notices);
+  if (view.sourceNotice.dataset.signature !== noticeSignature) {
+    view.sourceNotice.replaceChildren(...notices.map(text => el("p", "ws-meta", text)));
+    view.sourceNotice.dataset.signature = noticeSignature;
+  }
   const sourceSignature = JSON.stringify(job.sources);
   if (view.outputText !== text || view.outputIsFinal !== !!finalOutput || view.sourceSignature !== sourceSignature) {
     const focus = view.output.contains(document.activeElement) ? document.activeElement : null;
@@ -408,19 +418,20 @@ function jobView(job) {
   const dates = [
     ["Scheduled due time", recordedTime(job.dueAt) ?? "Time unavailable"],
     ...(recordedTime(job.startedAt) ? [["Execution started", recordedTime(job.startedAt)]] : []),
-    ...(recordedTime(job.lastEventAt) ? [["Last recorded event", recordedTime(job.lastEventAt)]] : []),
+    ...(recordedTime(job.lastEventAt) ? [["Last execution event", recordedTime(job.lastEventAt)]] : []),
     ...(["succeeded", "failed"].includes(job.state) ? [["Finished", recordedTime(job.finishedAt) ?? "Completion time unavailable"]] : []),
   ];
-  const requests = attempts.map(attempt => [attempt.provider === "openai" ? "OpenAI API · GPT-6 Luna" :
-    attempt.provider === "chatgpt" ? "ChatGPT plan" : "Provider request", [
+  const requests = attempts.map(attempt => [[providerLabel(attempt.provider), attempt.reportedModel ?? attempt.requestedModel ?? attempt.recordedModel].filter(Boolean).join(" · "), [
     recordedTime(attempt.startedAt) ?? "Time unavailable",
     attempt.status === "actual" ? "Usage reported" : attempt.status === "unresolved" ? "Charge unresolved"
       : attempt.status === "pending" ? "Pending" : "Rejected",
-    attempt.fallbackReason,
+    attempt.reportedModel && attempt.requestedModel && attempt.reportedModel !== attempt.requestedModel ? `Requested ${attempt.requestedModel}` : null,
+    attempt.fallbackReason, attempt.failureReason, job.staleEvidence?.includes("attempts") ? "Last confirmed" : null,
   ].filter(Boolean).join(" · ")]);
   const charges = attempts.filter(attempt => attempt.status !== "rejected");
   const reported = charges.every(attempt => attempt.status === "actual" && Number.isSafeInteger(attempt.costNanos));
-  const cost = charges.length === 0 ? "No provider usage recorded" : reported
+  const cost = job.evidenceAvailability?.attempts === "unavailable" ? "Current provider usage unavailable."
+    : charges.length === 0 ? "No provider usage recorded" : reported
     ? `${charges.some(attempt => attempt.provider === "openai") ? "Estimated up to " : ""}USD ${(charges.reduce((total, item) => total + item.costNanos, 0) / 1_000_000_000).toLocaleString(undefined, { maximumFractionDigits: 9 })}`
     : "One or more charges are unconfirmed";
   if (view.cost.textContent !== cost) view.cost.textContent = cost;
@@ -454,8 +465,9 @@ async function refreshJob() {
   clearTimeout(checkTimer);
   jobRequest = true;
   try {
-    const job = await get(`/api${jobPath(agentId, jobId)}`);
-    const observation = JSON.stringify([job, job.state === "queued" && job.dueAt > Date.now()]);
+    const job = retainJobEvidence(lastJob, await get(`/api${jobPath(agentId, jobId)}`));
+    const { checkedAt, ...visible } = job;
+    const observation = JSON.stringify([visible, job.state === "queued" && job.dueAt > Date.now()]);
     jobLastChecked = Date.now();
     if (observation !== jobSignature) jobView(job);
     jobRegions.checked.textContent = `Last checked ${localTime(jobLastChecked)}`;
@@ -474,6 +486,7 @@ async function refreshJob() {
     jobSignature = undefined;
     if ([401, 403, 404].includes(error.status)) {
       jobRegions = lastJob = undefined;
+      failureCount = 0;
       show(heading(error.status === 404 ? "Job not found" : "Job unavailable", "Check the link or return to Jobs."), link("Back to Jobs", "/jobs", quiet));
     } else {
       if (!lastJob) show(heading("Couldn’t check this job", "Archipelago couldn’t confirm its current status."));
@@ -490,8 +503,9 @@ async function refreshJob() {
     }
   } finally {
     jobRequest = false;
-    if (!document.hidden && (failureCount < 4 && failureCount > 0 || ["running", "queued"].includes(lastJob?.state)))
-      checkTimer = setTimeout(refreshJob, failureCount ? Math.min(30000, 5000 * 2 ** failureCount) : 5000);
+    const partial = jobEvidenceNotices(lastJob ?? {}).length > 0;
+    if (!document.hidden && (failureCount > 0 || partial || ["running", "queued"].includes(lastJob?.state)))
+      checkTimer = setTimeout(refreshJob, failureCount ? Math.min(30000, 5000 * 2 ** failureCount) : partial ? 10000 : 5000);
   }
 }
 
@@ -566,13 +580,75 @@ async function settings() {
   status.setAttribute("role", "status");
   const check = button("Check again", refresh);
   let checking = false;
+  const chatStatus = el("p", "ws-meta", "Checking ChatGPT…");
+  const apiStatus = el("p", "ws-meta", "Checking OpenAI API…");
+  apiStatus.id = "settings-openai-status";
+  chatStatus.setAttribute("role", "status");
+  apiStatus.setAttribute("role", "status");
+  const chatConnect = button("Connect ChatGPT", async () => {
+    chatConnect.disabled = true;
+    try {
+      const result = await get("/api/chatgpt/sign-in", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ returnPath: "/settings#connections" }) });
+      location.assign(result.url);
+    } catch (error) {
+      chatStatus.textContent = error.message;
+      chatConnect.disabled = false;
+    }
+  }, primary);
+  const manage = link("Manage ChatGPT usage", "https://chatgpt.com/settings/usage");
+  manage.target = "_blank"; manage.rel = "noopener noreferrer";
+  const createKey = link("Create OpenAI API key", "https://platform.openai.com/api-keys");
+  createKey.target = "_blank"; createKey.rel = "noopener noreferrer";
+  const apiKey = el("input");
+  apiKey.type = "password"; apiKey.id = "settings-openai-key";
+  apiKey.maxLength = 4096; apiKey.autocomplete = "off"; apiKey.spellcheck = false;
+  apiKey.setAttribute("aria-describedby", apiStatus.id);
+  const apiSave = button("Check and save API key", async () => {
+    if (!apiKey.value.trim()) { apiKey.focus(); return; }
+    apiSave.disabled = true;
+    apiStatus.textContent = "Checking GPT-6 Luna access…";
+    try {
+      await get("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: apiKey.value }) });
+      apiKey.value = "";
+      apiStatus.textContent = "GPT-6 Luna access checked.";
+      apiSave.textContent = "Check and replace API key";
+      await refresh();
+    } catch (error) { apiStatus.textContent = error.message; }
+    finally { apiSave.disabled = false; }
+  }, primary);
+  addEventListener("pagehide", () => { apiKey.value = ""; });
+  const connections = el("div", "ws-stack-small",
+    el("h3", "", "Preferred · ChatGPT plan"),
+    el("p", "", "Uses your shared plan for text replies. Review your usage and disable extra credit purchases in ChatGPT if you want to stay within the included allowance."),
+    chatStatus, el("div", "ws-actions", chatConnect, manage),
+    el("h3", "", "Capped backup · GPT-6 Luna"),
+    el("p", "", "Required for authorized work and automatic jobs. The default limit is US$10 per agent per UTC calendar month and US$0.02 per request. Approved lower limits still apply."),
+    apiStatus, el("div", "ws-field-row", el("label", "", "OpenAI API key", apiKey)),
+    el("div", "ws-actions", apiSave, createKey),
+    el("p", "ws-meta", "Connecting a key does not change approved spending limits."),
+    link("View agent settings", "/agents"));
+  const refreshConnections = async () => {
+    const [chat, api] = await Promise.all([get("/api/chatgpt").catch(() => null), get("/api/openai").catch(() => null)]);
+    chatStatus.textContent = !chat ? "Couldn’t check ChatGPT." : chat.fixture ? "ChatGPT is disabled in fixture mode." : chat.connected
+      ? `Connected as ${chat.email}${chat.model ? ` · ${chat.model}` : " · No eligible model"}` : "Not connected";
+    chatConnect.textContent = chat?.connected ? "Reconnect ChatGPT" : "Connect ChatGPT";
+    chatConnect.disabled = !chat || chat.fixture;
+    apiStatus.textContent = !api ? "Couldn’t check OpenAI API." : chat?.fixture ? "OpenAI API is disabled in fixture mode."
+      : api.connected ? "GPT-6 Luna access checked." : "Not connected · Bounded work waits for this connection.";
+    apiSave.disabled = !api || Boolean(chat?.fixture);
+    apiSave.textContent = api?.connected ? "Check and replace API key" : "Check and save API key";
+    apiKey.disabled = apiSave.disabled;
+  };
+  chatConnect.disabled = apiSave.disabled = apiKey.disabled = true;
 
   async function refresh() {
     if (checking) return;
     checking = true;
     check.setAttribute("aria-disabled", "true");
     status.textContent = "Checking job availability…";
-    const readiness = await get("/api/workspace-readiness").catch(() => null);
+    const [readiness] = await Promise.all([get("/api/workspace-readiness").catch(() => null), refreshConnections()]);
     status.textContent = readiness?.mode === "real" ? "Real jobs are enabled. Provider calls may incur charges."
       : readiness?.mode === "fixture" ? "This workspace uses a test fixture for jobs."
       : readiness?.mode === "off" ? "Real jobs are off." : "Couldn’t check job availability.";
@@ -598,8 +674,7 @@ async function settings() {
   const groups = [
     ["appearance", "Appearance", el("p", "", "Match your device or choose light or dark for this browser."), themeOptions],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
-    ["connections", "Agent connections", fleet?.agents.length === 0 ? agentSetupEmpty() :
-      el("div", "", el("p", "", "Open an agent’s Settings to manage its model connection."), link("View agents", "/agents"))],
+    ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
     ["classic", "Classic dashboard", el("p", "", "Open the earlier office view and portfolio overview."), link("Open classic dashboard", "/classic")],
   ];
   const settingsNav = el("nav", "ws-settings-nav", ...groups.map(([id, label]) => link(label, `#${id}`)));
@@ -616,10 +691,10 @@ async function settings() {
 function help() {
   titleFor("Help");
   const topics = [
-    ["setup", "Set up your first agent", "Start with Chief of Staff. Review starting funds, save your receiving details and spending limits, and connect the OpenAI API and ChatGPT backup. Review before creating the agent.", "/agents/new/chief-of-staff", "Open Chief of Staff setup"],
+    ["setup", "Set up your first agent", "Start with Chief of Staff. Review starting funds, save your receiving details and spending limits, and connect ChatGPT. Add the capped OpenAI API backup in Settings for bounded work.", "/agents/new/chief-of-staff", "Open Chief of Staff setup"],
     ["jobs", "Give an agent a job", "Choose an agent, write a task, and check the preview before selecting Start job. Open Jobs to follow its progress.", "/jobs/new", "Open job setup"],
     ["waiting", "Why a job is waiting", "Queued means waiting for dispatch. Scheduled means a future due time is recorded. An unconfirmed job has a recorded claim, but current execution cannot be verified. Open it for the latest recorded event and any decision needed.", "/jobs", "Open Jobs"],
-    ["connection", "Check a model connection", "Open the agent’s Settings to connect your ChatGPT account or manage an existing API key.", "/agents", "Find an agent"],
+    ["connection", "Check a model connection", "Connect ChatGPT or manage the capped OpenAI API backup in workspace Settings.", "/settings#connections", "Open connections"],
     ["runtime", "When work uses paid access", "Creating an agent saves its settings. Running a real job or testing a model can cost money. Check job availability and manage limits in the agent’s Money tab.", "/settings", "Check availability"],
     ["reviews", "Review a decision", "Inbox links to the original job, proposal, charge, purchase or sales decision. Review the exact details there before approving. Confirm actual bank settlement before a paid report can start.", "/inbox", "Open Inbox"],
     ["offline", "The dashboard won’t open", "Open Setup Help.html beside Start Archipelago.command. It works while the app is offline. Follow its instructions to check the launcher, then reopen Archipelago.", null, null],

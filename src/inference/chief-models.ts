@@ -1,8 +1,8 @@
 import type { AgentConfig, ProviderId } from "../local-config.js";
 import { chatGptStatus } from "./chatgpt-session.js";
-import { credentialStatus } from "./credentials.js";
-import { OPENAI_MODEL, openAiStatus } from "./openai-session.js";
+import { OPENAI_MODEL } from "./openai-session.js";
 import { OPENROUTER_MODEL, InferenceStop } from "./openrouter.js";
+import { providerCapabilities } from "./provider-capabilities.js";
 
 export type ChiefModelSelection = { provider: ProviderId; model: string };
 type Effort = "none" | "default";
@@ -22,22 +22,16 @@ export function parseChiefModelSelection(value: unknown): ChiefModelSelection | 
 
 export function chiefModelCatalog(config: AgentConfig, directory: string) {
   const fixture = Boolean(process.env.ARCHIPELAGO_FIXTURE_URL);
+  const { policy, monetaryReason, canAuthorizeWork } = providerCapabilities(config, directory);
   const options: ModelOption[] = [];
   const openrouter = { provider: "openrouter" as const, model: OPENROUTER_MODEL, effort: "none" as const };
-  let openRouterReason = "";
-  if (!config.providerChain.includes("openrouter")) openRouterReason = "Not configured for this agent.";
-  else if (!fixture && process.env.ARCHIPELAGO_ALLOW_PAID !== "1") openRouterReason = "Paid OpenRouter inference is off.";
-  else if (!fixture) {
-    try {
-      if (!credentialStatus(directory, "openrouter").configured) openRouterReason = "Connect this agent's OpenRouter key.";
-    } catch { openRouterReason = "OpenRouter connection unavailable."; }
+  if (config.providerChain.includes("openrouter")) {
+    options.push(monetaryReason ? { ...openrouter, state: "unavailable", reason: monetaryReason } : { ...openrouter, state: "available" });
   }
-  options.push(openRouterReason ? { ...openrouter, state: "unavailable", reason: openRouterReason } : { ...openrouter, state: "available" });
 
   const openai = { provider: "openai" as const, model: OPENAI_MODEL, effort: "none" as const };
   const openAiReason = fixture ? "Unavailable in the local fixture."
-    : !config.providerChain.includes("openai") ? "Not configured for this agent's spending policy."
-      : !openAiStatus().connected ? "Connect the OpenAI API key in Settings." : "";
+    : policy.monetary?.provider !== "openai" ? "Not configured for this agent's spending policy." : monetaryReason;
   options.push(openAiReason ? { ...openai, state: "unavailable", reason: openAiReason } : { ...openai, state: "available" });
 
   const chatgpt = chatGptStatus();
@@ -49,9 +43,10 @@ export function chiefModelCatalog(config: AgentConfig, directory: string) {
   else if (!chatgpt.connected) options.push({ ...plan, state: "connect", reason: "Connect your ChatGPT account to use its plan." });
   else if (!accountModel) options.push({ ...plan, state: "unavailable", reason: "No eligible account model was recorded." });
   else for (const model of chatgpt.models) options.push({ ...plan, model, state: "available" });
-  const defaultProvider = config.providerChain[0]!;
-  const defaultModel = defaultProvider === "chatgpt" ? accountModel : defaultProvider === "openai" ? OPENAI_MODEL : OPENROUTER_MODEL;
-  return { defaultProvider, defaultModel, options };
+  const defaultProvider = policy.preferred;
+  const defaultModel = defaultProvider === "chatgpt" ? accountModel : OPENROUTER_MODEL;
+  const fallbackAvailable = policy.monetary?.provider === "openai" && canAuthorizeWork;
+  return { defaultProvider, defaultModel, options, canAuthorizeWork, fallbackAvailable };
 }
 
 export function requireChiefModel(selection: ChiefModelSelection, config: AgentConfig, directory: string): void {

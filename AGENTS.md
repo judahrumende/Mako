@@ -1,5 +1,15 @@
 # Archipelago project memory
 
+## Chief-first operation
+
+Design routine work to start with the owner's conversation with the Chief of Staff.
+The Chief coordinates permitted work, Workers, and follow-up automatically while
+the dashboard runs. Refresh, reconcile, and surface recorded progress, results,
+and blockers without requiring the owner to visit individual jobs or manage the
+pipeline. Keep detailed views available for inspection. Request owner action only
+for a genuine blocker or an existing approval requirement; retain spending limits,
+permissions, settlement gates, and duplicate-safe recovery.
+
 ## Workspace redesign (2026-12-06)
 
 The December 10 kit at `design-reference/archipelago-design-system/` is now
@@ -48,7 +58,8 @@ real behavior.
 - `workspace-setup.js` implements guided full-screen agent/Chief of Staff
   setup and worker proposal approval. `/agents/new` redirects a confirmed empty
   fleet to Chief of Staff setup: name, interactive investment forecast, Westpac receiving details,
-  fleet spending limits, OpenAI API key and ChatGPT backup sign-in, review. Banking and spending save
+  fleet spending limits, ChatGPT sign-in, review. The optional capped OpenAI
+  API backup is configured in `/settings#connections`. Banking and spending save
   explicitly on their own steps through `/api/payments`; they remain saved if
   agent setup is exited. Banking is manual transfer, not a live bank connection.
   Only nonsecret agent drafts persist in session storage; exclude bank details
@@ -64,27 +75,36 @@ real behavior.
   explicit zero. Editing the investment or starting funds updates the same
   draft. The actual StageShow Chart and Count are bundled from
   `scripts/stageshow/chief-forecast/` and react to the live values.
-- New guided agents use `gpt-6-luna` as primary and OpenAI's official
-  Sign in with ChatGPT plan-sharing flow as backup.
+- New guided agents prefer OpenAI's official Sign in with ChatGPT plan-sharing
+  flow for text replies. `Start Archipelago.command` initiates official browser
+  consent once on first native launch when no connection exists. Reuse the saved
+  connection on later launches and offer reconnection in Settings.
   `src/inference/chatgpt-session.ts` handles loopback OAuth with PKCE, signed
   identity validation, account-specific model discovery and serialized refresh.
   The private fleet session, API key and host ID files are excluded from
   backups. `src/inference/chatgpt.ts` uses the public streaming Responses API
-  for both providers. Reserve paid Luna usage using the token-count endpoint
-  and a conservative published Standard rate before dispatch. Default caps
+  for both providers. `src/inference/approved-model-spending.ts` resolves
+  saved approved monetary limits for execution and Delegation.
+  `provider-capabilities.ts` resolves the shared model and authorized-work
+  availability for Chief and Worker controls. Authorized
+  conversation work, automatic Jobs and Subagents require the capped
+  `gpt-6-luna` API. Reserve paid usage using the token-count endpoint and
+  a conservative published Standard rate before dispatch. Default caps
   per agent are USD 10 per UTC calendar month and USD 0.02/request.
   Separately approved business-plan spending ceilings remain in effect
   until the owner approves a new plan.
-  Fall back only after a clear primary rejection or preflight limit; never
-  retry an ambiguous charged request. Subscription requests record tokens
+  Default text replies may fall back to the approved API after a clear
+  subscription rejection or confirmed pre-dispatch unavailability. Explicit
+  model selections do not fall back. Never retry an ambiguous charged request
+  or switch bounded work to unreserved subscription usage. Subscription requests record tokens
   and leave cash charges unconfirmed until reconciled; the owner controls
-  additional credits in ChatGPT Settings. New dual-provider agents
-  automatically queue a bounded initial review, and the running dashboard
+  additional credits in ChatGPT Settings. New dual-provider agents queue
+  a bounded initial review that waits for the API connection. The running dashboard
   dispatches due work under agent-scoped worker locks and a fleet capacity
   limit in `dispatch-lock.ts`. Shared provider account changes and ChatGPT
   refreshes use separate locks. Standalone legacy
-  ChatGPT agents remain manual; existing OpenRouter agents and fixture
-  mode continue to work.
+  ChatGPT agents have no paid authority. Existing OpenRouter agents, legacy
+  CLI and fixture paths remain supported; real guided setup uses ChatGPT.
 - Westpac OnlinePay hosted payment links live at `/finance?tab=checkout`.
   `src/dashboard/onlinepay.ts` uses the documented OnlinePay Checkout and
   eCommerce APIs, with separate test/live merchant records, exact card
@@ -130,22 +150,48 @@ real behavior.
   The existing Brave and Gmail adapters remain available for old fleets.
   Live Composio eligibility and billing require owner authorization;
   fixture responses exercise the real SDK and sales workflow.
-- The classic dashboard remains accessible from Settings.
+- The classic dashboard remains accessible from Settings. Its creation and
+  proposal links open the shared guided setup.
 - The Chief of Staff conversation is the default for configured fleets at
-  `/chief`; `/workspace` is the previous Home overview. `chief-service.ts`
-  stores durable messages in each agent's state database and dispatches
-  `chief-chat-` and `worker-chat-` jobs. `work-sessions.ts` groups related
+  `/chief`; `/workspace` is the previous Home overview.
+  `conversation-admission.ts` owns the atomic acceptance of owner and
+  delegated messages, including replay identity, Work session selection,
+  queue admission and file work registration. `conversation-records.ts`
+  owns the existing per-agent schema, message-to-job linkage, and read-only
+  owner admission receipts. `public/workspace-conversation.js` owns Chief
+  and Worker browser submission, session-local draft and pending recovery,
+  selection, work mode, and transcript paging. Reconcile accepted messages
+  automatically; retry an unresolved submission only with its original
+  identity and owner action. Restore the editable draft after a definitive
+  retry rejection and an absent receipt.
+  `conversation-prompt.ts` builds the saved prompt; `chief-service.ts`
+  reads conversations and dispatches `chief-chat-` and `worker-chat-` jobs.
+  `work-sessions.ts` groups related
   work until 150 minutes of inactivity; running work stays open and explicit
   chat selection controls continuation. `conversation-memory.ts` retrieves
   bounded relevant historical evidence within the agent's Business.
-  `delegation-service.ts` links Chief assignments, Worker results, bounded
-  revisions and direct owner interventions. Four permanent Workers may run
-  concurrently, with one active top-level job per agent.
+  `delegation-service.ts` owns assignment and revision admission, activation,
+  reconciliation and result notification. `delegation-records.ts` owns
+  Delegation lineage and verified origin evidence for admission, file
+  inspection and mail authority. Chief intent commits before Worker admission;
+  reconciliation reuses the same recorded identities. Four permanent Workers
+  may run concurrently, with one active top-level job per agent.
   `chief-activity.ts` records public operation labels and provisional answer
-  text for the Responses providers. The profile is saved atomically in
+  text for the Responses providers. `job-execution-evidence.ts` owns shared
+  Job execution summaries and detailed evidence, including freshness,
+  Owner resolution, committed outcomes, and scoped partial availability.
+  Job summary and detail share local execution observations; Connector events
+  remain in the detailed timeline. Retain last-confirmed scoped records
+  during partial read failures with explicit availability labels.
+  Conversation and Job reads, the inspector, and Chief Worker-history
+  inspection use this module. The profile is saved atomically in
   `agent.json`; approved Worker creation records its originating proposal ID.
-  Authorized conversation work uses
-  `conversation-tools.ts`, bounded by the parent's approved request ceiling.
+  `conversation-tools.ts` prepares authorized conversation work.
+  `background-subagents.ts` owns the parent execution loop, helper collection,
+  output separation, drainage and checkpoint eligibility. If the parent
+  finishes before collecting accepted helpers, hand off the remaining results
+  automatically and request synthesis within the same approved Job limits.
+  Keep uncertain effects subject to the existing review and recovery rules.
   Files retain operation provenance; delegated output inspection verifies
   current contents against the recorded write. Temporary Subagents share
   the parent's job and financial limits with at most two active children.

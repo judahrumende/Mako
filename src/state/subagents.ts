@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
 import type { SubagentSelection } from "../inference/subagent-model.js";
-import { fileWorkActivity, fileWorkEvidence, type FileWorkScope } from "./conversation-files.js";
-import { connectorWorkActivity } from "./chief-activity.js";
+import { childFileEvidence, type fileWorkRecords, type FileWorkScope } from "./conversation-files.js";
+import type { PublicActivity } from "./chief-activity.js";
+import type { JobAttempt } from "../inference/openrouter.js";
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "blocked" | "interrupted";
 export type SubagentRunner = { provider: string; model: string };
@@ -92,31 +93,29 @@ export function interruptSubagents(db: Database.Database, jobId: string, error: 
     .run(Date.now(), error, jobId);
 }
 
-export function subagentsForJob(db: Database.Database, jobId: string) {
+export function subagentsForJob(db: Database.Database, scope: FileWorkScope, evidence: {
+  activity: PublicActivity[]; attempts: JobAttempt[]; connectorEvidenceUnavailable: string[];
+  files: ReturnType<typeof fileWorkRecords>;
+}) {
   if (!hasSubagents(db)) return [];
   const rows = db.prepare<[string], SubagentRow & FileWorkScope>(
     `SELECT s.*,w.agentId,w.conversationId FROM conversation_subagents s
      JOIN conversation_file_work w ON w.jobId=s.jobId WHERE s.jobId=? ORDER BY s.rowid`,
-  ).all(jobId);
-  const connectors = rows.length ? connectorWorkActivity(db, jobId) : { activity: [], unavailable: [] };
+  ).all(scope.jobId).filter(row => row.agentId === scope.agentId && row.conversationId === scope.conversationId);
   return rows.map(({ messages, provider, model, selection, ...row }) => {
     const decision: SubagentSelection | null = selection ? JSON.parse(selection) : null;
-    const attempts = db.prepare<[string, string], {
-      id: string; provider: string; requestedModel: string | null; reportedModel: string | null;
-      status: string; startedAt: string; costNanos: number | null; failureReason: string | null;
-    }>(`SELECT attempt_id AS id, provider, requested_model AS requestedModel, reported_model AS reportedModel,
-      status,started_at AS startedAt,cost_nanos AS costNanos,failure_reason AS failureReason
-      FROM provider_usage WHERE job_id=? AND purpose=? ORDER BY rowid`).all(jobId, subagentPurpose(row.id));
+    const attempts = evidence.attempts.filter(attempt => attempt.purpose === subagentPurpose(row.id))
+      .map(({ id, provider, requestedModel, reportedModel, status, startedAt, costNanos, failureReason }) =>
+        ({ id, provider, requestedModel, reportedModel, status, startedAt, costNanos, failureReason }));
     const last = attempts.filter(attempt => attempt.reportedModel).at(-1) ?? attempts.at(-1);
     return {
       ...row, selection: decision, selectedRunner: decision?.status === "blocked" ? null : { provider, model }, actualRunner: last ? {
         provider: last.provider, model: last.reportedModel ?? last.requestedModel, reported: Boolean(last.reportedModel),
       } : null,
       messages: JSON.parse(messages) as PublicMessage[], attempts,
-      activity: [...fileWorkActivity(db, jobId, row.id), ...connectors.activity.filter(event => event.subagentId === row.id)]
-        .sort((a, b) => a.at - b.at),
-      connectorEvidenceUnavailable: connectors.unavailable,
-      files: fileWorkEvidence(db, row.agentId, [jobId], row.id),
+      activity: evidence.activity.filter(event => event.subagentId === row.id).sort((a, b) => a.at - b.at),
+      connectorEvidenceUnavailable: evidence.connectorEvidenceUnavailable,
+      files: childFileEvidence(scope, evidence.files, row.id),
     };
   });
 }

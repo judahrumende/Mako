@@ -1,9 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, statSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { createDashboardServer, dashboardLaunchUrl } from "../dashboard/server.js";
+import { initializeAgent } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 
 function doctor(port: string, home: string, node = process.execPath) {
   return spawnSync("/bin/sh", ["scripts/archipelago.sh", "doctor"], {
@@ -43,6 +46,62 @@ test.skipIf(process.versions.node.split(".")[0] !== "22")("checks port and data 
     expect(doctor(String(address.port), temp).stderr).toContain("[port-busy]");
   } finally {
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("first native launch selects official consent once; settings and setup return locally", async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "setup-launcher-consent-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", temp);
+  vi.stubEnv("ARCHIPELAGO_OPEN_BROWSER", "1");
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  const marker = path.join(temp, "chatgpt-first-sign-in-attempt");
+  const server = createDashboardServer();
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing listener address");
+    const origin = `http://127.0.0.1:${address.port}`;
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    expect(existsSync(marker)).toBe(false);
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+    vi.stubEnv("ARCHIPELAGO_OPEN_BROWSER", "0");
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    expect(existsSync(marker)).toBe(false);
+    vi.stubEnv("ARCHIPELAGO_OPEN_BROWSER", "1");
+    const authorization = new URL(dashboardLaunchUrl(origin));
+    expect(authorization.origin).toBe("https://auth.openai.com");
+    expect(authorization.pathname).toBe("/api/accounts/authorize");
+    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorization.searchParams.get("redirect_uri")).toBe(`${origin}/auth/callback`);
+    expect(statSync(marker).mode & 0o777).toBe(0o600);
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    const decline = (url: URL) => fetch(`${origin}/auth/callback?${new URLSearchParams({
+      state: url.searchParams.get("state")!, error: "access_denied",
+    })}`, { redirect: "manual" });
+    expect((await decline(authorization)).headers.get("location")).toBe(`${origin}/agents/new/chief-of-staff`);
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    rmSync(marker);
+    await initializeAgent("chief-of-staff", "Draft locally.");
+    expect((await decline(new URL(dashboardLaunchUrl(origin)))).headers.get("location")).toBe(`${origin}/settings#connections`);
+    const startSignIn = (returnPath: string) => fetch(`${origin}/api/chatgpt/sign-in`, { method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ returnPath }) });
+    expect((await startSignIn("https://example.com/")).status).toBe(400);
+    const manual = await startSignIn("/settings#connections");
+    expect(manual.status).toBe(200);
+    expect((await decline(new URL((await manual.json()).url))).headers.get("location")).toBe(`${origin}/settings#connections`);
+    rmSync(marker);
+    privateWrite("chatgpt-session.json", JSON.stringify({
+      clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture",
+      refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+      refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+    }));
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    vi.unstubAllEnvs();
     rmSync(temp, { recursive: true, force: true });
   }
 });

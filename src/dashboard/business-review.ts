@@ -6,6 +6,7 @@ import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-c
 import { JobStore } from "../state/jobs.js";
 import { BUSINESS_PLAYBOOKS } from "../business-playbook-catalog.js";
 import { growthSnapshot, growthWorkerAuthority, reserveGrowthWorker } from "./growth-service.js";
+import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import {
   extractWorkflowLessons, PLAYBOOK_REVISION, rankBusinessPlans, readWorkerProposal, renderBusinessPlaybook,
   parseProposalApproval, type BusinessAssignment, type WorkflowLesson,
@@ -88,7 +89,8 @@ export function reviewWorkerProposal(jobId: string) {
       ? Math.ceil(usage.cost / 10_000_000) : null;
     const { proposal } = source;
     const growth = growthSnapshot();
-    const decision = rankBusinessPlans(proposal, chiefChargeUsdCents, Date.now(), loadAgent(directory).providerChain[0],
+    const policy = approvedModelSpending(loadAgent(directory));
+    const decision = rankBusinessPlans(proposal, chiefChargeUsdCents, Date.now(), policy.monetary?.provider ?? policy.preferred,
       growth.configured ? growthWorkerAuthority(growth) : undefined);
     const methods = [...new Set(decision.evaluated.filter(candidate => candidate.blockers.length === 0)
       .map(candidate => candidate.method))].slice(0, 3);

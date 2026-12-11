@@ -6,11 +6,13 @@ import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
+import { agentConversation, dispatchAgentMessage } from "../dashboard/chief-service.js";
+import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
-import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose, subagentsForJob } from "../state/subagents.js";
+import { jobExecutionEvidence } from "../dashboard/job-execution-evidence.js";
+import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose } from "../state/subagents.js";
 import { citeSource, finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, researchEvidence, saveResearchAllowance, sourceEvidence } from "../state/conversation-research.js";
 import { beginMailOperation, finishMailOperation, initializeConversationMail, mailEvidence } from "../state/conversation-mail.js";
 import { beginOrdinarySend, finishOrdinaryAttempt, ordinarySendEvidence } from "../state/ordinary-mail.js";
@@ -182,7 +184,9 @@ it("executes real child requests under both parents' job limits and retains exac
     }), { timeout: 7000 });
     expect(requests[9]?.tools).toEqual([]);
     expect(JSON.stringify(requests[10]?.messages)).toContain("OpenRouter returned HTTP 400.");
-    expect(await currentWorker()).toEqual(workerMessage);
+    const reloadedWorker = await currentWorker();
+    expect(reloadedWorker).toEqual({ ...workerMessage, checkedAt: expect.any(Number) });
+    expect(reloadedWorker.checkedAt).toBeGreaterThanOrEqual(workerMessage.checkedAt);
     expect(requests).toHaveLength(11);
     const limited = await start("alpha", "Use the existing shared call allowance.");
     await vi.waitFor(async () => expect((await read(limited.route)).messages[0]).toMatchObject({
@@ -357,7 +361,7 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,job_id,purpose,model,status,reserved_cost_nanos)
         VALUES (?,?,?,?,?,'pending',1000000)`).run(randomUUID(), new Date().toISOString(), job.id, subagentPurpose(child), model);
       db.exec("ALTER TABLE conversation_subagents DROP COLUMN selection");
-      expect(subagentsForJob(db, job.id)).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
       initializeSubagents(db);
 
       saveResearchAllowance(true, 5);
@@ -408,7 +412,7 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       beginMailOperation(db, job.id, { ...mail, threadId: "child-thread" }, child);
       beginMailOperation(db, job.id, { ...mail, operation: "gmail_prepare_draft", threadId: null }, child);
       beginOrdinarySend(scope, mailbox, null, child);
-      const pendingActivity = subagentsForJob(db, job.id)[1]!.activity;
+      const pendingActivity = jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents[1]!.activity;
       expect(pendingActivity.map(({ label, status }) => [label, status])).toEqual(expect.arrayContaining([
         ["Searched public web", "Outcome unconfirmed"],
         ["Access public page", "Outcome unconfirmed"],
@@ -417,9 +421,9 @@ it("retains an interrupted child record when the parent claim is recovered", asy
         ["Send ordinary email", "Outcome unconfirmed"],
       ]));
       expect(pendingActivity).toHaveLength(7);
-      expect(subagentsForJob(db, job.id)[0]!.activity).toEqual([]);
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents[0]!.activity).toEqual([]);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
-      expect(subagentsForJob(db, job.id)).toMatchObject([{
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents).toMatchObject([{
         id: completed, status: "succeeded", result: "Reviewed note.", activity: [],
       }, {
         id: child, status: "interrupted", error: "Previous worker stopped before completing this job.",

@@ -5,7 +5,7 @@ import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { openWorkspace, WorkspaceReadError } from "../agent/workspace.js";
 import { currentFileWrite, fileWorkEvidence, fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { delegatedFileReadReferences } from "../state/delegated-file-reads.js";
-import type { Delegation } from "./delegation-service.js";
+import { findDelegation, hasDelegations, hasLinkedWorkerMessage, type Delegation } from "./delegation-records.js";
 
 type Assignment = Pick<Delegation, "id" | "originConversationId" | "originJobId" | "resultMessageId" |
   "workerId" | "workerName" | "workerJobId" | "workerMessageId" | "workerConversationId">;
@@ -33,8 +33,7 @@ export function delegatedOutputs(row: Assignment): DelegatedOutputs {
     try {
       const scope = fileWorkScope(db, row.workerJobId);
       if (scope?.agentId !== row.workerId || scope.conversationId !== row.workerConversationId ||
-          !db.prepare("SELECT 1 FROM chief_messages WHERE id=? AND delegationId=? AND conversationId=?")
-            .get(row.workerMessageId, row.id, row.workerConversationId)) return absent("unavailable");
+          !hasLinkedWorkerMessage(db, row)) return absent("unavailable");
       const files = fileWorkEvidence(db, row.workerId, [row.workerJobId])
         .filter((file): file is OutputFile => file.operation === "write_file" && file.conversationId === row.workerConversationId);
       return { ...association, status: files.length ? "recorded" : "not-recorded", files };
@@ -44,10 +43,6 @@ export function delegatedOutputs(row: Assignment): DelegatedOutputs {
   } catch {
     return absent("unavailable");
   }
-}
-
-function hasDelegations(db: Database.Database) {
-  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get());
 }
 
 export function delegatedOutputsForJobs(db: Database.Database, jobIds?: readonly string[]) {
@@ -87,7 +82,7 @@ export function delegatedOutputPage(db: Database.Database, conversationId: strin
 }
 
 export function inspectDelegatedFile(db: Database.Database, delegationId: string, filename: string) {
-  const row = hasDelegations(db) ? db.prepare<[string], Assignment>("SELECT * FROM chief_delegations WHERE id=?").get(delegationId) : undefined;
+  const row = hasDelegations(db) ? findDelegation(db, delegationId) : undefined;
   if (!row) return { status: "restricted" as const, reference: null };
   const { files, ...association } = delegatedOutputs(row);
   if (association.status === "unavailable") return { status: "unavailable" as const, reference: null };

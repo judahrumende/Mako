@@ -1,28 +1,19 @@
-import { el, link, button, get, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { el, link, button, jobEvidenceNotices, jobPath, localTime, ownerResolutionLabel, saveAgentJobDraft } from "./workspace-ui.js";
 import { createRunActivity, providerLabel } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
+import { conversationSelection, createConversation } from "./workspace-conversation.js";
 
 const pendingStates = ["queued", "running"];
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const meta = value => el("p", "agents-meta", value);
 const ph = name => { const icon = el("i", `ph ph-${name}`); icon.setAttribute("aria-hidden", "true"); return icon; };
 
 export function mountWorkerChat(stage, agent, changed) {
   const base = `/api/agents/${encodeURIComponent(agent.id)}/conversations`;
-  const storage = `archipelago.worker-chat:${agent.id}:`;
-  const read = key => { try { return JSON.parse(sessionStorage.getItem(storage + key)); } catch { return null; } };
-  const save = (key, value) => {
-    try { if (value == null) sessionStorage.removeItem(storage + key); else sessionStorage.setItem(storage + key, JSON.stringify(value)); } catch {}
-  };
   const params = new URLSearchParams(location.search);
-  let chatId = params.get("chat");
-  const intentionalBlank = params.get("new") === "1";
-  const automatic = !intentionalBlank && (!chatId || params.get("auto") === "1");
-  let initialized = false, sending = false, loading = false, stale = false, list, conversation;
-  let cursor, pending, awaiting;
+  const controller = createConversation({ agentId: agent.id, base, initialSelection: conversationSelection(params), changed: conversationChanged });
+  const thread = controller.state;
+  let initialized = false, listUnavailable = false, list;
   const turns = new Map();
-  const draftKey = () => `draft:${chatId || "new"}`;
-  const pendingKey = () => automatic ? "pending:auto" : `pending:${chatId}`;
   const heading = el("h2", "", "Checking conversation…");
   const relatedChat = link("Earlier related chat", "#", "ws-link");
   relatedChat.hidden = true;
@@ -30,34 +21,24 @@ export function mountWorkerChat(stage, agent, changed) {
   const history = el("div", "worker-chat-history");
   const scroll = el("div", "agents-run-scroll worker-chat-scroll", heading, relatedChat, notice);
   scroll.tabIndex = 0; scroll.setAttribute("aria-label", "Conversation");
-  const loadEarlier = button("Load earlier messages", async () => {
-    if (!cursor || loading) return;
-    const requestedChat = chatId;
-    loading = true; loadEarlier.disabled = true;
-    try {
-      const page = await get(`${base}/${requestedChat}?before=${encodeURIComponent(cursor)}`);
-      if (requestedChat !== chatId) return;
-      conversation = { ...conversation, messages: [...page.messages, ...conversation.messages] };
-      cursor = page.next;
-      renderHistory();
-    } catch { notice.textContent = "Couldn’t load earlier messages. Try again."; }
-    finally { loading = false; loadEarlier.disabled = false; }
-  }, "ac-button");
+  const loadEarlier = button("Load earlier messages", () => void controller.loadEarlier(), "ac-button");
   loadEarlier.hidden = true;
   scroll.append(loadEarlier, history);
   const editor = el("textarea");
   editor.rows = 2; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
   editor.setAttribute("aria-label", `Message ${agent.name}`);
   const send = el("button", "ac-send", ph("arrow-up")); send.type = "submit"; send.setAttribute("aria-label", "Send message");
-  const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.providerChain?.[0]));
+  const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.preferredProvider));
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
   mode.append(new Option("Authorized work", "files"), new Option("Text reply", "text"));
   mode.title = "Use workspace files, enabled public research and shared Gmail within approved limits.";
-  if (agent.providerChain?.[0] === "chatgpt") {
+  const subscriptionFirst = agent.preferredProvider === "chatgpt";
+  let canAuthorize = Boolean(agent.canAuthorizeWork);
+  let nextModel = providerLabel(agent.preferredProvider);
+  if (subscriptionFirst) {
     mode.value = "text";
-    mode.options[0].disabled = true;
-    mode.title = "ChatGPT plan supports text replies. Authorized work requires a bounded paid model.";
+    mode.title = "Authorized work requires the capped OpenAI API backup.";
   }
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
@@ -67,14 +48,17 @@ export function mountWorkerChat(stage, agent, changed) {
     editor, el("div", "agents-job-action-tools", review, mode, model, send));
   const feedback = meta(""); feedback.setAttribute("role", "status");
   const failure = el("p", "worker-chat-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
-  const retry = button("Retry same message", () => void submit(), "ac-button"); retry.hidden = true;
+  const retry = button("Retry same message", async () => {
+    if (thread.pendingHere) await controller.recover(thread.pendingHere.id);
+  }, "ac-button"); retry.hidden = true;
+  const recoverLink = link("Open conversation awaiting confirmation", "#", "ws-link"); recoverLink.hidden = true;
   const jump = button("Jump to latest", () => {
     scroll.focus({ preventScroll: true });
     scroll.scrollTop = scroll.scrollHeight;
     syncScrollEdge();
   }, "ac-button");
   jump.hidden = true;
-  const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, form, feedback);
+  const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, recoverLink, form, feedback);
   stage.append(scroll, footer);
   const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   function syncScrollEdge() {
@@ -85,55 +69,64 @@ export function mountWorkerChat(stage, agent, changed) {
   scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
   new ResizeObserver(syncScrollEdge).observe(scroll);
 
-  function select(id) {
-    if (id !== chatId) {
-      conversation = null; cursor = undefined;
-      turns.clear(); history.replaceChildren();
-    }
-    chatId = id;
+  function selectionUrl({ id, automatic }) {
     const url = new URL(location.href);
     url.searchParams.delete("auto");
+    url.searchParams.delete("new");
     if (id) {
-      url.searchParams.set("chat", id); url.searchParams.delete("new");
+      url.searchParams.set("chat", id);
       if (automatic) url.searchParams.set("auto", "1");
     } else {
       url.searchParams.delete("chat");
       if (!automatic) url.searchParams.set("new", "1");
     }
-    window.history.replaceState(null, "", url);
+    return url;
   }
 
   function restoreDraft() {
-    const value = read(pendingKey());
-    pending = value && uuid.test(value.id) && typeof value.text === "string" ? value : null;
-    editor.value = pending?.text ?? read(draftKey()) ?? "";
+    if (editor.value !== thread.draft) editor.value = thread.draft;
   }
 
-  function setError(text) { failure.textContent = text; failure.hidden = !text; }
-
   function syncComposer() {
+    const { conversation, pending, pendingHere, busy, awaiting, recoveryNotice } = thread;
+    const { id: chatId, automatic } = thread.selection;
+    const stale = listUnavailable || Boolean(thread.historyError);
     const active = conversation?.messages.some(message => pendingStates.includes(message.state));
-    const available = list && !stale && (!chatId || conversation || pending?.create);
+    const available = list && !stale && (!chatId || conversation);
     editor.disabled = !initialized || Boolean(conversation?.archived);
-    editor.readOnly = Boolean(pending || sending);
+    editor.readOnly = Boolean(pendingHere);
     mode.disabled = editor.disabled || editor.readOnly;
-    if (pending) mode.value = pending.workMode ?? "text";
-    send.disabled = !available || !list?.canSend || sending || Boolean(pending || awaiting || (!automatic && active) || conversation?.archived) || !editor.value.trim();
-    review.disabled = sending || Boolean(pending);
-    retry.hidden = !pending || sending;
+    mode.options[0].disabled = !canAuthorize;
+    mode.value = thread.workMode ?? (subscriptionFirst || !canAuthorize ? "text" : "files");
+    const blockedWork = mode.value === "files" && !canAuthorize;
+    model.textContent = subscriptionFirst && mode.value === "files" && canAuthorize ? "Next · GPT-6 Luna API" : nextModel;
+    send.disabled = !available || !list?.canSend || blockedWork || busy || Boolean(pending.length || awaiting || (!automatic && active) || conversation?.archived) || !editor.value.trim();
+    review.disabled = Boolean(pendingHere);
+    retry.hidden = !recoveryNotice.retryVisible;
     retry.disabled = !list?.canSend;
-    feedback.textContent = sending ? "Saving message…" : pending ? "Message not yet confirmed. Retry uses the same request."
-      : !list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
+    recoverLink.hidden = !recoveryNotice.linkSelection;
+    if (recoveryNotice.linkSelection) recoverLink.href = selectionUrl(recoveryNotice.linkSelection).href;
+    feedback.textContent = recoveryNotice.message || (!list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
       : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
       : awaiting ? "Checking the saved message…" : active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Wait for the current response."
-       : mode.value === "files" ? "Workspace files, research and authorized Gmail · Approved limits apply."
-      : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.";
+      : blockedWork ? subscriptionFirst ? "Connect the capped OpenAI API backup in Settings or choose Text reply."
+        : "Approve a request spending ceiling and connect the provider, or choose Text reply."
+      : mode.value === "files" ? subscriptionFirst ? "Authorized work uses the capped OpenAI API backup · Approved limits apply." : "Workspace files, research and authorized Gmail · Approved limits apply."
+      : subscriptionFirst && !canAuthorize ? "Text reply · Connect the capped API backup in Settings for authorized work."
+      : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.");
+    const message = thread.composerError;
+    if (failure.textContent !== message) failure.textContent = message;
+    failure.hidden = !message;
+    loadEarlier.disabled = thread.loading;
   }
 
   function renderHistory() {
+    const { conversation, cursor } = thread;
+    const { id: chatId, automatic } = thread.selection;
+    const stale = listUnavailable || Boolean(thread.historyError);
     const messages = conversation?.messages ?? [];
-    const follow = nearEnd() && !loading;
+    const follow = nearEnd() && !thread.loadingEarlier;
     const top = scroll.getBoundingClientRect().top;
     const anchor = !follow && [...history.children].find(node => node.getBoundingClientRect().bottom > top);
     const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
@@ -152,7 +145,7 @@ export function mountWorkerChat(stage, agent, changed) {
         const error = el("p", "worker-chat-error");
         const recovery = link("", "#", "ws-link"); recovery.hidden = true;
         const provisional = meta("");
-        const sourceNotice = meta("");
+        const sourceNotice = el("div", "agents-meta");
         sourceNotice.hidden = true;
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
@@ -164,21 +157,28 @@ export function mountWorkerChat(stage, agent, changed) {
         turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
         turns.set(message.id, turn);
       }
-      const unconfirmed = message.state === "running" && (stale || !message.fresh);
+      const unconfirmed = message.state === "running" && (thread.historyError || !message.fresh);
       const state = unconfirmed ? "unconfirmed" : message.state;
-      const label = message.ownerResolved ? `Marked ${message.state} by owner · No committed response`
-        : unconfirmed ? "Execution unconfirmed" : {
+      const label = ownerResolutionLabel(message) ?? (unconfirmed ? "Execution unconfirmed" : {
         queued: list?.paused ? "Queued · Agent paused or needs review" : "Waiting to start",
-        running: message.currentActivity || "Working", succeeded: "Response completed",
+        running: message.currentActivity || "Working", succeeded: message.hasCommittedOutput === false ? "Completed · No committed response" : "Response completed",
         failed: !message.jobExists && message.delegation ? "Assignment blocked" : "Couldn’t finish", needs_review: "Needs review",
-      }[state];
-      turn.activity.update({ ...message, state, label, events: message.activity, waiting: state === "running" && label === "Waiting for response",
+      }[state]);
+      turn.activity.update({ ...message, state, label, events: message.activity, subagentsStale: message.staleEvidence?.includes("subagents"),
+        waiting: state === "running" && label === "Waiting for response",
         outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
       const output = message.output ?? message.partialOutput ?? "";
       renderConversationAnswer(turn, output, message.sources);
-      turn.sourceNotice.textContent = message.sourcesUnavailable ? "Source records unavailable." : "";
-      turn.sourceNotice.hidden = !message.sourcesUnavailable;
-      turn.provisional.textContent = !message.output && output ? "Provisional response · No committed result" : "";
+      const notices = jobEvidenceNotices(message);
+      const noticeSignature = JSON.stringify(notices);
+      if (turn.sourceNotice.dataset.signature !== noticeSignature) {
+        turn.sourceNotice.replaceChildren(...notices.map(text => meta(text)));
+        turn.sourceNotice.dataset.signature = noticeSignature;
+      }
+      turn.sourceNotice.hidden = !notices.length;
+      turn.provisional.textContent = !message.output && output
+        ? message.staleEvidence?.includes("partialOutput") ? "Last confirmed provisional response · Current evidence unavailable"
+          : "Provisional response · No committed result" : "";
       turn.error.textContent = message.error || "";
       turn.error.hidden = !message.error;
       turn.recovery.hidden = !message.recovery;
@@ -196,101 +196,43 @@ export function mountWorkerChat(stage, agent, changed) {
     syncScrollEdge();
   }
 
-  function confirmPending() {
-    if (!pending || !conversation?.messages.some(message => message.id === pending.id && message.text === pending.text)) return;
-    clearPending();
-  }
-
-  function clearPending() {
-    save(pendingKey(), null); save(`draft:${pending?.contextConversationId || chatId || "new"}`, null);
-    pending = null; editor.value = ""; setError("");
-  }
-
   async function refresh(nextList, unavailable = false) {
-    list = nextList; stale = unavailable;
-    if (!initialized && (list || chatId || intentionalBlank)) {
-      if (!chatId && automatic) {
-        const recovery = read(pendingKey());
-        select(recovery ? recovery.contextConversationId : list?.conversations[0]?.id ?? null);
-        changed();
-      }
-      initialized = true; restoreDraft();
-    }
-    if (chatId && !loading) {
-      const requestedChat = chatId;
-      loading = true;
-      try {
-        const page = await get(`${base}/${requestedChat}`);
-        if (requestedChat !== chatId) return;
-        const previous = conversation?.messages ?? [];
-        if (previous.length) {
-          const retained = new Map(previous.map(message => [message.id, message]));
-          let incoming = page.messages;
-          let before = page.next;
-          while (before && !incoming.some(message => retained.has(message.id))) {
-            const older = await get(`${base}/${requestedChat}?before=${encodeURIComponent(before)}`);
-            if (requestedChat !== chatId) return;
-            incoming = [...older.messages, ...incoming];
-            before = older.next;
-          }
-          for (const message of incoming) retained.set(message.id, message);
-          conversation = { ...page, messages: [...retained.values()] };
-        } else {
-          conversation = page;
-          cursor = page.next;
-        }
-        confirmPending();
-        if (awaiting && conversation.messages.some(message => message.id === awaiting)) awaiting = null;
-      } catch { stale = true; }
-      finally { loading = false; }
-    }
+    list = nextList; listUnavailable = unavailable;
+    if (list) controller.initialize(list.conversations[0]?.id);
+    initialized = Boolean(list || thread.selection.id || !thread.selection.automatic);
+    await controller.refresh();
     renderHistory(); syncComposer();
   }
 
-  async function submit() {
-    if (sending) return;
-    if (!pending && send.disabled) return;
-    if (!pending) {
-      const create = !automatic && !chatId;
-      if (create) {
-        select(crypto.randomUUID());
-        save("draft:new", null);
-      }
-      pending = { id: crypto.randomUUID(), text: editor.value, create, workMode: mode.value, ...(automatic ? { contextConversationId: chatId } : {}) };
-      save(draftKey(), pending.text); save(pendingKey(), pending);
+  function conversationChanged(event) {
+    if (event === "selection") {
+      turns.clear(); history.replaceChildren();
+      window.history.replaceState(null, "", selectionUrl(thread.selection));
     }
-    const submitted = pending;
-    sending = true; setError(""); syncComposer(); changed();
-    const post = (url, body) => get(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    try {
-      if (submitted.create) await post(base, { id: chatId });
-      const accepted = await post(automatic ? `${base}/messages` : `${base}/${chatId}/messages`,
-        { id: submitted.id, text: submitted.text, workMode: submitted.workMode, ...(automatic ? { contextConversationId: submitted.contextConversationId } : {}) });
-      if (accepted.id === submitted.id && pending?.id === submitted.id) {
-        awaiting = submitted.id; clearPending();
-      }
-      if (accepted.conversationId !== chatId) select(accepted.conversationId);
-      await refresh(list);
-      if (pending) setError("Message saved response received, but history could not yet be confirmed.");
-    } catch (error) {
-      if (pending && ((error.status >= 400 && error.status < 500 && error.status !== 409 && !/could not confirm/i.test(error.message)) ||
-          (error.status === 409 && /connect an inference provider/i.test(error.message)))) {
-        save(pendingKey(), null);
-        pending = null;
-      }
-      setError(error.message);
-    }
-    finally { sending = false; syncComposer(); changed(); }
+    if (["selection", "accepted", "draft", "settled", "recovery"].includes(event)) restoreDraft();
+    if (["selection", "history", "earlier"].includes(event)) renderHistory();
+    syncComposer();
+    if (["selection", "accepted", "settled"].includes(event)) changed();
   }
-  editor.addEventListener("input", () => { save(draftKey(), editor.value); syncComposer(); });
-  mode.addEventListener("change", syncComposer);
-  form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
+  editor.addEventListener("input", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
+  mode.addEventListener("change", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!send.disabled) void controller.submit({ text: editor.value, workMode: mode.value });
+  });
   editor.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       if (!send.disabled) form.requestSubmit();
     }
   });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) {
+      controller.restore();
+      void refresh(list, listUnavailable);
+    }
+  });
+  restoreDraft();
   syncComposer();
-  return { refresh, setModel: value => { model.textContent = value; } };
+  return { refresh, setModel: (value, authorized) => { nextModel = value; canAuthorize = Boolean(authorized); syncComposer(); } };
 }

@@ -61,7 +61,7 @@
           <p id="chief-forecast-summary" role="status" class="ws-meta"></p>
           <details class="ws-investment-assumptions">
             <summary>How this is estimated</summary>
-            <p>A hypothetical AUD $299 supplier audit, with an AUD $10 operating contingency per audit. File comparisons run locally. OpenAI API usage is billed separately and capped in the next step; ChatGPT plan usage is the fallback. The scenario assumes up to one paid audit per month, for three months, within your starting funds after the cash reserve. No demand has been verified. Additional costs and taxes are excluded.</p>
+            <p>A hypothetical AUD $299 supplier audit, with an AUD $10 operating contingency per audit. File comparisons run locally. ChatGPT plan usage is preferred for text replies. API usage for bounded work is billed separately within approved limits. The scenario assumes up to one paid audit per month, for three months, within your starting funds after the cash reserve. No demand has been verified. Additional costs and taxes are excluded.</p>
           </details>
         </div>
       </section>
@@ -140,25 +140,19 @@
         <p class="ws-meta">These limits are saved when you continue and apply across the workspace. OpenAI API billing and ChatGPT plan usage are separate.</p>
       </section>
       <section class="setup-page" data-step="connection" hidden>
-        <h2 tabindex="-1" id="connection-title">Connect your AI providers</h2>
-        <div id="openai-connection" class="ws-panel ws-stack-small">
-          <strong>Primary · GPT-6 Luna</strong>
-          <p>Use the OpenAI API for automatic work. Each agent has a US$10 budget that renews every calendar month (UTC), with at most US$0.02 per request.</p>
-          <p><a class="ws-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Create an OpenAI API key</a></p>
-          <div class="setup-field">
-            <label for="openai-key">OpenAI API key</label>
-            <input id="openai-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openai-connection-status">
-            <p id="openai-connection-status" class="ws-meta" role="status">Not connected</p>
-          </div>
-          <button class="button button-primary" id="openai-save-key" type="button">Check and save API key</button>
-        </div>
+        <h2 tabindex="-1" id="connection-title">Connect ChatGPT</h2>
         <div id="chatgpt-connection" class="ws-panel ws-stack-small">
-          <strong>Backup · ChatGPT plan</strong>
-          <p>Use your existing ChatGPT plan when the primary API is unavailable or its local spending limit is reached.</p>
+          <strong>Preferred · ChatGPT plan</strong>
+          <p>Use your existing ChatGPT plan for text replies. Connect through OpenAI and approve account sharing in your browser.</p>
           <p id="chatgpt-connection-status" role="status">Checking your connection…</p>
           <button class="button button-primary" id="chatgpt-sign-in" type="button">Continue with ChatGPT</button>
           <p class="ws-meta">Your plan has usage limits. In ChatGPT usage settings, turn off extra credit use and automatic credit purchases to stay within the included allowance.</p>
           <p><a class="ws-link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage ChatGPT usage</a></p>
+        </div>
+        <div id="openai-connection" class="ws-panel ws-stack-small">
+          <strong>Optional backup · GPT-6 Luna</strong>
+          <p>Connect an API key in Settings for authorized work, automatic jobs and bounded backup text replies. The default approved ceiling is US$10 per UTC calendar month and US$0.02 per request, or less under an approved business plan.</p>
+          <p id="openai-connection-status" class="ws-meta" role="status">Not connected</p>
         </div>
         <div id="legacy-connection" class="ws-stack-small" hidden>
         <p id="openrouter-key-hint">This agent uses GLM 5.3 Flash. Create a standard OpenRouter key with a non-resetting cap of US$1 or less.</p>

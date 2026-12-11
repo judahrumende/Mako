@@ -16,14 +16,38 @@ An operation owned by one **Worker**, with revenue, expenses, and performance at
 **Delegation**:
 An assignment from the **Chief of Staff** to a **Worker**, subject to the worker's permissions and spending limits.
 
+**Delegation lineage**:
+The recorded relationship between a **Delegation**, its linked revisions and direct owner instructions. Each turn retains its own identity and observed outcome, linked to the original **Conversation**.
+
 **Subagent**:
 A temporary helper spawned by the **Chief of Staff** or a **Worker** for a specific task. It inherits its parent's permissions and spending limits; its work and costs belong to its parent.
+
+**Subagent result collection**:
+The handoff of a **Subagent**'s recorded outcome to its parent **Job**. A completed Subagent does not establish that the parent has received or incorporated the result.
 
 **Conversation**:
 A persistent exchange of messages among the owner or agents within a **Work session**, including associated work, results, blockers, and outstanding actions.
 
+**Conversation submission**:
+An owner's attempt to add a message to a **Conversation**, retaining one message identity until admission or a definite rejection is established.
+
+**Conversation admission**:
+The durable acceptance of a message into a **Conversation**, with its **Work session** and associated queued work or recorded blocker. Admission does not establish that work has run or that a response has been committed.
+
+**Conversation recovery**:
+Resolving the uncertain outcome of a **Conversation submission** using its original message identity, without creating a duplicate message.
+
 **Work session**:
 A period of related work that remains open while associated work is active. Unrelated work or a later session starts a new **Conversation**, even when the later work continues an earlier task.
+
+**Job**:
+An agent's recorded piece of work, with its instructions, status, and actual result or blocker.
+
+**Job execution evidence**:
+Recorded facts about a **Job**'s execution, including its activity, provider attempts, outputs, **Sources**, and **Subagent** work. Its availability and freshness are distinct from the Job's recorded status.
+
+**Owner resolution**:
+An owner's recorded disposition of a **Job** that does not establish that an agent committed a response.
 
 **Agent memory**:
 An agent's retained knowledge of its prior conversations and work, available across work sessions.
@@ -42,3 +66,6 @@ An actual file within an agent's workspace, distinct from a text response or a j
 
 **Owner decision**:
 An action that requires the owner's approval before an agent can proceed.
+
+**Approved model spending policy**:
+The owner's authorization of an agent's model usage and applicable monetary spending limits. Subscription allowances, reserved paid requests, estimated charges, and confirmed charges are distinct facts.

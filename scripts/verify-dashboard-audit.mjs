@@ -619,8 +619,8 @@ try {
   await page.locator("#chief-profile-dialog").waitFor({ state: "hidden" });
   await page.locator("#chief-card-name").getByText("Alex", { exact: true }).waitFor();
   await page.getByLabel("Message your Chief of Staff").fill("Unsaved fixture follow-up");
-  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("archipelago.chief.drafts") ?? "[]")
-    .some(draft => draft.text === "Unsaved fixture follow-up"));
+  await page.waitForFunction(() => Object.values(JSON.parse(sessionStorage.getItem("archipelago.conversation:chief-of-staff:v1") ?? "{}").drafts ?? {})
+    .includes("Unsaved fixture follow-up"));
   await page.reload();
   await page.locator("#chief-card-name").getByText("Alex", { exact: true }).waitFor();
   await page.locator("#chief-card-avatar img").waitFor();

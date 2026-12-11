@@ -347,6 +347,16 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(existsSync(path.join(agentDirectory("alpha"), "workspace", "maintenance.txt"))).toBe(false);
     expect(readFileSync(path.join(agentDirectory("beta"), "workspace", "maintenance.txt"), "utf8")).toBe(peerNote);
 
+    await page.goto(`${origin}/jobs/alpha/${completed.jobId}`);
+    await page.locator(".ws-subagent-card").first().waitFor();
+    expect(await page.locator(".ws-subagent-card").count()).toBe(childTasks.length);
+    for (const child of childTasks) {
+      const card = page.locator(".ws-subagent-card").filter({ hasText: `Subagent · ${child.title}` });
+      if (await card.getAttribute("open") === null) await card.locator("summary").click();
+      await card.getByText(child.result, { exact: true }).last().waitFor();
+    }
+    await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`);
+    await page.getByText(/Gmail confirmed Tuesday collection/).first().waitFor();
     const inspector = page.locator(".agents-inspector");
     await inspector.getByRole("tab", { name: "Sources" }).click();
     await inspector.getByRole("button", { name: /Orchid depot.*Verified read.*1 reference/ }).click();

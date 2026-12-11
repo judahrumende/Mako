@@ -1,4 +1,4 @@
-import { el, link, workspaceIcon as icon } from "./workspace-ui.js";
+import { el, jobEvidenceNotices, link, workspaceIcon as icon } from "./workspace-ui.js";
 
 const states = {
   queued: "activity", running: "activity", streaming: "compose", succeeded: "check",
@@ -55,22 +55,23 @@ function createSubagentCard(runKey, id) {
   });
   let signature;
   const section = (heading, ...content) => el("section", "ws-run-section", el("h3", "", heading), ...content);
-  function update(child, parentState) {
-    const current = child.status === "running" && parentState === "unconfirmed" ? "unconfirmed" : child.status;
+  function update(child, parentState, stale) {
+    const current = child.status === "running" && (stale || !["running", "streaming", "waiting"].includes(parentState)) ? "unconfirmed" : child.status;
     const visual = {
       running: ["running", "Working", "ac-spinner"], succeeded: ["done", "Completed", "ph ph-check-circle"],
       failed: ["failed", "Failed", "ph ph-x-circle"], blocked: ["attention", "Blocked", "ph ph-warning-circle"],
       interrupted: ["cancelled", "Interrupted", "ph ph-minus-circle"], unconfirmed: ["unavailable", "Status unavailable", "ph ph-clock"],
     }[current];
     status.dataset.state = visual[0];
-    state.textContent = visual[1];
+    state.textContent = visual[1] + (stale && current !== "unconfirmed" ? " · Last confirmed" : "");
     mark.className = `ac-mark ${visual[2]}`;
     title.textContent = `Subagent · ${child.title}`;
     const identity = child.actualRunner ?? child.selectedRunner;
     provider.dataset.provider = identity?.provider ?? "";
     model.textContent = identity ? `${providerLabel(identity.provider)} · ${identity.model ?? "Model unavailable"}` +
-      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected") : "No model selected";
-    const next = JSON.stringify(child);
+      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected") +
+      (child.actualRunner && (stale || child.staleEvidence?.includes("attempts")) ? " · Last confirmed" : "") : "No model selected";
+    const next = JSON.stringify([child, stale]);
     if (next === signature) return;
     signature = next;
     const transcript = child.messages.map(message => el("div", "ws-subagent-message",
@@ -80,7 +81,11 @@ function createSubagentCard(runKey, id) {
       message.tools?.length ? el("p", "", `Called: ${message.tools.join(", ")}`) : null));
     const decision = child.selection;
     const candidate = decision?.candidate;
+    const evidenceNotices = jobEvidenceNotices(child);
+    const attemptsStale = stale || child.staleEvidence?.includes("attempts");
+    const filesStale = stale || child.staleEvidence?.includes("files");
     body.replaceChildren(...[
+      stale ? section("Evidence unavailable", el("p", "", "Subagent records unavailable. Showing last confirmed records.")) : null,
       section("Assigned task", el("p", "", child.task),
         el("small", "", [`Started ${clock.format(new Date(child.startedAt))}`,
           durationLabel(child.startedAt, child.finishedAt)].filter(Boolean).join(" · "))),
@@ -91,14 +96,15 @@ function createSubagentCard(runKey, id) {
           `Request ceiling: USD ${candidate.requestCeilingNanos / 1_000_000_000}.`) : null,
         ...decision.excludedProviders.map(option => el("p", "", `${providerLabel(option.provider)} · ${option.reason}`))) : null,
       section("Messages", ...transcript),
-      child.attempts.length ? section("Provider activity", ...child.attempts.map(attempt => el("p", "",
+      child.attempts.length ? section(attemptsStale ? "Provider activity · Last confirmed" : "Provider activity", ...child.attempts.map(attempt => el("p", "",
         [clock.format(new Date(attempt.startedAt)), providerLabel(attempt.provider), attempt.reportedModel || attempt.requestedModel, attempt.status,
-          attempt.failureReason].filter(Boolean).join(" · ")))) : null,
+          attemptsStale && attempt.status === "pending" ? "Outcome unconfirmed" : null, attempt.failureReason].filter(Boolean).join(" · ")))) : null,
       child.activity.length ? section("Workspace activity", ...child.activity.map(event => el("p", "",
-        [clock.format(new Date(event.at)), event.label, event.detail, event.status].filter(Boolean).join(" · ")))) : null,
-      child.connectorEvidenceUnavailable?.length ? section("Evidence unavailable",
-        el("p", "", child.connectorEvidenceUnavailable.join(" · "))) : null,
-      child.files.length ? section("Associated files", ...child.files.map(file => el("p", "",
+        [clock.format(new Date(event.at)), event.label, event.detail, event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")))) : null,
+      evidenceNotices.length ? section("Evidence unavailable", ...evidenceNotices.map(text => el("p", "", text))) :
+        child.connectorEvidenceUnavailable?.length ? section("Evidence unavailable",
+          el("p", "", child.connectorEvidenceUnavailable.join(" · "))) : null,
+      child.files.length ? section(filesStale ? "Associated files · Last confirmed" : "Associated files", ...child.files.map(file => el("p", "",
         `${file.path} · ${file.operation}`))) : null,
       child.result ? section("Result", el("p", "", child.result)) : null,
       child.error ? section("Blocker", el("p", "", child.error)) : null,
@@ -152,7 +158,12 @@ export function createRunActivity(runKey) {
   let waiting = false;
 
   function update({ state, label, events = [], waiting: nextWaiting = false, publicSummary, outputLink,
-    startedAt, finishedAt, lastObservedAt, attempts = [], subagents = [], ownerResolved = false }) {
+    startedAt, finishedAt, lastObservedAt, attempts = [], staleEvidence = [], subagents = [], subagentsStale = false, ownerResolved = false }) {
+    if (state === "unconfirmed") {
+      events = events.filter(event => !event.observation).map(event =>
+        event.evidenceCategory === "attempts" && /^Waiting for .*response$/.test(event.detail || "")
+          ? { ...event, detail: "Request outcome unconfirmed" } : event);
+    }
     root.dataset.state = state;
     root.dataset.waiting = String(nextWaiting);
     for (const child of subagents) {
@@ -162,7 +173,11 @@ export function createRunActivity(runKey) {
         childCards.set(child.id, view);
         children.append(view.card);
       }
-      view.update(child, state);
+      view.update(child, state, subagentsStale);
+    }
+    const visibleChildren = new Set(subagents.map(child => child.id));
+    for (const [id, view] of childCards) {
+      if (!visibleChildren.has(id)) { view.card.remove(); childCards.delete(id); }
     }
     const duration = durationLabel(startedAt, finishedAt ?? lastObservedAt);
     const expandedContent = events.length > 0 || Boolean(publicSummary || outputLink || attempts.length);
@@ -171,7 +186,7 @@ export function createRunActivity(runKey) {
     plain.hidden = expandedContent;
     const container = expandedContent ? toggle : plain;
     if (title.parentElement !== container) container.prepend(leading, runningMark, title, meta, dots);
-    const running = ["running", "streaming"].includes(state) && !nextWaiting;
+    const running = ["running", "streaming"].includes(state) && !nextWaiting && label !== "Current activity unavailable";
     runningMark.hidden = !running;
     leading.hidden = running;
     leading.firstElementChild.setAttribute("href", `/workspace-icons.svg#${states[state] ?? "activity"}`);
@@ -198,7 +213,7 @@ export function createRunActivity(runKey) {
       output.textContent = outputLink.label;
       output.href = outputLink.href;
     }
-    const signature = JSON.stringify([events, attempts]);
+    const signature = JSON.stringify([events, attempts, staleEvidence]);
     if (signature === rendered) return;
     rendered = signature;
     timeline.replaceChildren(...events.map(event => {
@@ -207,20 +222,20 @@ export function createRunActivity(runKey) {
       if (timestamp && Number.isFinite(timestamp.getTime())) time.dateTime = timestamp.toISOString();
       return el("li", "", time, icon(eventIcons[event.kind] ?? "activity", "ws-run-event-icon"),
         el("div", "ws-run-event-text", el("span", "", event.label), event.detail ? el("p", "", event.detail) : null),
-        event.status ? el("span", "ws-run-event-state", event.status) : null);
+        event.status || event.stale ? el("span", "ws-run-event-state", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null);
     }));
     if (dense) {
       flatEvents.hidden = !events.length;
       flatEvents.replaceChildren(...events.map(event => el("div", "ws-run-flat-event",
         icon(eventIcons[event.kind] ?? "activity"), el("span", "", event.label),
         event.detail ? el("small", "", event.detail) : null,
-        event.status ? el("small", "", event.status) : null,
+        event.status || event.stale ? el("small", "", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null,
         outputLink && event.boundary === "finish" ? link("Job record", outputLink.href, "ac-chip") : null)));
       attemptsSection.hidden = !attempts.length;
       attemptsSection.replaceChildren(...attempts.map(attempt => el("div", "ws-run-flat-event",
         runnerMark(attempt.runner ?? attempt.provider), el("span", "", providerLabel(attempt.runner ?? attempt.provider)),
         el("small", "", [attempt.reportedModel || attempt.recordedModel || attempt.requestedModel,
-          attempt.effort, attempt.status].filter(Boolean).join(" · ")))));
+          attempt.effort, attempt.status, staleEvidence.includes("attempts") ? "Last confirmed" : null].filter(Boolean).join(" · ")))));
     }
   }
   return { element: root, update };

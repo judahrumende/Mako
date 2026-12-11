@@ -64,7 +64,7 @@ if (id) {
   document.addEventListener("workspace:agent", async event => {
     const current = ++revision;
     const agent = event.detail;
-    const credential = agent.credentials[0];
+    const credential = agent.credentials.find(item => item.provider === agent.missingPrimaryKey) ?? agent.credentials[0];
     const chatGpt = credential?.provider === "chatgpt";
     const providerName = credential?.provider === "openai" ? "OpenAI API" : chatGpt ? "ChatGPT" : "OpenRouter";
     const setupNeeded = !credential?.configured;

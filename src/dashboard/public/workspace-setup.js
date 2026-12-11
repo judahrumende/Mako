@@ -49,6 +49,7 @@ let savedFinance;
 let renderForecast;
 let loadingForecast;
 let legacyConnection = false;
+let legacyProposal = false;
 let planOnly = false;
 let chatGptConnection = { connected: false };
 let openAiConnection = { connected: false };
@@ -287,9 +288,9 @@ function selectStep(step, focus = true) {
     $("review-instructions").textContent = mission;
     $("review-full-instructions").hidden = chief || mission.length <= 240;
     $("review-connection").textContent = legacyConnection ? "OpenRouter key entered" : planOnly
-      ? `ChatGPT connected · ${chatGptConnection.email ?? ""}` : "GPT-6 Luna primary · ChatGPT plan backup";
+      ? `ChatGPT connected · ${chatGptConnection.email ?? ""} · No paid API authority` : `ChatGPT preferred · GPT-6 Luna backup ${openAiConnection.connected ? "connected" : "not connected"} · Up to US$10/month and US$0.02/request${proposalId ? " within the approved business-plan ceiling" : ""}`;
     $("review-start").textContent = legacyConnection || planOnly ? "Creating the agent saves its setup. You choose when its first job starts."
-      : "Creating the agent saves its setup and queues its first job to start automatically. Purchases and external actions still require your approval.";
+      : `${openAiConnection.connected ? "Its first bounded job will start automatically." : "Its first bounded job waits until you connect the OpenAI API backup in Settings. Text replies are ready now."} Purchases and external actions still require your approval.`;
     if (chief) {
       const estimate = investmentForecast(savedFinance.budget.seedCents, savedFinance.budget.reserveCents);
       $("review-investment").textContent = `${aud(savedFinance.budget.seedCents)} starting investment · up to ${aud(estimate.receipts)} illustrative 90-day receipts`;
@@ -398,11 +399,6 @@ function validateKey(showEmpty = false) {
 function checkFields(step) {
   if (step === "optional-connections") return true;
   if (step === "connection" && !legacyConnection) {
-    if (!planOnly && !openAiConnection.connected) {
-      $("openai-connection-status").textContent = "Check and save your OpenAI API key before continuing.";
-      $("openai-key").focus();
-      return false;
-    }
     if (chatGptConnection.connected) return true;
     $("chatgpt-connection-status").textContent = "Connect your ChatGPT account before continuing.";
     $("chatgpt-sign-in").focus();
@@ -544,7 +540,7 @@ async function submit(event) {
   for (const step of ["instructions", "name", "connection"]) {
     const usable = step === "instructions" ? instructions.value.trim()
       : step === "name" ? name.value.trim() : legacyConnection ? validateKey()
-        : chatGptConnection.connected && (planOnly || openAiConnection.connected);
+        : chatGptConnection.connected;
     if (usable) continue;
     returnToReview = true;
     selectStep(step);
@@ -623,8 +619,9 @@ async function init() {
     legacyConnection = chatGptConnection.fixture;
     if (proposalId) {
       const chiefAgent = await get("/api/agents/chief-of-staff");
-      legacyConnection = chiefAgent.providerChain[0] === "openrouter";
-      planOnly = chiefAgent.providerChain[0] === "chatgpt";
+      legacyProposal = chiefAgent.providerChain.includes("openrouter") && !chatGptConnection.fixture;
+      legacyConnection = chatGptConnection.fixture && chiefAgent.providerChain.includes("openrouter");
+      planOnly = chiefAgent.providerChain.includes("chatgpt") && !chiefAgent.providerChain.includes("openai");
     }
   } catch {
     $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
@@ -633,7 +630,7 @@ async function init() {
   $("openai-connection").hidden = legacyConnection || planOnly;
   $("chatgpt-connection").hidden = legacyConnection;
   key.disabled = !legacyConnection;
-  $("connection-title").textContent = legacyConnection ? "Connect OpenRouter" : planOnly ? "Connect ChatGPT" : "Connect your AI providers";
+  $("connection-title").textContent = legacyConnection ? "Connect OpenRouter" : "Connect ChatGPT";
   if (openAiConnection.connected) $("openai-connection-status").textContent = "GPT-6 Luna access checked.";
   $("review-edit-key").textContent = legacyConnection ? "Edit key" : "Edit connection";
   if (chatGptConnection.connected) {
@@ -697,6 +694,11 @@ async function init() {
     $("setup-loading").textContent = "Loading proposal…";
     try {
       const proposal = await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`);
+      if (proposal.kind === "business" && legacyProposal) {
+        $("setup-loading").replaceChildren("This plan used a legacy provider. New workers need a plan reviewed under the current spending policy. ",
+          link("Open the originating job", jobPath("chief-of-staff", proposalId)));
+        return;
+      }
       name.value = proposal.name;
       instructions.value = proposal.instructions;
       updateId();
@@ -825,26 +827,8 @@ $("chatgpt-sign-in").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
-$("openai-save-key").addEventListener("click", async () => {
-  const input = $("openai-key");
-  const button = $("openai-save-key");
-  const status = $("openai-connection-status");
-  if (!input.value.trim()) { input.focus(); return; }
-  button.disabled = true;
-  status.textContent = "Checking GPT-6 Luna access…";
-  try {
-    openAiConnection = await get("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key: input.value }) });
-    input.value = "";
-    status.textContent = "GPT-6 Luna access checked.";
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
 addEventListener("pagehide", () => {
-  key.value = ""; $("openai-key").value = "";
+  key.value = "";
   for (const input of form.querySelectorAll("[data-connector-secret]")) input.value = "";
 });
 addEventListener("pageshow", event => {

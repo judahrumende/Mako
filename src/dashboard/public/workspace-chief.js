@@ -1,14 +1,12 @@
-import { el, link, button, get, jobPath, proposalPath, fileWorkPath, workspaceIcon as glyph } from "./workspace-ui.js";
+import { el, link, button, get, jobPath, proposalPath, fileWorkPath, jobEvidenceNotices, ownerResolutionLabel, workspaceIcon as glyph } from "./workspace-ui.js";
 import { renderConversationAnswer, copyJob } from "./job-export.js";
 import { confirmedRunning, dispatchLabel, teamStatus } from "./workspace-activity.js";
 import { createRunActivity } from "./workspace-run-activity.js";
 import { createChiefModelPicker } from "./workspace-chief-models.js";
 import { createChatPages } from "./workspace-chat-pages.js";
+import { conversationSelection, createConversation } from "./workspace-conversation.js";
 
 const $ = id => document.getElementById(`chief-${id}`);
-const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const pendingKey = "archipelago.chief.pending";
-const draftKey = "archipelago.chief.drafts";
 const presets = ["initials", "ink", "sage", "rose", "violet"];
 const states = {
   queued: "Queued",
@@ -19,18 +17,11 @@ const states = {
 };
 const params = new URLSearchParams(location.search);
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
-let chatId = params.get("chat");
-const intentionalBlank = params.get("new") === "1";
-const automatic = !intentionalBlank && (!chatId || params.get("auto") === "1");
+const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
+  initialSelection: conversationSelection(params), changed: conversationChanged });
+const thread = controller.state;
 let overview = null;
-let conversation = null;
-let earlierMessages = [];
-let earlierCursor;
-let loadingEarlier = false;
 let overviewError = "";
-let conversationError = "";
-let pending = readPending();
-let busy = false;
 let pollTimer;
 let currentRefresh;
 let refreshAgain = false;
@@ -59,16 +50,16 @@ const modelPicker = createChiefModelPicker({
   returnPath: () => {
     const query = new URLSearchParams();
     if (agentsWorkspace) query.set("bot", "chief-of-staff");
-    if (chatId) {
-      query.set("chat", chatId);
-      if (automatic) query.set("auto", "1");
-    } else if (!automatic) query.set("new", "1");
+    if (thread.selection.id) {
+      query.set("chat", thread.selection.id);
+      if (thread.selection.automatic) query.set("auto", "1");
+    } else if (!thread.selection.automatic) query.set("new", "1");
     return `${agentsWorkspace ? "/agents" : "/chief"}${query.size ? `?${query}` : ""}`;
   },
 });
 
 function syncConversationMenu() {
-  $("conversation-menu").hidden = !conversation && !compactHeader.matches;
+  $("conversation-menu").hidden = !thread.conversation && !compactHeader.matches;
 }
 
 function syncHeader() {
@@ -145,42 +136,11 @@ $("jump").addEventListener("click", () => {
   scroll.scrollTo({ top: scroll.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
 });
 
-function readPending() {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
-    if ((uuidPattern.test(value?.chatId) || (value?.automatic === true && value.chatId === null)) &&
-        uuidPattern.test(value?.id) && typeof value.text === "string" && value.text.trim()) return value;
-  } catch {}
-  return null;
-}
-
-function setPending(value) {
-  pending = value;
-  try {
-    if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value));
-    else sessionStorage.removeItem(pendingKey);
-  } catch {}
-}
-
-function readDrafts() {
-  try {
-    const records = JSON.parse(sessionStorage.getItem(draftKey) ?? "[]");
-    return Array.isArray(records) ? records.filter(item => item && typeof item.id === "string" && typeof item.text === "string" && item.text.length <= 4000) : [];
-  } catch { return []; }
-}
-
-function saveDraft(id, value) {
-  try {
-    const records = readDrafts().filter(item => item.id !== id);
-    if (value) records.unshift({ id, text: value });
-    sessionStorage.setItem(draftKey, JSON.stringify(records.slice(0, 12)));
-  } catch {}
-}
-
 function restoreDraft() {
-  if (pending || busy) return;
-  editor.value = readDrafts().find(item => item.id === (chatId || "new"))?.text ?? "";
-  resizeEditor();
+  if (editor.value !== thread.draft) {
+    editor.value = thread.draft;
+    resizeEditor();
+  }
 }
 
 async function post(path, data) {
@@ -190,7 +150,7 @@ async function post(path, data) {
   });
 }
 
-function chatUrl(id, auto = false) {
+function chatUrl(id, auto = false, blank = false) {
   if (agentsWorkspace) {
     const query = new URLSearchParams(location.search);
     query.set("bot", "chief-of-staff");
@@ -200,13 +160,10 @@ function chatUrl(id, auto = false) {
     if (id) query.set("chat", id);
     else query.delete("chat");
     if (id && auto) query.set("auto", "1");
+    if (!id && blank) query.set("new", "1");
     return `/agents?${query}`;
   }
-  return id ? `/chief?chat=${encodeURIComponent(id)}${auto ? "&auto=1" : ""}` : "/chief";
-}
-
-function pendingHere() {
-  return pending && (pending.automatic ? automatic : (!chatId && (!intentionalBlank || pending.create)) || pending.chatId === chatId);
+  return id ? `/chief?chat=${encodeURIComponent(id)}${auto ? "&auto=1" : ""}` : blank ? "/chief?new=1" : "/chief";
 }
 
 function time(value) {
@@ -292,6 +249,7 @@ function label(state) {
 }
 
 function activeLabel(job) {
+  if (job.ownerResolved) return "Resolved by owner";
   if (job.state === "queued" && new Date(job.dueAt).getTime() > Date.now()) return "Scheduled";
   if (job.state === "running" && (overviewError || !confirmedRunning(job))) return "Execution unconfirmed";
   return label(job.state);
@@ -322,10 +280,10 @@ function renderOverview() {
   text("activity-count", overviewError || overview?.partial || count == null ? "—" : String(count));
   $("activity-count").hidden = !overview?.profile || count === 0;
   $("activity-open").setAttribute("aria-label", `Team activity. ${statusLine()}`);
-  $("new").disabled = !profile || Boolean(pending) || busy || creatingChat;
+  $("new").disabled = !profile || creatingChat;
   $("new-open").disabled = $("new").disabled;
-  $("previous").disabled = !conversation?.olderConversationId || Boolean(pending) || busy;
-  $("next").disabled = !conversation?.newerConversationId || Boolean(pending) || busy;
+  $("previous").disabled = !thread.conversation?.olderConversationId;
+  $("next").disabled = !thread.conversation?.newerConversationId;
   const sources = uniqueSources(overview?.sources ?? []);
   const attention = overview?.attention ?? [];
   update($("attention"), [attention, overview?.summary?.review, overviewError, overview?.partial], () => attention.length ? [
@@ -347,7 +305,7 @@ function renderOverview() {
 
 function attentionRow(item, index) {
   let href = localLink(item.href);
-  if (href?.startsWith("/inbox/worker-proposals/")) href += chatId ? `?chat=${encodeURIComponent(chatId)}` : "?from=chief";
+  if (href?.startsWith("/inbox/worker-proposals/")) href += thread.selection.id ? `?chat=${encodeURIComponent(thread.selection.id)}` : "?from=chief";
   return el("div", "chief-approval",
     el("div", "", el("strong", "", item.title), el("p", "chief-meta", "Awaiting your review")),
     href ? focusKey(link(item.action || "Review", href, "button button-quiet"), `approval-${index}`) : null);
@@ -455,7 +413,7 @@ function activityRow(job) {
 }
 
 function visibleJob(job) {
-  const { lastObservedAt: _, ...visible } = job;
+  const { lastObservedAt: _, checkedAt, ...visible } = job;
   return visible;
 }
 
@@ -592,6 +550,7 @@ function renderActivity() {
 }
 
 function renderChats() {
+  const chatId = thread.selection.id;
   const query = $("chat-search").value.trim().toLocaleLowerCase();
   if (!overviewError && !overview?.conversationsUnavailable) chatPages.update(overview);
   const page = chatPages.page(showingArchived);
@@ -628,7 +587,7 @@ function createTurn(message) {
   const received = el("div", "chief-received", qualifier, answer);
   received.hidden = true;
   const copyLabel = el("span", "chief-copy-label", "Copy");
-  const turn = { node, stamp, author, authorAvatar, activity, answer, qualifier, received, partial: "", raw: "", output: "" };
+  const turn = { node, stamp, author, authorAvatar, activity, answer, qualifier, received, raw: "", output: "" };
   const copy = focusKey(button(el("span", "chief-copy-content", glyph("copy"), copyLabel), async () => {
     const result = await copyJob(turn.raw);
     announce(result);
@@ -645,29 +604,29 @@ function createTurn(message) {
 }
 
 function renderTurn(turn, message) {
-  const lastLabel = message.currentActivity ?? message.activity.at(-1)?.label ?? "";
+  const lastLabel = message.currentActivity ?? message.activity.filter(event => !event.stale).at(-1)?.label ?? "";
   const recovering = message.state === "running" && /recovery/i.test(lastLabel);
-  const observed = overview?.active.find(job => job.id === message.jobId && job.agentId === "chief-of-staff");
-  const stale = (message.state === "running" && (!observed || !confirmedRunning(observed))) ||
-    (["queued", "running"].includes(message.state) && Boolean(conversationError || overviewError));
+  const stale = (message.state === "running" && !confirmedRunning(message)) ||
+    (["queued", "running"].includes(message.state) && Boolean(thread.historyError));
   const active = message.state === "running" && !stale;
   const final = message.state === "succeeded" && message.output;
-  if (typeof message.partialOutput === "string" && message.partialOutput) turn.partial = message.partialOutput;
-  const provisional = !final && turn.partial;
-  const state = stale ? "unconfirmed" : active && provisional && !recovering ? "streaming"
+  const provisional = !final && message.partialOutput;
+  const provisionalStale = message.staleEvidence?.includes("partialOutput");
+  const state = stale ? "unconfirmed" : active && provisional && !provisionalStale && lastLabel === "Writing response" && !recovering ? "streaming"
     : message.proposal ? "needs_review" : message.state;
-  const heading = message.ownerResolved ? `Marked ${message.state} by owner · No committed response`
-    : state === "unconfirmed" ? "Execution unconfirmed"
+  const heading = ownerResolutionLabel(message) ?? (
+    state === "unconfirmed" ? "Execution unconfirmed"
     : state === "needs_review" ? (message.proposal ? "Worker proposal needs review" : label(state))
     : state === "queued" ? "Waiting to start"
     : state === "streaming" ? "Answering"
-    : state === "succeeded" ? "Response completed"
+    : state === "succeeded" ? message.hasCommittedOutput === false ? "Completed · No committed response" : "Response completed"
     : recovering ? "Checking recovery…"
-    : active && lastLabel ? lastLabel : label(state);
+    : active && lastLabel ? lastLabel : label(state));
   turn.activity.update({
     state, label: heading, events: message.activity, ownerResolved: message.ownerResolved,
     startedAt: message.startedAt, finishedAt: message.finishedAt,
     lastObservedAt: message.lastObservedAt, attempts: message.attempts, subagents: message.subagents,
+    subagentsStale: message.staleEvidence?.includes("subagents"), staleEvidence: message.staleEvidence,
     outputLink: agentsWorkspace ? { label: "View job record", href: jobPath("chief-of-staff", message.jobId) } : undefined,
     waiting: !final && !provisional && (state === "queued" || active && !recovering && /waiting for response/i.test(lastLabel)),
   });
@@ -680,7 +639,8 @@ function renderTurn(turn, message) {
   turn.raw = final ? message.output : output;
   turn.received.hidden = !output;
   turn.qualifier.hidden = !provisional;
-  turn.qualifier.textContent = stale ? "Last observed provisional response · Execution unconfirmed" :
+  turn.qualifier.textContent = provisionalStale ? "Last confirmed provisional response · Current evidence unavailable" :
+    stale ? "Last observed provisional response · Execution unconfirmed" :
     ["failed", "succeeded", "needs_review"].includes(state) ? "Provisional response · No committed result" : "Provisional response";
   renderConversationAnswer(turn, output, message.sources);
   turn.copy.hidden = !output || ["queued", "running", "streaming"].includes(state);
@@ -693,7 +653,7 @@ function renderTurn(turn, message) {
     focusKey(link("View agent", `/agents/${encodeURIComponent(message.worker.id)}`, "button button-quiet"), `worker-${message.id}`))
     : message.proposal && message.jobId ? el("div", "chief-approval",
     el("div", "", el("strong", "", "Worker proposal"), el("p", "chief-meta", "Review the proposed role and spending limits.")),
-    focusKey(link("Review proposal", `${proposalPath(message.jobId)}?chat=${encodeURIComponent(chatId)}`, "button button-quiet"), `proposal-${message.id}`)) : null;
+    focusKey(link("Review proposal", `${proposalPath(message.jobId)}?chat=${encodeURIComponent(thread.selection.id)}`, "button button-quiet"), `proposal-${message.id}`)) : null;
   const focusedDecision = turn.details.contains(document.activeElement);
   const delegations = (message.delegations ?? []).map(row => {
     const labels = { pending: "Assignment pending confirmation", queued: "Assignment queued", running: "Worker is working", waiting: "Waiting · Needs attention", succeeded: "Worker completed", failed: "Worker failed", blocked: "Assignment blocked", unconfirmed: "Worker status unavailable" };
@@ -718,13 +678,14 @@ function renderTurn(turn, message) {
       row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
         `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
   });
-  update(turn.details, [message.error, message.worker, message.proposal, message.delegations, message.sourcesUnavailable], () => [
+  const notices = jobEvidenceNotices(message);
+  update(turn.details, [message.error, message.worker, message.proposal, message.delegations, notices], () => [
     message.error ? el("p", "chief-turn-error", message.error) : null,
-    message.sourcesUnavailable ? el("p", "chief-meta", "Source records unavailable.") : null,
+    ...notices.map(notice => el("p", "chief-meta", notice)),
     proposal,
     ...delegations,
   ].filter(Boolean));
-  turn.details.hidden = !message.error && !proposal && !delegations.length && !message.sourcesUnavailable;
+  turn.details.hidden = !message.error && !proposal && !delegations.length && !notices.length;
   if (focusedDecision && !turn.details.contains(document.activeElement)) {
     const target = turn.details.querySelector("a") || turn.author;
     if (target === turn.author) target.tabIndex = -1;
@@ -743,6 +704,8 @@ function dateStamp(value) {
 }
 
 function renderConversation() {
+  const { conversation, historyError: conversationError } = thread;
+  const chatId = thread.selection.id;
   const anchor = rememberScrollAnchor();
   const messages = conversation?.messages ?? [];
   const heading = $("thread-heading");
@@ -758,8 +721,8 @@ function renderConversation() {
   $("archive-open").hidden = !conversation || conversation.archived;
   $("unarchive").hidden = !conversation?.archived;
   syncConversationMenu();
-  $("earlier").hidden = !earlierCursor;
-  $("earlier").disabled = loadingEarlier;
+  $("earlier").hidden = !thread.cursor;
+  $("earlier").disabled = thread.loading;
   $("welcome").hidden = Boolean(messages.length);
   const profile = overview?.profile;
   let welcome = "What can I help with?";
@@ -807,8 +770,8 @@ function renderConversation() {
       history.insertBefore(node, history.children[index] ?? null);
       changed = true;
     }
-    const observed = overview?.active.find(job => job.agentId === "chief-of-staff" && job.id === message.jobId);
-    const signature = JSON.stringify([visibleJob(message), Boolean(conversationError || overviewError), observed?.fresh, profile?.name, profile?.avatar]);
+    const { checkedAt, ...visible } = message;
+    const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
       rendered.set(node, signature);
@@ -829,63 +792,64 @@ function renderConversation() {
     const transition = `${last.id}:${state}`;
     if (lastResponseAnnouncement !== transition) {
       lastResponseAnnouncement = transition;
-      announce(last.ownerResolved ? `Marked ${last.state} by owner. No committed response.` :
+      announce(ownerResolutionLabel(last) ?? (
         state === "unconfirmed" ? "Execution status unconfirmed. Showing the last recorded activity." :
         state === "streaming" ? "A provisional response is available." :
         state === "running" ? "Response started." :
-        state === "succeeded" ? "Response completed." : label(state));
+        state === "succeeded" ? last.hasCommittedOutput === false ? "Completed. No committed response." : "Response completed." : label(state)));
     }
   }
   renderComposer();
 }
 
 function renderNotice() {
-  const message = [overviewError, conversationError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
+  const message = [overviewError, thread.historyError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
   text("notice-text", message);
   $("notice").hidden = !message;
 }
 
 function renderComposer() {
-  modelPicker.update(overviewError ? null : overview?.composerModels, {
-    locked: !overview?.profile || Boolean(pending || busy || conversation?.archived),
-    pending,
-  });
-  const unavailable = !overview?.profile || overview.paused || overview.canSend === false || Boolean(overviewError || conversationError || (chatId && !conversation) || conversation?.archived);
-  const waitingHere = pendingHere();
-  $("pending").hidden = !pending;
-  $("retry").hidden = !waitingHere || busy;
+  const { conversation, busy, pendingHere, pending, recoveryNotice } = thread;
+  const { id: chatId, automatic } = thread.selection;
+  const unavailable = !overview?.profile || overview.paused || overview.canSend === false || Boolean(overviewError || thread.historyError || (chatId && !conversation) || conversation?.archived);
+  $("pending").hidden = !pending.length;
+  $("retry").hidden = !recoveryNotice.retryVisible;
   $("retry").disabled = !overview?.profile || overview.paused || Boolean(overviewError);
-  $("recover-link").hidden = !pending || waitingHere;
-  if (pending) {
-    $("recover-link").href = chatUrl(pending.chatId, pending.automatic);
-    text("pending-text", busy ? "Submitting your message…" : waitingHere
-      ? "Submission not yet confirmed. Retry uses the same message ID." : "A message in another chat is awaiting confirmation.");
-  }
-  editor.readOnly = Boolean(pending || busy);
-  editor.disabled = unavailable && !waitingHere;
+  const target = recoveryNotice.linkSelection;
+  $("recover-link").hidden = !target;
+  if (target) $("recover-link").href = chatUrl(target.id, target.automatic, !target.automatic);
+  if (pending.length) text("pending-text", recoveryNotice.message);
+  editor.readOnly = Boolean(pendingHere);
+  editor.disabled = (!overview?.profile || Boolean(conversation?.archived)) && !pendingHere;
   const mode = $("work-mode");
   const models = overview?.composerModels;
-  const provider = modelPicker.selection?.provider ?? models?.defaultProvider;
-  const planOnly = provider === "chatgpt" || (!modelPicker.selection && provider === "openai" &&
-    !models.options.some(option => option.provider === "openai" && option.state === "available") &&
-    models.options.some(option => option.provider === "chatgpt" && option.state === "available"));
-  mode.disabled = editor.disabled || editor.readOnly || planOnly;
-  if (pending) mode.value = pending.workMode ?? "text";
-  else if (planOnly) mode.value = "text";
+  const subscriptionFirst = models?.defaultProvider === "chatgpt";
+  const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
+  const defaultMode = subscriptionFirst || !canAuthorize ? "text" : "files";
+  mode.disabled = editor.disabled || editor.readOnly;
+  mode.querySelector('option[value="files"]').disabled = !canAuthorize;
+  mode.value = thread.workMode ?? defaultMode;
+  modelPicker.update(overviewError ? null : models, {
+    locked: !overview?.profile || Boolean(pendingHere || conversation?.archived),
+    pending: pendingHere, workMode: mode.value,
+  });
+  const blockedWork = mode.value === "files" && !canAuthorize;
   const active = conversation?.messages.some(message => message.state === "running" || message.state === "queued");
-  $("send").disabled = unavailable || !modelPicker.available || busy || Boolean(pending) || (!automatic && Boolean(active)) || !editor.value.trim();
-  $("new").disabled = !overview?.profile || Boolean(pending) || busy || creatingChat;
+  $("send").disabled = unavailable || blockedWork || !modelPicker.available || busy || Boolean(pending.length || thread.awaiting) || (!automatic && Boolean(active)) || !editor.value.trim();
+  $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "Connect an inference provider to send a message." :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
-    planOnly ? "ChatGPT plan · Text replies. Authorized work requires a bounded paid model." :
+    blockedWork ? "Authorized work needs an available bounded model. Choose another model or Text reply." :
+    subscriptionFirst && !canAuthorize ? "ChatGPT plan · Text replies. Connect the capped API backup in Settings for authorized work." :
     active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
-      : $("work-mode").value === "files" ? "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
+      : $("work-mode").value === "files" ? subscriptionFirst ? "Authorized work uses the capped OpenAI API backup · Approved limits apply." : "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
       : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;
   $("new-open").disabled = $("new").disabled;
-  if (busy || pending) $("previous").disabled = $("next").disabled = true;
+  $("previous").disabled = !conversation?.olderConversationId;
+  $("next").disabled = !conversation?.newerConversationId;
   $("prompt-menu").hidden = editor.disabled || editor.readOnly;
   syncComposerPlacement();
 }
@@ -893,7 +857,7 @@ function renderComposer() {
 function syncComposerPlacement() {
   const footer = $("footer");
   const welcome = $("welcome");
-  const inline = !agentsWorkspace && !compactHeader.matches && !welcome.hidden && Boolean(overview?.profile) && !pending && !busy;
+  const inline = !agentsWorkspace && !compactHeader.matches && !welcome.hidden && Boolean(overview?.profile) && !thread.pending.length && !thread.busy;
   if (inline === (footer.parentElement === welcome)) return;
   const focused = footer.contains(document.activeElement) ? document.activeElement : null;
   const anchor = rememberScrollAnchor();
@@ -908,61 +872,32 @@ function syncComposerPlacement() {
 compactHeader.addEventListener("change", syncComposerPlacement);
 
 async function refresh() {
+  if (thread.suspended) return;
   clearTimeout(pollTimer);
   if (currentRefresh) {
     refreshAgain = true;
     return currentRefresh;
   }
-  const requestedChat = chatId;
   currentRefresh = (async () => {
-    const [summary, thread] = await Promise.allSettled([
-      get("/api/chief/overview"),
-      requestedChat ? (uuidPattern.test(requestedChat)
-        ? get(`/api/chief/conversations/${encodeURIComponent(requestedChat)}`)
-        : Promise.reject(new Error("Invalid conversation ID."))) : Promise.resolve(null),
-    ]);
-    if (summary.status === "fulfilled") {
+    try {
       const previous = overview;
-      overview = summary.value;
+      overview = await get("/api/chief/overview");
+      if (thread.suspended) return;
       if (overview.searchUnavailable && previous?.sources?.length) {
         overview.sources = previous.sources;
         overview.searchStatus = previous.searchStatus;
       }
       overviewError = "";
       document.dispatchEvent(new CustomEvent("chief-overview", { detail: overview }));
-      if (!chatId && automatic && !pending && !profileRequested && overview.conversations.length) {
-        selectChat(overview.conversations[0].id);
-        refreshAgain = true;
-      }
-    } else {
+      if (!overview.conversationsUnavailable) controller.initialize(overview.conversations[0]?.id, !profileRequested);
+    } catch {
+      if (thread.suspended) return;
       overviewError = "Couldn’t refresh workspace status.";
       document.dispatchEvent(new CustomEvent("chief-overview", { detail: overview ? { ...overview, active: [], operation: undefined,
         searchStatus: null, partial: true, stale: true } : null }));
     }
-    if (requestedChat === chatId) {
-      if (thread.status === "fulfilled") {
-        const incoming = thread.value;
-        if (incoming && earlierMessages.length) {
-          const messages = new Map([...earlierMessages, ...(conversation?.messages ?? []), ...incoming.messages].map(item => [item.id, item]));
-          conversation = { ...incoming, messages: [...messages.values()].sort((a, b) => a.createdAt - b.createdAt) };
-        } else {
-          conversation = incoming;
-          earlierCursor = incoming?.next;
-        }
-        conversationError = "";
-        if (pending && pending.chatId === chatId && conversation?.messages.some(message => message.id === pending.id)) {
-          if (editor.value === pending.text) {
-            editor.value = "";
-            resizeEditor();
-          }
-          saveDraft(pending.chatId, "");
-          if (pending.create) saveDraft("new", "");
-          setPending(null);
-          error("send-error");
-          chiefChanged();
-        }
-      } else conversationError = "Couldn’t refresh this conversation.";
-    }
+    await controller.refresh();
+    if (thread.suspended) return;
     renderOverview();
     renderConversation();
     renderNotice();
@@ -980,70 +915,40 @@ async function refresh() {
 
 function schedule() {
   clearTimeout(pollTimer);
-  if (document.hidden) return;
+  if (document.hidden || thread.suspended) return;
   const active = overview?.active.some(job => job.state === "running" || job.state === "queued") ||
-    conversation?.messages.some(message => message.state === "running" || message.state === "queued") ||
-    overview?.searchStatus?.state === "running" || overview?.operation || pending;
-  pollTimer = setTimeout(refresh, overviewError || conversationError ? 5000 : active ? 1000 : 10000);
+    thread.conversation?.messages.some(message => message.state === "running" || message.state === "queued") ||
+    overview?.searchStatus?.state === "running" || overview?.operation || thread.pending.length;
+  pollTimer = setTimeout(refresh, overviewError || thread.historyError ? 5000 : active ? 1000 : 10000);
 }
 
-function selectChat(id) {
-  chatId = id;
-  conversation = null;
-  earlierMessages = [];
-  earlierCursor = undefined;
-  conversationError = "";
-  history.replaceState(null, "", chatUrl(id, automatic));
-  restoreDraft();
-  renderConversation();
+let lastControllerError = "";
+function conversationChanged(event) {
+  if (event === "selection") {
+    const { id, automatic } = thread.selection;
+    history.replaceState(null, "", chatUrl(id, automatic, !automatic));
+    scroll.scrollTop = 0;
+  }
+  if (event === "accepted") {
+    announce("Message accepted.");
+    chiefChanged();
+  }
+  if (["selection", "accepted", "draft", "settled", "recovery"].includes(event)) restoreDraft();
+  const message = thread.composerError;
+  if (message || lastControllerError && $("send-error").textContent === lastControllerError) error("send-error", message);
+  lastControllerError = message;
+  if (event === "selection" || event === "history" || event === "earlier") {
+    renderConversation();
+    renderNotice();
+  } else renderComposer();
 }
 
 async function sendMessage() {
-  if (busy || !overview?.profile || overview.paused || overviewError || (!pending && $("send").disabled)) return;
-  if (pending && !pendingHere()) return;
-  const request = pending || { id: crypto.randomUUID(), chatId: automatic ? chatId : chatId || crypto.randomUUID(),
-    text: editor.value.trim(), automatic, create: !automatic && !chatId, modelSelection: modelPicker.selection, workMode: $("work-mode").value };
-  if (!request.text) return;
-  setPending(request);
-  busy = true;
-  error("send-error");
-  renderComposer();
-  try {
-    if (request.create && conversation?.id !== request.chatId) {
-      await post("/conversations", { id: request.chatId });
-      if (chatId !== request.chatId) selectChat(request.chatId);
-    }
-    const accepted = await post(request.automatic ? "/conversations/messages" : `/conversations/${encodeURIComponent(request.chatId)}/messages`,
-      { id: request.id, text: request.text, modelSelection: request.modelSelection, workMode: request.workMode,
-        ...(request.automatic ? { contextConversationId: request.chatId } : {}) });
-    saveDraft(request.chatId || "new", "");
-    if (request.create) saveDraft("new", "");
-    setPending(null);
-    if (accepted.conversationId !== chatId) selectChat(accepted.conversationId);
-    editor.value = "";
-    resizeEditor();
-    announce("Message accepted.");
-    chiefChanged();
-    await refresh();
-    scroll.scrollTop = scroll.scrollHeight;
-  } catch (failure) {
-    if (!pending) {
-      error("send-error");
-    } else if ((failure.status >= 400 && failure.status < 500 && failure.status !== 409 && !/could not confirm/i.test(failure.message)) ||
-        (failure.status === 409 && /connect an inference provider/i.test(failure.message))) {
-      setPending(null);
-      editor.value = request.text;
-      saveDraft(chatId || "new", request.text);
-      error("send-error", failure.message);
-    } else {
-      error("send-error", "The message may have been accepted. Check the conversation or retry the same message.");
-    }
-    await refresh();
-  } finally {
-    busy = false;
-    renderComposer();
-    if (!pending && !editor.disabled) editor.focus({ preventScroll: true });
-  }
+  if ($("send").disabled) return;
+  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, workMode: $("work-mode").value });
+  if (thread.suspended) return;
+  if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
+  await refresh();
 }
 
 function resizeEditor() {
@@ -1231,6 +1136,7 @@ async function readAvatar(file) {
 }
 
 function openEdit(mode) {
+  const { conversation } = thread;
   if (!conversation || conversation.archived) return;
   editMode = mode;
   const archive = mode === "archive";
@@ -1266,8 +1172,8 @@ $("new-open").addEventListener("click", () => {
 });
 for (const [id, targetId] of [["previous", "olderConversationId"], ["next", "newerConversationId"]]) {
   $(id).addEventListener("click", () => {
-    const target = conversation?.[targetId];
-    if (target && !pending && !busy) location.assign(chatUrl(target));
+    const target = thread.conversation?.[targetId];
+    if (target) location.assign(chatUrl(target));
   });
 }
 $("conversations-open").addEventListener("click", () => openDialog("conversations"));
@@ -1284,10 +1190,10 @@ $("archived-toggle").addEventListener("click", () => {
   renderChats();
 });
 $("unarchive").addEventListener("click", async () => {
-  if (!conversation?.archived || $("unarchive").disabled) return;
+  if (!thread.conversation?.archived || $("unarchive").disabled) return;
   $("unarchive").disabled = true;
   try {
-    await post("/conversations", { id: chatId, archive: false });
+    await post("/conversations", { id: thread.selection.id, archive: false });
     chiefChanged();
     await refresh();
   } catch {
@@ -1295,31 +1201,20 @@ $("unarchive").addEventListener("click", async () => {
   } finally { $("unarchive").disabled = false; }
 });
 $("refresh").addEventListener("click", refresh);
-$("earlier").addEventListener("click", async () => {
-  if (loadingEarlier || !earlierCursor || !chatId || !conversation) return;
-  loadingEarlier = true;
-  $("earlier").disabled = true;
-  try {
-    const page = await get(`/api/chief/conversations/${encodeURIComponent(chatId)}?before=${encodeURIComponent(earlierCursor)}`);
-    earlierMessages = [...page.messages, ...earlierMessages];
-    earlierCursor = page.next;
-    const messages = new Map([...earlierMessages, ...conversation.messages].map(item => [item.id, item]));
-    conversation = { ...conversation, messages: [...messages.values()].sort((a, b) => a.createdAt - b.createdAt) };
-    renderConversation();
-  } catch {
-    error("send-error", "Couldn’t load earlier messages. Try again.");
-  } finally {
-    loadingEarlier = false;
-    $("earlier").disabled = false;
-  }
+$("earlier").addEventListener("click", () => void controller.loadEarlier());
+$("retry").addEventListener("click", async () => {
+  if (!thread.pendingHere || $("retry").disabled) return;
+  await controller.recover(thread.pendingHere.id);
+  if (thread.suspended) return;
+  if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
+  await refresh();
 });
-$("retry").addEventListener("click", sendMessage);
-$("work-mode").addEventListener("change", renderComposer);
+$("work-mode").addEventListener("change", () => { controller.saveDraft(editor.value, $("work-mode").value); renderComposer(); });
 $("rename-open").addEventListener("click", () => { $("conversation-menu").open = false; openEdit("rename"); });
 $("archive-open").addEventListener("click", () => { $("conversation-menu").open = false; openEdit("archive"); });
 $("composer").addEventListener("submit", event => { event.preventDefault(); void sendMessage(); });
 editor.addEventListener("input", () => {
-  saveDraft(chatId || "new", editor.value);
+  controller.saveDraft(editor.value, $("work-mode").value);
   resizeEditor();
 });
 editor.addEventListener("keydown", event => {
@@ -1332,7 +1227,7 @@ for (const prompt of document.querySelectorAll("[data-prompt]")) {
   prompt.addEventListener("click", () => {
     if (editor.disabled || editor.readOnly) return;
     editor.value = prompt.dataset.prompt;
-    saveDraft(chatId || "new", editor.value);
+    controller.saveDraft(editor.value);
     $("prompt-menu").open = false;
     resizeEditor();
     editor.focus({ preventScroll: true });
@@ -1455,14 +1350,14 @@ $("profile-form").addEventListener("submit", async event => {
 });
 $("edit-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (!conversation || $("edit-save").disabled) return;
+  if (!thread.conversation || $("edit-save").disabled) return;
   const archive = editMode === "archive";
   const title = $("title-input").value.trim();
   if (!archive && !title) return;
   $("edit-save").disabled = true;
   error("edit-error");
   try {
-    await post("/conversations", { id: chatId, ...(archive ? { archive: true } : { title }) });
+    await post("/conversations", { id: thread.selection.id, ...(archive ? { archive: true } : { title }) });
     chiefChanged();
     $("edit-dialog").close();
     if (archive) location.assign(chatUrl(null));
@@ -1485,9 +1380,14 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("focus", refresh);
 window.addEventListener("pagehide", () => {
   clearTimeout(pollTimer);
-  if (agentsWorkspace && chatId) try { sessionStorage.setItem(`archipelago.agents.scroll:${chatId}`, String(scroll.scrollTop)); } catch {}
+  if (agentsWorkspace && thread.selection.id) try { sessionStorage.setItem(`archipelago.agents.scroll:${thread.selection.id}`, String(scroll.scrollTop)); } catch {}
 });
-window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); });
+window.addEventListener("pageshow", event => {
+  if (event.persisted) {
+    controller.restore();
+    void refresh();
+  }
+});
 if (window.visualViewport) {
   const fitViewport = () => {
     if (window.visualViewport.scale === 1) layout.style.setProperty("--chief-viewport", `${window.visualViewport.height}px`);
@@ -1499,9 +1399,5 @@ if (window.visualViewport) {
 
 if (location.hash === "#agents") location.replace("/agents");
 if (location.hash === "#revenue-goals") location.replace("/finance?tab=goals");
-if (pendingHere()) {
-  if (!chatId && pending.chatId) selectChat(pending.chatId);
-  editor.value = pending.text;
-  resizeEditor();
-} else restoreDraft();
+restoreDraft();
 void refresh();

@@ -82,8 +82,8 @@ export function createChatGpt(options: ResponseOptions, fallbackReason?: string)
   return createResponses(options, undefined, fallbackReason);
 }
 
-export function createOpenAi(options: ResponseOptions, budget: MonthlyBudget): OpenRouterClient {
-  return createResponses(options, budget);
+export function createOpenAi(options: ResponseOptions, budget: MonthlyBudget, fallbackReason?: string): OpenRouterClient {
+  return createResponses(options, budget, fallbackReason);
 }
 
 function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbackReason?: string): OpenRouterClient {
@@ -161,7 +161,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
           try {
-            checkMonthlySpendingReservation(db, { ...paid, maxRequestNanos: reserved });
+            checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
             throw error;
@@ -186,7 +186,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           await response.body?.cancel();
           const kind = response.status === 401 || response.status === 403 ? "auth" :
             response.status === 402 || response.status === 429 ? "budget" : "transport";
-          if (paid && [401, 402, 403, 404, 429].includes(response.status)) {
+          if ([401, 402, 403, 404, 429].includes(response.status)) {
             throw new PrimaryUnavailable(kind, `${label} returned HTTP ${response.status}.`);
           }
           throw new InferenceStop(kind, `${label} returned HTTP ${response.status}.`);

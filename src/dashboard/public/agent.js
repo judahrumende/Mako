@@ -178,9 +178,9 @@ function renderProviders(agent) {
     const item = element("li", undefined, "agent-setting");
     const identity = element("div");
     identity.append(element("h3", providerLabels[provider] ?? provider),
-      element("p", provider === "chatgpt" ? "Uses your shared ChatGPT plan allowance" : provider === "openai" ? "GPT-6 Luna · primary" : "GLM 5.3 Flash"));
+      element("p", provider === "chatgpt" ? "Preferred for text replies · Shared ChatGPT plan" : provider === "openai" ? "GPT-6 Luna · capped backup for bounded work" : "GLM 5.3 Flash"));
     if (provider === "openai" && Number.isFinite(agent.monthlyLimitNanos)) {
-      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC)`));
+      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC) · US$${(agent.maxRequestNanos / 1_000_000_000).toFixed(4)} per request`));
       if (Number.isFinite(agent.approvedPlanLimitNanos)) {
         identity.append(element("p", `Approved business-plan ceiling: US$${(agent.approvedPlanLimitNanos / 1_000_000_000).toFixed(2)}`));
       }
@@ -202,7 +202,7 @@ function renderProviders(agent) {
     tokens.textContent = `${number.format(provider.inputTokens + provider.outputTokens)} tokens`;
     const cost = document.createElement("span");
     cost.className = "finance-muted";
-    cost.textContent = provider.costNanos === null ? "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
+    cost.textContent = provider.costNanos === null ? provider.provider === "chatgpt" ? "Plan usage · cash charge unconfirmed" : "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
     row.append(label, tokens, cost);
     return row;
   }));
@@ -242,7 +242,7 @@ function renderJobs(jobs, agent) {
     const state = document.createElement("span");
     state.className = "job-state";
     state.dataset.state = job.state;
-    state.textContent = job.state.replaceAll("_", " ");
+    state.textContent = job.ownerResolved ? "Resolved by owner" : job.state.replaceAll("_", " ");
     const open = element("a", "Open job", "ws-link");
     open.href = jobPath(agent.id, job.id);
     heading.append(title, state, open);
@@ -282,35 +282,10 @@ function renderJobs(jobs, agent) {
 }
 
 function providerSettings({ provider, source, configured }) {
-  if (provider === "openai") {
-    return button(configured ? "Replace OpenAI API key" : "Connect OpenAI API", () => openQuickInput({
-      title: "Connect OpenAI API",
-      hint: "The shared workspace key is checked for GPT-6 Luna access. Your agent's monthly budget remains in effect.",
-      label: "OpenAI API key", submit: "Check and save", type: "password", required: true,
-      action: async input => {
-        const response = await fetch("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: input.value }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        input.value = "";
-        quickDialog.close();
-        await loadAgent();
-        return "";
-      },
-    }));
-  }
-  if (provider === "chatgpt") {
-    return button(configured ? "Reconnect ChatGPT" : "Continue with ChatGPT", async () => {
-      try {
-        const response = await fetch("/api/chatgpt/sign-in", { method: "POST",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ returnPath: `/agents/${id}` }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        location.assign(result.url);
-      } catch {
-        $("#review-status").textContent = "Couldn’t start ChatGPT sign-in. Please try again.";
-      }
-    });
+  if (provider === "openai" || provider === "chatgpt") {
+    const action = element("a", configured ? "Manage connection" : `Connect ${providerLabels[provider]}`, "agent-text-link");
+    action.href = "/settings#connections";
+    return action;
   }
   const keyAction = (action, title) => {
     const saving = action === "replace-key";

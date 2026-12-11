@@ -1,0 +1,480 @@
+import { get, retainJobEvidence } from "./workspace-ui.js";
+
+const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic;
+const draftKey = selection => selection.id || "new";
+const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.provider === b.provider && a.model === b.model);
+const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
+  (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
+const matchesReceipt = (request, receipt) => matches(request, receipt) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
+  receipt.workMode === request.workMode && sameModel(receipt.modelSelection, request.modelSelection) &&
+  JSON.stringify(receipt.route) === JSON.stringify(request.route);
+
+export function conversationSelection(params) {
+  const id = params.get("chat");
+  return { id, automatic: params.get("new") !== "1" && (!id || params.get("auto") === "1") };
+}
+
+function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text }) {
+  return Object.freeze({ id, text, workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+    origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText });
+}
+
+function validRequest(request) {
+  return request && uuid(request.id) && typeof request.text === "string" &&
+    (request.workMode === "files" || request.workMode === "text") &&
+    request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
+    (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
+      : request.route?.kind === "selected" && uuid(request.route.conversationId)) &&
+    (request.draft === "new" || uuid(request.draft)) && typeof request.draftText === "string";
+}
+
+function belongsHere(request, selection) {
+  return sameSelection(request.origin, selection) ||
+    (request.create && !selection.automatic && request.route.conversationId === selection.id);
+}
+
+function migrate(agentId, key) {
+  const storage = sessionStorage;
+  const read = name => {
+    try { return JSON.parse(storage.getItem(name)); } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+  const drafts = {};
+  const pending = [];
+  const migrated = [];
+  if (agentId === "chief-of-staff") {
+    const draftName = "archipelago.chief.drafts";
+    const pendingName = "archipelago.chief.pending";
+    const oldDrafts = read(draftName);
+    if (Array.isArray(oldDrafts)) for (const item of oldDrafts) {
+      if ((item?.id === "new" || uuid(item?.id)) && typeof item.text === "string") drafts[item.id] = item.text;
+    }
+    const old = read(pendingName);
+    if (old && uuid(old.id) && typeof old.text === "string" && (uuid(old.chatId) || (old.automatic && old.chatId === null))) {
+      const origin = { id: old.create ? null : old.chatId, automatic: Boolean(old.automatic) };
+      const draft = draftKey(origin);
+      pending.push(makeRequest({ ...old, origin, draft,
+        route: old.automatic ? { kind: "automatic", contextConversationId: old.chatId } : { kind: "selected", conversationId: old.chatId },
+        draftText: drafts[draft]?.trim() === old.text ? drafts[draft] : old.text }));
+    }
+    migrated.push(draftName, pendingName);
+  } else {
+    const prefix = `archipelago.worker-chat:${agentId}:`;
+    for (const name of Object.keys(storage)) {
+      if (!name.startsWith(`${prefix}draft:`)) continue;
+      const draft = name.slice(`${prefix}draft:`.length);
+      const text = read(name);
+      if ((draft === "new" || uuid(draft)) && typeof text === "string") drafts[draft] = text;
+      migrated.push(name);
+    }
+    for (const name of Object.keys(storage)) {
+      if (!name.startsWith(`${prefix}pending:`)) continue;
+      const target = name.slice(`${prefix}pending:`.length);
+      const old = read(name);
+      if (old && uuid(old.id) && typeof old.text === "string" && (target === "auto" || uuid(target))) {
+        const automatic = target === "auto";
+        const origin = { id: automatic ? old.contextConversationId ?? null : target, automatic };
+        pending.push(makeRequest({ ...old, origin, draft: draftKey(origin),
+          route: automatic ? { kind: "automatic", contextConversationId: origin.id } : { kind: "selected", conversationId: target } }));
+      }
+      migrated.push(name);
+    }
+  }
+  const stored = { drafts, draftModes: {}, pending: [...new Map(pending.filter(validRequest).map(request => [request.id, request])).values()] };
+  if (Object.keys(drafts).length || stored.pending.length) {
+    storage.setItem(key, JSON.stringify(stored));
+    for (const name of migrated) {
+      try { storage.removeItem(name); } catch { /* The committed collection takes precedence over legacy keys. */ }
+    }
+  }
+  return stored;
+}
+
+function readStorage(agentId, key) {
+  const raw = sessionStorage.getItem(key);
+  if (raw === null) return migrate(agentId, key);
+  const saved = JSON.parse(raw);
+  if (!saved || !saved.drafts || !Array.isArray(saved.pending) || !saved.pending.every(validRequest)) {
+    throw new Error("Saved conversation state unavailable.");
+  }
+  return { drafts: saved.drafts, draftModes: Object.fromEntries(Object.entries(saved.draftModes ?? {}).filter(([, mode]) => mode === "files" || mode === "text")), pending: saved.pending.map(makeRequest) };
+}
+
+function mergeHistory(previous, incoming) {
+  const retained = new Map(previous.map((message, index) => [message.id, index]));
+  const overlap = incoming.findIndex(message => retained.has(message.id));
+  const prefix = overlap === -1 || overlap > 0 ? [] : previous.slice(0, retained.get(incoming[overlap].id));
+  const updated = incoming.map(message => retainJobEvidence(previous[retained.get(message.id)], message));
+  return [...new Map([...prefix, ...updated].map(message => [message.id, message])).values()];
+}
+
+export function createConversation({ agentId, base, initialSelection, changed }) {
+  const storageKey = `archipelago.conversation:${agentId}:v1`;
+  let stored = { drafts: {}, draftModes: {}, pending: [] };
+  const volatileDrafts = new Map();
+  let selection = Object.freeze({ ...initialSelection });
+  let generation = 0, historyGeneration = 0, initialized = false;
+  let suspended = false, lifecycle = 0;
+  let conversation = null, cursor = null, loading = false, loadingEarlier = false;
+  let historyTask, historyError = "", earlierError = "", submissionError = "", storageReadError = "", storageWriteError = "";
+  let busy = false, recoveryTask, awaiting = null;
+  const outcomes = new Map();
+  const notify = event => { if (!suspended) changed(event); };
+  const pendingHere = () => stored.pending.find(request => belongsHere(request, selection));
+  const currentRequest = () => pendingHere() ?? stored.pending[0];
+  const state = {
+    get selection() { return selection; },
+    get conversation() { return conversation; },
+    get cursor() { return cursor; },
+    get loading() { return loading; },
+    get loadingEarlier() { return loadingEarlier; },
+    get historyError() { return historyError; },
+    get composerError() {
+      return storageReadError || storageWriteError ||
+        (outcomes.get(currentRequest()?.id) === "mismatch" ? "The saved message does not match this request. No new message has been sent." : "") ||
+        submissionError || earlierError;
+    },
+    get pending() { return stored.pending; },
+    get pendingHere() { return pendingHere(); },
+    get busy() { return busy; },
+    get suspended() { return suspended; },
+    get awaiting() { return awaiting; },
+    get draft() {
+      return pendingHere()?.text ?? volatileDrafts.get(draftKey(selection))?.text ?? stored.drafts[draftKey(selection)] ?? "";
+    },
+    get workMode() {
+      return pendingHere()?.workMode ?? volatileDrafts.get(draftKey(selection))?.workMode ?? stored.draftModes[draftKey(selection)];
+    },
+    get recoveryNotice() {
+      const here = pendingHere();
+      const count = stored.pending.length;
+      const request = here ?? stored.pending[0];
+      const status = outcomes.get(request?.id);
+      const prefix = count > 1 ? `${count} messages awaiting confirmation. ` : "";
+      const message = busy ? "Saving message…" : here
+        ? status === "unavailable" ? "Couldn’t check the submission. Retry uses the same message ID."
+          : status === "absent" ? "No saved message found yet. Retry uses the same message ID."
+          : "Message not yet confirmed. Retry uses the same message ID."
+        : count ? "A message in another chat is awaiting confirmation." : "";
+      return {
+        message: prefix + message,
+        retryVisible: Boolean(here && !busy),
+        linkSelection: !here && request ? request.create ? { id: request.route.conversationId, automatic: false } : request.origin : null,
+      };
+    },
+  };
+
+  function invalidateHistory() {
+    historyGeneration++;
+    historyTask = undefined;
+    loading = loadingEarlier = false;
+  }
+
+  function suspend() {
+    if (suspended) return;
+    suspended = true;
+    lifecycle++;
+    generation++;
+    invalidateHistory();
+  }
+
+  function reloadStorage() {
+    try {
+      stored = readStorage(agentId, storageKey);
+      storageReadError = "";
+      return true;
+    } catch {
+      storageReadError = "Couldn’t read saved messages. No new message can be sent until storage is available.";
+      return false;
+    }
+  }
+
+  function commit(change) {
+    if (!reloadStorage()) return false;
+    const next = { drafts: { ...stored.drafts }, draftModes: { ...stored.draftModes }, pending: [...stored.pending] };
+    change(next);
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(next));
+      stored = next;
+      storageWriteError = "";
+      return true;
+    } catch {
+      storageWriteError = "Couldn’t save conversation state on this device. Check storage before sending.";
+      return false;
+    }
+  }
+
+  function saveDraft(text, mode = state.workMode) {
+    const key = draftKey(selection);
+    if (commit(next => {
+      if (text) next.drafts[key] = text;
+      else delete next.drafts[key];
+      if (mode === "files" || mode === "text") next.draftModes[key] = mode;
+    })) volatileDrafts.delete(key);
+    else { volatileDrafts.set(key, { text, workMode: mode }); notify("storage"); }
+  }
+
+  function restore() {
+    suspended = false;
+    reloadStorage();
+    notify("draft");
+  }
+
+  function select(next) {
+    if (sameSelection(next, selection)) return;
+    selection = Object.freeze({ ...next });
+    generation++;
+    conversation = null;
+    cursor = null;
+    invalidateHistory();
+    historyError = earlierError = submissionError = "";
+    awaiting = null;
+    notify("selection");
+  }
+
+  function initialize(latestId, allowAutomatic = true) {
+    if (initialized) return;
+    reloadStorage();
+    initialized = true;
+    if (allowAutomatic && selection.automatic && !selection.id) {
+      const request = stored.pending.find(item => item.origin.automatic);
+      const id = request ? request.origin.id : latestId;
+      if (id) select({ id, automatic: true });
+    }
+    notify("draft");
+  }
+
+  async function page(id, before) {
+    if (!uuid(id)) throw new Error("Invalid conversation ID.");
+    return get(`${base}/${encodeURIComponent(id)}${before ? `?before=${encodeURIComponent(before)}` : ""}`);
+  }
+
+  function readHistory(earlier = false) {
+    if (suspended || !selection.id) return Promise.resolve();
+    if (historyTask) return historyTask;
+    if (earlier && (!cursor || !conversation)) return Promise.resolve();
+    const requested = selection.id, version = historyGeneration;
+    const previous = conversation?.messages ?? [];
+    const before = cursor;
+    loading = true;
+    loadingEarlier = earlier;
+    earlierError = "";
+    notify("loading");
+    historyTask = (async () => {
+      try {
+        const latest = await page(requested, earlier ? before : undefined);
+        if (version !== historyGeneration) return;
+        if (earlier) {
+          conversation = { ...conversation, messages: [...new Map([...latest.messages, ...previous].map(message => [message.id, message])).values()] };
+          cursor = latest.next;
+        } else {
+          let incoming = latest.messages, next = latest.next;
+          const retained = new Set(previous.map(message => message.id));
+          while (previous.length && next && !incoming.some(message => retained.has(message.id))) {
+            const older = await page(requested, next);
+            if (version !== historyGeneration) return;
+            incoming = [...older.messages, ...incoming];
+            next = older.next;
+          }
+          const messages = mergeHistory(previous, incoming);
+          cursor = previous.length && messages[0]?.id === previous[0].id ? before : next;
+          conversation = { ...latest, messages };
+          historyError = "";
+          awaiting = null;
+        }
+        notify(earlier ? "earlier" : "history");
+      } catch {
+        if (version !== historyGeneration) return;
+        if (earlier) earlierError = "Couldn’t load earlier messages. Try again.";
+        else historyError = "Couldn’t refresh this conversation.";
+        notify("history");
+      } finally {
+        if (version === historyGeneration) {
+          loading = loadingEarlier = false;
+          historyTask = undefined;
+          notify("loading");
+        }
+      }
+    })();
+    return historyTask;
+  }
+
+  function settle(request, accepted) {
+    let present = false;
+    const saved = commit(next => {
+      present = next.pending.some(item => item.id === request.id);
+      if (!present) return;
+      next.pending = next.pending.filter(item => item.id !== request.id);
+      const draftUnchanged = next.drafts[request.draft] === request.draftText &&
+        (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.workMode);
+      if (accepted) {
+        if (draftUnchanged) {
+          delete next.drafts[request.draft];
+          if (request.draft === "new") delete next.draftModes[request.draft];
+        }
+        const target = accepted.conversationId;
+        if (!Object.hasOwn(next.drafts, target) && !Object.hasOwn(next.draftModes, target)) {
+          next.draftModes[target] = request.workMode;
+        }
+      } else {
+        const target = request.create && request.route.conversationId === selection.id
+          ? request.route.conversationId : request.draft;
+        if (!Object.hasOwn(next.drafts, target) || target === request.draft && draftUnchanged) {
+          next.drafts[target] = request.text;
+          next.draftModes[target] = request.workMode;
+          if (target !== request.draft && draftUnchanged) {
+            delete next.drafts[request.draft];
+            delete next.draftModes[request.draft];
+          }
+        }
+      }
+    });
+    if (saved && present) outcomes.delete(request.id);
+    if (!saved) notify("storage");
+    return saved && present;
+  }
+
+  function confirm(request, accepted, version, fromPost = false) {
+    if (!settle(request, accepted)) return false;
+    submissionError = "";
+    if (version === generation && belongsHere(request, selection)) {
+      select({ id: accepted.conversationId, automatic: request.origin.automatic });
+      if (fromPost) awaiting = request.id;
+    }
+    if (accepted.conversationId === selection.id) {
+      invalidateHistory();
+      historyError = "Checking the saved conversation…";
+    }
+    notify("accepted");
+    return true;
+  }
+
+  async function lookup(request) {
+    try {
+      const receipt = await get(`${base}/messages/${encodeURIComponent(request.id)}`);
+      if (receipt.status === "accepted") return matchesReceipt(request, receipt) ? receipt : { status: "mismatch" };
+      if (receipt.status === "absent") return receipt;
+    } catch {}
+    return { status: "unavailable" };
+  }
+
+  async function check(request, version) {
+    const life = lifecycle;
+    const receipt = await lookup(request);
+    if (suspended || life !== lifecycle) return "unavailable";
+    outcomes.set(request.id, receipt.status);
+    if (receipt.status === "accepted") confirm(request, receipt, version);
+    return receipt.status;
+  }
+
+  async function refresh() {
+    if (suspended) return;
+    if (reloadStorage() && !busy && stored.pending.length && !recoveryTask) {
+      const version = generation;
+      recoveryTask = (async () => {
+        try {
+          await Promise.all([...stored.pending].map(request => check(request, version)));
+        } finally {
+          recoveryTask = undefined;
+          notify("recovery");
+        }
+      })();
+    }
+    notify("draft");
+    const version = historyGeneration;
+    await Promise.all([recoveryTask, readHistory()]);
+    if (version !== historyGeneration) await readHistory();
+  }
+
+  const post = (url, data) => get(url, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data), signal: AbortSignal.timeout(15000) });
+
+  async function attempt(request, retry) {
+    if (busy || suspended) return;
+    busy = true;
+    submissionError = "";
+    const life = lifecycle;
+    const departed = () => suspended || life !== lifecycle;
+    let version = generation;
+    let postingMessage = false;
+    notify("sending");
+    try {
+      if (retry) {
+        const status = await check(request, version);
+        if (departed() || status === "accepted" || status === "mismatch") return;
+      }
+      if (request.create) {
+        const created = await post(base, { id: request.route.conversationId });
+        if (departed()) return;
+        if (created.id !== request.route.conversationId) throw new Error("Conversation creation unconfirmed.");
+        if (version === generation && belongsHere(request, selection)) {
+          select({ id: created.id, automatic: false });
+          version = generation;
+        }
+      }
+      postingMessage = true;
+      const accepted = await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
+        { id: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
+          ...(request.route.kind === "automatic" ? { contextConversationId: request.route.contextConversationId } : {}) });
+      if (departed()) return;
+      if (!matches(request, accepted)) throw new Error("Message acceptance unconfirmed.");
+      confirm(request, accepted, version, true);
+    } catch (error) {
+      if (departed()) return;
+      if (error.rejection && !retry) {
+        if (settle(request, false)) submissionError = error.message;
+      } else {
+        const status = await check(request, version);
+        if (departed()) return;
+        if (postingMessage && error.rejection && status === "absent") {
+          if (settle(request, false)) submissionError = error.message;
+        } else if (status !== "accepted" && status !== "mismatch") submissionError = error.rejection
+          ? `${error.message} The earlier submission is still unconfirmed.`
+          : "The message may have been accepted. Check the conversation or retry the same message.";
+      }
+    } finally {
+      // Finish any in-flight read, then fetch again after the write or recovery.
+      if (!departed()) {
+        if (historyTask) await historyTask;
+        await readHistory();
+      }
+      busy = false;
+      if (!suspended) notify("settled");
+    }
+  }
+
+  async function submit({ text, workMode, modelSelection }) {
+    if (busy || suspended || recoveryTask || !text.trim()) return;
+    if (!reloadStorage() || stored.pending.length || state.draft !== text) { notify("draft"); return; }
+    const origin = selection;
+    const create = !origin.automatic && !origin.id;
+    const route = origin.automatic ? { kind: "automatic", contextConversationId: origin.id }
+      : { kind: "selected", conversationId: origin.id || crypto.randomUUID() };
+    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create,
+      draft: draftKey(origin) });
+    if (!commit(next => {
+      next.drafts[request.draft] = text;
+      next.draftModes[request.draft] = workMode;
+      next.pending.push(request);
+    })) { notify("storage"); return; }
+    volatileDrafts.delete(request.draft);
+    await attempt(request, false);
+  }
+
+  async function recover(id) {
+    if (busy || suspended) return;
+    if (recoveryTask) await recoveryTask;
+    if (busy || suspended || !reloadStorage()) { notify("draft"); return; }
+    const request = stored.pending.find(item => item.id === id);
+    if (!request) { notify("draft"); return; }
+    await attempt(request, true);
+  }
+
+  window.addEventListener("beforeunload", suspend);
+  window.addEventListener("pagehide", suspend);
+  reloadStorage();
+  return { state, select, initialize, refresh, restore, loadEarlier: () => readHistory(true), saveDraft, submit, recover };
+}

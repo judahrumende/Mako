@@ -128,24 +128,37 @@ export function remainingMonthlyAllowance(db: Database.Database, budget: Monthly
     (budget.approvedPlanLimitNanos ?? Infinity) - totals.lifetime));
 }
 
-export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget): void {
+export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget, reservationNanos = budget.maxRequestNanos): void {
   const totals = monthlySpendingTotals(db, budget.maxRequestNanos);
-  if (totals.monthly + budget.maxRequestNanos > budget.monthlyLimitNanos) {
+  if (totals.monthly + reservationNanos > budget.monthlyLimitNanos) {
     throw new InferenceStop("budget", "OpenAI API monthly spending limit reached.");
   }
-  if (budget.approvedPlanLimitNanos !== undefined && totals.lifetime + budget.maxRequestNanos > budget.approvedPlanLimitNanos) {
+  if (budget.approvedPlanLimitNanos !== undefined && totals.lifetime + reservationNanos > budget.approvedPlanLimitNanos) {
     throw new InferenceStop("budget", "OpenAI API approved business plan spending limit reached.");
   }
 }
 
-export function jobAttempts(db: Database.Database, jobId: string) {
-  return db.prepare(`SELECT attempt_id AS id, provider, purpose, status, started_at AS startedAt,
-    requested_model AS requestedModel, reported_model AS reportedModel, model AS recordedModel,
-    fallback_reason AS fallbackReason, failure_reason AS failureReason, answered,
-    input_tokens AS inputTokens, output_tokens AS outputTokens, reported_total_tokens AS totalTokens,
-    cached_tokens AS cachedTokens, reasoning_tokens AS reasoningTokens, cost_nanos AS costNanos,
-    reserved_cost_nanos AS reservedCostNanos, reported_request_id AS requestId
-    FROM provider_usage WHERE job_id = ? ORDER BY rowid`).all(jobId);
+export interface JobAttempt {
+  id: string; provider: string; purpose: string; status: string; startedAt: string;
+  requestedModel: string | null; reportedModel: string | null; recordedModel: string;
+  fallbackReason: string | null; failureReason: string | null; answered: number | null;
+  inputTokens: number | null; outputTokens: number | null; totalTokens: number | null;
+  cachedTokens: number | null; reasoningTokens: number | null; costNanos: number | null;
+  reservedCostNanos: number | null; requestId: string | null;
+}
+
+export function jobAttempts(db: Database.Database, jobId: string, limit?: number): JobAttempt[] {
+  const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(provider_usage)").all().map(row => row.name));
+  const optional = (column: string, alias: string) => `${columns.has(column) ? column : "NULL"} AS ${alias}`;
+  const rows = db.prepare<[string, number], JobAttempt>(`SELECT attempt_id AS id, ${columns.has("provider") ? "provider" : "'openrouter' AS provider"},
+    purpose, status, started_at AS startedAt,
+    ${optional("requested_model", "requestedModel")}, ${optional("reported_model", "reportedModel")}, model AS recordedModel,
+    ${optional("fallback_reason", "fallbackReason")}, ${optional("failure_reason", "failureReason")}, ${optional("answered", "answered")},
+    ${optional("input_tokens", "inputTokens")}, ${optional("output_tokens", "outputTokens")}, ${optional("reported_total_tokens", "totalTokens")},
+    ${optional("cached_tokens", "cachedTokens")}, ${optional("reasoning_tokens", "reasoningTokens")}, ${optional("cost_nanos", "costNanos")},
+    ${optional("reserved_cost_nanos", "reservedCostNanos")}, ${optional("reported_request_id", "requestId")}
+    FROM provider_usage WHERE job_id = ? ORDER BY rowid DESC LIMIT ?`).all(jobId, limit ?? -1);
+  return rows.reverse();
 }
 
 export function readUsage(db: Database.Database, since = "") {

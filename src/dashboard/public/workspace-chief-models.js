@@ -42,6 +42,7 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
   let catalog;
   let pending;
   let locked = true;
+  let workMode = "text";
   let signature;
   let connecting = false;
   let refreshing = false;
@@ -49,15 +50,20 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
 
   const selectedOption = () => {
     const choice = pending ? pending.modelSelection : selection;
-    return choice ? catalog?.options.find(option => sameChoice(option, choice))
-      : catalog?.options.find(option => option.provider === catalog.defaultProvider && option.model === catalog.defaultModel);
+    if (choice) return catalog?.options.find(option => sameChoice(option, choice));
+    if (workMode === "files" && catalog?.defaultProvider === "chatgpt" && catalog.canAuthorizeWork) {
+      return catalog.options.find(option => option.provider === "openai" && option.state === "available");
+    }
+    const preferred = catalog?.options.find(option => option.provider === catalog.defaultProvider && option.model === catalog.defaultModel);
+    return preferred?.state === "available" || !catalog?.fallbackAvailable ? preferred
+      : catalog.options.find(option => option.provider === "openai" && option.state === "available");
   };
 
   function available() {
     const option = selectedOption();
     if (option?.state === "available") return true;
-    return !(pending ? pending.modelSelection : selection) && catalog?.defaultProvider === "openai" &&
-      catalog.options.some(item => item.provider === "chatgpt" && item.state === "available");
+    return !(pending ? pending.modelSelection : selection) && catalog?.defaultProvider === "chatgpt" &&
+      catalog.fallbackAvailable;
   }
 
   function renderTrigger() {
@@ -132,7 +138,7 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
   }
 
   function renderList() {
-    const next = JSON.stringify([catalog, selection, connecting, refreshing, modelRefreshFailed]);
+    const next = JSON.stringify([catalog, selection, workMode, connecting, refreshing, modelRefreshFailed]);
     if (next === signature) return;
     signature = next;
     const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.modelKey : null;
@@ -142,7 +148,8 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
       return;
     }
     const current = selectedOption();
-    const sections = Object.keys(names).map(provider => {
+    const providers = [...new Set([catalog.defaultProvider, ...catalog.options.map(option => option.provider)])];
+    const sections = providers.map(provider => {
       const heading = el("h3", "", names[provider]);
       const section = el("section", "chief-model-section", heading);
       const options = catalog.options.filter(option => option.provider === provider);
@@ -165,7 +172,10 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
         row.setAttribute("aria-label", `${modelName(option.model)} · ${names[provider]} · ${effortName(option)}`);
         section.append(row);
         if (option.state !== "available") section.append(el("p", "chief-model-empty", option.reason));
-        else if (checked && !selection) section.append(el("p", "chief-model-empty", provider === "openai" ? "Configured default · ChatGPT fallback" : "Configured default"));
+        else if (checked && !selection) section.append(el("p", "chief-model-empty",
+          provider === "openai" && workMode === "files" ? "Authorized work · Capped API" :
+            provider === "openai" && catalog.defaultProvider === "chatgpt" ? "Capped API backup · ChatGPT unavailable" :
+            provider === "chatgpt" && catalog.fallbackAvailable ? "Preferred · Capped API backup" : "Configured default"));
       }
       if (provider === "chatgpt" && options.some(option => option.state === "available" || option.reason?.startsWith("No eligible"))) {
         const refresh = button("Refresh account models", refreshAccountModels, "chief-model-reset");
@@ -222,6 +232,7 @@ export function createChiefModelPicker({ trigger, dialog, onChange, onRefresh, r
       catalog = nextCatalog;
       pending = state.pending;
       locked = state.locked;
+      workMode = state.workMode;
       renderTrigger();
       if (locked && dialog.open) dialog.close();
       else if (dialog.open) renderList();

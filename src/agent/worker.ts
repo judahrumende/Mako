@@ -1,13 +1,13 @@
 import path from "node:path";
 import Database from "better-sqlite3";
-import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
+import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
 import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
-import { createOpenRouter, InferenceStop } from "../inference/openrouter.js";
-import { createChatGpt, createOpenAi, PrimaryUnavailable } from "../inference/chatgpt.js";
-import { openAiLimits } from "../inference/openai-session.js";
-import { chatGptStatus } from "../inference/chatgpt-session.js";
+import { createOpenRouter, InferenceStop, ProviderUnavailable } from "../inference/openrouter.js";
+import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
+import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
+import { openAiStatus } from "../inference/openai-session.js";
 import { requireChiefModel, type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
 import { runLocalAutomaton } from "./local-loop.js";
@@ -23,7 +23,8 @@ import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../d
 import { initializeChiefActivity, recordChiefActivity, saveResponseDraft } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
-import { delegatedExecutionBlock, delegatedPaymentBlock, delegatedWorkerTask } from "../dashboard/delegation-service.js";
+import { delegatedExecutionBlock, delegatedPaymentBlock } from "../dashboard/delegation-service.js";
+import { delegatedWorkerTask } from "../dashboard/delegation-records.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -64,15 +65,16 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
   loadAgent(directory);
   const result = await withWorkerLock(directory, async lease => {
     const config = loadAgent(directory);
-    if (unattended && (fleetPaused() || !canRunUnattended(config))) return { state: "idle" as const };
+    const policy = approvedModelSpending(config);
+    if (unattended && (fleetPaused() || !policy.monetary?.automatic)) return { state: "idle" as const };
     return withExecutionSlot(fleetDirectory(), async () => {
       const selection = dashboardRun?.kind === "chief-chat" ? dashboardRun.modelSelection : undefined;
       const runWithProvider = (provider = () => providerOptions(config, directory)) =>
-        runClaimedWork(id, directory, config, lease, unattended, dashboardRun, provider);
-      const run = () => (selection?.provider ?? config.providerChain[0]) === "openrouter"
+        runClaimedWork(id, directory, config, policy, lease, unattended, dashboardRun, provider);
+      const run = () => (selection?.provider ?? policy.preferred) === "openrouter"
         ? withOpenRouterAdmission(id, config, directory, runWithProvider)
         : runWithProvider();
-      const usesSharedAccount = config.providerChain[0] !== "openrouter" ||
+      const usesSharedAccount = policy.preferred !== "openrouter" ||
         selection?.provider === "chatgpt";
       return usesSharedAccount ? withProviderAccount(fleetDirectory(), "read", run) : run();
     });
@@ -80,7 +82,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
   return result ?? { state: "busy" };
 }
 
-async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, lease: WorkerLease,
+async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, policy: ApprovedModelSpending, lease: WorkerLease,
   unattended: boolean, dashboardRun: DashboardRun | undefined, openRouterProvider: () => OpenRouterProvider): Promise<WorkResult> {
     const db = createDatabase(stateFile(directory));
     const abort = new AbortController();
@@ -95,6 +97,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const interrupted = jobs.running();
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
+      if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
       const now = Date.now();
       if (dashboardRun && (fleetPaused() || jobs.pauseReason() || jobs.reviews().length)) {
         return { state: "idle" as const, error: "Resolve reviews and unpause before running a job." };
@@ -179,8 +182,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           if (id !== "chief-of-staff") throw new InferenceStop("auth", "Model selection is available only for Chief conversations.");
           requireChiefModel(selection, config, directory);
         }
-        const providerId = selection?.provider ?? config.providerChain[0];
-        if (fileWork && providerId === "chatgpt") {
+        const boundedWork = Boolean(fileWork || !dashboardRun || !dashboardRun.kind && policy.monetary);
+        const providerId = selection?.provider ?? (boundedWork ? policy.monetary?.provider : policy.preferred);
+        if (!providerId || boundedWork && providerId === "chatgpt") {
           throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
         }
         if (fileWork && !process.env.ARCHIPELAGO_FIXTURE_URL && !config.unattended) {
@@ -190,32 +194,27 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (providerId !== "openrouter" && process.env.ARCHIPELAGO_FIXTURE_URL) {
           throw new InferenceStop("auth", "OpenAI inference is unavailable in fixture mode.");
         }
+        const paid = policy.monetary?.provider === "openai" ? policy.monetary : undefined;
         const inference = providerId === "openai" ? (() => {
-          const monthlyLimitNanos = config.monthlyLimitNanos ?? openAiLimits.monthlyLimitNanos;
-          const approvedPlanLimitNanos = config.businessAssignment
-            ? config.businessAssignment.workerCapUsdCents * 10_000_000 : undefined;
-          const primary = createOpenAi(inferenceOptions, {
-            monthlyLimitNanos, approvedPlanLimitNanos,
-            maxRequestNanos: Math.min(monthlyLimitNanos, approvedPlanLimitNanos ?? monthlyLimitNanos,
-              config.unattended ? config.unattended.maxRequestNanos : openAiLimits.maxRequestNanos),
-          });
-          if (selection || fileWork) return primary;
-          let backup: ReturnType<typeof createChatGpt> | undefined;
+          if (!paid || paid.budget.maxRequestNanos <= 0) throw new InferenceStop("budget", "No approved OpenAI API spending limit.");
+          if (!openAiStatus().connected) throw new InferenceStop("auth", "Connect the capped OpenAI API backup in Settings.");
+          return createOpenAi(inferenceOptions, paid.budget);
+        })() : providerId === "chatgpt" ? (() => {
+          const primary = createChatGpt({ ...inferenceOptions, requestedModel: selection?.model });
+          if (selection || boundedWork || !paid?.automatic) return primary;
           return {
             ...primary,
             async chat(...args: Parameters<typeof primary.chat>) {
-              if (backup) return backup.chat(...args);
               try {
                 return await primary.chat(...args);
               } catch (error) {
-                if (!(error instanceof PrimaryUnavailable) || !chatGptStatus().connected) throw error;
+                if (!(error instanceof ProviderUnavailable) || !openAiStatus().connected) throw error;
                 active();
-                backup = createChatGpt(inferenceOptions, error.message);
-                return backup.chat(...args);
+                return createOpenAi(inferenceOptions, paid.budget, error.message).chat(...args);
               }
             },
           };
-        })() : providerId === "chatgpt" ? createChatGpt({ ...inferenceOptions, requestedModel: selection?.model }) :
+        })() :
           createOpenRouter({ ...inferenceOptions, ...openRouterProvider(),
             boundRequestCost: Boolean(fileWork),
             requestCeilingNanos: (unattended || fileWork) && config.unattended ? config.unattended.maxRequestNanos : undefined });
@@ -251,8 +250,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           ...config,
           instructions: [
             config.instructions,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(config.providerChain[0]) : "",
-            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, config.providerChain[0]) : "",
+            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
+            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
           role: !dashboardRun && assignment ? { fleet, assignment } : undefined, catalogReport: !!report, draftOnly: !!dashboardRun,

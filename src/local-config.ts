@@ -6,7 +6,7 @@ import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
 import { agentDirectory, fleetDirectory } from "./fleet-paths.js";
 import { parseBusinessAssignment, type BusinessAssignment } from "./business-playbook.js";
-import { openAiLimits, openAiStatus } from "./inference/openai-session.js";
+import { approvedModelSpending, openAiLimits } from "./inference/approved-model-spending.js";
 
 export { agentDirectory, fleetDirectory, legacyDirectory } from "./fleet-paths.js";
 
@@ -32,7 +32,7 @@ export interface AgentConfig {
 export type ProviderId = "openrouter" | "chatgpt" | "openai";
 
 export function canRunUnattended(config: AgentConfig): boolean {
-  return config.providerChain[0] !== "chatgpt" && config.unattended !== false;
+  return approvedModelSpending(config).monetary?.automatic ?? false;
 }
 
 export interface NewAgentInput {
@@ -80,8 +80,8 @@ export function loadAgent(directory: string): AgentConfig {
   }
   const wasOpenRouter = savedChain.length === 1 && savedChain[0] === "openrouter";
   const isChatGpt = savedChain.length === 1 && savedChain[0] === "chatgpt";
-  const isOpenAi = savedChain.length === 2 && savedChain[0] === "openai" && savedChain[1] === "chatgpt";
-  if (businessAssignment && (businessAssignment.workerCapUsdCents === 0) !== isChatGpt) throw new Error("The worker provider does not match the approved business plan.");
+  const isOpenAi = savedChain.length === 2 && savedChain.includes("openai") && savedChain.includes("chatgpt");
+  if (businessAssignment && !isOpenAi && (businessAssignment.workerCapUsdCents === 0) !== isChatGpt) throw new Error("The worker provider does not match the approved business plan.");
   if (businessAssignment && !isOpenAi && businessAssignment.workerCapUsdCents > 100) throw new Error("The approved worker cap exceeds the legacy provider limit.");
   const monthlyLimitNanos = isOpenAi
     ? integer(data.monthlyLimitNanos ?? configuredLifetime, "monthly limit", 1_000_000_000_000)
@@ -99,7 +99,7 @@ export function loadAgent(directory: string): AgentConfig {
     keyEnv: wasOpenRouter || isChatGpt || isOpenAi ? data.keyEnv : `${data.keyEnv}_OPENROUTER`,
     createdAt: typeof data.createdAt === "number" && Number.isSafeInteger(data.createdAt) &&
       data.createdAt > 0 ? data.createdAt : undefined,
-    providerChain: isOpenAi ? ["openai", "chatgpt"] : [isChatGpt ? "chatgpt" : "openrouter"], lifetimeLimitNanos,
+    providerChain: isOpenAi ? ["chatgpt", "openai"] : [isChatGpt ? "chatgpt" : "openrouter"], lifetimeLimitNanos,
     dailyLimitNanos: Math.min(configuredDailyLimitNanos, lifetimeLimitNanos),
     ...(monthlyLimitNanos !== undefined ? { monthlyLimitNanos } : {}),
     maxTurns: integer(data.maxTurns, "turn limit", 12),
@@ -125,8 +125,9 @@ export function setUnattended(directory: string, limits?:
   { dailyLimitNanos: number; lifetimeLimitNanos: number; maxRequestNanos: number }): void {
   const config = loadAgent(directory);
   if (limits) {
-    if (config.providerChain[0] === "chatgpt") throw new Error("ChatGPT plan jobs require a manual start while provider request caps are unavailable.");
-    if (config.providerChain[0] === "openai") {
+    const monetary = approvedModelSpending(config).monetary;
+    if (!monetary) throw new Error("ChatGPT plan jobs require a manual start while provider request caps are unavailable.");
+    if (monetary.provider === "openai") {
       if (!("monthlyLimitNanos" in limits)) throw new Error("OpenAI uses a monthly spending limit.");
       config.monthlyLimitNanos = integer(limits.monthlyLimitNanos, "monthly limit", 1_000_000_000_000);
       config.unattended = { maxRequestNanos: integer(limits.maxRequestNanos, "request ceiling", Math.min(config.monthlyLimitNanos, 1_000_000_000)) };
@@ -175,7 +176,7 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
   const config: AgentConfig = {
     name, instructions, keyEnv: `ARCHIPELAGO_KEY_${id.toUpperCase().replaceAll("-", "_")}`,
     createdAt: Date.now(),
-    providerChain: provider === "openai" ? ["openai", "chatgpt"] : [provider],
+    providerChain: provider === "openai" ? ["chatgpt", "openai"] : [provider],
     dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxTurns: 6,
     ...jobDefaults,
     ...(openRouterKey || provider === "chatgpt" ? { unattended: false } : {}),
@@ -243,7 +244,6 @@ export async function createConfiguredAgent(input: NewAgentInput): Promise<strin
   if (input.provider === "chatgpt" || input.provider === "openai") {
     const { chatGptStatus } = await import("./inference/chatgpt-session.js");
     if (!chatGptStatus().connected) throw new Error("Connect your ChatGPT account first.");
-    if (input.provider === "openai" && !openAiStatus().connected) throw new Error("Connect OpenAI API first.");
     return saveNewAgent({ id, name, instructions, provider: input.provider, businessAssignment: input.businessAssignment, proposalJobId: input.proposalJobId });
   }
   const openRouterKey = input.openRouterKey?.trim();

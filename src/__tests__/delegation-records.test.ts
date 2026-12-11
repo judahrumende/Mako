@@ -5,8 +5,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chromium } from "playwright";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
-import { agentConversation, chiefConversation, submitChiefMessage, updateChiefConversation, withConversationAgent } from "../dashboard/chief-service.js";
-import { delegateWork, reconcileDelegations } from "../dashboard/delegation-service.js";
+import { agentConversation, chiefConversation } from "../dashboard/chief-service.js";
+import { submitAgentMessage, updateAgentConversation } from "../dashboard/conversation-admission.js";
+import { withConversationAgent } from "../dashboard/conversation-records.js";
+import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../dashboard/delegation-service.js";
 import { inspectDelegatedFile } from "../dashboard/delegated-files.js";
 import { conversationFileExecutor } from "../agent/conversation-files.js";
 import { JobStore } from "../state/jobs.js";
@@ -28,7 +30,7 @@ beforeEach(async () => {
     setUnattended(agentDirectory(id), { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
   }
   chat = randomUUID();
-  updateChiefConversation({ id: chat });
+  updateAgentConversation(chief, { id: chat });
 });
 
 afterEach(() => {
@@ -38,7 +40,7 @@ afterEach(() => {
 
 function assign(task: string, conversationId = chat) {
   const id = randomUUID();
-  submitChiefMessage(conversationId, { id, text: task, workMode: "files" });
+  submitAgentMessage(chief, conversationId, { id, text: task, workMode: "files" });
   return withConversationAgent(chief, db => {
     const jobs = new JobStore(db);
     const job = jobs.get(`chief-chat-${id}`)!;
@@ -62,7 +64,7 @@ it("groups related reworded assignments without merging unrelated work or a sepa
   const refinement = assign("Add shipping terms to Acme supplier prices.");
   const different = assign("Draft Northwind launch announcement.");
   const other = randomUUID();
-  updateChiefConversation({ id: other });
+  updateAgentConversation(chief, { id: other });
   const independent = assign("Research Acme supplier prices.", other);
   expect(followup.workerConversationId).toBe(initial.workerConversationId);
   expect(moreSpecific.workerConversationId).toBe(initial.workerConversationId);
@@ -79,6 +81,87 @@ it("does not merge ambiguous independent assignment identities", () => {
   expect(separate.workerConversationId).not.toBe(first.workerConversationId);
   expect(ambiguous.workerConversationId).not.toBe(first.workerConversationId);
   expect(ambiguous.workerConversationId).not.toBe(separate.workerConversationId);
+});
+
+it("recovers a committed Worker admission after an interrupted Chief link and notifies the Chief once", () => {
+  const id = randomUUID();
+  const task = "Prepare office inventory notes.";
+  submitAgentMessage(chief, chat, { id, text: task, workMode: "files" });
+  const assignment = withConversationAgent(chief, db => {
+    const jobs = new JobStore(db);
+    const queued = jobs.get(`chief-chat-${id}`)!;
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(id, queued.prompt, now, now + 60_000, "chief-chat")!;
+    const scope = fileWorkScope(db, claim.id)!;
+    const row = delegateWork(db, scope, "alpha", task, () => {
+      jobs.markEffect(claim);
+      db.exec(`CREATE TRIGGER interrupt_link BEFORE UPDATE OF workerConversationId ON chief_delegations
+        BEGIN SELECT RAISE(ABORT, 'Link temporarily unavailable'); END;`);
+    });
+    expect(row).toMatchObject({ state: "pending", workerConversationId: null });
+    jobs.complete(claim, "Assignment requested.");
+    return row;
+  });
+  withConversationAgent("alpha", db => {
+    expect(new JobStore(db).get(assignment.workerJobId)?.state).toBe("queued");
+    expect(db.prepare("SELECT COUNT(*) FROM chief_messages").pluck().get()).toBe(1);
+  });
+  withConversationAgent(chief, db => db.exec("DROP TRIGGER interrupt_link"));
+  reconcileDelegations();
+  reconcileDelegations();
+  const linked = chiefConversation(chat).messages[0]?.delegations[0];
+  expect(linked).toMatchObject({ id: assignment.id, state: "queued", workerConversationId: expect.any(String) });
+  writeOutput(assignment, "inventory.md", "Inventory complete.");
+  reconcileDelegations();
+  reconcileDelegations();
+  const messages = chiefConversation(chat).messages;
+  expect(messages).toHaveLength(2);
+  expect(messages[0]?.delegations[0]).toMatchObject({ id: assignment.id, state: "succeeded", output: "Output written." });
+  expect(messages[1]).toMatchObject({ id: assignment.resultMessageId, jobExists: true });
+  withConversationAgent("alpha", db => {
+    expect(db.prepare("SELECT COUNT(*) FROM chief_messages").pluck().get()).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) FROM agent_jobs").pluck().get()).toBe(1);
+  });
+});
+
+it("links direct owner intervention and records a stale Chief revision as blocked without creating a job", () => {
+  const assignment = assign("Prepare office inventory notes.");
+  writeOutput(assignment, "inventory.md", "Initial notes.");
+  reconcileDelegations();
+  const conversationId = assignment.workerConversationId!;
+  const owner = { id: randomUUID(), text: "Include the supplies in the back room.", workMode: "files" };
+  expect(submitAgentMessage("alpha", conversationId, owner)).toEqual({ id: owner.id, conversationId });
+  expect(submitAgentMessage("alpha", conversationId, owner)).toEqual({ id: owner.id, conversationId });
+
+  const revision = withConversationAgent(chief, db => {
+    const jobs = new JobStore(db);
+    const review = jobs.get(`chief-chat-${assignment.resultMessageId}`)!;
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(assignment.resultMessageId, review.prompt, now, now + 60_000, "chief-chat")!;
+    const scope = fileWorkScope(db, claim.id)!;
+    const row = reviseDelegatedWork(db, scope, assignment.id, "Add the cupboard count.", () => jobs.markEffect(claim));
+    expect(row).toMatchObject({ parentId: assignment.id, state: "blocked", workerConversationId: conversationId });
+    expect(row.error).toContain("no longer the latest completed Worker turn");
+    expect(reviseDelegatedWork(db, scope, assignment.id, row.task, () => {
+      throw new Error("A retry must not record another effect.");
+    }).id).toBe(row.id);
+    jobs.complete(claim, "Owner instruction takes precedence.");
+    return row;
+  });
+  reconcileDelegations();
+  reconcileDelegations();
+  const worker = agentConversation("alpha", conversationId).messages;
+  expect(worker).toHaveLength(3);
+  expect(worker[1]).toMatchObject({ id: owner.id, sender: "You", delegation: { parentId: assignment.id } });
+  expect(worker[2]).toMatchObject({ id: revision.workerMessageId, state: "failed", jobExists: false, delegation: { parentId: assignment.id } });
+  withConversationAgent("alpha", db => {
+    expect(new JobStore(db).get(revision.workerJobId)).toBeUndefined();
+    expect(fileWorkScope(db, revision.workerJobId)).toBeUndefined();
+  });
+  const recorded = chiefConversation(chat).messages[0]?.delegations;
+  expect(recorded).toContainEqual(expect.objectContaining({
+    requestedBy: "owner", parentId: assignment.id, workerMessageId: owner.id, workerConversationId: conversationId,
+  }));
 });
 
 it("records an owner-resolved Worker job without inventing a committed Worker response", async () => {
@@ -122,6 +205,11 @@ it("records an owner-resolved Worker job without inventing a committed Worker re
     await page.goto(`${origin}/agents?bot=alpha&chat=${assignment.workerConversationId}`);
     await page.getByText("Marked succeeded by owner · No committed response", { exact: true }).waitFor();
     expect(await page.getByText("Response completed", { exact: true }).count()).toBe(0);
+    await page.goto(`${origin}/jobs/alpha/${assignment.workerJobId}`);
+    await expect.poll(() => page.locator(".ws-run-label").textContent()).toBe("Marked succeeded by owner · No committed response");
+    expect(await page.getByRole("button", { name: "Copy result" }).isVisible()).toBe(false);
+    await page.goto(`${origin}/jobs?agent=alpha&group=finished`);
+    await page.locator(".ws-status").filter({ hasText: /^Resolved by owner$/ }).waitFor();
   } finally {
     await browser.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
