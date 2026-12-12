@@ -1,3 +1,5 @@
+@import "./workspace-numbers.css";
+
 :root:has(.workspace-ui) {
   font-size: 100%;
   --ws-toolbar-height: var(--app-header);
@@ -683,7 +685,7 @@ a.ws-row:hover { background: var(--ws-select); }
 .ws-chief-workspace > summary::after { content: ""; width: .45rem; height: .45rem; border-bottom: 1.5px solid; border-right: 1.5px solid; transform: rotate(45deg); transition: transform .18s ease; }
 .ws-chief-workspace[open] > summary::after { transform: rotate(225deg); }
 .workspace-ui .ws-panel-section h2 { color: var(--ws-muted); font-size: var(--text-meta); padding: .25rem .5rem; }
-.ws-panel-section ul, .ws-search-results { margin: 0; padding: 0; list-style: none; }
+.ws-panel-section ul { margin: 0; padding: 0; list-style: none; }
 .ws-panel-row { display: flex; align-items: center; gap: .125rem; min-width: 0; }
 .ws-panel-link { display: grid; align-content: center; flex: 1; gap: .0625rem; min-width: 0; min-height: 44px; padding: .25rem .5rem; border-radius: var(--radius-lg); }
 .ws-panel-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -749,11 +751,6 @@ a.ws-row:hover { background: var(--ws-select); }
 }
 .ws-search[open] { display: flex; flex-direction: column; }
 .ws-search > header { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
-.ws-search > input { width: 100%; margin: .375rem 0; }
-#ws-search-results { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .25rem; margin: -.25rem; }
-.ws-search-results a { min-height: 44px; }
-.ws-search-results a > span { overflow-wrap: anywhere; white-space: normal; }
-.ws-search-group { color: var(--ws-muted); font-size: var(--text-meta); margin-block: .625rem .25rem; }
 @media (forced-colors: active) {
   .ws-panel-link[aria-current], .ws-pin-control[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
 }

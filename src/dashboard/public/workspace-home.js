@@ -1,3 +1,4 @@
+import { audNumber, setNumber } from "./workspace-numbers.js";
 import { observeWorking, refreshChiefOverview, workingAgents, workingLabel } from "./workspace-activity.js";
 import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobTarget, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
@@ -8,7 +9,6 @@ const readInterval = 10_000;
 const financeInterval = 30_000;
 const countLabel = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const money = cents => Number.isFinite(cents) ? aud(cents) : "Unavailable";
-const usd = nanos => `USD ${(nanos / 1e9).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 9 })}`;
 const status = (label, state, mark) => {
   const node = el("span", "ac-status", el("span", `ac-mark ${mark}`, ""), label);
   node.dataset.state = state;
@@ -61,14 +61,15 @@ function metric(label, value, description) {
 }
 
 function modelCosts(growth, fleet) {
-  if (!Array.isArray(growth?.providerCosts)) return ["Unavailable", "Couldn’t check recorded model costs."];
+  if (!Array.isArray(growth?.providerCosts)) return { usd: null, note: "Couldn’t check recorded model costs." };
   const known = growth.providerCosts.filter(charge => Number.isFinite(charge.costNanos));
   const incomplete = growth.providerCosts.length !== known.length || !fleet || fleet.agents.some(agent => agent.state === "unavailable");
   const total = known.reduce((sum, charge) => sum + charge.costNanos, 0);
-  return [
-    incomplete && !known.length ? "Unconfirmed" : usd(total),
-    incomplete ? "Reported amounts only · some charges unconfirmed." : "Recorded amounts to date · includes API estimates.",
-  ];
+  return {
+    usd: incomplete && !known.length ? null : total / 1e9,
+    unavailable: "Unconfirmed",
+    note: incomplete ? "Reported amounts only · some charges unconfirmed." : "Recorded amounts to date · includes API estimates.",
+  };
 }
 
 function workRow(job, stale) {
@@ -211,6 +212,9 @@ export async function mountHome(root) {
     el("div", "owner-home-title", el("h1", "", "Home"), operating, updated, decisionLink), autopilotControl);
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
+  const receipts = el("span");
+  const purchases = el("span");
+  const modelCostsValue = el("span");
   const period = el("select", "", new Option("Last 7 days", "7"), new Option("Last 30 days", "30"));
   const trend = panel("Confirmed receipt trend", el("label", "owner-home-period", el("span", "", "Period"), period));
   const chart = el("div", "owner-home-chart");
@@ -292,11 +296,15 @@ export async function mountHome(root) {
     const fleet = value("fleet");
     const growth = value("growth");
     const finances = fleet?.finances;
-    const [modelAmount, modelNote] = modelCosts(growth, fleet);
+    const model = modelCosts(growth, fleet);
     const receiptNote = Number.isFinite(finances?.grossCents) ? stale("fleet") ? "Last confirmed fleet total" : "Current fleet · reversals excluded" : "Receipt total unavailable";
-    headline.replaceChildren(metric("Confirmed receipts", money(finances?.grossCents), receiptNote),
-      metric("Paid purchases", money(finances?.spentCents), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
-      metric("Model costs", modelAmount, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : modelNote),
+    setNumber(modelCostsValue, model.usd, {
+      format: { style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 9 },
+      stale: stale("growth"), unavailable: model.unavailable,
+    });
+    headline.replaceChildren(metric("Confirmed receipts", audNumber(finances?.grossCents, receipts, stale("fleet")), receiptNote),
+      metric("Paid purchases", audNumber(finances?.spentCents, purchases, stale("fleet")), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
+      metric("Model costs", modelCostsValue, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : model.note),
       metric("Profit", "Unavailable", "Complete reconciled profit is not recorded."));
     const reconciled = growth?.reconciled === true && !stale("growth");
     replaceRegion(costs, [el("dl", "owner-home-cost-values",
