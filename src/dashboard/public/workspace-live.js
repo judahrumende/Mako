@@ -165,8 +165,9 @@ function renderWorking(working, data) {
   const scoped = job => business === null || (business !== "chief-of-staff" && job.agentId === business);
   const agents = working.filter(scoped);
   const empty = data && !data.stale && !data.partialAgents.length && !data.dispatcher.agents.length;
-  layout.hidden = Boolean(empty);
   if (empty && !setup.firstChild) setup.append(agentSetupEmpty());
+  if (empty && layout.contains(document.activeElement)) setup.querySelector("a").focus();
+  layout.hidden = Boolean(empty);
   if (!empty) setup.replaceChildren();
   renderRows(agents, scoped);
   const messages = [];
