@@ -86,8 +86,9 @@ export function mountComparison(single, bindInspection) {
       const hadSelection = selected.size > 0;
       for (const id of selected) if (!ids.has(id)) selected.delete(id);
       if (hadSelection && !selected.size) {
-        if (focused) button.focus({ preventScroll: true });
+        const restoreFocus = panel.contains(document.activeElement) || document.activeElement === button;
         show(false);
+        if (restoreFocus) (button.hidden ? document.querySelector("#watchlist-rows button") : button).focus();
         save();
         return;
       }
