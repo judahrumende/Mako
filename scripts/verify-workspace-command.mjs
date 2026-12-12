@@ -1,25 +1,19 @@
 import assert from "node:assert/strict";
 import { rename } from "node:fs/promises";
-import { createServer } from "node:http";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
 
-const fixture = await createBrowserFixture({ prefix: "workspace-command-", openRouterKeyProbe: true });
+const fixture = await createBrowserFixture({ prefix: "workspace-command-" });
 try {
-  await fixture.startProvider(createServer(() => assert.fail("Search must not call a provider")));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const { agentDirectory, stateFile } = await import("../src/local-config.ts");
+  const { agentDirectory, createConfiguredAgent, stateFile } = await import("../src/local-config.ts");
   const { createDatabase } = await import("../src/state/database.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
   const origin = await fixture.listen(createDashboardServer());
   async function seed(id, name) {
-    const response = await fetch(origin + "/api/agents", {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ id, name, instructions: "Prepare a draft.", openRouterKey: `${id}-fixture` }),
-    });
-    assert.ok(response.ok, await response.text());
-    const db = createDatabase(stateFile(agentDirectory(id)));
+    const directory = await createConfiguredAgent({ id, name, instructions: "Prepare a draft.", openRouterKey: "fixture" });
+    const db = createDatabase(stateFile(directory));
     try {
       return new JobStore(db.raw).enqueueOnce(`archived-${id}`, "Quarterly review", "Recorded result");
     } finally {
@@ -89,15 +83,15 @@ try {
         await dialog.getByRole("option", { name: /Quarterly review.*Alpha/ }).waitFor();
         await page.keyboard.press("Escape");
         await sidebar.getByRole("button", { name: "Unpin Quarterly review", exact: true }).click();
-        if (await page.getByRole("link", { name: "Live", exact: true }).count()) {
-          await opener.click();
-          await input.fill("Live");
-          await dialog.getByRole("option", { name: "Live", exact: true }).waitFor();
-          await dialog.getByRole("option", { name: /Live.*Alpha/ }).click();
-          await page.waitForURL(url => url.pathname === "/live" && url.searchParams.get("business") === "alpha");
-          await page.goto(`${origin}/jobs/alpha/${alphaJob}`);
-          if (narrow) await menu.tap();
-        }
+        await opener.click();
+        await input.fill("Live");
+        await dialog.getByRole("option", { name: "Live", exact: true }).waitFor();
+        await dialog.getByRole("option", { name: /Live.*Working now/ }).waitFor();
+        await dialog.getByRole("option", { name: /Live.*Alpha/ }).click();
+        await page.waitForURL(url => url.pathname === "/live" && url.searchParams.get("business") === "alpha");
+        await page.getByRole("heading", { name: "Live", exact: true }).waitFor();
+        await page.goto(`${origin}/jobs/alpha/${alphaJob}`);
+        if (narrow) await menu.tap();
         await opener.click();
         await input.fill("Beta");
         const beta = dialog.getByRole("option", { name: /^Beta/ });

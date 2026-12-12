@@ -382,8 +382,12 @@ export function initializeSidebar(sidebar) {
         seen.add(key);
         return true;
       }).slice(0, query ? 12 : 5);
+    const views = destinations.filter(item => includes(item.title));
+    if (live && agents?.length && query && includes(`${live.title} Working now`)) {
+      views.push({ title: `${live.title} · Working now`, href: `${live.href}#working` });
+    }
     const groups = [
-      ["Destinations", destinations.filter(item => includes(item.title))],
+      ["Destinations", views],
       ["Conversations", (chiefOverview?.conversations ?? []).filter(item => includes(item.title)).slice(0, 12)
         .map(item => ({ title: item.title, href: `/chief?chat=${encodeURIComponent(item.id)}` }))],
       ["Agents", query ? (agents ?? []).filter(agent => includes(agent.name, agent.id)).slice(0, 12)
