@@ -1,5 +1,6 @@
 import { button, el, jobPath, link, workspaceIcon as glyph } from "./workspace-ui.js";
 import { confirmedRunning, dispatchLabel } from "./workspace-activity.js";
+import { chart } from "./workspace-library.js";
 
 const $ = id => document.getElementById(`chief-${id}`);
 const rendered = new WeakMap();
@@ -220,22 +221,8 @@ export function createChiefPanels({ openDialog, chatUrl }) {
   function completedChart(summary) {
     const days = summary?.daily;
     if (!summary?.historyComplete || !Array.isArray(days) || !days.some(day => day.completed || day.failed)) return null;
-    const maximum = Math.max(1, ...days.map(day => day.completed + day.failed));
     const figure = el("figure", "chief-week-chart", el("figcaption", "", "Job outcomes · Last 7 UTC days"));
-    const bars = el("div", "chief-week-bars");
-    for (const day of days) {
-      const date = new Date(`${day.day}T00:00:00Z`).toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" });
-      const successful = el("span", "chief-week-success");
-      const failed = el("span", "chief-week-failed");
-      successful.style.setProperty("--bar-height", `${100 * day.completed / maximum}%`);
-      failed.style.setProperty("--bar-height", `${100 * day.failed / maximum}%`);
-      const bar = el("div", "chief-week-day", el("span", "chief-week-value", String(day.completed + day.failed)),
-        el("div", "chief-week-track", failed, successful), el("span", "", date));
-      bar.setAttribute("aria-label", `${day.day}: ${day.completed} completed, ${day.failed} failed`);
-      bar.setAttribute("role", "img");
-      bar.title = `${day.day}: ${day.completed} completed, ${day.failed} failed`;
-      bars.append(bar);
-    }
+    const bars = chart(["Completed", "Failed"], days.map(day => [day.day, day.completed, day.failed]));
     figure.append(bars, el("p", "chief-meta", `${summary.completed} completed · ${summary.failed} failed`));
     return figure;
   }

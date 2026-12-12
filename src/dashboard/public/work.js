@@ -1,4 +1,5 @@
 import { agentSetupEmpty, supplierComparison } from "./workspace-ui.js";
+import { action, card, disclosure, field as inputField, label, meta, row, status as badge } from "./workspace-library.js";
 const byId = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencyDisplay: "code" });
@@ -53,12 +54,8 @@ function link(label, href, primary = false) {
   return node;
 }
 
-function button(label, handler) {
-  const node = element("button", label);
-  node.className = "button button-primary";
-  node.type = "button";
-  if (handler) node.addEventListener("click", () => run(node, handler));
-  return node;
+function button(label, handler, variant = "primary") {
+  return action(label, event => run(event.currentTarget, handler), variant);
 }
 
 async function run(control, handler) {
@@ -77,33 +74,36 @@ async function run(control, handler) {
 }
 
 function field(name, label, { type = "text", value = "", optional = false, choices, locked = false } = {}) {
-  const wrapper = element("label");
-  const input = element(choices ? "select" : "input");
+  if (type === "checkbox") {
+    const wrapper = element("label");
+    wrapper.append(element("span", label), Object.assign(element("input"), { type, name, required: !optional, autocomplete: "off" }));
+    return wrapper;
+  }
+  const wrapper = inputField(label, { type, options: choices ? [] : undefined });
+  const input = wrapper.querySelector("select, input");
   if (choices) {
     for (const [key, text] of choices) {
       const option = element("option", text);
       option.value = key;
       input.append(option);
     }
-  } else {
-    input.type = type;
   }
   input.name = name;
   input.required = !optional;
   input.autocomplete = "off";
-  if (type !== "checkbox") input.value = value;
+  input.value = value;
   input.readOnly = locked;
   if (type === "file") input.accept = ".csv,text/csv";
   if (type === "number") { input.min = "0"; input.step = "0.01"; }
   if (type === "datetime-local") input.step = "1";
-  wrapper.append(element("span", label), input);
   return wrapper;
 }
 
 function form(label, fields, submit) {
   const node = element("form");
   node.className = "work-form";
-  const control = button(label);
+  const control = element("button", label);
+  control.className = "button button-primary";
   control.type = "submit";
   node.append(...fields, control);
   node.addEventListener("submit", event => {
@@ -157,12 +157,10 @@ async function approvedPair(data) {
 }
 
 function fileHelp() {
-  const guide = element("details");
-  guide.append(element("summary", "See how to fix a file"),
+  return disclosure("See how to fix a file",
     element("p", "Keep only the headings sku and unit_price. Copy the supplier’s item code and USD price per agreed unit. Save as CSV. If units differ, ask the buyer for comparable exports."),
     element("p", "In NetSuite, run the approved saved search and choose Export - CSV. If you don’t see it, ask the buyer’s NetSuite administrator for the approved export."),
     button("Download CSV template", () => download("supplier-price-template.csv", "sku,unit_price\nABC-1,12.50\n", "text/csv")));
-  return guide;
 }
 
 const repeatEligible = state => state.order.kind === "audit" && state.accepted === true &&
@@ -237,8 +235,8 @@ async function newOrder(kind, prior, replacement, persisted) {
   }
   const step = element("p", "Step 1 of 2 · Details");
   step.className = "work-note";
-  const panel = element("section");
-  panel.className = "work-review";
+  const panel = card();
+  panel.classList.add("work-review");
   panel.hidden = true;
   const draft = form(implementation ? "Review milestone" : "Review quote", fields, async data => {
     const quote = {
@@ -262,13 +260,9 @@ async function newOrder(kind, prior, replacement, persisted) {
       layout.hidden = false;
       step.textContent = "Step 1 of 2 · Details";
       draft.querySelector("input").focus();
-    });
-    change.className = "button button-quiet";
-    const actions = element("div");
-    actions.className = "work-actions";
-    actions.append(save, change);
+    }, "quiet");
     panel.replaceChildren(heading, element("p", `${quote.buyer} · ${dollars(quote.priceCents)} · up to ${dollars(quote.maxCostCents)} in costs`),
-      element("p", quote.scope), element("p", "Saving records the quote only. No email or payment is sent."), actions);
+      element("p", quote.scope), meta("Saving records the quote only. No email or payment is sent."), row(save, change));
     step.textContent = "Step 2 of 2 · Review";
     panel.hidden = false;
     draft.hidden = true;
@@ -284,15 +278,13 @@ async function newOrder(kind, prior, replacement, persisted) {
     });
     revision = result.revision;
     location.assign("/work");
-  });
-  saveDraft.className = "button button-quiet";
-  const actions = element("div");
-  actions.className = "work-actions";
-  actions.append(saveDraft, link("Back to work", "/work"));
-  const summary = element("aside");
-  summary.className = "work-draft-summary";
-  summary.append(element("h2", implementation ? "Draft milestone" : "Draft quote"), element("p", ""), element("p", ""),
-    element("p", "Confirm the details in the review step before saving the quote."));
+  }, "quiet");
+  const actions = row(saveDraft, link("Back to work", "/work"));
+  const buyer = label("");
+  const amounts = element("p");
+  const summary = card(element("h2", implementation ? "Draft milestone" : "Draft quote"), buyer, amounts,
+    meta("Confirm the details in the review step before saving the quote."));
+  summary.classList.add("work-draft-summary");
   const summarize = () => {
     const data = new FormData(draft);
     const entered = name => data.get(name)?.trim();
@@ -300,8 +292,8 @@ async function newOrder(kind, prior, replacement, persisted) {
       try { return dollars(cents(entered(name))); }
       catch { return "Not entered"; }
     };
-    summary.children[1].textContent = entered("buyer") || "Buyer not entered";
-    summary.children[2].textContent = `${formatAmount("price")} quote · ${formatAmount("budget")} maximum direct costs`;
+    buyer.textContent = entered("buyer") || "Buyer not entered";
+    amounts.textContent = `${formatAmount("price")} quote · ${formatAmount("budget")} maximum direct costs`;
   };
   draft.addEventListener("input", summarize);
   summarize();
@@ -333,13 +325,13 @@ function openReport(state, result, destination) {
   const heading = element("h2", "Verified supplier report");
   heading.tabIndex = -1;
   destination.replaceChildren(heading, supplierComparison(result.changes),
-    button("Download verified report", async () => {
+    row(button("Download verified report", async () => {
       const latest = await freshResult();
       download(`${state.order.id}-verified.json`, JSON.stringify(latest, null, 2), "application/json");
     }), button("Download CSV", async () => {
       const latest = await freshResult();
       download(`${state.order.id}-verified.csv`, reportCsv(latest.changes), "text/csv");
-    }));
+    }, "secondary")));
   heading.focus();
   if (state.correction ? !state.correction.deliveryReceipt : !state.deliveryReceipt) {
     destination.append(element("p", "Use your agreed customer channel to send the file. Then record the receipt here."),
@@ -355,8 +347,9 @@ function showOrder(state) {
   const invoice = implementation ? state.trail.find(row => row.entry.kind === "funding")?.entry.ref : state.invoiceRef;
   const report = element("section");
   report.className = "work-result";
-  live.append(element("p", `${orderLabel(state)} · ${dollars(order.priceCents)} · ${order.id}`), element("p", order.scope),
-    element("p", `Net cash ${dollars(totals.netCashCents)}. Recorded costs ${dollars(totals.directCostCents)}. Contribution to date ${dollars(totals.contributionCents)}.`));
+  live.append(card(row(badge(orderLabel(state), state.paymentHeld ? "attention" : "neutral"),
+    label(dollars(order.priceCents)), meta(order.id)), element("p", order.scope),
+    element("p", `Net cash ${dollars(totals.netCashCents)}. Recorded costs ${dollars(totals.directCostCents)}. Contribution to date ${dollars(totals.contributionCents)}.`)));
   if (order.nextUpdateOn) live.append(element("p", `Next supplier update: ${order.nextUpdateOn}.`));
   if (state.overContributionBudget) live.append(element("p", "Recorded costs and adjustments exceed the quote allowance."));
   if (state.voided) {
@@ -429,15 +422,13 @@ function showOrder(state) {
   if (repeatEligible(state)) live.append(link("Create repeat quote", workUrl("repeat", order.id), true));
   if (state.repeatOrderId) live.append(link("Open linked repeat", workUrl("order", state.repeatOrderId)));
   if (!implementation && !totals.collectedCents && !state.paymentHeld) {
-    const replace = element("details");
-    replace.append(element("summary", "Void and replace quote"),
+    const replace = disclosure("Void and replace quote",
       element("p", "If you sent an external invoice, void it in the invoice service before recording this change."),
       eventForm("Void unpaid quote", state, [referenceField("Voided invoice or quote reference")],
         data => ({ kind: "quote-void", ref: data.get("ref") })));
     live.append(replace);
   }
-  const costs = element("details");
-  costs.append(element("summary", "Add a cost"),
+  const costs = disclosure("Add a cost",
     eventForm("Save review cost", state, [referenceField("Cost reference"), field("amount", "Review cost (USD)", { type: "number" }),
       field("minutes", "Review minutes", { type: "number" })],
     data => ({ kind: "cost", category: "review", ref: data.get("ref"), cents: cents(data.get("amount")), minutes: Number(data.get("minutes")) })),
@@ -449,8 +440,7 @@ function showOrder(state) {
 }
 
 function paymentIssues(state) {
-  const panel = element("details");
-  panel.append(element("summary", "Payment issues"), element("p", "Record what happened in your payment service. These buttons do not move money."));
+  const panel = disclosure("Payment issues", meta("Record what happened in your payment service. These buttons do not move money."));
   const unresolved = state.trail.find(({ entry }) => entry.kind === "hold" &&
     !state.trail.some(row => row.entry.kind === "resolve-hold" && row.entry.ref === entry.ref));
   panel.append(unresolved
@@ -496,6 +486,9 @@ async function openWork() {
   }
   const net = orders.reduce((sum, row) => sum + row.money.netCashCents, 0);
   const contribution = orders.reduce((sum, row) => sum + row.money.contributionCents, 0);
+  const panel = card(byId("work-totals"), byId("work-list"));
+  panel.classList.add("work-order-panel");
+  byId("work-orders").querySelector(".work-order-panel").replaceWith(panel);
   byId("work-totals").textContent = orders.length
     ? `Net cash ${dollars(net)} · Contribution after recorded costs ${dollars(contribution)}. These USD orders are separate from AUD Revenue Goals.`
     : drafts.length ? "Continue a saved draft." : "No customer orders yet.";
@@ -503,7 +496,7 @@ async function openWork() {
   if (next) {
     const item = element("li");
     item.className = "work-order-next";
-    item.append(element("p", "Next action"), element("strong", `${next.order.buyer} · ${orderNextAction(next)}`),
+    item.append(meta("Next action"), label(`${next.order.buyer} · ${orderNextAction(next)}`),
       link("Open order", workUrl("order", next.order.id), true));
     byId("work-list").append(item);
   }

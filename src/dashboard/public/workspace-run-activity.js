@@ -1,4 +1,5 @@
 import { el, jobEvidenceNotices, link, ownerResolutionLabel, workspaceIcon as icon } from "./workspace-ui.js";
+import { label, meta } from "./workspace-library.js";
 
 const states = {
   queued: "activity", running: "activity", streaming: "compose", succeeded: "check",
@@ -77,7 +78,8 @@ function createSubagentCard(runKey, id) {
   const mark = el("span", "ac-mark"); mark.setAttribute("aria-hidden", "true");
   const state = el("span");
   status.append(mark, state);
-  const title = el("strong", "ws-subagent-title");
+  const title = label("");
+  title.classList.add("ws-subagent-title");
   const runner = el("span", "ws-subagent-runner");
   const provider = el("span", "ws-subagent-provider");
   provider.setAttribute("aria-hidden", "true");
@@ -115,7 +117,7 @@ function createSubagentCard(runKey, id) {
     if (next === signature) return;
     signature = next;
     const transcript = child.messages.map(message => el("div", "ws-subagent-message",
-      el("small", "", message.tool ? `Tool · ${message.tool}` :
+      meta(message.tool ? `Tool · ${message.tool}` :
         ({ system: "Instructions", user: "Prompt", assistant: "Response", tool: "Tool result" })[message.role]),
       message.content ? el("p", "", message.content) : null,
       message.tools?.length ? el("p", "", `Called: ${message.tools.join(", ")}`) : null));
@@ -127,7 +129,7 @@ function createSubagentCard(runKey, id) {
     body.replaceChildren(...[
       stale ? section("Evidence unavailable", el("p", "", "Subagent records unavailable. Showing last confirmed records.")) : null,
       section("Assigned task", el("p", "", child.task),
-        el("small", "", [`Started ${clock.format(new Date(child.startedAt))}`,
+        meta([`Started ${clock.format(new Date(child.startedAt))}`,
           durationLabel(child.startedAt, child.finishedAt)].filter(Boolean).join(" · "))),
       decision ? section("Model selection", el("p", "", decision.reason),
         candidate ? el("p", "", `${providerLabel(candidate.provider)} · ${candidate.model}\n` +
@@ -153,7 +155,7 @@ function createSubagentCard(runKey, id) {
   return { card, update };
 }
 
-export function createRunActivity(runKey) {
+export function createRunActivity(runKey, { defaultOpen = false } = {}) {
   const dense = document.body.classList.contains("ws-agents-workspace");
   const root = el("div", "ws-run-activity");
   const leading = icon("activity", "ws-run-icon");
@@ -182,12 +184,10 @@ export function createRunActivity(runKey) {
   const disclosure = el("details", "ws-run-disclosure", toggle, body);
   if (runKey) {
     const key = `archipelago.run-activity:${runKey}`;
-    try { disclosure.open = sessionStorage.getItem(key) === "open"; } catch {}
+    try { disclosure.open = (sessionStorage.getItem(key) ?? (defaultOpen ? "open" : "closed")) === "open"; }
+    catch { disclosure.open = defaultOpen; }
     disclosure.addEventListener("toggle", () => {
-      try {
-        if (disclosure.open) sessionStorage.setItem(key, "open");
-        else sessionStorage.removeItem(key);
-      } catch {}
+      try { sessionStorage.setItem(key, disclosure.open ? "open" : "closed"); } catch {}
     });
   }
   const children = el("div", "ws-subagent-cards");

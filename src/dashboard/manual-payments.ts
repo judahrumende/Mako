@@ -1,18 +1,14 @@
 import { agentDirectory, loadAgent } from "../local-config.js";
-import { withFinance } from "../manual-finance.js";
+import { readFinanceOverview, withFinance } from "../manual-finance.js";
 import { bankPayment, issueDashboardOrder, orderOperations } from "../order-operations.js";
 import { salesInvoiceTexts } from "../sales.js";
 
 export async function manualPayments(agent: string | null, payload?: unknown) {
   if (agent !== null) loadAgent(agentDirectory(agent));
   if (payload === undefined) {
-    const overview = withFinance(finance => ({
-      bank: finance.bank() ?? null,
-      budget: finance.budget(),
-      purchases: finance.purchases().filter(request => agent === null || request.agent === agent),
-    }));
+    const overview = readFinanceOverview(agent);
     const orders = agent === null ? [] : await orderOperations(agent).list();
-    if (agent === "chief-of-staff") {
+    if (agent === "chief-of-staff" && orders.length) {
       const texts = new Map(salesInvoiceTexts().map(row => [row.orderId, row]));
       return { ...overview, orders: orders.map(order => {
         const invoice = texts.get(order.id);

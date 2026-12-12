@@ -4,6 +4,7 @@ import { editIdentity } from "./profile-identity.js";
 import { renderStory } from "./profile-story.js";
 import { renderUsage } from "./profile-usage.js";
 import { profileChatUrl } from "./profile-navigation.js";
+import { label, meta, row as identityRow } from "./workspace-library.js";
 
 const id = location.pathname.split("/")[2];
 const node = key => document.getElementById(`profile-${key}`);
@@ -22,7 +23,7 @@ node("edit").addEventListener("click", () => editIdentity(current, saved => {
 function showIdentity(agent) {
   document.title = `${agent.name} · Profile · Archipelago`;
   node("identity").replaceChildren(agentAvatar(agent, agent.avatar),
-    el("h1", "", agent.name), el("div", "profile-presence", agent.fleet ? "Chief of Staff" : "Worker", agentStatus(agent)));
+    el("h1", "", agent.name), identityRow(meta(agent.fleet ? "Chief of Staff" : "Worker"), agentStatus(agent)));
 }
 
 function showWorkers(workers) {
@@ -37,7 +38,7 @@ function showWorkers(workers) {
     }
     rows.delete(worker.id);
     row.replaceChildren(agentAvatar(worker, worker.avatar),
-      el("span", "profile-worker-name", worker.name, el("small", "", worker.model || "Business model unavailable")),
+      el("span", "profile-worker-name", label(worker.name), meta(worker.model || "Business model unavailable")),
       agentStatus(worker), workspaceIcon("next"));
   }
   for (const row of rows.values()) row.remove();
@@ -63,7 +64,7 @@ function showFleet({ workers, paused, dispatch, decisions }) {
     const item = links.get(key) ?? link("", href, "profile-review");
     item.dataset.key = key;
     item.href = href;
-    item.replaceChildren(el("span", "", title, el("small", "", stale ? `Last confirmed · ${action}` : action)));
+    item.replaceChildren(el("span", "", label(title), meta(stale ? `Last confirmed · ${action}` : action)));
     if (!item.isConnected) list.append(item);
     links.delete(key);
   }

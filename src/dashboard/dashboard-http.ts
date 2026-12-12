@@ -18,13 +18,15 @@ export function send(
   status: number,
   body: string | Buffer,
   contentType = "text/plain; charset=utf-8",
+  styleNonce?: string,
 ): void {
+  const styles = styleNonce ? `'self' 'nonce-${styleNonce}'` : "'self'";
   response.writeHead(status, {
     "Content-Type": contentType,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https://artificialanalysis.ai/img/logos/; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": `default-src 'self'; style-src ${styles}; script-src 'self'; img-src 'self' data: https://artificialanalysis.ai/img/logos/; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
   });
   response.end(body);
 }

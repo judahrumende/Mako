@@ -1,9 +1,11 @@
 import { avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
-import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, workspaceIcon as glyph } from "./workspace-ui.js";
+import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence, workspaceIcon as glyph } from "./workspace-ui.js";
 import { renderConversationAnswer, copyJob } from "./job-export.js";
 import { observeChiefOverview, refreshChiefOverview, teamStatus } from "./workspace-activity.js";
 import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
 import { createChiefModelPicker } from "./workspace-chief-models.js";
+import { mountComposer } from "./workspace-composer.js";
+import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
@@ -11,6 +13,7 @@ import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 const $ = id => document.getElementById(`chief-${id}`);
 const params = new URLSearchParams(location.search);
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
+const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
   initialSelection: conversationSelection(params), changed: conversationChanged });
 const thread = controller.state;
@@ -34,12 +37,16 @@ const scroll = $("scroll");
 const restorePosition = trackProfileReturn("chief-of-staff", controller, scroll, turnNodes, syncScrollEdge);
 const profileLinks = document.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
 const editor = $("message");
+const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
+const initialReviewPath = jobPath("chief-of-staff", "initial-review");
+let initialReview, initialReviewRequest, initialReviewError;
+const initialReviewView = launched ? createInitialReview() : null;
 const relatedChat = link("Earlier related chat", "#", "ws-link");
 relatedChat.hidden = true;
 $("thread-heading").append(relatedChat);
 const compactHeader = matchMedia("(width < 768px)");
 const modelPicker = createChiefModelPicker({
-  trigger: $("model-trigger"), dialog: $("model-dialog"), onChange: renderComposer, onRefresh: refresh,
+  onChange: renderComposer, onRefresh: refresh,
   returnPath: () => {
     return conversationUrl(agentsWorkspace ? "/agents?bot=chief-of-staff" : "/chief", thread.selection);
   },
@@ -80,7 +87,7 @@ let scrollSize = `${scroll.clientWidth}:${scroll.clientHeight}`;
 function rememberScrollAnchor() {
   if (followsLatest) return null;
   const top = scroll.getBoundingClientRect().top;
-  const node = [...$("history").querySelectorAll(".chief-date-stamp, .chief-bubble, .chief-byline, .ws-run-activity, .chief-provisional-label, .chief-answer > *, .chief-turn-details")]
+  const node = [...scroll.querySelectorAll(".chief-date-stamp, .chief-bubble, .chief-byline, .ws-run-activity, .chief-provisional-label, .chief-answer > *, .chief-turn-details")]
     .find(item => !item.hidden && item.getBoundingClientRect().bottom > top + 1);
   if (!node) return null;
   const parent = node.parentElement;
@@ -88,7 +95,7 @@ function rememberScrollAnchor() {
     parent, index: [...parent.children].indexOf(node) };
 }
 function restoreScrollAnchor(anchor, follow = followsLatest) {
-  if (follow) scroll.scrollTop = scroll.scrollHeight;
+  if (follow && (turnNodes.size || initialReviewView)) scroll.scrollTop = scroll.scrollHeight;
   else if (anchor) {
     const node = anchor.node.isConnected ? anchor.node : anchor.parent.children[anchor.index];
     if (node?.isConnected) scroll.scrollTop += node.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
@@ -108,7 +115,7 @@ function syncScrollEdge() {
   scroll.classList.toggle("has-older-content", fade);
   followsLatest = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
   scrollAnchor = rememberScrollAnchor();
-  const hideJump = followsLatest || !turnNodes.size;
+  const hideJump = followsLatest || (!turnNodes.size && !initialReviewView);
   if (hideJump && document.activeElement === $("jump")) scroll.focus({ preventScroll: true });
   $("jump").hidden = hideJump;
 }
@@ -220,7 +227,8 @@ function createTurn(message) {
   const stamp = el("time", "chief-date-stamp", dateStamp(message.createdAt));
   stamp.dateTime = new Date(message.createdAt).toISOString();
   stamp.title = time(message.createdAt);
-  const owner = el("div", "chief-bubble", message.text);
+  const owner = chatMessage(message.text, true);
+  owner.classList.add("chief-bubble");
   owner.title = time(message.createdAt);
   const authorAvatar = el("span", "chief-avatar");
   authorAvatar.setAttribute("aria-hidden", "true");
@@ -246,10 +254,105 @@ function createTurn(message) {
   byline.dataset.profileKey = message.id;
   byline.title = "View profile";
   copy.hidden = true;
-  node.append(stamp, el("div", "chief-owner", message.sender && message.sender !== "You" ? el("p", "chief-meta", message.sender) : null, owner),
+  node.append(stamp, el("div", "chief-owner", message.sender !== "You" ? el("p", "chief-meta", message.sender ?? "Sender unavailable") : null, owner),
     el("article", "chief-response",
       byline, activity.element, received, copy, details));
   return Object.assign(turn, { copy, details });
+}
+
+function createInitialReview() {
+  const heading = el("h2", "", "Initial business review");
+  heading.id = "chief-initial-review-title";
+  const identity = el("span", "chief-avatar");
+  identity.setAttribute("aria-hidden", "true");
+  const activity = createRunActivity("chief-of-staff/initial-review", { defaultOpen: true });
+  const announcement = el("p", "visually-hidden");
+  announcement.setAttribute("role", "status");
+  const notice = el("p", "chief-meta", "Checking the saved assignment…");
+  const qualifier = el("p", "chief-meta chief-provisional-label");
+  const answer = el("div", "chief-answer");
+  const received = el("div", "chief-received", qualifier, answer);
+  const details = el("div", "chief-turn-details");
+  const record = link("View job record", initialReviewPath, "button button-quiet");
+  const node = el("section", "chief-response chief-initial-review",
+    el("header", "chief-byline", identity, heading),
+    el("p", "chief-meta", "First assignment from setup"),
+    announcement, notice, activity.element, received, details, record);
+  node.id = "chief-initial-review";
+  node.setAttribute("aria-labelledby", heading.id);
+  activity.element.hidden = received.hidden = record.hidden = true;
+  $("history").before(node);
+  $("welcome").hidden = true;
+  return { node, identity, announcement, notice, activity, qualifier, answer, received, details, record, output: "" };
+}
+
+function renderInitialReview() {
+  if (!initialReviewView) return;
+  const view = initialReviewView;
+  const anchor = rememberScrollAnchor();
+  const job = initialReview;
+  const profile = overview?.profile;
+  avatar(view.identity, profile?.name || "Chief of Staff", profile?.avatar);
+  const notice = initialReviewError === "missing" ? "No initial review was recorded."
+    : initialReviewError ? job ? `Couldn’t refresh this review. Last confirmed ${time(job.checkedAt)}.` : "Couldn’t check the saved assignment."
+    : job ? "" : "Checking the saved assignment…";
+  view.notice.hidden = !notice;
+  if (view.notice.textContent !== notice) view.notice.textContent = notice;
+  view.activity.element.hidden = view.record.hidden = !job;
+  if (!job) {
+    view.received.hidden = true;
+    view.details.hidden = true;
+    view.activity.update({ state: "unconfirmed", label: notice });
+    renderConversationAnswer(view, "", []);
+    update(view.details, null, () => []);
+    if (view.announcement.textContent !== notice) view.announcement.textContent = notice;
+    return;
+  }
+  const stale = Boolean(initialReviewError);
+  const presentation = executionPresentation(job, { stale, paused: !overviewError && overview?.paused });
+  const { state, result } = presentation;
+  const status = state === "queued" ? `Queued · ${presentation.label.replace(/^Queued · /, "")}`
+    : ["running", "streaming"].includes(state) && presentation.label !== "Current activity unavailable"
+      ? `Working · ${presentation.label}` : presentation.label;
+  view.activity.update({ ...presentation, label: status, waiting: false, publicSummary: job.publicSummary });
+  if (view.announcement.textContent !== status) view.announcement.textContent = status;
+  view.received.hidden = !result.text;
+  const qualifier = result.kind === "committed" ? "Committed result" : result.qualifier;
+  view.qualifier.hidden = !qualifier;
+  if (view.qualifier.textContent !== qualifier) view.qualifier.textContent = qualifier;
+  renderConversationAnswer(view, result.text, job.sources);
+  const providerReason = !stale && !overviewError && state === "queued" && !overview?.composerModels?.canAuthorizeWork
+    ? overview?.composerModels?.options.find(option => option.provider === "openai")?.reason : undefined;
+  const proposal = !stale && !overviewError && job.proposal && overview?.attention.some(item => item.href === proposalPath(job.id));
+  const blocker = job.error || providerReason;
+  const reviewAction = !stale && state === "needs_review";
+  const heldFocus = view.details.contains(document.activeElement);
+  update(view.details, [blocker, providerReason, reviewAction, proposal, presentation.notices], () => [
+    blocker ? el("p", state === "queued" ? "chief-meta" : "chief-turn-error", blocker) : null,
+    providerReason && !job.error ? focusKey(link("Connection settings", "/settings#connections", "ws-link"), "initial-review-connection") : null,
+    ...presentation.notices.map(notice => el("p", "chief-meta", notice)),
+    reviewAction ? focusKey(link("Review this job", "/agents/chief-of-staff?tab=jobs#reviews", "button button-quiet"), "initial-review-decision") : null,
+    proposal ? focusKey(link("Review proposed agent", `${proposalPath(job.id)}?from=chief`, "button button-quiet"), "initial-review-proposal") : null,
+  ].filter(Boolean));
+  view.details.hidden = !view.details.children.length;
+  if (heldFocus && !view.details.contains(document.activeElement)) view.record.focus({ preventScroll: true });
+  restoreScrollAnchor(anchor, view.read && followsLatest);
+  view.read = true;
+}
+
+function refreshInitialReview() {
+  if (!initialReviewView || thread.suspended || initialReviewRequest) return initialReviewRequest;
+  initialReviewRequest = get(`/api${initialReviewPath}`).then(job => {
+    initialReview = retainJobEvidence(initialReview, job);
+    initialReviewError = undefined;
+  }).catch(error => {
+    if ([401, 403, 404].includes(error.status)) initialReview = undefined;
+    initialReviewError = error.status === 404 ? "missing" : "unavailable";
+  }).finally(() => {
+    initialReviewRequest = undefined;
+    if (!thread.suspended) renderInitialReview();
+  });
+  return initialReviewRequest;
 }
 
 function renderTurn(turn, message) {
@@ -338,11 +441,11 @@ function renderConversation() {
   const anchor = rememberScrollAnchor();
   const messages = conversation?.messages ?? [];
   const heading = $("thread-heading");
-  heading.hidden = !conversation;
+  heading.hidden = !conversation && !launched;
   const relatedId = conversation?.workSession?.relatedConversationId;
   relatedChat.hidden = !relatedId;
   if (relatedId) relatedChat.href = chatUrl(relatedId);
-  text("conversation-title", conversation?.title || "Conversation");
+  text("conversation-title", conversation?.title || (launched ? "Chief of Staff" : "Conversation"));
   text("header-conversation", conversation?.title || "");
   $("header-conversation").hidden = !conversation;
   $("header-conversation").title = conversation?.title || "";
@@ -352,7 +455,7 @@ function renderConversation() {
   syncConversationMenu();
   $("earlier").hidden = !thread.cursor;
   $("earlier").disabled = thread.loading;
-  $("welcome").hidden = Boolean(messages.length);
+  $("welcome").hidden = launched || Boolean(messages.length);
   const profile = overview?.profile;
   let welcome = "What can I help with?";
   if (conversationError && !conversation) welcome = "Couldn’t load this conversation.";
@@ -462,11 +565,11 @@ function renderComposer() {
   mode.disabled = eligibility.modeLocked;
   mode.querySelector('option[value="files"]').disabled = !canAuthorize;
   mode.value = eligibility.workMode;
-  modelPicker.update(observed ? models : null, {
+  const model = modelPicker.update(observed ? models : null, {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  $("send").disabled = !eligibility.sendAllowed || !modelPicker.available;
+  updateComposer(model, !eligibility.sendAllowed || !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "Connect an inference provider to send a message." :
@@ -505,7 +608,7 @@ compactHeader.addEventListener("change", syncComposerPlacement);
 async function refresh() {
   if (thread.suspended) return;
   await refreshChiefOverview();
-  await historyRefresh;
+  await Promise.all([historyRefresh, initialReviewRequest]);
 }
 
 function acceptOverview(data) {
@@ -516,6 +619,8 @@ function acceptOverview(data) {
   renderOverview();
   renderNotice();
   renderComposer();
+  renderInitialReview();
+  void refreshInitialReview();
   historyRefresh = controller.refresh().then(() => {
     if (thread.suspended) return;
     renderConversation();
@@ -526,6 +631,7 @@ function acceptOverview(data) {
 
 function overviewInterval(data) {
   const active = data?.active.some(job => job.state === "running" || job.state === "queued") ||
+    launched && ["running", "queued"].includes(initialReview?.state) ||
     thread.conversation?.messages.some(message => message.state === "running" || message.state === "queued") ||
     data?.searchStatus?.state === "running" || data?.operation || thread.pending.length;
   return overviewError || thread.historyError ? 5000 : active ? 1000 : 10000;
@@ -543,7 +649,9 @@ let lastControllerError = "";
 function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
   if (event === "selection") {
     const { id, automatic } = thread.selection;
-    history.replaceState(null, "", chatUrl(id, automatic, !automatic));
+    const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
+    if (launched) url.searchParams.set("launch", "1");
+    history.replaceState(null, "", url);
     syncProfileLinks();
     if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
     scroll.scrollTop = 0;
@@ -900,4 +1008,5 @@ if (window.visualViewport) {
 if (location.hash === "#agents") location.replace("/agents");
 if (location.hash === "#revenue-goals") location.replace("/finance?tab=goals");
 restoreDraft();
+void refreshInitialReview();
 observeChiefOverview(acceptOverview, overviewInterval);

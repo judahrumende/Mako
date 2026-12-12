@@ -5,10 +5,9 @@ export { saveChiefProfile } from "./profile-identity.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { JobStore } from "../state/jobs.js";
 import { chiefSearchActivity } from "../sales.js";
-import { withFinance } from "../manual-finance.js";
-import { workerApprovalStatuses } from "../worker-approval.js";
+import { readFinanceRecords } from "../manual-finance.js";
 import { salesDecisions } from "./sales-service.js";
-import { workspaceActivity, workspaceChiefEvidence, workspaceProposals } from "../jobs/workspace-reads.js";
+import { workspaceActivity, workspaceChiefEvidence, workspacePendingProposals } from "../jobs/workspace-reads.js";
 import { chiefModelCatalog } from "../inference/chief-models.js";
 import { readConversationAgent } from "../conversations/conversation-records.js";
 import { conversationLists, agentConversation } from "../conversations/history.js";
@@ -49,13 +48,10 @@ export function workspaceOwnerDecisions(agentId?: string, jobIds?: readonly stri
   const unavailable: DecisionKind[] = [];
   const matches = (id: string) => jobIds === undefined || jobIds.includes(id);
   if (!agentId || agentId === chief) try {
-    const approvals = workerApprovalStatuses();
-    const proposals = workspaceProposals(-1).filter(item => {
-      const state = approvals.get(item.id)?.state;
-      return matches(item.id) && state !== "created" && state !== "retired";
-    });
+    const proposals = workspacePendingProposals(-1).filter(item => matches(item.id));
     rows.push(...proposals.map(item => ({
-      id: item.id, title: item.name, href: `/inbox/worker-proposals/${item.id}`, action: "Review proposed agent", kind: "proposal" as const,
+      id: item.id, title: item.name, href: `/inbox/worker-proposals/${item.id}`,
+      action: item.needsResolution ? "Resolve Worker approval" : "Review proposed agent", kind: "proposal" as const,
     })));
   } catch { unavailable.push("proposal"); }
   if ((!agentId || agentId === chief) && jobIds === undefined) try {
@@ -65,9 +61,9 @@ export function workspaceOwnerDecisions(agentId?: string, jobIds?: readonly stri
     })));
   } catch { unavailable.push("sales"); }
   try {
-    const purchases = withFinance(finance => finance.purchases().filter(item =>
+    const purchases = readFinanceRecords(finance => finance.purchases().filter(item =>
       item.status === "pending" && (!agentId || item.agent === agentId) &&
-      (jobIds === undefined || (item.id.startsWith(`${item.agent}:`) && matches(item.id.slice(item.agent.length + 1))))));
+      (jobIds === undefined || (item.id.startsWith(`${item.agent}:`) && matches(item.id.slice(item.agent.length + 1)))))) ?? [];
     rows.push(...purchases.map(item => ({
       id: item.id, title: item.merchant, href: `/finance?tab=purchases&agent=${encodeURIComponent(item.agent)}`, action: "Review purchase", kind: "purchase" as const,
     })));

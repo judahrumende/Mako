@@ -42,13 +42,14 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = "0.005";
+  let replacementCharge: string | null = null;
   let connections = 0;
   let searches = 0;
   let inboxes = 0;
   let sends = 0;
   let email = "";
   let signedId = "";
+  let inboxExpiry = 0;
   let received = false;
   let uncertain = false;
   let accepted = false;
@@ -109,13 +110,19 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       expect(args.months).toBe(1);
       email = `${args.username}@composio.agentmail.to`;
       signedId = `${email}.fixture-signature`;
-      return result({ inbox_id: signedId, email, deactivate_at: new Date(Date.now() + 30 * 86400000).toISOString() }, "2");
+      inboxExpiry = Date.now() + 30 * 86400000;
+      return result({ inbox_id: signedId, email }, "2");
     }
     if (name === "AGENT_MAIL_LIST_POD_INBOXES") {
       expect(args.limit).toBe(100);
-      return result({ inboxes: [{ inbox_id: signedId, email, deactivate_at: new Date(Date.now() + 30 * 86400000).toISOString() }] }, replacementCharge);
+      return result({ inboxes: [{ inbox_id: signedId, email, deactivate_at: new Date(inboxExpiry).toISOString() }] }, replacementCharge);
     }
     expect(args.inbox_id).toBe(signedId);
+    if (name === "AGENT_MAIL_EXTEND_INBOX") {
+      expect(args.months).toBe(1);
+      inboxExpiry += 30 * 86400000;
+      return result({ inbox_id: signedId, email }, "2");
+    }
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
       return result({ messages: receivedMessages().slice(-args.limit) });
@@ -219,7 +226,11 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.getByLabel("I approve the one-month inbox charge.").check();
     await page.getByRole("button", { name: "Create inbox for US$2" }).click();
-    await expect.poll(async () => (await state()).business.mailboxActive).toBe(true);
+    await expect.poll(async () => (await state()).business.mailboxPending).toBe(true);
+    const beforeRecovery = (await state()).business;
+    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls + 1, reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
@@ -387,12 +398,13 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await appendReply("<third-accept@example.net>", "We accept a new AUD 299 comparison with fresh AUD price lists.");
     expect((await post({ ...freshMonitoring, replyId: "<third-accept@example.net>", after: "sku,unit_price\nABC,15.00" })).status).toBe(400);
     const contract = { version: 2, supplier: "Fixture supplier", unit: "each", currency: "AUD", rowLimit: 1000,
-      before: { sku: "code", price: "price" }, after: { sku: "code", price: "price" } };
-    const third = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<third-accept@example.net>", before: "price,code\n13.50,ABC", after: "code,price\nABC,15.00" })).json();
+      before: { sku: "code", price: "price" }, after: { sku: "item", price: "each" } };
+    const third = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<third-accept@example.net>", before: "price,code\n13.50,ABC", after: "item,each\nABC,15.00" })).json();
     expect(third).toMatchObject({ amountCents: 29900, catalog: { currency: "AUD", contract } });
     expect((await payment({ action: "confirm", id: third.id, statementId: "third-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
     const thirdDelivery = await (await post({ action: "draft-delivery", id: lead.id, orderId: third.id })).json();
     expect(thirdDelivery.body).toContain("sku,old_aud_unit_price,new_aud_unit_price");
+    expect(thirdDelivery.body).toContain("ABC,13.50,15.00");
     const proposalJob = "fixture-worker-proposal";
     const proposal = { name: "Funded Worker", instructions: "Prepare the approved report.", business: {
       availableBudget: 100, maxLoss: 200, candidates: [{ method: 9, plan: 1, evidence: "funded",
@@ -439,7 +451,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(sends).toBe(beforeReversalSends);
     await appendReply("<fourth-accept@example.net>", "We accept another AUD 299 comparison.");
     const fourth = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<fourth-accept@example.net>",
-      before: "price,code\n15.00,ABC", after: "code,price\nABC,16.00" })).json();
+      before: "price,code\n15.00,ABC", after: "item,each\nABC,16.00" })).json();
     expect(fourth).toMatchObject({ amountCents: 29900 });
     expect((await payment({ action: "confirm", id: fourth.id, statementId: "fourth-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
     const retireJob = "fixture-retired-proposal";
@@ -470,6 +482,22 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await (await growth()).json()).workers).toEqual(expect.arrayContaining([
       expect.objectContaining({ jobId: retireJob, amountCents: 160, actualCents: 0, closedAt: expect.any(Number) }),
     ]));
+    const proposalDb = new Database(stateFile(agentDirectory("chief-of-staff")));
+    const pendingIds = Array.from({ length: 30 }, (_, index) => `fixture-inbox-proposal-${String(index).padStart(2, "0")}`);
+    try {
+      const jobs = new JobStore(proposalDb, false);
+      const dueAt = jobs.get(retireJob)?.dueAt ?? 0;
+      jobs.enqueueOnce("fixture-malformed-proposal", "Review another Worker.", "```worker-proposal\n{bad json}\n```");
+      for (const id of pendingIds) {
+        jobs.enqueueOnce(id, "Review another Worker.", `\`\`\`worker-proposal\n${JSON.stringify(proposal)}\n\`\`\``);
+        proposalDb.prepare("UPDATE agent_jobs SET due_at=? WHERE id=?").run(dueAt - 1, id);
+      }
+    } finally { proposalDb.close(); }
+    const inbox = await (await fetch(`${origin}/api/inbox/proposals`)).json();
+    expect(inbox.proposals.map((item: { id: string }) => item.id)).toEqual(pendingIds.toReversed());
+    const overview = await (await fetch(`${origin}/api/chief/overview`)).json();
+    expect(overview.attention.filter((item: { href: string }) => item.href.startsWith("/inbox/worker-proposals/"))
+      .map((item: { href: string }) => item.href)).toEqual(pendingIds.toReversed().map(id => `/inbox/worker-proposals/${id}`));
     await page.goto(`${origin}/work?view=sales`);
     await appendReply("<unsubscribe@example.net>", "Unsubscribe");
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
@@ -486,6 +514,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     const beforeReconnect = (await state()).business;
+    replacementCharge = "0.005";
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect((await state()).business).toMatchObject({
       email, enabled: false, pending: { operation: "Unexpected charge for inbox read", mills: 5 },
@@ -500,6 +529,13 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
     expect(inboxes).toBe(1);
+    expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
+    expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
+    const beforeRenewalRecovery = (await state()).business;
+    expect(beforeRenewalRecovery.pending).toEqual({ operation: "Renew inbox", mills: 2000 });
+    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, pending: null,
+      unreportedReadCalls: beforeRenewalRecovery.unreportedReadCalls + 1, reservedMills: beforeRenewalRecovery.reservedMills });
   } finally {
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });

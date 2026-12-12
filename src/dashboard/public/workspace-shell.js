@@ -57,10 +57,6 @@ if (menu && sidebar) {
     drawerScroll = { left: scrollX, top: scrollY, behavior: "instant" };
     drawer.append(sidebar);
     sidebar.hidden = false;
-    if (!desktop.matches) {
-      const destinations = sidebar.querySelector(".agents-workspace-links");
-      if (destinations) destinations.open = true;
-    }
     collapse.setAttribute("aria-label", "Close navigation");
     collapse.title = "Close navigation";
     drawer.showModal();
@@ -149,22 +145,26 @@ if (menu && sidebar) {
   }
 
   let tooltipTimer;
+  let lastTooltip = -Infinity;
   function hideTooltip() {
     clearTimeout(tooltipTimer);
+    if (!tooltip.hidden) lastTooltip = performance.now();
     tooltip.hidden = true;
   }
   function positionTooltip(control) {
     const rect = control.getBoundingClientRect();
     tooltip.textContent = control.dataset.label;
-    tooltip.style.top = `${rect.top + rect.height / 2}px`;
     tooltip.style.left = `${rect.right + 8}px`;
     tooltip.hidden = false;
+    const half = tooltip.offsetHeight / 2;
+    tooltip.style.top = `${Math.max(half, Math.min(innerHeight - half, rect.top + rect.height / 2))}px`;
   }
   rail.addEventListener("pointerover", event => {
+    if (event.pointerType === "touch") return;
     const control = event.target.closest("[data-label]");
     if (!control || control.contains(event.relatedTarget)) return;
     hideTooltip();
-    tooltipTimer = setTimeout(() => positionTooltip(control), 500);
+    tooltipTimer = setTimeout(() => positionTooltip(control), performance.now() - lastTooltip < 300 ? 0 : 500);
   });
   rail.addEventListener("pointerout", event => {
     const control = event.target.closest("[data-label]");
@@ -180,6 +180,7 @@ if (menu && sidebar) {
   document.addEventListener("keydown", event => {
     if (event.key === "Escape") hideTooltip();
   });
+  window.addEventListener("resize", hideTooltip);
   syncLayout();
   if (desktop.matches && sidebar.hidden) void refresh();
 }

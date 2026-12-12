@@ -22,6 +22,7 @@ export function conversationUrl(base, { id, automatic }) {
     url.searchParams.set("chat", id);
     if (automatic) url.searchParams.set("auto", "1");
   } else if (!automatic) url.searchParams.set("new", "1");
+  else if (url.pathname === "/agents") url.searchParams.set("auto", "1");
   return url.pathname + url.search + url.hash;
 }
 
@@ -113,6 +114,14 @@ function readStorage(agentId, key) {
     throw new Error("Saved conversation state unavailable.");
   }
   return { drafts: saved.drafts, draftModes: Object.fromEntries(Object.entries(saved.draftModes ?? {}).filter(([, mode]) => mode === "files" || mode === "text")), pending: saved.pending.map(makeRequest) };
+}
+
+export function hasPendingConversation(agentId) {
+  try {
+    return readStorage(agentId, `archipelago.conversation:${agentId}:v1`).pending.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 function mergeHistory(previous, incoming) {

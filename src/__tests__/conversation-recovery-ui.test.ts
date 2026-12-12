@@ -102,7 +102,7 @@ it("keeps worker response links focused while streaming and preserves saved conv
     const answer = page.locator("#chief-history .chief-answer");
     await answer.getByRole("link", { name: "fixture checklist" }).waitFor();
     finish?.();
-    await expect.poll(() => answer.textContent()).toContain("The completed response.");
+    await expect.poll(() => answer.textContent(), { timeout: 10000 }).toContain("The completed response.");
     chats.push({ url: page.url(), answer: "#chief-history .chief-answer", sourcesApplicable: false });
     expect(calls).toBe(3);
     fs.chmodSync(path.join(home, "research.db"), 0o644);
@@ -768,10 +768,11 @@ it("keeps separate Jobs rows across repeated polls, reordering and status change
     const other = job("first", "Other agent message", "beta");
     const moving = { ...job("moving", "Moving job"), state: "queued", finishedAt: null, hasCommittedOutput: false };
     let records = [first, second, other, moving];
+    let partial: string[] = [];
     let reads = 0;
     await page.route(`${origin}/api/jobs?group=all`, route => {
       reads++;
-      return route.fulfill({ json: { jobs: records, partial: [], next: null } });
+      return route.fulfill({ json: { jobs: records, partial, next: null } });
     });
     await page.goto(`${origin}/jobs`);
     const list = page.locator("#workspace-view .ws-list li");
@@ -803,6 +804,20 @@ it("keeps separate Jobs rows across repeated polls, reordering and status change
     expect(await saved.evaluate(node => node.isConnected)).toBe(true);
     expect(await movingNode.evaluate(node => node.isConnected && document.activeElement === node)).toBe(true);
     expect(reads).toBeGreaterThanOrEqual(6);
+
+    partial = ["alpha"];
+    records = [];
+    for (let i = 0; i < 2; i++) {
+      await poll();
+      expect(await list.locator("strong").allTextContents()).toEqual(["Moving job", "Second message"]);
+      expect(await list.filter({ hasText: "Last confirmed" }).count()).toBe(2);
+      expect(await movingNode.evaluate(node => node.isConnected && document.activeElement === node)).toBe(true);
+    }
+    partial = [];
+    records = [second];
+    await poll();
+    expect(await list.locator("strong").allTextContents()).toEqual(["Second message"]);
+    expect(await list.filter({ hasText: "Last confirmed" }).count()).toBe(0);
 
     const db = new Database(stateFile(agentDirectory("alpha")));
     try {

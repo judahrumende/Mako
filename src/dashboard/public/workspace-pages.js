@@ -1,5 +1,5 @@
-import { currentChiefOverview } from "./workspace-activity.js";
-import { agentPath, agentSetupEmpty, aud, badge, button, el, get, heading, jobRow, jobStatus, jobTarget, jobTime, jobTitle, link, localTime, recordedTime, primary, proposalPath, quiet, readPendingRun, row, rowList, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
+import { agentPath, agentSetupEmpty, aud, button, el, get, heading, jobRow, link, primary, proposalPath, quiet, row, rowList, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
+import { action, card, field, stack, status as badge } from "./workspace-library.js";
 
 const root = document.getElementById("workspace-view");
 const [, page = "", agentId, jobId] = location.pathname.split("/");
@@ -13,17 +13,19 @@ function attentionRows(agents, pending, proposals = [], decision = false) {
     row({ title: agent.name, subtitle: agent.usageReviewCount ? "Check model charges"
       : agent.needsReview ? "Review a job" : agent.state === "unavailable" ? "Agent status unavailable" : "Check agent setup",
       href: `${agentPath(agent.id)}?tab=${agent.usageReviewCount || agent.needsReview ? "jobs#reviews" : "settings"}`,
-      end: badge("Review", "warn") }));
+      end: badge("Review", "attention") }));
   rows.push(...pending.map(purchase => row({
     title: `Purchase from ${purchase.merchant}`,
     subtitle: decision ? el("span", "ws-decision-reason", aud(purchase.amountCents),
       purchase.reason ? el("span", "", purchase.reason) : null) : aud(purchase.amountCents),
     href: `/finance?tab=purchases&agent=${encodeURIComponent(purchase.agent)}`,
-    end: badge(decision ? "Review purchase" : "Purchase", "warn"),
+    end: badge(decision ? "Review purchase" : "Purchase", "attention"),
   })));
   rows.push(...proposals.map(proposal => row({
-    title: `Suggested agent: ${proposal.name}`, subtitle: "Review the proposed role, limits and permissions before creation.",
-    href: proposalPath(proposal.id), end: badge("Proposal"),
+    title: `Suggested agent: ${proposal.name}`, subtitle: proposal.needsResolution
+      ? "Review what happened to this saved Worker approval."
+      : "Review the proposed role, limits and permissions before creation.",
+    href: proposalPath(proposal.id), end: proposal.needsResolution ? badge("Needs review", "attention") : badge("Proposal"),
   })));
   return rows;
 }
@@ -31,96 +33,8 @@ function attentionRows(agents, pending, proposals = [], decision = false) {
 function salesRows(sales) {
   return (sales?.pending ?? []).map(item => row({
     title: item.organization, subtitle: item.reason, href: `/work?view=sales&lead=${encodeURIComponent(item.id)}`,
-    end: badge("Sales", "warn"),
+    end: badge("Sales", "attention"),
   }));
-}
-
-let homeSignature;
-let homeLastChecked;
-async function home() {
-  if (location.hash === "#agents") return location.replace("/agents");
-  if (location.hash === "#revenue-goals") return location.replace("/finance?tab=goals");
-  titleFor("Home");
-  const results = await Promise.allSettled([
-    get("/api/agents"), get("/api/jobs?group=active"), get("/api/jobs?group=finished"),
-    get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/sales/attention"),
-    currentChiefOverview(), get("/api/jobs?group=scheduled"),
-  ]);
-  if (results[0].status === "rejected") throw results[0].reason;
-  const [fleet, active, finished, purchases, proposals, sales, overview, scheduled] = results.map(item => item.status === "fulfilled" ? item.value : null);
-  const firstRun = fleet.agents.length === 0;
-  const pendingRun = readPendingRun();
-  const currentJobs = overview?.active ?? active?.jobs ?? [];
-  const recent = overview?.recent ?? finished?.jobs ?? [];
-  const upcoming = overview?.scheduled ?? scheduled?.jobs ?? [];
-  const highlights = [...recent.filter(job => !job.conversationId), ...recent.filter(job => job.conversationId)];
-  const signature = JSON.stringify([fleet, currentJobs, recent, upcoming, purchases, proposals, sales, pendingRun, overview?.attention, overview?.partial, overview?.next, overview?.summary, overview?.dispatcher?.state, results.map(item => item.status)]);
-  homeLastChecked = Date.now();
-  root.querySelector("[data-home-stale]")?.remove();
-  const lastChecked = root.querySelector("[data-home-checked]");
-  if (lastChecked) lastChecked.textContent = `Last checked ${localTime(homeLastChecked)}`;
-  if (signature === homeSignature) return;
-  homeSignature = signature;
-  const focused = root.contains(document.activeElement) ? document.activeElement.href : null;
-  const chief = fleet.agents.find(agent => agent.id === "chief-of-staff");
-  const hasChiefJob = Boolean(chief?.lastJobState);
-  const activeJob = currentJobs.find(job => job.state === "running") ?? currentJobs[0];
-  const attention = [...attentionRows(fleet.agents, purchases?.pending ?? [], proposals?.proposals ?? []), ...salesRows(sales)];
-  const links = new Set(attention.map(item => item.firstElementChild.href));
-  for (const item of overview?.attention ?? []) {
-    const href = new URL(item.href, location.origin);
-    if (href.origin === location.origin && !links.has(href.href)) {
-      attention.push(row({ title: jobTitle(item.title ?? ""), subtitle: item.action, href: href.pathname + href.search + href.hash, end: badge("Needs review", "warn") }));
-      links.add(href.href);
-    }
-  }
-  const availability = results.slice(1).some(item => item.status === "rejected") || overview?.partial || active?.partial.length || finished?.partial.length || scheduled?.partial.length;
-  if (firstRun && !pendingRun && !attention.length && !active?.jobs.length && !finished?.jobs.length) {
-    show(heading("Home"), availability ? warning("Some workspace activity is unavailable. Reload to check again.") : null, agentSetupEmpty());
-    if (focused) root.querySelector(".ws-agent-empty a").focus({ preventScroll: true });
-    return;
-  }
-  const requiresAction = attention.length > 0;
-  const next = !fleet.agents.length
-    ? ["Set up an agent", "Pick one job for your agent to do.", "/agents/new"]
-    : activeJob ? ["View current work", "Follow the job and open its result when it’s ready.", jobTarget(activeJob)]
-    : chief && !hasChiefJob && !recent.length ? chief.connectionCheckedAt
-      ? ["Open Chief of Staff", "The connection is checked. Review its first job when you’re ready.", "/chief"]
-      : ["Check the connection", "Check its connection and give it its first job.", `${agentPath(chief.id)}?tab=settings#providers`]
-    : chief && sales?.growth?.hasObligations ? ["Review paid work", sales.growth.nextAction, "/finance?tab=growth"]
-    : chief?.providerChain.includes("openai") && sales && !sales.configured ? ["Open sales", sales.growth?.configured ? sales.growth.nextAction : "Connect business tools and approve a bounded customer test.", "/work?view=sales"]
-    : chief?.providerChain.includes("openai") && sales?.configured ? ["Review growth", sales.growth?.nextAction ?? "Review funded work and accepted deliveries.", "/finance?tab=growth"]
-    : ["Run a job", "Give an agent a task and review the instructions before it starts.", "/jobs/new"];
-  const action = pendingRun ? ["Check status", "A job was started in this tab. Check its status before starting another.", "/jobs/new"]
-    : requiresAction
-      ? ["Go to Inbox", "There’s a decision waiting for you.", "/inbox"] : next;
-  const showCurrentJob = activeJob && action === next;
-  const checked = el("p", "ws-meta", `Last checked ${localTime(homeLastChecked)}`);
-  checked.dataset.homeChecked = "";
-  const intro = el("section", "ws-primary ws-home-action",
-    el("h2", "", showCurrentJob ? jobTitle(activeJob.title) : action[2] === "/inbox" ? "Needs you"
-      : fleet.agents.length ? "Next step" : "Start with one agent"),
-    showCurrentJob ? el("p", "", activeJob.agentName, " · ", jobStatus(activeJob), " · ", jobTime(activeJob)) : el("p", "", action[1]),
-    el("div", "ws-actions", link(action[0], action[2], primary)));
-  const sidebarContent = attention.length || availability
-    ? section("Needs your attention",
-      rowList(attention.slice(0, 3), availability ? "Some items couldn’t be checked." : "Nothing to review right now."),
-      link("View inbox", "/inbox")) : null;
-  show(heading("Home"),
-    availability ? warning("Some workspace activity is unavailable. Reload to check again.") : null,
-    el("div", showCurrentJob ? "ws-grid ws-home-current" : "ws-grid",
-      intro,
-      el("div", "ws-body ws-stack",
-        overview?.summary?.complete ? el("p", "ws-meta", `${overview.summary.running} running · ${overview.summary.queued} queued · ${overview.summary.scheduled} scheduled · ${overview.summary.completed} completed in the last 7 UTC days`) : null,
-        overview?.dispatcher?.reason ? el("p", "ws-meta", overview.dispatcher.reason) : null,
-        section("Recent results", rowList(highlights.slice(0, 3).map(jobRow), availability ? "Results could not be fully checked." : "Results will appear after agents finish jobs."), link("Finished jobs", "/jobs?group=finished")),
-        section("Now", rowList(currentJobs.filter(job => !showCurrentJob || job.id !== activeJob.id || job.agentId !== activeJob.agentId).slice(0, 3).map(jobRow), availability ? "Work status is incomplete." : showCurrentJob ? "No other jobs are running or due." : "No jobs running or due."), link("All jobs", "/jobs")),
-        section("Next", overview?.next
-          ? el("p", "ws-meta", `${overview.next.agentName ?? "Agent"} · ${recordedTime(overview.next.dueAt) ?? "Time unavailable"}`)
-          : rowList([...upcoming].sort((a, b) => a.dueAt - b.dueAt).slice(0, 3).map(jobRow), availability ? "Schedule status is incomplete." : "No future jobs in the schedule list."), link("Scheduled jobs", "/jobs?group=scheduled")),
-        checked),
-      sidebarContent ? el("aside", "ws-aside ws-stack", sidebarContent) : null));
-  if (focused) [...root.querySelectorAll("a")].find(item => item.href === focused)?.focus({ preventScroll: true });
 }
 
 async function agents() {
@@ -156,7 +70,7 @@ async function inbox(retry) {
   if (reviews?.partial.length) unavailable.push("reviews for some agents");
   const outcome = unavailable.length ? warning(`Couldn’t check ${unavailable.join(", ")}. Available records are shown below.`) : null;
   if (outcome) {
-    outcome.append(" ", button("Retry inbox", async event => {
+    outcome.append(" ", action("Retry inbox", async event => {
       const control = event.currentTarget;
       if (control.getAttribute("aria-disabled") === "true") return;
       control.setAttribute("aria-disabled", "true");
@@ -187,7 +101,7 @@ async function inbox(retry) {
     workspaceTabs("Inbox filters", filters.map(([id, label]) => [id, label, id === "all" ? "/inbox" : `/inbox?group=${id}`]), selected),
     outcome,
     groups.length && selected === "all"
-      ? el("div", "ws-stack", ...groups.map(([label, entries]) => section(label, decisionList(entries))))
+      ? stack(...groups.map(([label, entries]) => card(el("h2", "", label), decisionList(entries))))
       : decisionList(groups.flatMap(([, entries]) => entries)),
     reviews?.next && contains("jobs") ? el("div", "ws-actions", link("See all job reviews", "/jobs?group=review")) : null);
   if (heldFocus) (outcome?.querySelector("button") ?? root.querySelector("[aria-current]")).focus({ preventScroll: true });
@@ -198,7 +112,7 @@ async function settings() {
   const fleet = await get("/api/agents").catch(() => null);
   const status = el("p", "", "Checking job availability…");
   status.setAttribute("role", "status");
-  const check = button("Check again", refresh);
+  const check = action("Check again", refresh);
   let checking = false;
   const chatStatus = el("p", "ws-meta", "Checking ChatGPT…");
   const apiStatus = el("p", "ws-meta", "Checking OpenAI API…");
@@ -220,8 +134,9 @@ async function settings() {
   manage.target = "_blank"; manage.rel = "noopener noreferrer";
   const createKey = link("Create OpenAI API key", "https://platform.openai.com/api-keys");
   createKey.target = "_blank"; createKey.rel = "noopener noreferrer";
-  const apiKey = el("input");
-  apiKey.type = "password"; apiKey.id = "settings-openai-key";
+  const keyField = field("OpenAI API key", { type: "password" });
+  const apiKey = keyField.querySelector("input");
+  apiKey.id = "settings-openai-key";
   apiKey.maxLength = 4096; apiKey.autocomplete = "off"; apiKey.spellcheck = false;
   apiKey.setAttribute("aria-describedby", apiStatus.id);
   const apiSave = button("Check and save API key", async () => {
@@ -245,7 +160,7 @@ async function settings() {
     chatStatus, el("div", "ws-actions", chatConnect, manage),
     el("h3", "", "Capped backup · GPT-6 Luna"),
     el("p", "", "Required for authorized work and automatic jobs. The default limit is US$10 per agent per UTC calendar month and US$0.02 per request. Approved lower limits still apply."),
-    apiStatus, el("div", "ws-field-row", el("label", "", "OpenAI API key", apiKey)),
+    apiStatus, el("div", "ws-field-row", keyField),
     el("div", "ws-actions", apiSave, createKey),
     el("p", "ws-meta", "Connecting a key does not change approved spending limits."),
     link("View agent settings", "/agents"));
@@ -295,12 +210,15 @@ async function settings() {
     ["appearance", "Appearance", el("p", "", "Match your device or choose light or dark for this browser."), themeOptions],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
+    ["help", "Help", el("p", "", "Find setup, connection and recovery guidance."), link("Open help", "/help")],
+    ["owner-checkout", "Owner checkout demo", el("p", "", "Try the wallet and receipt printer with fictional cards. No charge or subscription."), link("Open checkout demo", "/settings/owner-checkout")],
     ["classic", "Classic dashboard", el("p", "", "Open the earlier office view and portfolio overview."), link("Open classic dashboard", "/classic")],
   ];
   const settingsNav = el("nav", "ws-settings-nav", ...groups.map(([id, label]) => link(label, `#${id}`)));
   settingsNav.setAttribute("aria-label", "Settings sections");
   const content = el("div", "ws-settings-content", ...groups.map(([id, label, ...children]) => {
-    const group = el("section", "ws-panel ws-settings-section", el("h2", "", label), ...children);
+    const group = card(el("h2", "", label), ...children);
+    group.classList.add("ws-settings-section");
     group.id = id;
     return group;
   }));
@@ -311,20 +229,20 @@ async function settings() {
 function help() {
   titleFor("Help");
   const topics = [
-    ["setup", "Set up your first agent", "Start with Chief of Staff. Review starting funds, save your receiving details and spending limits, and connect ChatGPT. Add the capped OpenAI API backup in Settings for bounded work.", "/agents/new/chief-of-staff", "Open Chief of Staff setup"],
-    ["jobs", "Give an agent a job", "Choose an agent, write a task, and check the preview before selecting Start job. Open Jobs to follow its progress.", "/jobs/new", "Open job setup"],
-    ["waiting", "Why a job is waiting", "Queued means waiting for dispatch. Scheduled means a future due time is recorded. An unconfirmed job has a recorded claim, but current execution cannot be verified. Open it for the latest recorded event and any decision needed.", "/jobs", "Open Jobs"],
+    ["setup", "Set up your Chief of Staff", "Connect your shared ChatGPT plan and capped OpenAI API, choose starting funds and review business tools and receiving details before launch. The capped API is required for bounded work.", "/agents/new/chief-of-staff", "Open Chief of Staff setup"],
+    ["jobs", "How work runs", "The Chief of Staff coordinates permitted work and Workers. Follow results on Home, or open Chief of Staff to discuss progress. Work can continue when this browser tab is closed while this Mac and its connections remain available.", "/chief", "Open Chief of Staff"],
+    ["waiting", "Why work is waiting", "Queued means waiting for dispatch. Scheduled means a future due time is recorded. An unconfirmed job has a recorded claim, but current execution cannot be verified. Home shows actual work, and links to recorded details.", "/workspace", "Open Home"],
     ["connection", "Check a model connection", "Connect ChatGPT or manage the capped OpenAI API backup in workspace Settings.", "/settings#connections", "Open connections"],
     ["runtime", "When work uses paid access", "Creating an agent saves its settings. Running a real job or testing a model can cost money. Check job availability and manage limits in the agent’s Money tab.", "/settings", "Check availability"],
-    ["reviews", "Review a decision", "Inbox links to the original job, proposal, charge, purchase or sales decision. Review the exact details there before approving. Confirm actual bank settlement before a paid report can start.", "/inbox", "Open Inbox"],
+    ["reviews", "Review a decision", "Home links to original job, proposal, charge, purchase and sales reviews. Review the exact details before approving. Confirm actual bank settlement before a paid report can start.", "/workspace", "Open Home"],
     ["offline", "The dashboard won’t open", "Open Setup Help.html beside Start Archipelago.command. It works while the app is offline. Follow its instructions to check the launcher, then reopen Archipelago.", null, null],
   ];
   show(heading("Help", "Get started and fix common problems."),
     el("nav", "ws-actions", ...topics.map(([id, label]) => link(label, `#${id}`, quiet))),
     el("div", "ws-stack ws-prose", ...[
-      ["Setup and first jobs", ["setup", "jobs", "waiting"]],
+      ["Setup and operations", ["setup", "jobs", "waiting"]],
       ["Connection, approvals and recovery", ["connection", "runtime", "reviews", "offline"]],
-    ].map(([group, ids]) => el("section", "ws-help-group", el("h2", "", group), ...ids.map(id => {
+    ].map(([group, ids]) => card(el("h2", "", group), ...ids.map(id => {
       const [, label, copy, href, action] = topics.find(topic => topic[0] === id);
       const topic = el("section", "ws-help-topic", el("h3", "", label), el("p", "", copy), href ? link(action, href) : null);
       topic.id = id;
@@ -333,38 +251,14 @@ function help() {
   if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
 
-let homeMonitoring = false;
-function startHomeRefresh() {
-  if (homeMonitoring || !homeLastChecked) return;
-  homeMonitoring = true;
-  let checking = false;
-  const check = async () => {
-    if (checking || document.hidden) return;
-    checking = true;
-    try { await home(); }
-    catch {
-      homeSignature = undefined;
-      for (const status of root.querySelectorAll(".ws-status[data-tone=active]")) {
-        status.dataset.tone = "warn";
-        status.textContent = "Unconfirmed";
-      }
-      if (!root.querySelector("[data-home-stale]")) {
-        const notice = warning(`Can’t refresh Home. Last checked ${localTime(homeLastChecked)}.`);
-        notice.dataset.homeStale = "";
-        notice.append(" ", button("Try again", check));
-        root.querySelector(".ws-heading").after(notice);
-      }
-    } finally { checking = false; }
-  };
-  setInterval(check, 15000);
-  document.addEventListener("visibilitychange", check);
-}
-
 async function load() {
   try {
     if (page === "" || page === "workspace") {
-      await home();
-      startHomeRefresh();
+      if (location.hash === "#agents") return location.replace("/agents");
+      if (location.hash === "#revenue-goals") return location.replace("/finance?tab=goals");
+      titleFor("Home");
+      const { mountHome } = await import("./workspace-home.js");
+      await mountHome(root);
     }
     else if (page === "agents") await agents();
     else if (page === "jobs") {
@@ -377,7 +271,7 @@ async function load() {
     else if (page === "help") help();
   } catch {
     show(heading("Couldn’t load this page", "Check that Archipelago is running, then try again."),
-      button("Try again", load));
+      action("Try again", load));
   }
 }
 void load();

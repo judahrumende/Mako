@@ -12,6 +12,7 @@ import { usageToReview } from "../state/provider-usage.js";
 import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { readWorkerProposal } from "../business-playbook.js";
+import { workerApprovalStatuses, workerProposalPending } from "../worker-approval.js";
 import { conversationJobId, conversationJobTitleExpression as jobTitleExpression, countUndispatchedConversationMessages, hasConversationMessages, messageForJob, unlinkedConversationMessages } from "../conversations/conversation-records.js";
 import { conversationTurnRelation, unlinkedTurnEvidence } from "../conversations/conversation-turns.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
@@ -296,16 +297,25 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
   });
 }
 
-export function workspaceProposals(limit = 30) {
+export function workspacePendingProposals(limit = 30) {
   if (!agentIds({ order: "filesystem" }).includes("chief-of-staff")) return [];
+  const approvals = workerApprovalStatuses();
   return readAgent("chief-of-staff", db => {
-    const rows = db.prepare(`SELECT id, due_at AS dueAt, output FROM agent_jobs
+    const rows = db.prepare<[], Pick<JobRow, "id" | "dueAt" | "output">>(`SELECT id, due_at AS dueAt, output FROM agent_jobs
       WHERE state = 'succeeded' AND instr(output, 'worker-proposal') > 0
-      ORDER BY due_at DESC, id DESC LIMIT ?`).all(limit) as Pick<JobRow, "id" | "dueAt" | "output">[];
-    return rows.flatMap(({ id, dueAt, output }) => {
-      const found = output && readWorkerProposal(output);
-      return found ? [{ id, dueAt, name: found.kind === "business" ? found.proposal.name : found.name }] : [];
-    });
+      ORDER BY due_at DESC, id DESC`);
+    const proposals: { id: string; dueAt: number; name: string; needsResolution?: true }[] = [];
+    for (const { id, dueAt, output } of rows.iterate()) {
+      if (limit >= 0 && proposals.length >= limit) break;
+      const approval = approvals.get(id);
+      if (!workerProposalPending(approval) || !output) continue;
+      try {
+        const found = readWorkerProposal(output);
+        if (found) proposals.push({ id, dueAt, name: found.kind === "business" ? found.proposal.name : found.name,
+          ...(approval?.state === "needs_review" ? { needsResolution: true } : {}) });
+      } catch { /* Unparseable output is not an actionable proposal. */ }
+    }
+    return proposals;
   });
 }
 

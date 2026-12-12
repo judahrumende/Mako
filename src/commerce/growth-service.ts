@@ -194,7 +194,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
     growthAvailableCents: capital.growthAvailableCents, reconciled,
-    orders, pilots, workers: capital.workers, review: capital.review, catalog: growthPilotCatalog,
+    orders, pilots, workers: growthAccounting(db).workerCommitmentHistory(), review: capital.review, catalog: growthPilotCatalog,
     demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
@@ -388,20 +388,21 @@ export function growthService(payload?: unknown) {
       }
       accounting.allocateCost({ sourceId, target, category,
         amountCents: cents(input.amountCents), evidence: salesText(input.evidence, "verified cost evidence", 1000) });
-    } else if (input.action === "worker-cost") {
-      accounting.recordWorkerCost(salesText(input.agentId, "worker ID", 32), cents(input.actualCents, 0),
-        salesText(input.evidence, "actual bank charge evidence", 1000));
-    } else if (input.action === "close-worker") {
-      const { capital } = finance.cashCapital(undefined, now);
-      const worker = capital.workers.find(row => row.agentId === input.agentId);
-      if (!worker || !capital.reconciled ||
+    } else if (input.action === "worker-cost" || input.action === "close-worker") {
+      const worker = accounting.allocations().find(row => row.jobId === input.jobId && row.agentId === input.agentId);
+      if (!worker) throw new Error("This request does not match the current Worker allocation. Reload Finance before updating costs.");
+      const closing = input.action === "close-worker";
+      if (closing) {
+        const { capital } = finance.cashCapital(undefined, now);
+        if (!capital.reconciled ||
           (finance.orderPayments(chief, now).some(receipt => receipt.reference === worker.reference) &&
-           !capital.sales.some(sale => sale.reference === worker.reference))) {
-        throw new Error("Review the completed or reversed funded work and reconcile actual costs before releasing its remaining commitment.");
+            !capital.sales.some(sale => sale.reference === worker.reference))) {
+          throw new Error("Review the completed or reversed funded work and reconcile actual costs before releasing its remaining commitment.");
+        }
       }
       accounting.recordWorkerCost(worker.agentId, cents(input.actualCents, 0),
-        salesText(input.evidence, "verified final cost evidence", 1000));
-      accounting.closeWorker(worker.agentId);
+        salesText(input.evidence, "verified worker cost evidence", 1000));
+      if (closing) accounting.closeWorker(worker.agentId);
     } else if (input.action === "issue") {
       if (!finance.bank()) throw new Error("Confirm the receiving bank details before issuing a pilot invoice.");
       return pilots.issue(input, evaluateGrowth(growthAuthorityFacts(db, finance, now).policyInput, now));

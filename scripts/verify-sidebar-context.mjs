@@ -123,13 +123,12 @@ try {
   assert.match(await inspector.innerText(), /Fleet-wide connection settings/);
   await inspector.getByRole("tab", { name: "Chats" }).click();
   await inspector.getByRole("tab", { name: "Home" }).click();
-  const draft = page.getByRole("textbox", { name: "Draft a job for Alpha" });
-  await draft.fill("Keep this draft");
+  assert.equal(await page.locator("main textarea").count(), 0);
   await scope.focus();
   await scope.selectOption("agent");
   await group("Closed").getByText("Earlier Alpha result", { exact: true }).waitFor();
   await group("Needs you").getByText("Earlier Alpha purchase", { exact: true }).waitFor();
-  assert.equal(await draft.inputValue(), "Keep this draft");
+  assert.equal(await page.locator(".agents-job-answer").textContent(), "Recorded result 1");
   assert.equal(await scope.evaluate(node => node === document.activeElement), true);
   assert.doesNotMatch(await inspector.innerText(), /Unrelated Beta purchase/);
   const financeFile = join(fleet, "manual-finance.db");

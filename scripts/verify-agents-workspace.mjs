@@ -40,7 +40,7 @@ try {
   for (const [id, name] of agents) await post("/api/agents", { id, name, instructions: "Use plain language.", openRouterKey: `${id}-fixture` });
   const avatar = await readFile(resolve("design-reference/archipelago-design-system/assets/coral.png"));
   await post("/api/chief/profile", { name: "Coral", avatar: `data:image/png;base64,${avatar.toString("base64")}`, description: "Chief of Staff", preference: "" });
-  await page.goto(origin + "/agents");
+  await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");
   await page.locator("#chief-message").waitFor();
   await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -82,15 +82,29 @@ try {
     const w = selector => Math.round(rect(selector).width);
     const h = selector => Math.round(rect(selector).height);
     const tokens = getComputedStyle(document.documentElement);
-    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
+    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer .mp-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
   });
   console.log("Geometry", geometry);
   assert.deepEqual([geometry.left, geometry.center, geometry.inspector, geometry.tabs, geometry.footer], [272, 610, 386, 36, 24]);
-  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], ["rgb(21, 21, 21)", "rgb(42, 42, 42)", "rgb(23, 23, 23)", "rgb(30, 30, 30)", "rgb(57, 57, 57)"]);
-  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(64, 63, 63)", "#e2b53e", "#e87b35"]);
+  const reference = await context.newPage();
+  await reference.setContent(await readFile("design-reference/library/index.html", "utf8"));
+  const fills = await reference.locator(".mp-composer").evaluate(node =>
+    [node, node.querySelector(".mp-tactile")].map(control => getComputedStyle(control).backgroundColor));
+  await reference.close();
+  const scene = await page.locator("#workspace-background canvas").count();
+  const surface = await page.evaluate(() => {
+    const card = document.createElement("section");
+    card.className = "ar-card";
+    document.body.append(card);
+    const color = getComputedStyle(card).backgroundColor;
+    card.remove();
+    return color;
+  });
+  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], [scene ? "rgba(0, 0, 0, 0)" : "rgb(13, 15, 19)", surface, "rgb(25, 28, 33)", ...fills]);
+  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(57, 67, 82)", "#f6cb73", "#ff9863"]);
   assert.ok(geometry.font.includes("Geist") && geometry.geistLoaded);
   assert.equal(await page.locator('.agents-work-tab[aria-selected="true"]').evaluate(node => getComputedStyle(node, "::after").backgroundColor), "rgb(240, 240, 240)");
-  assert.equal(await page.locator(".agents-statusbar .ac-runner-icon").first().evaluate(node => node.getBoundingClientRect().width), 14);
+  assert.match(await page.locator(".agents-statusbar").textContent(), /Local workspace/);
   await capture("agents-receipt-1268");
   await receipt.locator("summary").click();
   await capture("agents-1268");
@@ -204,11 +218,11 @@ try {
   await page.goto(origin + `/agents?bot=supplier-scout&run=${encodeURIComponent(launched.id)}`);
   await page.locator(".agents-job-answer").getByText(/I reviewed/).waitFor();
   await capture("agents-worker-run");
-  await page.getByRole("textbox", { name: "Draft a job for Supplier Scout" }).fill("Review the next quote before dispatch.");
-  await page.getByRole("button", { name: "Review job draft" }).click();
+  assert.equal(await page.locator("main textarea").count(), 0);
+  await page.goto(origin + "/jobs/new?agent=supplier-scout");
   const task = page.getByLabel("What should the agent do?");
   await task.waitFor();
-  assert.equal(await task.inputValue(), "Review the next quote before dispatch.");
+  await task.fill("Review the next quote before dispatch.");
   await page.getByRole("button", { name: "Review job" }).click();
   assert.equal(await page.locator("#run-preview").textContent(), "Review the next quote before dispatch.");
   assert.equal(await page.getByRole("button", { name: "Start job" }).isVisible(), true);
@@ -218,7 +232,7 @@ try {
     await page.goto(origin + route);
     await page.evaluate(() => document.fonts.ready);
     const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));
-    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#151515"], route);
+    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#0d0f13"], route);
     assert.match(theme.font, /Geist/, route);
     console.log("Theme verified", route);
   }

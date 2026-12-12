@@ -14,6 +14,18 @@ export type CardAdjustment = {
   receivedAt: number; evidence: string; batchReference: string | null;
 };
 
+export function cardSettlementReads(db: Database.Database, sql = (query: string) => query) {
+  return {
+    route: (reference: string) => db.prepare<[string], CardRoute>(sql("SELECT * FROM bank_card_routes WHERE reference=?")).get(reference),
+    routes: (agent: string) => db.prepare<[string], CardRoute>(sql("SELECT * FROM bank_card_routes WHERE agent=?")).all(agent),
+    reversed: (agent: string, now: number) => db.prepare<[string, number], { reference: string }>(sql(`
+      SELECT a.reference FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
+      WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
+        OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
+        OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`)).all(agent, now - merchantVerificationMaxAge),
+  };
+}
+
 export function cardSettlement(db: Database.Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS bank_card_routes (
@@ -37,10 +49,9 @@ export function cardSettlement(db: Database.Database) {
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_card_adjustments)").all().some(column => column.name === "batchReference")) {
     db.exec("ALTER TABLE bank_card_adjustments ADD COLUMN batchReference TEXT REFERENCES bank_receipts(reference)");
   }
-  const route = (reference: string) => db.prepare<[string], CardRoute>("SELECT * FROM bank_card_routes WHERE reference=?").get(reference);
+  const reads = cardSettlementReads(db);
   return {
-    route,
-    routes: (agent: string) => db.prepare<[string], CardRoute>("SELECT * FROM bank_card_routes WHERE agent=?").all(agent),
+    ...reads,
     releaseFailed(reference: string, merchantReference: string) {
       if (db.prepare("SELECT 1 FROM bank_card_allocations WHERE reference=?").get(reference)) throw new Error("A settled card route cannot be released.");
       db.prepare("DELETE FROM bank_card_routes WHERE reference=? AND merchantReference=?").run(reference, merchantReference);
@@ -48,17 +59,10 @@ export function cardSettlement(db: Database.Database) {
     bind(input: CardRoute) {
       if (db.prepare("SELECT 1 FROM bank_receipts WHERE reference=?").get(input.reference)) throw new Error("This order already has a bank payment.");
       db.prepare("INSERT OR IGNORE INTO bank_card_routes VALUES (@reference,@agent,@merchantReference,@amountCents)").run(input);
-      const saved = route(input.reference);
+      const saved = reads.route(input.reference);
       if (!saved || saved.agent !== input.agent || saved.amountCents !== input.amountCents ||
           saved.merchantReference !== input.merchantReference) throw new Error("This invoice already has a different payment route.");
       return saved;
-    },
-    reversed(agent: string, now: number) {
-      return db.prepare<[string, number], { reference: string }>(`
-        SELECT a.reference FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
-        WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
-          OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
-          OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`).all(agent, now - merchantVerificationMaxAge);
     },
     mark(merchantReference: string, active: boolean) {
       db.prepare(`UPDATE bank_card_allocations SET active=?,verifiedAt=CASE WHEN ?=1 THEN ? ELSE verifiedAt END
@@ -86,7 +90,7 @@ export function cardSettlement(db: Database.Database) {
         throw new Error("Merchant verification is stale. Check the captured payments again.");
       }
       for (const row of rows) {
-        const bound = route(row.reference);
+        const bound = reads.route(row.reference);
         if (!bound || bound.merchantReference !== row.merchantReference || bound.amountCents !== row.grossCents ||
             row.feeCents < 0 || row.feeCents >= row.grossCents) throw new Error("Card settlement does not match the bound order.");
         const saved = db.prepare<[string], { batchReference: string; transactionId: string; grossCents: number; feeCents: number }>(

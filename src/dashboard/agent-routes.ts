@@ -2,17 +2,46 @@ import { pipeline } from "node:stream/promises";
 import { agentProfileRoute } from "./agent-profile.js";
 import { WorkspaceReadError } from "../agent/workspace.js";
 import { InferenceStop } from "../inference/client.js";
+import { chatGptStatus } from "../inference/chatgpt-session.js";
+import { openAiStatus } from "../inference/openai-session.js";
 import { createLocalAgent, getAgentDetail, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
 import { businessPlaybookCatalog, proposalReview } from "../commerce/business-review.js";
 import { recordedWorkerApproval, retireWorkerApproval, WorkerApprovalConflict } from "../worker-approval.js";
 import { RevenueExpansionPaused } from "../strict-revenue.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
+import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
+import { withFinance } from "../manual-finance.js";
 import { dashboardRunsEnabled, localHost, readJsonBody, sameLocalOrigin, send, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function agentRoutes(context: RouteContext): Promise<void | false> {
   const { request, response, pathname, searchParams } = context;
   const profile = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/profile$/.exec(pathname);
   if (profile?.[1]) return agentProfileRoute(context, profile[1]);
+  if (pathname === "/api/fleet/pause") {
+    if (!localHost(request) || (request.method === "POST" && !sameLocalOrigin(request))) {
+      return sendJson(response, 403, { error: "Local access only." });
+    }
+    if (request.method === "POST") {
+      let body: unknown;
+      try {
+        body = await readJsonBody(request);
+      } catch {
+        return sendJson(response, 400, { error: "Choose whether to pause or resume operations." });
+      }
+      if (!body || typeof body !== "object" || !("paused" in body) || typeof body.paused !== "boolean") {
+        return sendJson(response, 400, { error: "Choose whether to pause or resume operations." });
+      }
+      try {
+        pauseFleet(body.paused);
+      } catch {
+        return sendJson(response, 503, { error: "The fleet pause state could not be confirmed." });
+      }
+    } else if (request.method !== "GET") {
+      response.setHeader("Allow", "GET, POST");
+      return sendJson(response, 405, { error: "Method not allowed." });
+    }
+    return sendJson(response, 200, { paused: fleetPaused() });
+  }
   if (pathname === "/api/playbooks" && request.method === "GET") {
     if (!localHost(request)) {
       sendJson(response, 403, { error: "Local access only." });
@@ -191,6 +220,12 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
     }
     try {
       const payload = parseCreateAgentPayload(await readJsonBody(request));
+      if (payload.launchAutopilot && (!chatGptStatus().connected || !openAiStatus().connected)) {
+        return sendJson(response, 409, { error: "Connect ChatGPT and the OpenAI API before launching Autopilot.", issue: "connections", rejection: true });
+      }
+      if (payload.launchAutopilot && !withFinance(finance => finance.budget()).configured) {
+        return sendJson(response, 409, { error: "Save your starting funds and operating limits before launching Autopilot.", issue: "budget", rejection: true });
+      }
       const agent = await createLocalAgent(payload);
       sendJson(response, 201, agent);
     } catch (error) {

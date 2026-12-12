@@ -18,14 +18,12 @@ import {
   acknowledgeBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
   provisionBusinessInbox, recoverBusinessInbox, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
-import { compareWorkFiles } from "./commercial-work.js";
-import { normalizeExport, normalizeMappedExport } from "../skills/supplier-export.js";
-import { catalogCurrency, compareOrderCatalog, supplierContract } from "../skills/catalog-report.js";
+import { compareOrderExports } from "../skills/supplier-export.js";
+import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
-import { growthSnapshot } from "../commerce/growth-service.js";
 
 const chiefId = "chief-of-staff";
 const reports = orderOperations(chiefId);
@@ -38,16 +36,10 @@ export function salesDecisions(limit = 20) {
     : business.pollError ? "Check the business inbox"
     : business.enabled && business.allowanceMills - business.reservedMills < business.costs.search ? "Review business tool allowance" : null;
   if (reason) pending.unshift({ id: "business-tools", organization: "Business tools", reason });
-  const demandTest = salesSearchStatus().demandTest;
+  const search = salesSearchStatus();
+  const demandTest = search.demandTest;
   if (demandTest?.blocker) pending.unshift({ id: "demand-test", organization: "Demand test", reason: demandTest.blocker });
-  let growth = null;
-  try {
-    const snapshot = growthSnapshot();
-    growth = { customers: snapshot.customers, nextAction: snapshot.nextAction, configured: snapshot.configured,
-      hasObligations: snapshot.customerCorrections > 0 || snapshot.orders.some(order => order.paid && !order.accepted) ||
-        snapshot.pilots.some(pilot => pilot.activePaid && !pilot.accepted) };
-  } catch {}
-  return { pending, growth, configured: salesSearchStatus().enabled && (business.connected ? business.mailboxActive : mailStatus().connected) };
+  return { pending, configured: search.enabled && (business.connected ? business.mailboxActive : mailStatus().connected) };
 }
 
 function chooseMailbox(account: string | null) {
@@ -187,12 +179,7 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
   }
   const currency = accepted.currency;
   const contract = supplierContract(accepted.contractJson ? JSON.parse(accepted.contractJson) : undefined);
-  const before = contract ? normalizeMappedExport(input.before, "Old file", currency, contract.before, contract.rowLimit)
-    : normalizeExport(input.before, "Old file", currency);
-  const after = contract ? normalizeMappedExport(input.after, "New file", currency, contract.after, contract.rowLimit)
-    : normalizeExport(input.after, "New file", currency);
-  if (!contract) compareWorkFiles(input.before, input.after);
-  const { fingerprint, artifact } = compareOrderCatalog(before, after, currency, contract);
+  const { fingerprint, artifact } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
   if (Buffer.byteLength(artifact) > 64 * 1024) throw new Error("The corrected report exceeds 64 KiB.");
   return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact,
     evidence: salesText(input.evidence, "buyer correction evidence", 1200), contract });
@@ -212,12 +199,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   if (typeof input.before !== "string" || typeof input.after !== "string") throw new Error("Choose the two customer-approved CSV files.");
-  if (!contract) compareWorkFiles(input.before, input.after);
-  const before = contract ? normalizeMappedExport(input.before, "Old file", currency, contract.before, contract.rowLimit)
-    : normalizeExport(input.before, "Old file", currency);
-  const after = contract ? normalizeMappedExport(input.after, "New file", currency, contract.after, contract.rowLimit)
-    : normalizeExport(input.after, "New file", currency);
-  const { fingerprint } = compareOrderCatalog(before, after, currency, contract);
+  const { before, after, fingerprint } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
   const history = salesLead(id).orderHistory;
   const priorFingerprints = new Map<string, string>();
   for (const prior of history) {

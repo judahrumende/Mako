@@ -113,8 +113,8 @@ export async function commerceRoutes({ request, response, pathname, searchParams
     const end = Math.floor(Date.now() / dayMs) + 1;
     const start = end - Number(days);
     try {
-      const { withFinance } = await import("../manual-finance.js");
-      const rows = withFinance(finance => finance.receiptTrend(start, end));
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const rows = readFinanceRecords(finance => finance.receiptTrend(start, end)) ?? [];
       const byDay = new Map(rows.map(row => [row.day, row.cents]));
       const points = Array.from({ length: Number(days) }, (_, index) => {
         const day = start + index;
@@ -133,8 +133,8 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       return sendJson(response, 400, { error: "Choose a valid calendar month." });
     }
     try {
-      const { withFinance } = await import("../manual-finance.js");
-      const rows = withFinance(finance => finance.calendar(start, end));
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const rows = readFinanceRecords(finance => finance.calendar(start, end)) ?? [];
       return sendJson(response, 200, { records: rows.slice(0, 300), more: rows.length > 300 });
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check finance calendar records." });
@@ -143,10 +143,10 @@ export async function commerceRoutes({ request, response, pathname, searchParams
   if (pathname === "/api/purchase-notifications" && request.method === "GET") {
     if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
     try {
-      const { withFinance } = await import("../manual-finance.js");
-      const pending = withFinance(finance => finance.purchases().filter(request => request.status === "pending")
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const pending = readFinanceRecords(finance => finance.purchases().filter(request => request.status === "pending")
         .map(({ id, agent, merchant, amountCents, createdAt, reason }) => ({ id, agent, merchant, amountCents, createdAt, reason, currency: "AUD",
-          href: `/agents?agent=${encodeURIComponent(agent)}#money` })));
+          href: `/agents?agent=${encodeURIComponent(agent)}#money` }))) ?? [];
       return sendJson(response, 200, { pending });
     } catch {
       return sendJson(response, 503, { error: "Purchase notifications are unavailable." });

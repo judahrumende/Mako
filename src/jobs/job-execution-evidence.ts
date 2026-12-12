@@ -66,7 +66,7 @@ export function jobExecutionEvidence(db: Database.Database, agentId: string, che
   const details = new Map<string, ReturnType<typeof readLocal>>();
   const gaps = new Map<string, ReturnType<typeof jobEvidenceGaps>>();
   let allScopesLoaded = false;
-  let allScopesUnavailable = false;
+  let allScopesUnavailable = !tables.has("conversation_file_work");
   let batch: ConnectorSnapshot | undefined;
 
   function coverage(jobId: string) {
@@ -83,13 +83,13 @@ export function jobExecutionEvidence(db: Database.Database, agentId: string, che
   }
 
   function scopeFor(jobId: string) {
-    if (!allScopesLoaded && !scopes.has(jobId)) {
+    if (!allScopesLoaded && !allScopesUnavailable && !scopes.has(jobId)) {
       const scope = readEvidence(undefined, () => {
         const row = fileWorkScope(db, jobId);
         if (row && (typeof row.agentId !== "string" || typeof row.conversationId !== "string"))
           throw new Error("File work scope unavailable.");
         return row?.agentId === agentId ? row : undefined;
-      }, tables.has("conversation_file_work"));
+      });
       scopes.set(jobId, scope);
     }
     return scopes.get(jobId) ?? (allScopesUnavailable ? unavailable(undefined) : absent(undefined));

@@ -28,15 +28,18 @@ export function createWorkSession(db: Database.Database, conversationId: string,
     .run(randomUUID(), conversationId, workIdentity, relatedSessionId, grouping);
 }
 
-function sessions(db: Database.Database, prefix: string, conversationId: string | null = null): Session[] {
+type SessionHistory = { turns: string; hasActivity: boolean };
+
+function sessions(db: Database.Database, prefix: string, conversationId: string | null = null, history?: SessionHistory): Session[] {
+  const activity = history?.hasActivity === false ? "0" : "COALESCE((SELECT MAX(at) FROM chief_activity WHERE job_id=m.jobId),0)";
   const rows = db.prepare<[string | null, string | null], Omit<Session, "active"> & { active: number }>(`
-    SELECT s.*, c.archived, prior.conversationId AS relatedConversationId,
+    SELECT s.id,s.conversationId,s.workIdentity,s.relatedSessionId,s.grouping,c.archived,prior.conversationId AS relatedConversationId,
       NULLIF(MAX(MAX(COALESCE(m.createdAt,0), COALESCE(m.lastEventAt,0), COALESCE(m.startedAt,0),
-        COALESCE(m.finishedAt,0), COALESCE((SELECT MAX(at) FROM chief_activity WHERE job_id=m.jobId),0))),0) AS lastActivityAt,
+        COALESCE(m.finishedAt,0), ${activity})),0) AS lastActivityAt,
       MAX(CASE WHEN m.id IS NOT NULL AND ${activeSessionTurn} THEN 1 ELSE 0 END) AS active
     FROM work_sessions s JOIN chief_conversations c ON c.id=s.conversationId
     LEFT JOIN work_sessions prior ON prior.id=s.relatedSessionId
-    LEFT JOIN ${conversationTurnRelation(db, prefix)} m ON m.conversationId=c.id
+    LEFT JOIN ${history?.turns ?? conversationTurnRelation(db, prefix)} m ON m.conversationId=c.id
     WHERE (? IS NULL OR s.conversationId=?) GROUP BY s.id`).all(conversationId, conversationId)
     .map(row => ({ ...row, active: Boolean(row.active) }));
   if (prefix !== "chief-chat-" || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
@@ -50,8 +53,8 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
   });
 }
 
-export function workSessionEvidence(db: Database.Database, prefix: string, conversationId?: string) {
-  return new Map(sessions(db, prefix, conversationId).map(({ archived, ...session }) => [session.conversationId, session]));
+export function workSessionEvidence(db: Database.Database, prefix: string, conversationId?: string, history?: SessionHistory) {
+  return new Map(sessions(db, prefix, conversationId, history).map(({ archived, ...session }) => [session.conversationId, session]));
 }
 
 const routineWords = new Set(`a an the of at with by about as and or is are be it this that those these our your my me we you please

@@ -46,6 +46,11 @@
   --color-ac-window-minimize: var(--ac-window-minimize);
   --color-ac-window-zoom: var(--ac-window-zoom);
   --color-ac-field-edge: var(--ac-field-edge);
+  --color-ac-series-0: var(--ac-series-0);
+  --color-ac-series-1: var(--ac-series-1);
+  --color-ac-series-2: var(--ac-series-2);
+  --color-ac-series-3: var(--ac-series-3);
+  --color-ac-series-4: var(--ac-series-4);
   --shadow-ac-float: var(--ac-float);
   --font-ac-ui: var(--ac-font);
   --font-ac-mono: var(--ac-mono);

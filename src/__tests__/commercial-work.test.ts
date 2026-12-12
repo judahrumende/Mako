@@ -49,13 +49,22 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
       await page.goto(`${origin}/#revenue-goals`);
-      await page.getByLabel("I’m ready to start the fixed deadlines.").check();
-      await page.getByRole("button", { name: "Start USD revenue tracking" }).click();
-      await page.getByText(/These deadlines cannot be edited/).waitFor();
-      await page.locator("#usd-goal-list").getByLabel(/target USD\s1,000\.00/i).waitFor();
-      const launchStartedAt = (await (await fetch(`${origin}/api/usd-revenue-goals`)).json()).startedAt;
+      const milestones = page.locator("#revenue-milestones button");
+      await milestones.nth(1).click();
+      expect(await page.locator("#goal-detail").textContent()).toMatch(/AUD\s10,000\.00/);
+      await milestones.nth(1).press("ArrowLeft");
+      expect(await page.locator("#goal-detail").textContent()).toMatch(/AUD\s1,000\.00/);
+      expect(await page.getByText(/USD goals/).count()).toBe(0);
+      const launch = await fetch(`${origin}/api/usd-revenue-goals`, {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmStart: true }),
+      });
+      expect(launch.ok).toBe(true);
+      const launchStartedAt = (await launch.json()).startedAt;
       await page.getByRole("button", { name: "Menu", exact: true }).click();
-      await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Work", exact: true }).click();
+      expect((await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link").allTextContents()).map(item => item.trim()))
+        .toEqual(["Home", "Chief of Staff", "Agents", "Finance", "Settings"]);
+      await page.goto(`${origin}/work`);
       await page.goto(`${origin}/sandbox-checkout`);
       const opened = page.waitForResponse(reply => reply.url() === `${origin}/api/sandbox-checkout`);
       await page.getByRole("button", { name: "Use example files" }).click();
@@ -105,7 +114,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByLabel("Account and transaction reference").fill("fixture-account:transaction-one");
       const localTimestamp = () => page.evaluate(() => {
         const now = new Date();
-        return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/:00$/, "");
       });
       await page.waitForFunction(startedAt => Math.floor(Date.now() / 1000) * 1000 >= startedAt, launchStartedAt);
       await page.getByLabel("Date and time received (local time)").fill(await localTimestamp());

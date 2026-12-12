@@ -9,7 +9,7 @@ import { createDatabase } from "../state/database.js";
 import { work } from "../agent/worker.js";
 import { setUnattended } from "../local-config.js";
 
-it("sets up ChatGPT first, parks bounded work and falls back only to approved Luna after a definitive plan rejection", async () => {
+it("launches approved Autopilot and falls back only to approved Luna after a definitive plan rejection", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-chatgpt-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -27,6 +27,8 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
   const planModels: string[] = [];
   let finishStream!: () => void;
   const streamGate = new Promise<void>(resolve => { finishStream = resolve; });
+  let finishInitial!: () => void;
+  const initialGate = new Promise<void>(resolve => { finishInitial = resolve; });
   const provisionalPlan = `${Array.from({ length: 12 }, (_, i) => `Draft section ${i + 1}.`).join("\n\n")}\n\n[Checklist source](https://example.com/checklist) ${"Review the recorded work and check the next task. ".repeat(48)}`;
   const finalPlan = `${provisionalPlan}The Luna fixture plan`;
   const clientId = "oaiapp_fixture";
@@ -71,6 +73,7 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
         primaryCalls++;
         const payload = JSON.parse(String(init?.body));
         expect(payload).toMatchObject({ model: "gpt-6-luna", store: false, stream: true, max_output_tokens: 2048 });
+        if (primaryCalls === 1) await initialGate;
         if (primaryCalls === 4) throw new Error("Connection interrupted after dispatch");
         const finished = `data: ${JSON.stringify({ type: "response.completed", response: {
           id: `resp-luna-${primaryCalls}`, model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
@@ -120,8 +123,9 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
     const origin = `http://127.0.0.1:${address.port}`;
     const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
     browser = await engine.launch({ headless: true });
-    const page = await browser.newPage({ reducedMotion: "reduce" });
-    await page.route("**/*", route => {
+    const context = await browser.newContext({ reducedMotion: "reduce" });
+    let page = await context.newPage();
+    await context.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin === origin) return route.continue();
       if (url.origin === "https://auth.openai.com" && url.pathname === "/api/accounts/authorize") {
@@ -140,32 +144,54 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
     await page.goto(launch);
     await page.waitForURL(`${origin}/agents/new/chief-of-staff`);
     expect(dashboardLaunchUrl(origin)).toBe(origin);
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    expect(await page.getByLabel("Starting investment (AUD)").inputValue()).toBe("20.00");
-    await page.getByRole("button", { name: "Continue with this amount" }).click();
-    await page.getByRole("button", { name: "Save and continue" }).click();
+    await page.getByRole("heading", { name: "Connect your AI" }).waitFor();
+    await page.getByText("Connected as fixture@example.com · gpt-6.2-sol", { exact: false }).waitFor();
+    await page.setViewportSize({ width: 390, height: 789 });
+    await page.getByLabel("OpenAI API key").fill("fixture-api-key");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole("button", { name: "Check and save API key" }).click();
+    await page.getByText("GPT-6 Luna access checked.", { exact: false }).waitFor();
+    expect(await page.getByLabel("OpenAI API key").inputValue()).toBe("");
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-api-key"))).toBe(false);
+    expect((await actualFetch(`${origin}/auth/callback?state=wrong&code=malformed`)).status).toBe(400);
+    await page.getByRole("button", { name: "Continue to invest" }).click();
     expect(await page.getByLabel("Starting funds (AUD)").inputValue()).toBe("20.00");
     await page.getByRole("button", { name: "Save and continue" }).click();
-    await page.getByRole("heading", { name: "Connect ChatGPT" }).waitFor();
-    expect(await page.getByLabel("OpenRouter API key").isVisible()).toBe(false);
-    expect(await page.getByLabel("OpenAI API key").count()).toBe(0);
-    await page.getByText("Connected as fixture@example.com · gpt-6.2-sol").waitFor();
-    await page.getByRole("button", { name: "Continue to shared tools" }).click();
-    await page.getByRole("button", { name: "Skip for now" }).click();
-    await page.getByRole("button", { name: "Create Chief of Staff" }).click();
-    await page.getByRole("heading", { name: "What can I help with?", exact: true, level: 1 }).waitFor();
+    await page.getByRole("button", { name: "Continue with research only" }).click();
+    await page.getByRole("button", { name: "Launch Archipelago" }).click();
+    await page.waitForURL(`${origin}/chief?launch=1`);
+    const initialReview = page.getByRole("region", { name: "Initial business review" });
+    await expect.poll(() => initialReview.locator(".ws-run-label").textContent(), { timeout: 8_000 }).toMatch(/Working/);
     const directory = path.join(home, "agents/chief-of-staff");
     expect(fs.existsSync(path.join(directory, "credentials"))).toBe(false);
     expect(JSON.parse(fs.readFileSync(path.join(directory, "agent.json"), "utf8"))).toMatchObject({
       providerChain: ["chatgpt", "openai"], monthlyLimitNanos: 10_000_000_000,
     });
-    expect(fs.existsSync(path.join(home, "openai-connection.json"))).toBe(false);
+    expect(fs.statSync(path.join(home, "openai-connection.json")).mode & 0o777).toBe(0o600);
     expect(await (await actualFetch(`${origin}/api/openai`)).json()).not.toHaveProperty("key");
     expect(fs.statSync(path.join(home, "chatgpt-session.json")).mode & 0o777).toBe(0o600);
     expect(await (await actualFetch(`${origin}/api/chatgpt`)).json()).not.toHaveProperty("accessToken");
-    expect((await actualFetch(`${origin}/auth/callback?state=wrong&code=malformed`)).status).toBe(400);
     const detail = async () => (await actualFetch(`${origin}/api/agents/chief-of-staff`)).json();
-    expect((await detail()).jobs).toEqual([expect.objectContaining({ id: "initial-review", state: "queued", attempts: [] })]);
+    expect((await detail()).jobs).toEqual([expect.objectContaining({ id: "initial-review", state: "running" })]);
+    const waitForJob = async (id: string, state: string) => {
+      await expect.poll(async () => (await detail()).jobs.find((job: { id: string }) => job.id === id)?.state,
+        { timeout: 8_000 }).toBe(state);
+      return (await detail()).jobs.find((job: { id: string }) => job.id === id);
+    };
+    await expect.poll(() => primaryCalls, { timeout: 8_000 }).toBe(1);
+    await page.close();
+    finishInitial();
+    const initial = await waitForJob("initial-review", "succeeded");
+    expect(initial).toMatchObject({ output: "The Luna fixture plan", state: "succeeded" });
+    expect(initial.attempts[0]).toMatchObject({ provider: "openai", inputTokens: 40, outputTokens: 5, costNanos: 7500, reservedCostNanos: 1_029_000 });
+    expect((await detail()).unattended).toBe(true);
+    page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(origin);
+    await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
+    await page.goto(`${origin}/chief?launch=1`);
+    await page.getByRole("region", { name: "Initial business review" }).getByText("The Luna fixture plan").waitFor();
+    expect(primaryCalls).toBe(1);
     const sendText = async (prompt: string) => {
       await page.goto(`${origin}/chief?new=1`);
       await page.getByLabel("Message your Chief of Staff").fill(prompt);
@@ -174,31 +200,9 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
     await sendText("Draft a checklist using the included plan.");
     await page.locator("#chief-history .chief-answer").getByText("The plan fixture checklist").waitFor();
     expect(await page.getByLabel("Conversation work mode").inputValue()).toBe("text");
-    expect(await page.locator('#chief-work-mode option[value="files"]').isDisabled()).toBe(true);
+    expect(await page.locator('#chief-work-mode option[value="files"]').isDisabled()).toBe(false);
     expect((await detail()).jobs.find((job: { id: string }) => job.id.startsWith("chief-chat-")).attempts)
       .toEqual([expect.objectContaining({ provider: "chatgpt", status: "actual", costNanos: null })]);
-    expect(primaryCalls).toBe(0);
-    expect(calls).toBe(1);
-    expect((await detail()).jobs.find((job: { id: string }) => job.id === "initial-review").state).toBe("queued");
-    await page.setViewportSize({ width: 390, height: 789 });
-    await page.goto(`${origin}/settings#connections`);
-    await page.getByLabel("OpenAI API key").fill("fixture-api-key");
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.getByRole("button", { name: "Check and save API key" }).click();
-    await page.getByText("GPT-6 Luna access checked.").waitFor();
-    expect(await page.getByLabel("OpenAI API key").inputValue()).toBe("");
-    expect(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-api-key"))).toBe(false);
-    await page.setViewportSize({ width: 1280, height: 720 });
-    expect(fs.statSync(path.join(home, "openai-connection.json")).mode & 0o777).toBe(0o600);
-    const waitForJob = async (id: string, state: string) => {
-      await expect.poll(async () => (await detail()).jobs.find((job: { id: string }) => job.id === id)?.state,
-        { timeout: 8_000 }).toBe(state);
-      return (await detail()).jobs.find((job: { id: string }) => job.id === id);
-    };
-    const initial = await waitForJob("initial-review", "succeeded");
-    expect(initial).toMatchObject({ output: "The Luna fixture plan", state: "succeeded" });
-    expect(initial.attempts[0]).toMatchObject({ provider: "openai", inputTokens: 40, outputTokens: 5, costNanos: 7500, reservedCostNanos: 1_029_000 });
-    expect((await detail()).unattended).toBe(true);
     expect(primaryCalls).toBe(1);
     expect(calls).toBe(1);
     await page.goto(`${origin}/chief?new=1`);
@@ -330,7 +334,7 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
     await composer.fill("Keep this draft.");
     expect(await page.getByRole("button", { name: "Send message" }).isDisabled()).toBe(true);
     await picker.click();
-    expect(await pickerDialog.getByText("Your saved selection is unavailable. Choose an available model.").isVisible()).toBe(true);
+    await pickerDialog.getByText("Your saved selection is unavailable. Choose an available model.").waitFor();
     expect(await alternate.count()).toBe(0);
     await page.keyboard.press("Escape");
     expect((await send(messageId, "gpt-6-luna")).status).toBe(202);
@@ -342,6 +346,7 @@ it("sets up ChatGPT first, parks bounded work and falls back only to approved Lu
     expect(primaryCalls).toBe(4);
     expect(calls).toBe(4);
   } finally {
+    finishInitial();
     finishStream();
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });

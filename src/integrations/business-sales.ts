@@ -272,7 +272,7 @@ export async function recoverBusinessInbox(lease: SalesLease) {
     if (typeof candidate.inbox_id !== "string" || !candidate.inbox_id.startsWith(`${s.mailboxName}@composio.agentmail.to.`)) continue;
     const mailbox = mailboxValue(candidate);
     if (s.mailbox && (mailbox.id !== s.mailbox.id || mailbox.expiresAt <= s.mailbox.expiresAt)) throw new Error("The provider has not confirmed the requested renewal.");
-    save(lease, { ...s, mailbox, pending: null });
+    save(lease, { ...read(), mailbox, pending: null });
     return businessSalesStatus();
   }
   throw new Error("The provider has not confirmed the requested inbox. No second inbox will be created automatically.");

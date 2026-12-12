@@ -1,4 +1,5 @@
-import { agentPath, agentSetupEmpty, button, el, get, heading, jobEvidenceNotices, jobPath, jobRow, jobTitle, link, localTime, recordedTime, primary, proposalPath, quiet, retainJobEvidence, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
+import { agentPath, agentSetupEmpty, el, get, heading, jobEvidenceNotices, jobPath, jobRow, jobTitle, lastConfirmedJob, link, localTime, recordedTime, primary, proposalPath, quiet, retainJobEvidence, retainUnavailableJobs, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
+import { action, card, disclosure, field, timeline } from "./workspace-library.js";
 import { copyJob, downloadJob, renderJobDraft } from "./job-export.js";
 import { createRunActivity, executionPresentation, providerLabel } from "./workspace-run-activity.js";
 
@@ -75,9 +76,11 @@ export async function mountJobs(root, params) {
     return query.size ? `/jobs?${query}` : "/jobs";
   };
   select.addEventListener("change", () => location.assign(target(group, null, select.value)));
-  const search = el("input"); search.type = "search"; search.value = title; search.maxLength = 96; search.placeholder = "Job title";
+  const searchField = field("Search jobs", { type: "search", value: title, placeholder: "Job title" });
+  const search = searchField.querySelector("input");
+  search.maxLength = 96;
   search.minLength = 2;
-  const form = el("form", "ws-toolbar-form", el("label", "", "Search jobs", search),
+  const form = el("form", "ws-toolbar-form", searchField,
     el("label", "", "Agent", select), el("button", quiet, "Search"));
   form.addEventListener("submit", event => { event.preventDefault(); location.assign(target(group, null, select.value, search.value.trim())); });
   const checked = el("p", "ws-meta", "Checking jobs…");
@@ -94,7 +97,7 @@ export async function mountJobs(root, params) {
   ];
   const buckets = new Map(stages.map(([label]) => {
     const content = el("div");
-    return [label, { content, section: section(label, content) }];
+    return [label, { content, section: card(el("h2", "", label), content) }];
   }));
   for (const item of buckets.values()) { item.section.hidden = true; results.append(item.section); }
   const empty = el("p", "ws-empty", "No jobs in this view.");
@@ -107,18 +110,20 @@ export async function mountJobs(root, params) {
     filters, form, checked, results, paging, setup);
   if (!fleet) select.disabled = true;
   let lastChecked;
+  let lastJobs = [];
   let nextPage;
   monitor(async () => {
     try {
       const data = await get(`/api/jobs?${request}`);
       lastChecked = Date.now();
-      checked.textContent = `${data.partial?.length ? "Jobs for some agents unavailable · " : ""}${data.jobs.length} on this page · Last checked ${localTime(lastChecked)}`;
+      lastJobs = retainUnavailableJobs(lastJobs, data.jobs, data.partial);
+      checked.textContent = `${data.partial?.length ? "Jobs for some agents unavailable · " : ""}${lastJobs.length} on this page · Last checked ${localTime(lastChecked)}`;
       setup.hidden = !(fleet?.agents.length === 0 && !data.jobs.length && !data.partial?.length);
       launch.hidden = !setup.hidden;
       filters.hidden = form.hidden = results.hidden = !setup.hidden;
-      empty.hidden = !!data.jobs.length;
+      empty.hidden = !!lastJobs.length;
       empty.textContent = data.partial?.length ? "No jobs could be read in this view." : "No jobs in this view.";
-      updateJobRows(buckets, stages, data.jobs);
+      updateJobRows(buckets, stages, lastJobs);
       if (nextPage !== data.next) {
         nextPage = data.next;
         paging.replaceChildren(...[
@@ -129,10 +134,7 @@ export async function mountJobs(root, params) {
     } catch {
       checked.textContent = `Job status unavailable.${lastChecked ? ` Last checked ${localTime(lastChecked)}.` : ""}`;
       empty.textContent = "Job status unavailable.";
-      for (const status of results.querySelectorAll(".ws-status[data-tone=active]")) {
-        status.dataset.tone = "warn";
-        status.textContent = "Unconfirmed";
-      }
+      updateJobRows(buckets, stages, lastJobs.map(lastConfirmedJob));
     }
   });
 }
@@ -169,19 +171,23 @@ export async function mountJobDetail(root, agentId, jobId) {
       feedback.setAttribute("role", "status");
       const sourceNotice = el("div", "ws-meta");
       const exports = el("div", "ws-actions",
-        button("Copy result", async () => { feedback.textContent = await copyJob(lastJob.output); }),
-        button("Download result", () => downloadJob(lastJob.output)));
+        action("Copy result", async () => { feedback.textContent = await copyJob(lastJob.output); }),
+        action("Download result", () => downloadJob(lastJob.output)));
       const result = section("Result", el("div", "", output, exports, feedback));
       const related = el("div", "ws-job-related");
       const instructions = el("pre", "ws-instructions", job.prompt);
-      const detail = el("details", "ws-panel", el("summary", "", "Task instructions"), instructions);
+      const detail = disclosure("Task instructions", instructions);
+      detail.classList.add("ws-panel");
       const errorMessage = el("p", "ws-instructions");
-      const error = el("details", "ws-panel", el("summary", "", "Recorded job details"), errorMessage);
+      const error = disclosure("Recorded job details", errorMessage);
+      error.classList.add("ws-panel");
       const cost = el("p", "ws-muted");
-      const requests = el("ol", "ws-timeline");
-      const dates = el("ol", "ws-timeline");
-      const costs = el("details", "ws-job-history", el("summary", "", "Model costs"), cost, requests);
-      const statusPanel = el("section", "ws-primary ws-job-status", announcement, activity.element, result, sourceNotice, message, actions);
+      const requests = timeline([]);
+      const dates = timeline([]);
+      const costs = disclosure("Model costs", cost, requests);
+      costs.classList.add("ws-job-history");
+      const statusPanel = card(announcement, activity.element, result, sourceNotice, message, actions);
+      statusPanel.classList.add("ws-primary", "ws-job-status");
       const body = el("div", "ws-body ws-stack", detail, error, related);
       jobRegions = { activity, announcement, message, checked, actions, result, output, exports, feedback, sourceNotice,
         related, instructions, error, errorMessage, dates, requests, cost };
@@ -252,15 +258,15 @@ export async function mountJobDetail(root, agentId, jobId) {
     for (const [key, rows] of [["dates", dates], ["requests", requests]]) {
       const signature = JSON.stringify(rows);
       if (view[key].dataset.signature !== signature) {
-        view[key].replaceChildren(...rows.map(([label, value]) =>
-          el("li", "", el("strong", "", label), el("span", "ws-meta", value))));
+        const steps = rows.map(([title, value]) => [title, "neutral", value]);
+        view[key].replaceChildren(...timeline(steps).children);
         view[key].dataset.signature = signature;
       }
     }
     if (!lastJob || lastJob.state !== job.state || lastJob.proposal !== job.proposal) {
       const next = job.proposal ? link("Review suggested agent", proposalPath(job.id), primary)
         : job.state === "needs_review" ? link("Review this job", `${agentPath(job.agentId)}?tab=jobs#reviews`, primary)
-        : set ? button("Check status", refreshJob) : link("Open agent", agentPath(job.agentId), quiet);
+        : set ? action("Check status", refreshJob) : link("Open agent", agentPath(job.agentId), quiet);
       const heldFocus = view.actions.contains(document.activeElement) || view.related.contains(document.activeElement);
       view.actions.replaceChildren(...(finished && !job.proposal ? [] : [next]));
       view.related.replaceChildren(...(finished && !job.proposal ? [next] : []));
@@ -311,7 +317,7 @@ export async function mountJobDetail(root, agentId, jobId) {
         if (!root.querySelector("[data-job-stale]")) {
           const notice = warning(lastJob ? `Couldn’t refresh. Last confirmed ${localTime(jobLastChecked)}.` : "Try checking again when the dashboard is available.");
           notice.dataset.jobStale = "";
-          notice.append(" ", button("Check status", refreshJob));
+          notice.append(" ", action("Check status", refreshJob));
           root.prepend(notice);
         }
       }

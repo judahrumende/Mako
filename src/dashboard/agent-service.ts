@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { withFinance } from "../manual-finance.js";
+import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
 import { readUsage, usageToReview, type jobAttempts } from "../state/provider-usage.js";
@@ -116,7 +116,7 @@ interface AgentJob extends ReturnType<ReturnType<typeof jobExecutionEvidence>["s
     attempts: ReturnType<typeof jobAttempts>;
 }
 
-export type CreateAgentPayload = NewAgentInput & { proposalApproval?: ProposalApproval };
+export type CreateAgentPayload = NewAgentInput & { proposalApproval?: ProposalApproval; launchAutopilot?: true };
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object.");
@@ -140,6 +140,12 @@ export function parseCreateAgentPayload(value: unknown): CreateAgentPayload {
       : data.provider === "chatgpt" ? { provider: "chatgpt" as const }
       : { openRouterKey: text(data.openRouterKey, "an OpenRouter API key", 4_096) }),
   };
+  if (data.launchAutopilot !== undefined) {
+    if (data.launchAutopilot !== true || base.id !== "chief-of-staff" || data.provider !== "openai" || data.proposalApproval !== undefined) {
+      throw new Error("Autopilot setup requires a Chief of Staff with both AI connections.");
+    }
+    return { ...base, launchAutopilot: true };
+  }
   if (data.proposalApproval === undefined) return base;
   return {
     ...base,
@@ -167,7 +173,7 @@ function agentFacts(db: Database.Database, checkedAt = Date.now()) {
 
 function agentFinances(id: string): AgentFinances | null {
   try {
-    const receipts = withFinance(finance => finance.receipts(id));
+    const receipts = readFinanceRecords(finance => finance.receipts(id)) ?? [];
     return { grossCents: receipts.reduce((sum, receipt) => sum + receipt.amountCents, 0), paidCount: receipts.length };
   } catch {
     return null;
@@ -260,7 +266,8 @@ export async function getFleetOverview(): Promise<FleetOverview> {
   }
   let spentCents: number | null = null;
   try {
-    spentCents = withFinance(finance => finance.budget().spentCents);
+    spentCents = readFinanceRecords(finance =>
+      finance.purchases().reduce((sum, purchase) => sum + (purchase.actualCents ?? 0), 0)) ?? 0;
   } catch {
     spentCents = null;
   }

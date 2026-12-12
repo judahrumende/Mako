@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { audCents, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
+import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
 import { exactPayment } from "./payment-evidence.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
@@ -68,7 +68,9 @@ type OrderRow = Terms & {
   catalogContract: string | null;
 };
 
-function orderView(row: OrderRow, payment: PaymentStatus): ReportOrder {
+type SavedOrderRow = Omit<OrderRow, "catalogCurrency" | "catalogContract"> & Partial<Pick<OrderRow, "catalogCurrency" | "catalogContract">>;
+
+function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrder {
   const { id, recipient, amountCents, prompt, invoiceId,
     jobId, connectorId, deliveryReceipt } = row;
   const { catalogFingerprint, maxDirectCostCents } = row;
@@ -77,7 +79,7 @@ function orderView(row: OrderRow, payment: PaymentStatus): ReportOrder {
     ...(payment.cardReference && { cardReference: payment.cardReference }),
     bank: { name: row.bankName, bsb: row.bankBsb, accountNumber: row.bankAccount },
     ...(catalogFingerprint !== null && maxDirectCostCents !== null && { catalog: {
-      inputFingerprint: catalogFingerprint, maxDirectCostCents, currency: row.catalogCurrency,
+      inputFingerprint: catalogFingerprint, maxDirectCostCents, currency: row.catalogCurrency ?? "USD",
       ...(row.catalogContract && { contract: supplierContract(JSON.parse(row.catalogContract)) }),
       projectedContributionCents: amountCents - maxDirectCostCents,
     } }),
@@ -90,6 +92,35 @@ function orderView(row: OrderRow, payment: PaymentStatus): ReportOrder {
   const delivering = { ...queued, connectorId };
   if (deliveryReceipt === null) return { ...delivering, state: "delivering" };
   return { ...delivering, state: "delivered", deliveryReceipt };
+}
+
+function paymentProjection(agent: string, finance: Pick<ReturnType<typeof financeStore>, "cardRoutes" | "orderPayments" | "orderReversals">) {
+  const now = Date.now();
+  const routes = new Map(finance.cardRoutes(agent).map(route => [route.reference, route.merchantReference]));
+  const payments = finance.orderPayments(agent, now);
+  const reversed = finance.orderReversals(agent, now);
+  return (order: SavedOrderRow): PaymentStatus => ({
+    cardReference: routes.get(order.invoiceId),
+    state: reversed.has(order.invoiceId) ? "reversed" :
+      exactPayment(payments, { agent, reference: order.invoiceId, amountCents: order.amountCents }) ? "paid" : "awaiting",
+  });
+}
+
+export function readOrderStore(db: Database.Database, agent: string) {
+  const exists = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='bank_report_orders'").get());
+  function project(rows: SavedOrderRow[]) {
+    if (!rows.length) return [];
+    const payment = readFinancePayments(finance => paymentProjection(agent, finance));
+    return rows.map(order => orderView(order, payment?.(order) ?? { state: "awaiting" }));
+  }
+  return {
+    get(id: string) {
+      const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
+      return row ? project([row])[0] : undefined;
+    },
+    list: () => exists
+      ? project(db.prepare<[], SavedOrderRow>("SELECT * FROM bank_report_orders ORDER BY rowid DESC").all()) : [],
+  };
 }
 
 function orderTerms(input: ReportOrderInput, agent: string): Terms {
@@ -153,20 +184,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     return row;
   }
 
-  function paymentProjection(finance: ReturnType<typeof financeStore>) {
-    const now = Date.now();
-    const routes = new Map(finance.cardRoutes(agent).map(route => [route.reference, route.merchantReference]));
-    const payments = finance.orderPayments(agent, now);
-    const reversed = finance.orderReversals(agent, now);
-    return (order: OrderRow): PaymentStatus => ({
-      cardReference: routes.get(order.invoiceId),
-      state: reversed.has(order.invoiceId) ? "reversed" :
-        exactPayment(payments, { agent, reference: order.invoiceId, amountCents: order.amountCents }) ? "paid" : "awaiting",
-    });
-  }
-
   function paymentState(order: OrderRow, finance?: ReturnType<typeof financeStore>): PaymentStatus {
-    return finance ? paymentProjection(finance)(order) : withFinance(store => paymentProjection(store)(order));
+    return finance ? paymentProjection(agent, finance)(order) : withFinance(store => paymentProjection(agent, store)(order));
   }
 
   function enqueue(id: string): ReportOrder {
@@ -222,6 +241,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   }
 
   return {
+    ...readOrderStore(db, agent),
     create(input: ReportOrderInput): ReportOrder {
       const terms = orderTerms(input, agent);
       const catalog = input.catalog;
@@ -259,24 +279,13 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       }
       return orderView(order, paymentState(order));
     },
-    get(id: string): ReportOrder | undefined {
-      const order = find.get(id);
-      return order && orderView(order, paymentState(order));
-    },
     awaitingDelivery(): ReportOrder[] {
       return withFinance(finance => {
-        const payment = paymentProjection(finance);
+        const payment = paymentProjection(agent, finance);
         return db.prepare<[string], OrderRow>(`SELECT * FROM bank_report_orders WHERE jobId IS NOT NULL
         AND catalogArtifact IS NOT NULL AND deliveryReceipt IS NULL AND connectorId IS NOT ?
         ORDER BY rowid`).all(manualConnectorId).map(order => orderView(order, payment(order)))
           .filter(order => order.state !== "reversed" && order.state !== "awaiting_payment");
-      });
-    },
-    list(): ReportOrder[] {
-      return withFinance(finance => {
-        const payment = paymentProjection(finance);
-        return db.prepare<[], OrderRow>("SELECT * FROM bank_report_orders ORDER BY rowid DESC").all()
-          .map(order => orderView(order, payment(order)));
       });
     },
     settle(id: string, payment: { statementId: string; amountCents: number; receivedAt: number }): ReportOrder {

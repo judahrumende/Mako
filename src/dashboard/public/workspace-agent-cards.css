@@ -45,16 +45,12 @@
   padding-top: var(--space-3);
 }
 .ws-agent-card-work-title { font-weight: 600; }
-.ws-agent-record-icon {
-  width: 18px;
-  height: 18px;
+.ws-agent-card-work > .ph, .ws-agent-section-card .ws-row > .ph {
+  font-size: 18px;
+  color: var(--icon-quiet);
+  align-self: start;
   margin-block-start: 2px;
   flex: none;
-  fill: none;
-  stroke: var(--icon-quiet);
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .ws-agent-card-actions { display: flex; justify-content: flex-end; }
 
@@ -103,7 +99,6 @@
 .ws-agent-section-card .ws-section-head { margin-bottom: var(--space-2); }
 .ws-agent-section-card .ws-row { padding: var(--space-2); min-height: var(--profile-row); }
 .ws-agent-section-card .ws-row-text { min-width: 0; }
-.ws-agent-section-card .ws-row .ws-agent-record-icon { align-self: center; }
 .ws-agent-section-card .ws-row .ws-status { flex-shrink: 0; }
 .ws-agent-section-card .ws-empty { padding: var(--space-2) 0; }
 .ws-agent-open-result { color: var(--link); font-size: var(--text-meta); font-weight: 600; }

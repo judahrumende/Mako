@@ -1,4 +1,4 @@
-import { get } from "./workspace-ui.js";
+import { get, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
 
 export function confirmedRunning(job) {
   return job.state === "running" && job.fresh === true;
@@ -62,16 +62,10 @@ function retainOverview(previous, current) {
     retained.chiefOutputs = previous.chiefOutputs;
   }
   for (const field of ["active", "recent", "scheduled"]) {
-    const lastConfirmed = previous[field]?.filter(job => current.partialAgents?.includes(job.agentId)) ?? [];
-    if (lastConfirmed.length) {
-      const currentKeys = new Set(current[field].map(job => `${job.agentId}/${job.id}`));
-      retained[field] = [...current[field], ...lastConfirmed.filter(job => !currentKeys.has(`${job.agentId}/${job.id}`)).map(unconfirmedJob)];
-    }
+    retained[field] = retainUnavailableJobs(previous[field], current[field], current.partialAgents);
   }
   return retained;
 }
-
-const unconfirmedJob = job => job.state === "running" ? { ...job, fresh: false, activity: "Last activity unconfirmed" } : job;
 
 function scheduleOverview() {
   clearTimeout(timer);
@@ -95,7 +89,10 @@ export function refreshChiefOverview({ afterCurrent = false } = {}) {
       if (!observation || current.checkedAt >= observation.checkedAt) observation = retainOverview(observation, current);
     } catch {
       observation = observation ? { ...observation, stale: true, partial: true, searchUnavailable: true,
-        active: observation.active.map(unconfirmedJob), chiefPresence: { ...observation.chiefPresence, state: "unconfirmed" } } : null;
+        summary: observation.summary && { ...observation.summary, complete: false },
+        active: observation.active.map(lastConfirmedJob), recent: observation.recent.map(lastConfirmedJob),
+        scheduled: observation.scheduled.map(lastConfirmedJob),
+        chiefPresence: { ...observation.chiefPresence, state: "unconfirmed" } } : null;
     }
     return observation;
   })().then(data => {

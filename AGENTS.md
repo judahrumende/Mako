@@ -2,18 +2,21 @@
 
 ## Chief-first operation
 
-Design routine work to start with the owner's conversation with the Chief of Staff.
-The Chief coordinates permitted work, Workers, and follow-up automatically while
-the dashboard runs. Refresh, reconcile, and surface recorded progress, results,
-and blockers without requiring the owner to visit individual jobs or manage the
-pipeline. Keep detailed views available for inspection. Request owner action only
-for a genuine blocker or an existing approval requirement; retain spending limits,
-permissions, settlement gates, and duplicate-safe recovery.
+Archipelago exists to earn revenue on the owner's behalf. The Chief coordinates
+permitted work, Workers and follow-up automatically while the local server runs.
+The owner's primary experience is setup, observation, and genuine decisions.
+Retain spending limits, permissions, settlement gates and duplicate-safe recovery.
+For onboarding, Home, navigation, agent observation or fleet pause changes, read
+`AUTOPILOT-OWNER-EXPERIENCE.md`, the approved owner experience contract.
 
 ## Workspace redesign (2026-12-06)
 
-The December 10 kit at `design-reference/archipelago-design-system/` is now
-the visual authority for every dashboard route. It supersedes the older
+Reuse `design-reference/library/` components first. Read its README and
+`docs/design-system-implementation.md` before dashboard edits. Use the actual
+DOM helpers or React islands, never gallery fixtures or lookalikes. Rebuild
+with `pnpm build:workspace` and verify the affected route in both themes.
+The December 10 kit at `design-reference/archipelago-design-system/` supplies
+the underlying tokens and layout. It supersedes the older
 color, typography, component and Agents layout guidance in `DESIGN-SPEC.md`
 and `OPENCODE-REDESIGN-HANDOFF.md`. Keep the runtime and permissions guidance.
 
@@ -25,8 +28,8 @@ verify against section 13. Current source owns routes, permissions, and
 real behavior.
 
 - The dashboard is server-rendered HTML with vanilla browser ES modules and
-  CSS, served by `src/dashboard/server.ts`. React is used for the StageShow
-  walkthrough source, not as the main workspace framework.
+  CSS, served by `src/dashboard/server.ts`. React mounts StageShow and the
+  composer, staged recents removal and isolated owner demo islands.
 - `src/dashboard/workspace-shell.ts` owns shared navigation and page wrapping.
   In `src/dashboard/public/`, `workspace-theme.css` owns tokens, `workspace.css`
   owns layout, `workspace-shell.js` owns responsive drawer behavior,
@@ -39,10 +42,9 @@ real behavior.
   expanded sidebar at 1100 px and above, 64 px collapsed rail at 768 px and
   above, and a drawer below 768 px. Preserve keyboard focus and scroll.
 - `workspace-pages.js` renders Home, Jobs, Inbox, Settings and Help and
-  mounts `workspace-agents.js` at `/agents`. The Agents route uses the
-  existing Chief conversation and exact job records in a three-pane frame.
-  The inspector docks at 1200 px; below that width it opens as a drawer.
-  Worker task drafts transfer to the existing job review flow.
+  mounts `workspace-agents.js` at `/agents`. The Agents route observes the
+  fleet; retain existing scoped conversation and review links. The inspector
+  docks at 1200 px; below that width it opens as a drawer.
   `workspace-agent.js` adapts agent detail; `run.js` handles real job launch;
   `work.js` handles supplier comparisons and orders; `workspace-finance.js`
   handles finance. Server-side workspace reads live in `src/jobs/workspace-reads.ts`.
@@ -56,11 +58,10 @@ real behavior.
   a pending real run. StageShow source is `scripts/stageshow/job-walkthrough/`;
   regenerate bundled assets with scene changes, support Replay/reduced motion.
 - `workspace-setup.js` implements guided full-screen agent/Chief of Staff
-  setup and worker proposal approval. `/agents/new` redirects a confirmed empty
-  fleet to Chief of Staff setup: name, interactive investment forecast, Westpac receiving details,
-  fleet spending limits, ChatGPT sign-in, review. The optional capped OpenAI
-  API backup is configured in `/settings#connections`. Banking and spending save
-  explicitly on their own steps through `/api/payments`; they remain saved if
+  setup and Worker proposal approval. `/agents/new` redirects a confirmed empty
+  fleet to four-stage Autopilot setup: Connect, Invest, Enable, Launch. Both AI
+  connections are required for guided launch. Banking and spending save
+  explicitly through `/api/payments`; they remain saved if
   agent setup is exited. Banking is manual transfer, not a live bank connection.
   Only nonsecret agent drafts persist in session storage; exclude bank details
   and API keys. Keep real job review, request recovery and paid-action checks.
@@ -152,8 +153,9 @@ real behavior.
   fixture responses exercise the real SDK and sales workflow.
 - The classic dashboard remains accessible from Settings. Its creation and
   proposal links open the shared guided setup.
-- The Chief of Staff conversation is the default for configured fleets at
-  `/chief`; `/workspace` is the previous Home overview.
+- Home is the default for configured fleets at `/` and `/workspace`.
+  The first guided launch opens `/chief?launch=1` to display the existing
+  bounded initial review with actual public activity and outcome.
   `src/conversations/conversation-admission.ts` owns the atomic acceptance of owner and
   delegated messages, including replay identity, Work session selection,
   queue admission and file work registration. `conversation-records.ts`

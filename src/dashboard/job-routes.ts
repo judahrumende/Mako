@@ -57,8 +57,8 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
   }
   if (request.method === "GET" && pathname === "/api/inbox/proposals") {
     try {
-      const { workspaceProposals } = await import("../jobs/workspace-reads.js");
-      return sendJson(response, 200, { proposals: workspaceProposals() });
+      const { workspacePendingProposals } = await import("../jobs/workspace-reads.js");
+      return sendJson(response, 200, { proposals: workspacePendingProposals() });
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check agent proposals." });
     }

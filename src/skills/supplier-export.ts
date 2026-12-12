@@ -1,4 +1,13 @@
-import { compareCatalogs, type CatalogCurrency, type SupplierMapping } from "./catalog-report.js";
+import { compareCatalogs, compareOrderCatalog, type CatalogCurrency, type SupplierContract, type SupplierMapping } from "./catalog-report.js";
+
+export function checkSupplierExportBounds(before: string, after: string) {
+  for (const [name, text] of Object.entries({ "Old file": before, "New file": after })) {
+    const rowCount = text.trimEnd().split(/\r?\n/).length - 1;
+    if (Buffer.byteLength(text) > 256 * 1024 || rowCount < 1 || rowCount > 1000) {
+      throw new Error(`${name} must have 1 to 1,000 item rows and use no more than 256 KB.`);
+    }
+  }
+}
 
 export function normalizeExport(csv: string, file: "Old file" | "New file", currency: CatalogCurrency = "USD"): string {
   const [header, ...rows] = csv.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/);
@@ -38,4 +47,13 @@ export function compareSupplierExports(before: string, after: string) {
     format: "sku-unit-price-usd-v1",
     changes: [...expected].map(([sku, change]) => ({ sku, ...change })),
   };
+}
+
+export function compareOrderExports(files: { before: string; after: string }, currency: CatalogCurrency, contract?: SupplierContract) {
+  if (!contract) checkSupplierExportBounds(files.before, files.after);
+  const before = contract ? normalizeMappedExport(files.before, "Old file", currency, contract.before, contract.rowLimit)
+    : normalizeExport(files.before, "Old file", currency);
+  const after = contract ? normalizeMappedExport(files.after, "New file", currency, contract.after, contract.rowLimit)
+    : normalizeExport(files.after, "New file", currency);
+  return { before, after, ...compareOrderCatalog(before, after, currency, contract) };
 }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { getDemoPortfolio } from "./demo-data.js";
-import { chiefExists } from "./chief-service.js";
 import { existingWorkspacePage, workspacePage, type WorkspaceSection } from "./workspace-shell.js";
 import { agentPagePattern, jobPagePattern, proposalPagePattern } from "./dashboard-paths.js";
 import { send, type RouteContext } from "./dashboard-http.js";
@@ -9,6 +9,7 @@ import { send, type RouteContext } from "./dashboard-http.js";
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
+  ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
   ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
   ["/agents", { file: "agent.html", type: "text/html; charset=utf-8" }],
@@ -35,6 +36,14 @@ const assets = new Map([
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
+for (const name of ["checkout", "composer", "delete", "background"]) {
+  const file = `workspace-${name}`;
+  assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
+  assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
+}
+assets.set("/workspace-controls.css", { file: "workspace-controls.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-dom.js", { file: "workspace-dom.js", type: "text/javascript; charset=utf-8" });
+
 for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
@@ -44,6 +53,13 @@ for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usag
 for (const file of ["workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
+for (const file of ["workspace-library.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
+  assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
+for (const file of ["workspace-library.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
+}
+assets.set("/kit/owner-operating-model.css", { file: "owner-operating-model.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-theme.css", { file: "workspace-theme.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-agent-cards.css", { file: "workspace-agent-cards.css", type: "text/css; charset=utf-8" });
@@ -137,10 +153,6 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
     response.setHeader("Location", `/inbox/worker-proposals/${oldProposal}`);
     return send(response, 302, "Open the suggested agent.");
   }
-  if (pathname === "/" && chiefExists()) {
-    response.setHeader("Location", "/chief");
-    return send(response, 302, "Open your Chief of Staff.");
-  }
   const page = workspaceRoute(pathname, searchParams);
   if (page) {
     try {
@@ -170,8 +182,13 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
 
   try {
     const content = await readFile(resolve(publicDirectory, asset.file));
+    if (pathname === "/settings/owner-checkout") {
+      const nonce = randomBytes(18).toString("base64");
+      const html = content.toString("utf8").replace("<main ", `<main nonce="${nonce}" `);
+      return send(response, 200, html, asset.type, nonce);
+    }
     if (pathname === "/classic") {
-      const html = content.toString("utf8").replace("</head>", '<script src="/workspace-theme.js"></script><link rel="stylesheet" href="/workspace-theme.css"></head>');
+      const html = content.toString("utf8").replace("</head>", '<script src="/workspace-theme.js"></script><link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace-controls.css"></head>');
       return send(response, 200, html, asset.type);
     }
     send(response, 200, content, asset.type);

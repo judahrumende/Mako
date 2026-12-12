@@ -12,23 +12,25 @@ Plain HTML, CSS, and JavaScript served by the existing TypeScript runtime.
 
 ## Users
 
-The portfolio owner creates and reviews separate local agents for different business ideas, jobs, provider usage, and results.
+The owner provides capital and authority for a private fleet. The Chief of Staff coordinates business operations, while the owner observes results and handles decisions that require their authority.
 
 ## Product Purpose
 
-The product gives the owner one private local view of agent configuration, job state, and provider-reported usage.
+The product aims to earn revenue for the owner through autonomous businesses. It makes setup approachable and ongoing operations observable without requiring the owner to create, schedule, or coordinate routine jobs.
 
 ## Capabilities and Constraints
 
-The portfolio owner may see all local agents. Agents must not discover, message, or read one another. Agent workspaces, credentials, jobs, and usage stay isolated on the local machine. The first setup offers a Chief of Staff that can propose specialist workers for owner review. Inference uses GLM 5.3 Flash through OpenRouter and requires an explicitly enabled paid runtime and a capped key. Creating an agent does not start a worker or queue work. Funding, payments, and public exposure require separate approval.
+The owner may inspect the fleet. Workers retain independent Business state; the Chief can coordinate authorized delegations and propose Workers for owner review. Shared connectors have defined scopes, while agent workspaces, credentials, jobs, and usage remain governed by existing permissions. Guided onboarding uses ChatGPT sign-in and the capped OpenAI API for autonomous work. The Chief begins a bounded initial review after setup. The local server must remain available for execution; external actions, spending, and settlement retain their existing authorization requirements.
 
 ## Evidence on Hand
 
-The supplied dark design system governs workspace color, typography, and density. Archipelago uses a sidebar, clear job states, and contextual decision panels. Any remaining demo finance surface is separate from the real local fleet and must remain clearly labeled as synthetic.
+The December 10 design kit governs workspace color, typography, and density. Home presents business performance, actual agent activity and required owner decisions. The Chief's chat makes real work observable. Illustrative scenarios remain separate from recorded activity and financial evidence.
 
 ## Product Principles
 
 - Keep each agent's runtime and private state separate.
+- The Chief handles routine operation; the owner sees actual outcomes and genuine exceptions.
+- Make setup simple and explicit, with one fleet-wide pause/resume control after launch.
 - Show provider-reported usage as distinct from unknown or unresolved usage.
 - Do not claim provider quota or availability guarantees.
 - Keep real money movement behind explicit owner approval.

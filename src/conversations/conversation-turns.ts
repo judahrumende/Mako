@@ -24,9 +24,10 @@ export type TurnRow<M extends TurnMessage = Message> = M & (JobRecord | Unlinked
 export function conversationTurnRelation(db: Database.Database, prefix: string) {
   if (prefix !== chiefChatJobPrefix && prefix !== workerChatJobPrefix) throw new Error("Invalid conversation job prefix.");
   const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(chief_messages)").all().map(row => row.name));
-  const legacy = ["modelSelection", "requestRouting", "delegationId", "parentDelegationId", "sender", "originConversationId", "originJobId"]
-    .filter(column => !columns.has(column)).map(column => `,NULL AS ${column}`).join("");
-  return `(SELECT m.*,m.rowid AS messageRow${legacy},'${prefix}'||m.id AS expectedJobId,j.id AS jobId,j.state AS jobState,
+  const optional = ["modelSelection", "requestRouting", "delegationId", "parentDelegationId", "sender", "originConversationId", "originJobId"]
+    .map(column => columns.has(column) ? `m.${column}` : `NULL AS ${column}`).join(",");
+  return `(SELECT m.id,m.conversationId,m.text,m.prompt,m.createdAt,m.dispatchError,${optional},
+    m.rowid AS messageRow,'${prefix}'||m.id AS expectedJobId,j.id AS jobId,j.state AS jobState,
     j.error AS jobError,j.output AS jobOutput,j.dueAt,j.leaseUntil,j.startedAt,j.finishedAt,j.lastEventAt,j.lastObservedAt,j.attempts,
     j.resolution,j.failureKind
     FROM chief_messages m LEFT JOIN

@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { agentIds } from "../fleet-paths.js";
-import { withFinance } from "../manual-finance.js";
+import { readFinanceRecords } from "../manual-finance.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
 
 const [week, month, halfYear, year] = milestones;
@@ -81,7 +81,7 @@ export function getRevenueGoals(now = Date.now()) {
       const createdAt = config.createdAt ?? Math.floor(fs.statSync(directory).birthtimeMs);
       if (createdAt > 0 && createdAt <= now) firstAgentAt = Math.min(firstAgentAt ?? createdAt, createdAt);
       else historyComplete = false;
-      for (const invoice of withFinance(finance => finance.receipts(id))) {
+      for (const invoice of readFinanceRecords(finance => finance.receipts(id)) ?? []) {
         if (invoice.receivedAt > now) continue;
         collected.push({ settledAt: Math.max(createdAt, invoice.receivedAt), amountCents: BigInt(invoice.amountCents) });
       }

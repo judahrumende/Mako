@@ -137,11 +137,8 @@ export function publicSource(value: unknown): string {
   return url.href;
 }
 
-export function withSales<T>(action: (db: Database.Database) => T): T {
-  const dir = fleetDirectory();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, "sales.db");
-  const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
+function checkSalesFile(file: string, flags: number) {
+  const fd = fs.openSync(file, flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY, 0o600);
   try {
     const info = fs.fstatSync(fd);
     if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
@@ -150,6 +147,28 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function readSales<T>(action: (db: Database.Database) => T) {
+  const file = path.join(fleetDirectory(), "sales.db");
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  checkSalesFile(file, 0);
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try { return db.transaction(() => action(db))(); }
+  finally { db.close(); }
+}
+
+export function inferSalesInvoiceRoute(body: string) {
+  const card = !body.includes("Bank: Westpac") ? /^Invoice ([^\s]+)\nPay securely: (https:\/\/[^\s]+)$/m.exec(body) : null;
+  const route: Message["paymentRoute"] = card ? "card" : body.includes("Bank: Westpac\n") ? "bank" : null;
+  return { route, cardReference: card?.[1] ?? null, checkoutUrl: card?.[2] ?? null };
+}
+
+export function withSales<T>(action: (db: Database.Database) => T): T {
+  const dir = fleetDirectory();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, "sales.db");
+  checkSalesFile(file, fs.constants.O_CREAT);
   const db = new Database(file);
   try {
     db.pragma("foreign_keys = ON");
@@ -252,11 +271,9 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
           message.orderId && message.id.startsWith("delivery-") ? "delivery" :
           message.orderId && message.id.startsWith("correction-") ? "correction" :
           !message.orderId && message.id.startsWith("mail-") ? message.repeatOffer ? "repeat" : "quote" : "unknown");
-        const card = kind === "invoice" && !message.body.includes("Bank: Westpac")
-          ? /^Invoice ([^\s]+)\nPay securely: (https:\/\/[^\s]+)$/m.exec(message.body) : null;
-        const route = kind === "invoice" ? card ? "card" : message.body.includes("Bank: Westpac\n") ? "bank" : null : null;
+        const invoice = kind === "invoice" ? inferSalesInvoiceRoute(message.body) : undefined;
         db.prepare("UPDATE sales_messages SET kind=?,paymentRoute=?,cardReference=?,checkoutUrl=? WHERE id=?")
-          .run(kind, route, card?.[1] ?? null, card?.[2] ?? null, message.id);
+          .run(kind, invoice?.route ?? null, invoice?.cardReference ?? null, invoice?.checkoutUrl ?? null, message.id);
       }
     }).immediate();
     return action(db);

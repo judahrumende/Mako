@@ -4,12 +4,13 @@ import { agentDirectory, agentIds, fleetDirectory } from "./fleet-paths.js";
 import { loadAgent, stateFile, createConfiguredAgent, type NewAgentInput } from "./local-config.js";
 import { parseBusinessAssignment, parseProposalApproval, type BusinessAssignment, type ProposalApproval } from "./business-playbook.js";
 import { readFinanceDatabase, withFinanceDatabase } from "./manual-finance.js";
-import { growthAccounting, growthWorkerCommitments } from "./growth-accounting.js";
+import { growthAccounting, growthReleasedWorkerCommitments, growthWorkerCommitments } from "./growth-accounting.js";
 import { growthProposalAuthority, growthWorkerActive, reserveGrowthWorkerInTransaction } from "./commerce/growth-service.js";
 import { reviewWorkerAssignment } from "./commerce/business-review.js";
 import { checkRevenueExpansion } from "./strict-revenue.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { recordChiefActivity, type ActivityKind } from "./state/chief-activity.js";
+import { readAgentSnapshot } from "./state/agent-snapshot.js";
 
 type ApprovedWorkerRequest = Pick<NewAgentInput, "id" | "name" | "instructions"> & {
   provider: NonNullable<NewAgentInput["provider"]>;
@@ -88,6 +89,16 @@ function requestFor(input: NewAgentInput, approval: ProposalApproval): ApprovedW
     provider: input.provider ?? "openrouter", approval: parseProposalApproval(approval) };
 }
 
+function workerIdentityMatches(directory: string, id: string): boolean {
+  const state = stateFile(directory);
+  if (!fs.lstatSync(state, { throwIfNoEntry: false })?.isFile()) return false;
+  const db = new Database(state, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    const identity = db.prepare<[], { value: string }>("SELECT value FROM identity WHERE key='archipelago_id'").get();
+    return identity?.value === id;
+  } finally { db.close(); }
+}
+
 function publication(creation: WorkerCreation): "absent" | "confirmed" | "unconfirmed" {
   const { request, assignment } = creation;
   const directory = agentDirectory(request.id);
@@ -103,11 +114,7 @@ function publication(creation: WorkerCreation): "absent" | "confirmed" | "unconf
     if (creation.confirmedAt !== null) return "confirmed";
     if (saved.name !== request.name || saved.instructions !== request.instructions || saved.providerMode !== request.provider ||
         JSON.stringify(saved.businessAssignment) !== JSON.stringify(parseBusinessAssignment(assignment))) return "unconfirmed";
-    const db = new Database(state, { readonly: true, fileMustExist: true, timeout: 100 });
-    try {
-      const identity = db.prepare<[], { value: string }>("SELECT value FROM identity WHERE key='archipelago_id'").get();
-      return identity?.value === request.id ? "confirmed" : "unconfirmed";
-    } finally { db.close(); }
+    return workerIdentityMatches(directory, request.id) ? "confirmed" : "unconfirmed";
   } catch {
     return "unconfirmed";
   }
@@ -117,6 +124,10 @@ type ApprovalStatus =
   | { state: "created"; id: string; name: string }
   | { state: "pending" | "needs_review" | "retired"; id: string };
 
+export function workerProposalPending(approval: ApprovalStatus | undefined): boolean {
+  return approval?.state !== "created" && approval?.state !== "retired";
+}
+
 function approvalStatus(creation: WorkerCreation): ApprovalStatus {
   const { request } = creation;
   if (creation.retiredAt !== null) return { state: "retired", id: request.id };
@@ -125,9 +136,57 @@ function approvalStatus(creation: WorkerCreation): ApprovalStatus {
   return { state: state === "unconfirmed" || creation.confirmedAt !== null ? "needs_review" : "pending", id: request.id };
 }
 
+type LegacyCommitment = ReturnType<typeof growthWorkerCommitments>[number];
+
+function previouslyRetiredLegacyJobs(db: Database.Database): Set<string> {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_worker_approval_retirements'").get()) return new Set();
+  return new Set(db.prepare<[], { jobId: string }>("SELECT jobId FROM legacy_worker_approval_retirements").all().map(row => row.jobId));
+}
+
+function legacyApprovalStatus({ jobId, agentId: id }: LegacyCommitment, retired: boolean): ApprovalStatus {
+  if (retired) return { state: "retired", id };
+  try {
+    const directory = agentDirectory(id);
+    if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      const saved = loadAgent(directory);
+      if (saved.proposalJobId === jobId && workerIdentityMatches(directory, id)) {
+        return { state: "created", id, name: saved.name };
+      }
+    }
+  } catch { /* An unreadable Worker is not confirmed. */ }
+  return { state: "needs_review", id };
+}
+
+function canRetireLegacyCommitment(db: Database.Database, row: LegacyCommitment): boolean {
+  if (row.actualCents !== 0 || row.evidence !== null || row.closedAt !== null) return false;
+  try {
+    if (fs.lstatSync(agentDirectory(row.agentId), { throwIfNoEntry: false })) return false;
+    if (agentIds({ missing: "error" }).some(id => id !== "chief-of-staff" && loadAgent(agentDirectory(id)).proposalJobId === row.jobId)) return false;
+    if (db.prepare(`SELECT 1 FROM purchase_requests WHERE agent=@id
+      UNION ALL SELECT 1 FROM bank_receipts WHERE agent=@id
+      UNION ALL SELECT 1 FROM bank_card_routes WHERE agent=@id LIMIT 1`).get({ id: row.agentId })) return false;
+    return readAgentSnapshot("chief-of-staff", chiefDb =>
+      Boolean(chiefDb.prepare("SELECT 1 FROM agent_jobs WHERE id=? AND state='succeeded'").get(row.jobId)) &&
+      !chiefDb.prepare("SELECT 1 FROM chief_activity WHERE job_id=? AND kind IN ('created','assigned')").get(row.jobId));
+  } catch { return false; }
+}
+
 export function recordedWorkerApproval(jobId: string) {
-  const creation = workerCreation(jobId);
-  if (!creation) return undefined;
+  const saved = readFinanceDatabase(db => {
+    const creation = findCreation(db, jobId);
+    if (creation) return { kind: "exact" as const, creation };
+    const released = growthReleasedWorkerCommitments(db).find(row => row.jobId === jobId);
+    if (released) return { kind: "legacy" as const, detail: { kind: "creation" as const, state: "retired" as const, id: released.agentId } };
+    const legacy = growthWorkerCommitments(db).find(row => row.jobId === jobId);
+    if (!legacy) return undefined;
+    const status = legacyApprovalStatus(legacy, previouslyRetiredLegacyJobs(db).has(jobId));
+    const resolution = status.state === "needs_review"
+      ? { reason: "legacy_commitment" as const, canRetire: canRetireLegacyCommitment(db, legacy) } : {};
+    return { kind: "legacy" as const, detail: { kind: "creation" as const, state: status.state, id: status.id, ...resolution } };
+  });
+  if (!saved) return undefined;
+  if (saved.kind === "legacy") return saved.detail;
+  const { creation } = saved;
   const status = approvalStatus(creation);
   if (status.state === "pending") {
     try { requireCurrentAuthority(creation); }
@@ -151,7 +210,10 @@ export function prepareWorkerCreation(input: NewAgentInput, approval: ProposalAp
     return saved;
   }
   checkRevenueExpansion();
-  if (workerApprovalStatuses().has(approval.jobId)) throw new WorkerApprovalConflict("A worker was already created from this proposal.");
+  const existing = workerApprovalStatuses().get(approval.jobId);
+  if (existing?.state === "retired") throw new WorkerApprovalConflict("This Worker approval was retired.");
+  if (existing?.state === "needs_review") throw new WorkerApprovalConflict("This older Worker approval cannot be resumed. Review it in Inbox.");
+  if (existing) throw new WorkerApprovalConflict("A worker was already created from this proposal.");
   if (fs.lstatSync(agentDirectory(request.id), { throwIfNoEntry: false })) throw new Error("Agent already exists.");
   const { assignment, reservation } = reviewWorkerAssignment(request.approval, request.id);
   return withFinanceDatabase((db, finance) => db.transaction(() => {
@@ -213,14 +275,25 @@ export async function retireWorkerApproval(jobId: string) {
     withFinanceDatabase(db => db.transaction(() => {
       initialize(db);
       const creation = findCreation(db, jobId);
-      if (!creation) throw new WorkerApprovalConflict("No recorded Worker approval.");
-      if (creation.retiredAt !== null) return { state: "retired" as const, id: creation.request.id };
-      if (!canRetireCreation(creation, growthWorkerCommitments(db))) {
-        throw new WorkerApprovalConflict("This Worker approval cannot be retired while publication or actual costs are unconfirmed.");
+      const commitments = growthWorkerCommitments(db);
+      const blocked = "This Worker approval cannot be retired while publication or actual costs are unconfirmed.";
+      if (creation) {
+        const { id } = creation.request;
+        if (creation.retiredAt !== null) return { state: "retired" as const, id };
+        if (!canRetireCreation(creation, commitments)) throw new WorkerApprovalConflict(blocked);
+        if (creation.reserved) growthAccounting(db).closeWorker(id);
+        db.prepare("UPDATE worker_approvals SET retiredAt=? WHERE jobId=?").run(Date.now(), jobId);
+        return { state: "retired" as const, id };
       }
-      if (creation.reserved) growthAccounting(db).closeWorker(creation.request.id);
-      db.prepare("UPDATE worker_approvals SET retiredAt=? WHERE jobId=?").run(Date.now(), jobId);
-      return { state: "retired" as const, id: creation.request.id };
+      const released = growthReleasedWorkerCommitments(db).find(row => row.jobId === jobId);
+      if (released) return { state: "retired" as const, id: released.agentId };
+      const legacy = commitments.find(row => row.jobId === jobId);
+      if (!legacy) throw new WorkerApprovalConflict("No recorded Worker approval.");
+      const retired = { state: "retired" as const, id: legacy.agentId };
+      if (previouslyRetiredLegacyJobs(db).has(jobId)) return retired;
+      if (!canRetireLegacyCommitment(db, legacy)) throw new WorkerApprovalConflict(blocked);
+      growthAccounting(db).releaseUnpublishedWorker(jobId, Date.now());
+      return retired;
     }).immediate()));
   if (!result) throw new WorkerApprovalConflict("Another Worker approval is being saved. Check again before retrying.", 409);
   return result;
@@ -303,13 +376,12 @@ export function workerApprovalStatuses(): Map<string, ApprovalStatus> {
         } catch { result.set(row.jobId, { state: "needs_review", id: row.agentId }); }
       }
     }
+    for (const row of growthReleasedWorkerCommitments(db)) {
+      if (!result.has(row.jobId)) result.set(row.jobId, { state: "retired", id: row.agentId });
+    }
+    const retired = previouslyRetiredLegacyJobs(db);
     for (const row of growthWorkerCommitments(db)) {
-      if (result.has(row.jobId)) continue;
-      try {
-        const directory = agentDirectory(row.agentId);
-        if (fs.existsSync(stateFile(directory))) result.set(row.jobId, { state: "created", id: row.agentId, name: loadAgent(directory).name });
-        else result.set(row.jobId, { state: "needs_review", id: row.agentId });
-      } catch { result.set(row.jobId, { state: "needs_review", id: row.agentId }); }
+      if (!result.has(row.jobId)) result.set(row.jobId, legacyApprovalStatus(row, retired.has(row.jobId)));
     }
     return result;
   }) ?? new Map<string, ApprovalStatus>();

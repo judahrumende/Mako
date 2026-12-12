@@ -7,7 +7,7 @@ it("uses the same execution and result evidence for conversation turns and detai
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    const modules = new Set(["workspace-run-activity.js", "workspace-ui.js"]);
+    const modules = new Set(["workspace-run-activity.js", "workspace-ui.js", "workspace-library.js", "workspace-dom.js"]);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();

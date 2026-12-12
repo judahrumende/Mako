@@ -76,7 +76,7 @@ try {
   await capture("home-first-visit");
   await page.route("**/api/purchase-notifications", route => route.abort());
   await page.reload();
-  await page.getByText("Some workspace activity is unavailable. Reload to check again.").waitFor();
+  await page.getByText("Some workspace activity is unavailable. Checking again automatically.").waitFor();
   await page.unroute("**/api/purchase-notifications");
   await visit("/jobs/new", "Run a job");
   await page.getByRole("status").getByText("You don’t have any agents yet.", { exact: true }).waitFor();
@@ -239,12 +239,13 @@ try {
   await keyDialog.getByRole("button", { name: "Check key", exact: true }).click();
   await visibleText("Saved key checked. The connection step is complete.");
   await visit("/workspace", "Home");
-  await visibleText("The connection is checked. Review its first job when you’re ready.");
+  const chiefSummary = async () => (await (await fetch(origin + "/api/agents")).json()).agents.find(agent => agent.id === "chief-of-staff");
+  assert.ok((await chiefSummary()).connectionCheckedAt);
   await page.reload();
-  await visibleText("The connection is checked. Review its first job when you’re ready.");
+  await page.getByRole("heading", { level: 1, name: "Home", exact: true }).waitFor();
   await writeFile(join(fleet, "agents/chief-of-staff/credentials/openrouter.key"), "rotated-fixture-key");
   await page.reload();
-  await page.getByRole("link", { name: "Check the connection", exact: true }).waitFor();
+  assert.ok(!(await chiefSummary()).connectionCheckedAt);
 
   await seedAgent("draft-agent", "Draft agent");
   await seedAgent("price-audit", "Price audit");
@@ -304,7 +305,7 @@ try {
   const systemTheme = page.getByRole("radio", { name: "System", exact: true });
   await darkTheme.check();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(21, 21, 21)");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(13, 15, 19)");
   await page.reload();
   await darkTheme.waitFor();
   assert.equal(await darkTheme.isChecked(), true);
@@ -331,8 +332,7 @@ try {
     assert.equal(await page.locator("#run-review").isVisible(), false);
   }
   await page.setViewportSize(desktop);
-  await visit("/agents/chief-of-staff", "Chief of Staff");
-  await page.getByRole("link", { name: "Review first job" }).click();
+  await page.goto(origin + "/jobs/new?agent=chief-of-staff&first=1");
   await page.getByLabel("What should the Chief of Staff do?").waitFor();
   await page.getByRole("button", { name: "Review job" }).click();
   const runPost = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/chief-of-staff/run"));
@@ -343,7 +343,7 @@ try {
   })]);
   await visibleText("Running job");
   await page.reload();
-  await visibleText("Check your last run");
+  await page.getByRole("heading", { name: "Check your last run" }).waitFor();
   const checkStatus = page.getByRole("button", { name: "Check status" });
   const jobRoute = `/jobs/chief-of-staff/dashboard-${requestId}`;
   await page.route(`${origin}/api${jobRoute}`, route => route.abort(), { times: 1 });
@@ -464,7 +464,9 @@ try {
     assert.ok(await guided.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await guided.getByRole("button", { name: "Create agent", exact: true }).click();
     await guided.getByRole("heading", { name: "Agent created" }).waitFor();
-    await guided.getByRole("link", { name: "Give it a job" }).click();
+    assert.equal(await guided.getByRole("link", { name: "Give it a job" }).count(), 0);
+    const createdId = new URL(guided.url()).pathname.split("/").at(-1);
+    await guided.goto(`${origin}/jobs/new?agent=${encodeURIComponent(createdId)}`);
     await guided.getByRole("heading", { name: "Describe the job" }).waitFor();
     await guided.getByRole("button", { name: "Change agent" }).click();
     await guided.getByRole("combobox", { name: "Agent" }).waitFor();
@@ -482,8 +484,16 @@ try {
     await guided.getByRole("combobox", { name: "Period" }).selectOption("30");
     await guided.waitForFunction(() => document.querySelector(".ws-receipt-picker input")?.max === "29");
     await guided.screenshot({ path: join(out, `finance-trend-${size}.png`) });
-    await guided.getByText("View daily amounts", { exact: true }).click();
-    assert.equal(await guided.locator(".ws-receipt-days li").count(), 30);
+    assert.equal(await guided.locator("#finance-tabs a[href*='tab=calendar']").count(), 0);
+    const calendar = guided.locator("#finance-overview > #calendar");
+    const days = calendar.locator(".finance-calendar-day:not(.outside)");
+    await days.first().click();
+    assert.equal(await calendar.locator(".finance-calendar-day").count(), 42);
+    await days.first().press("ArrowRight");
+    assert.equal(await days.nth(1).getAttribute("aria-pressed"), "true");
+    assert.match(await calendar.locator(".ws-calendar-amount strong").textContent(), /AUD/);
+    await calendar.getByRole("button", { name: "Show whole month" }).click();
+    assert.equal(await calendar.locator('[aria-pressed="true"]').count(), 0);
     assert.ok(await guided.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await guidedContext.close();
   }

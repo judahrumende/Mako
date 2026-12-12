@@ -63,6 +63,11 @@ try {
   await editor.waitFor();
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="Message Alpha"]').value === "An unsent follow-up.");
   await page.getByRole("link", { name: "Beta", exact: false }).filter({ has: page.locator(".agents-bot-copy") }).click();
+  await page.getByRole("heading", { name: "Beta", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "overview");
+  assert.equal(await page.getByRole("textbox", { name: "Message Beta" }).count(), 0);
+  assert.equal(await page.getByText("Exact Alpha instructions.", { exact: true }).count(), 0);
+  await page.goto(`${origin}/agents?bot=beta`);
   await page.getByRole("textbox", { name: "Message Beta" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Message Beta" }).inputValue(), "");
   assert.equal(await page.getByText("Exact Alpha instructions.", { exact: true }).count(), 0);

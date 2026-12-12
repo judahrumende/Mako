@@ -1,9 +1,6 @@
-export function el(tag, className, ...children) {
-  const item = document.createElement(tag);
-  if (className) item.className = className;
-  item.append(...children.filter(child => child !== null && child !== undefined));
-  return item;
-}
+import { el } from "./workspace-dom.js";
+import { action as libraryAction, card, status, table } from "./workspace-library.js";
+export { el };
 
 export function workspaceIcon(name, className) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -23,20 +20,27 @@ export function link(label, href, className = "ws-link") {
 }
 
 export function button(label, action, className = "button button-quiet") {
+  if (className === quiet || className === "button") {
+    const control = libraryAction(label, action, className === quiet ? "quiet" : "secondary");
+    control.classList.add(...className.split(" "));
+    return control;
+  }
   const item = el("button", className, label);
   item.type = "button";
   item.addEventListener("click", action);
   return item;
 }
 
-export const primary = "button button-primary";
+export const primary = "button button-primary mp-tactile";
 export const quiet = "button button-quiet";
 export const noAgentsMessage = "You don’t have any agents yet.";
 
 export function agentSetupEmpty() {
-  return el("section", "ws-panel ws-agent-empty",
+  const empty = card(
     el("h2", "", noAgentsMessage),
     link("Set up an agent", "/agents/new", primary));
+  empty.classList.add("ws-agent-empty");
+  return empty;
 }
 
 export const agentPath = id => id === "new" ? "/agents?agent=new" : `/agents/${encodeURIComponent(id)}`;
@@ -48,7 +52,7 @@ export async function get(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000), ...options });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw Object.assign(new Error(data?.error ?? "Couldn’t check the local workspace."), {
-    status: response.status, rejection: !response.ok && data?.rejection === true,
+    status: response.status, rejection: !response.ok && data?.rejection === true, issue: data?.issue,
   });
   return data;
 }
@@ -57,7 +61,8 @@ export const localTime = time => new Intl.DateTimeFormat(undefined, { dateStyle:
 export const aud = cents => new Intl.NumberFormat(undefined, { style: "currency", currency: "AUD", currencyDisplay: "code" }).format(cents / 100);
 
 export function badge(label, tone) {
-  const item = el("span", "ws-status", label);
+  const item = status(label, {active:"working", warn:"attention", error:"failed"}[tone] ?? tone);
+  item.classList.add("ws-status");
   if (tone) item.dataset.tone = tone;
   return item;
 }
@@ -175,7 +180,8 @@ export function jobEvidenceNotices(job, categories) {
   const labels = { activity: "Activity records", transitions: "Job transition records", delegatedActivity: "Delegated file read records", attempts: "Provider attempts",
     files: "File records", partialOutput: "Provisional response", research: "Research records",
     mail: "Gmail records", sources: "Source records", subagents: "Subagent records",
-    delegatedOutputs: "Delegated output references", schedules: "Schedule records", chargeReviews: "Model charge review records" };
+    delegatedOutputs: "Delegated output references", delegations: "Assignment records", executionTiming: "Execution timestamps",
+    schedules: "Schedule records", chargeReviews: "Model charge review records" };
   const unavailable = new Set([...(job.partialEvidence ?? []), ...(job.sourcesUnavailable ? ["sources"] : []),
     ...Object.entries(job.evidenceAvailability ?? {}).filter(([, status]) => status === "unavailable").map(([category]) => category)]);
   return [...unavailable].filter(category => !categories || categories.includes(category)).map(category => {
@@ -239,12 +245,26 @@ export function jobTitle(prompt) {
   return line.slice(0, space > 35 ? space : 64) + "…";
 }
 
+const jobKey = job => `${job.agentId}/${job.id}`;
+
+export function lastConfirmedJob(job) {
+  return { ...job, lastConfirmed: true, fresh: false,
+    activity: job.state === "running" ? "Last activity unconfirmed" : job.activity };
+}
+
+export function retainUnavailableJobs(previous, current, partial = []) {
+  if (!previous?.length || !partial.length) return current;
+  const keys = new Set(current.map(jobKey));
+  return [...current, ...previous.filter(job => partial.includes(job.agentId) && !keys.has(jobKey(job))).map(lastConfirmedJob)];
+}
+
 export function jobRow(job) {
   const item = row({
-    title: jobTitle(job.title ?? job.prompt ?? ""), subtitle: [job.agentName, job.activity, jobTime(job)].filter(Boolean).join(" · "),
+    title: jobTitle(job.title ?? job.prompt ?? ""),
+    subtitle: [job.agentName, job.activity, jobTime(job), job.lastConfirmed ? "Last confirmed" : null].filter(Boolean).join(" · "),
     href: jobTarget(job), end: jobStatus(job),
   });
-  item.dataset.jobKey = `${job.agentId}/${job.id}`;
+  item.dataset.jobKey = jobKey(job);
   return item;
 }
 
@@ -378,28 +398,12 @@ function pricedItem({ sku, beforeCents, afterCents }, scale) {
 }
 
 function priceTable(changes) {
-  const table = el("table", "ws-price-table");
-  table.createCaption().textContent = "Prices in USD";
-  const header = table.createTHead().insertRow();
-  for (const label of ["Item", "Old price", "New price", "Change"]) {
-    const cell = el("th", "", label);
-    cell.scope = "col";
-    header.append(cell);
-  }
-  const body = table.createTBody();
-  for (const {sku, beforeCents, afterCents} of changes) {
-    const entry = body.insertRow();
-    const identity = el("th", "", sku);
-    identity.scope = "row";
-    entry.append(identity);
-    for (const value of [beforeCents, afterCents]) {
-      entry.append(el("td", "ws-price-value", value === null ? "—" : supplierPrice.format(value / 100)));
-    }
+  const price = value => value === null ? "—" : supplierPrice.format(value / 100);
+  const rows = changes.map(({sku, beforeCents, afterCents}) => {
     const kind = supplierChange({ beforeCents, afterCents });
-    entry.append(el("td", "ws-price-change", kind === 0 ? priceChangeLabel(beforeCents, afterCents) : changeKinds[kind]));
-  }
-  const scroll = el("div", "ws-price-table-wrap", table);
-  scroll.tabIndex = 0;
+    return [sku, price(beforeCents), price(afterCents), kind === 0 ? priceChangeLabel(beforeCents, afterCents) : changeKinds[kind]];
+  });
+  const scroll = table(["Item", "Old price", "New price", "Change"], rows, "Prices in USD", { rowHeaders: true });
   scroll.setAttribute("role", "region");
   scroll.setAttribute("aria-label", "Supplier comparison rows");
   return scroll;

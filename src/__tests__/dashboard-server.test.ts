@@ -11,7 +11,7 @@ import Database from "better-sqlite3";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
-import { pauseFleet } from "../state/fleet-state.js";
+import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -99,10 +99,77 @@ describe("local agent dashboard server", () => {
     });
   });
 
+  it("pauses and resumes fleet dispatch durably from the owner dashboard", async () => {
+    const origin = await startServer();
+    const route = `${origin}/api/fleet/pause`;
+    const setPause = (body: unknown) => fetch(route, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    pauseFleet(false);
+    try {
+      expect(await (await fetch(route)).json()).toEqual({ paused: false });
+      expect((await setPause({ paused: "true" })).status).toBe(400);
+      const first = await setPause({ paused: true });
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ paused: true });
+      expect(fleetPaused()).toBe(true);
+      expect(await (await setPause({ paused: true })).json()).toEqual({ paused: true });
+      expect(await (await fetch(route)).json()).toEqual({ paused: true });
+      pauseFleet(false);
+      expect(await (await fetch(route)).json()).toEqual({ paused: false });
+      pauseFleet(true);
+      expect(await (await setPause({ paused: false })).json()).toEqual({ paused: false });
+      expect(fleetPaused()).toBe(false);
+    } finally {
+      pauseFleet(false);
+    }
+  });
+
+  it("requires both saved AI connections for a guided Autopilot launch", async () => {
+    const origin = await startServer();
+    const launch = () => fetch(`${origin}/api/agents`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review business opportunities.",
+        provider: "openai", launchAutopilot: true }),
+    });
+    pauseFleet(true);
+    try {
+      expect((await launch()).status).toBe(409);
+      privateWrite("chatgpt-session.json", JSON.stringify({
+        clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture",
+        refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+        refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+      }));
+      expect((await launch()).status).toBe(409);
+      expect((await (await fetch(`${origin}/api/agents`)).json()).agents).toEqual([]);
+      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
+      const unfunded = await launch();
+      expect(unfunded.status).toBe(409);
+      expect(await unfunded.json()).toMatchObject({ issue: "budget", rejection: true });
+      expect((await fetch(`${origin}/api/payments`, {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "budget", seedCents: 0, reserveCents: 1000, reinvestPercent: 100, minimumReturnPercent: 200 }),
+      })).status).toBe(200);
+      expect((await launch()).status).toBe(201);
+      expect((await launch()).status).toBe(409);
+      const db = new Database(stateFile(path.join(testHome, "agents", "chief-of-staff")), { readonly: true });
+      try {
+        const jobs = new JobStore(db, false);
+        expect(jobs.get("initial-review")?.state).toBe("queued");
+      } finally {
+        db.close();
+      }
+    } finally {
+      pauseFleet(false);
+      fs.rmSync(path.join(testHome, "chatgpt-session.json"), { force: true });
+      fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
+    }
+  });
+
   it("rejects cross-origin writes and unsupported methods", async () => {
     const origin = await startServer();
     for (const route of [
-      "/api/agents", "/api/agents/alpha/run", "/api/chief/conversations", "/api/agents/alpha/conversations",
+      "/api/agents", "/api/agents/alpha/run", "/api/chief/conversations", "/api/agents/alpha/conversations", "/api/fleet/pause",
       "/api/connectors", "/api/chatgpt/sign-in", "/api/chatgpt/models", "/api/openai",
       "/api/growth", "/api/sales", "/api/onlinepay", "/api/sandbox-checkout",
       "/api/usd-revenue-goals", "/api/revenue-goals", "/api/work", "/api/payments", "/api/payments/alpha",
@@ -115,7 +182,7 @@ describe("local agent dashboard server", () => {
       expect(crossOrigin.status, route).toBe(403);
     }
     for (const route of [
-      "/api/chief/overview", "/api/agents/alpha/conversations", "/api/connectors", "/api/chatgpt", "/api/openai",
+      "/api/chief/overview", "/api/agents/alpha/conversations", "/api/connectors", "/api/chatgpt", "/api/openai", "/api/fleet/pause",
       "/api/growth", "/api/sales", "/api/onlinepay", "/api/work", "/api/payments", "/api/jobs?title=report",
       "/api/workspace-sidebar/jobs", "/api/agents/alpha/context", "/api/agents/alpha/workspace",
       "/auth/callback", "/auth/gmail/callback",
@@ -245,7 +312,7 @@ describe("local agent dashboard server", () => {
         if (selector.startsWith("#agent-sidebar")) await page.locator("#open-sidebar").click();
         await page.locator(selector).click();
         await page.waitForURL("**/agents/new/chief-of-staff");
-        await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
+        await page.getByRole("heading", { name: "Set up your Chief of Staff" }).waitFor();
       }
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${origin}/classic`);
@@ -253,7 +320,7 @@ describe("local agent dashboard server", () => {
       await page.locator("#open-sidebar").click();
       await page.locator("#agent-sidebar [data-action=setup]").click();
       await page.waitForURL("**/agents/new/chief-of-staff");
-      await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
+      await page.getByRole("heading", { name: "Set up your Chief of Staff" }).waitFor();
       await page.setViewportSize({ width: 1440, height: 900 });
       expect((await (await fetch(`${origin}/api/agents`)).json()).agents).toEqual([]);
       const directory = await createConfiguredAgent({
@@ -398,10 +465,11 @@ describe("local agent dashboard server", () => {
       }
       await expectCapability(false, false);
       await page.goto(`${origin}/agents?bot=alpha&run=${historical}`);
-      await caption.getByText("Next job · gpt-6-luna · OpenAI API · Unavailable", { exact: true }).waitFor();
+      await page.locator(".agents-job-answer").getByText("Historical result", { exact: true }).waitFor();
+      expect(await page.locator(".agents-job-action").count()).toBe(0);
       privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
       await expectCapability(true, true);
-      await caption.getByText("Next job · gpt-6-luna · OpenAI API", { exact: true }).waitFor();
+      expect(await page.locator(".agents-job-answer").textContent()).toBe("Historical result");
       await page.goto(`${origin}/agents?bot=alpha&new=1`);
       const mode = page.getByLabel("Conversation work mode");
       await caption.getByText("Text reply · gpt-6.2-sol · ChatGPT plan", { exact: true }).waitFor();
@@ -555,8 +623,9 @@ describe("local agent dashboard server", () => {
     expect((await fixtureAgent(origin, {
       id: "chief-of-staff", name: "Chief of Staff", instructions: "Use plain language.", openRouterKey: "fixture-chief",
     })).status).toBe(201);
-    const redirect = await fetch(origin, { redirect: "manual" });
-    expect(redirect.headers.get("location")).toBe("/chief");
+    const home = await fetch(origin, { redirect: "manual" });
+    expect(home.status).toBe(200);
+    expect(await home.text()).toContain("/workspace-pages.js");
     const conversationId = randomUUID();
     const messageId = randomUUID();
     const route = `/api/chief/conversations/${conversationId}`;

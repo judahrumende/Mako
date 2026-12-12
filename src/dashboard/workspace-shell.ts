@@ -1,24 +1,28 @@
 const navigation = [
-  ["Chief of Staff", "/chief", "chief"],
   ["Home", "/workspace", "home"],
+  ["Chief of Staff", "/chief", "chief"],
   ["Agents", "/agents", "agents"],
+  ["Finance", "/finance", "finance"],
+  ["Settings", "/settings", "settings"],
+] as const;
+
+const recordSections = [
   ["Jobs", "/jobs", "activity"],
   ["Inbox", "/inbox", "inbox"],
   ["Work", "/work", "work"],
-  ["Finance", "/finance", "finance"],
-  ["Settings", "/settings", "settings"],
   ["Help", "/help", "help"],
 ] as const;
 
-export type WorkspaceSection = typeof navigation[number][0];
+const sections = [...navigation, ...recordSections];
+export type WorkspaceSection = typeof sections[number][0];
 
 function icon(name: string): string {
   return `<svg aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#${name}"/></svg>`;
 }
 
-function links(active: WorkspaceSection, items: readonly (typeof navigation)[number][] = navigation.slice(0, -2)): string {
-  return items.map(([label, path, symbol]) => `<a href="${path}"${label === active ? ' aria-current="page"' : ""} data-label="${label}">
-    ${icon(symbol)}<span>${label}</span>${label === "Inbox" ? '<i class="ws-attention-dot" hidden aria-hidden="true"></i>' : ""}</a>`).join("");
+function links(active: WorkspaceSection): string {
+  return navigation.map(([label, path, symbol]) => `<a href="${path}"${label === active ? ' aria-current="page"' : ""} data-label="${label}">
+    ${icon(symbol)}<span>${label}</span></a>`).join("");
 }
 
 function sidebar(active: WorkspaceSection, agentWorkspace = false): string {
@@ -27,7 +31,6 @@ function sidebar(active: WorkspaceSection, agentWorkspace = false): string {
     <div class="ws-rail-tools">
       <button type="button" class="ws-icon-control" id="ws-rail-search" data-search data-label="Search workspace" aria-label="Search workspace">${icon("search")}</button>
       <button type="button" class="ws-icon-control" id="ws-expand" data-label="Expand sidebar" aria-label="Expand sidebar" aria-controls="ws-sidebar" aria-expanded="false">${icon("sidebar")}</button>
-      <nav class="ws-navigation" aria-label="Workspace tools">${links(active, navigation.slice(-2))}</nav>
     </div>
   </aside>
   <span id="ws-rail-tooltip" class="ws-rail-tooltip" hidden aria-hidden="true"></span>
@@ -40,16 +43,13 @@ function sidebar(active: WorkspaceSection, agentWorkspace = false): string {
         </div>
       </header>
       <div class="ws-panel-scroll">
-        ${agentWorkspace ? "" : '<div id="ws-primary-action"></div>'}
         <button type="button" class="ws-sidebar-search" data-search aria-label="Search workspace">${icon("search")}<span>Search</span><kbd id="ws-search-shortcut"></kbd></button>
-        ${agentWorkspace ? `<nav class="ws-navigation agents-quick-links" aria-label="Work navigation">${links(active, navigation.filter(([label]) => label === "Jobs" || label === "Inbox"))}</nav>
-        <div id="ws-agent-tree"></div>
-        <details class="agents-workspace-links"><summary>Workspace</summary><nav class="ws-navigation ws-mobile-destinations" aria-label="Main navigation">${links(active, navigation.slice(0, -2))}</nav></details>
-        <div id="ws-primary-action"></div>` : `<nav class="ws-navigation ws-mobile-destinations" aria-label="Main navigation">${links(active, navigation.slice(0, -2))}</nav>`}
+        <nav class="ws-navigation ws-mobile-destinations" aria-label="Main navigation">${links(active)}</nav>
+        <div id="ws-primary-action"></div>
+        ${agentWorkspace ? '<div id="ws-agent-tree"></div>' : ""}
         <div id="ws-chief-shortcuts"></div>
         <div id="ws-shortcuts"></div>
       </div>
-      <nav class="ws-navigation ws-sidebar-tools" aria-label="Workspace tools">${links(active, navigation.slice(-2))}</nav>
     </aside>
   </div>
   <dialog class="ws-sidebar-drawer" id="ws-drawer" aria-label="Workspace navigation"></dialog>
@@ -72,7 +72,7 @@ function toolbar(active: WorkspaceSection, action = ""): string {
       ${process.env.ARCHIPELAGO_FIXTURE_URL ? '<span class="ws-mode-label">Test fixture</span>' : ""}
     </div>`;
   }
-  const section = navigation.find(([label]) => label === active);
+  const section = sections.find(([label]) => label === active);
   const mode = process.env.ARCHIPELAGO_FIXTURE_URL
     ? '<span class="ws-mode-label">Test fixture</span>'
     : '<span class="ws-local">Local workspace</span>';
@@ -83,9 +83,9 @@ function toolbar(active: WorkspaceSection, action = ""): string {
   </header>`;
 }
 
-const themeColor = '<meta name="theme-color" content="#151515"><script src="/workspace-theme.js"></script>';
+const themeColor = '<meta name="theme-color" content="#0d0f13"><script src="/workspace-theme.js"></script>';
 const skip = '<a class="skip-link" href="#main-content">Skip to content</a>';
-const sharedAssets = '<link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/workspace-run-activity.css"><link rel="stylesheet" href="/workspace-agent-cards.css"><script type="module" src="/workspace-shell.js"></script>';
+const sharedAssets = '<link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/workspace-run-activity.css"><link rel="stylesheet" href="/workspace-agent-cards.css"><link rel="stylesheet" href="/workspace-controls.css"><script type="module" src="/workspace-shell.js"></script>';
 
 export function workspacePage(section: WorkspaceSection, file: string, module: string, guided = false): string {
   const agentWorkspace = section === "Agents" && module === "workspace-pages.js";

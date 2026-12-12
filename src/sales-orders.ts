@@ -4,7 +4,7 @@ import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { withFinance } from "./manual-finance.js";
 import {
-  withSales, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
+  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome,
 } from "./sales-store.js";
 
@@ -144,8 +144,26 @@ export function salesInvoiceDraft(id: string) {
 }
 
 export function salesInvoiceTexts() {
-  return withSales(db => db.prepare<[], Pick<Message, "body" | "paymentRoute" | "cardReference"> & { orderId: string }>(
-    "SELECT orderId,body,paymentRoute,cardReference FROM sales_messages WHERE kind='invoice' AND orderId IS NOT NULL").all());
+  return readSales(db => {
+    const hasTable = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+    if (!hasTable("sales_messages")) return [];
+    const hasKind = db.prepare("SELECT 1 FROM pragma_table_info('sales_messages') WHERE name='kind'").get();
+    const messages = db.prepare<[], Pick<Message, "id" | "leadId" | "body"> & Partial<Pick<Message, "kind" | "orderId" | "paymentRoute" | "cardReference">>>(`
+      SELECT * FROM sales_messages WHERE id LIKE 'invoice-%' ${hasKind ? "OR kind='invoice'" : ""}`).all();
+    const legacy = hasTable("sales_leads") && hasTable("sales_replies")
+      ? db.prepare<[string], { orderId: string }>(`
+          SELECT l.orderId FROM sales_leads l JOIN sales_replies r ON r.id=l.acceptedReplyId
+          WHERE l.id=? AND l.orderId IS NOT NULL`) : undefined;
+    return messages.flatMap(message => {
+      if (message.kind && message.kind !== "invoice") return [];
+      const orderId = message.orderId ?? (message.id === `invoice-${digest(message.leadId)}` ? legacy?.get(message.leadId)?.orderId : undefined);
+      if (!orderId) return [];
+      const { route, cardReference } = message.paymentRoute
+        ? { route: message.paymentRoute, cardReference: message.cardReference ?? null }
+        : inferSalesInvoiceRoute(message.body);
+      return [{ orderId, body: message.body, paymentRoute: route, cardReference }];
+    });
+  }) ?? [];
 }
 
 export function salesMessageKind(id: string) {

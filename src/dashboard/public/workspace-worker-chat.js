@@ -1,11 +1,12 @@
 import { agentAvatar, el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
-import { createRunActivity, executionPresentation, providerLabel } from "./workspace-run-activity.js";
+import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
+import { mountComposer } from "./workspace-composer.js";
+import { message as chatMessage } from "./workspace-library.js";
 import { renderConversationAnswer } from "./job-export.js";
 import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
 
 const meta = value => el("p", "agents-meta", value);
-const ph = name => { const icon = el("i", `ph ph-${name}`); icon.setAttribute("aria-hidden", "true"); return icon; };
 
 export function mountWorkerChat(stage, agent, changed) {
   const base = `/api/agents/${encodeURIComponent(agent.id)}/conversations`;
@@ -31,8 +32,6 @@ export function mountWorkerChat(stage, agent, changed) {
   const editor = el("textarea");
   editor.rows = 2; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
   editor.setAttribute("aria-label", `Message ${agent.name}`);
-  const send = el("button", "ac-send", ph("arrow-up")); send.type = "submit"; send.setAttribute("aria-label", "Send message");
-  const model = el("span", "agents-next-provider agents-meta", providerLabel(agent.preferredProvider));
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
   mode.append(new Option("Authorized work", "files"), new Option("Text reply", "text"));
@@ -48,8 +47,9 @@ export function mountWorkerChat(stage, agent, changed) {
     saveAgentJobDraft(agent.id, editor.value);
     location.assign(`/jobs/new?agent=${encodeURIComponent(agent.id)}&draft=1`);
   }, "ac-button");
-  const form = el("form", "agents-job-action",
-    editor, el("div", "agents-job-action-tools", review, mode, model, send));
+  const form = el("form", "agents-job-action");
+  const updateComposer = mountComposer(form, editor, el("div", "agents-job-action-tools", review, mode));
+  let sendAllowed = false;
   const feedback = meta(""); feedback.setAttribute("role", "status");
   const failure = el("p", "worker-chat-error"); failure.setAttribute("role", "alert"); failure.hidden = true;
   const retry = button("Retry same message", async () => {
@@ -92,9 +92,8 @@ export function mountWorkerChat(stage, agent, changed) {
     mode.disabled = eligibility.modeLocked;
     mode.options[0].disabled = !canAuthorize;
     mode.value = eligibility.workMode;
-    model.textContent = mode.value === "files" ? workModel : textModel;
-    model.title = model.textContent;
-    send.disabled = !eligibility.sendAllowed;
+    sendAllowed = eligibility.sendAllowed;
+    updateComposer({ kind: "worker", summary: mode.value === "files" ? workModel : textModel, locked: eligibility.modeLocked }, !sendAllowed);
     review.disabled = Boolean(pendingHere);
     retry.hidden = !recoveryNotice.retryVisible;
     retry.textContent = recoveryNotice.checkOnly ? "Check submission" : "Retry same message";
@@ -145,8 +144,10 @@ export function mountWorkerChat(stage, agent, changed) {
         const author = link(agent.name, identity.href, "worker-chat-author");
         author.dataset.profileKey = message.id;
         author.title = "View profile";
+        const owner = chatMessage(message.text, true);
+        owner.classList.add("worker-chat-owner");
         const node = el("article", "worker-chat-turn",
-          meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
+          meta(`${message.sender ?? "Sender unavailable"} · ${localTime(message.createdAt)}`), owner,
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
           author, activity.element, provisional, answer, sourceNotice, error, recovery);
@@ -209,12 +210,12 @@ export function mountWorkerChat(stage, agent, changed) {
   mode.addEventListener("change", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (!send.disabled) void controller.submit({ text: editor.value, workMode: mode.value });
+    if (sendAllowed) void controller.submit({ text: editor.value, workMode: mode.value });
   });
   editor.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      if (!send.disabled) form.requestSubmit();
+      if (sendAllowed) form.requestSubmit();
     }
   });
   window.addEventListener("pageshow", event => {

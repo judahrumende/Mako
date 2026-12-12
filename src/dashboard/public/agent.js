@@ -478,7 +478,6 @@ async function loadAgent(checking = false) {
     $("#usage-warning").hidden = agent.usageReviews.length === 0;
     $("#usage-warning").href = `/agents?agent=${encodeURIComponent(agent.id)}&tab=jobs#reviews`;
     renderProviders(agent);
-    $("#agent-run-link").href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
     renderJobs(agent.jobs, agent);
     renderReviews(agent);
     renderSkills(agent.skills);

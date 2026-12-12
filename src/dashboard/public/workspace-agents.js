@@ -1,21 +1,22 @@
 import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
-import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, link, localTime, readAgentJobDraft, retainDelegatedOutput, retainJobEvidence, saveAgentJobDraft } from "./workspace-ui.js";
-import { agentPinned, toggleAgentPin } from "./workspace-sidebar.js";
+import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
+import { action, card, disclosure, icon as ph, meta, status as evidenceStatus } from "./workspace-library.js";
+import { dispatchLabel } from "./workspace-agent-cards.js";
 import { createRunActivity, executionPresentation, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
 import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gmailConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
 import { createChatPages } from "./workspace-chat-pages.js";
+import { hasPendingConversation } from "./workspace-conversation.js";
+import { pinControl } from "./workspace-sidebar.js";
 import { profileUrl } from "./profile-navigation.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
 const contextTabs = [["Home", "house"], ["Sources", "link-simple"], ["Connectors", "plug"], ["Chats", "chats"], ["Files", "files"]];
 const title = job => (job.title || job.prompt || "Agent job").trim().split(/\r?\n/u)[0];
-const meta = text => el("span", "agents-meta", text);
 const empty = text => el("p", "agents-empty", text);
-const ph = name => { const node = el("i", `ph ph-${name}`); node.setAttribute("aria-hidden", "true"); return node; };
 const modelCaption = (label, selection) => selection
   ? [label, selection.model, providerLabel(selection.provider), selection.unavailableReason ? "Unavailable" : null].filter(Boolean).join(" · ")
   : `${label} · Model unavailable`;
@@ -114,29 +115,29 @@ function bindTabKeys(list, activate = false) {
 
 export async function mountAgents(root) {
   const params = new URLSearchParams(location.search);
+  let conversationView = params.has("chat") || params.get("new") === "1" || params.get("auto") === "1"
+    || (params.has("bot") && params.get("view") !== "overview");
   const tree = document.getElementById("ws-agent-tree");
   const query = el("input"); query.type = "search"; query.placeholder = "Name or ID"; query.setAttribute("aria-label", "Search agents");
   const status = el("select", "", ...statuses.map(([value, label]) => new Option(label, value)));
   status.setAttribute("aria-label", "Agent status");
   status.value = statuses.some(([value]) => value === params.get("status")) ? params.get("status") : "all";
-  const sort = el("select", "", new Option("Chief first", "chief"), new Option("Name", "name"), new Option("Next job", "next"));
+  const sort = el("select", "", new Option("Workers by name", "chief"), new Option("Workers by next activity", "next"));
   sort.setAttribute("aria-label", "Sort agents");
   const filterDetails = el("details", "agents-filter", el("summary", "", ph("sliders-horizontal"), "Filters"), el("div", "agents-filter-fields", query, status, sort));
   const rows = el("div", "agents-tree-rows");
   const count = el("span", "agents-meta"); count.setAttribute("role", "status");
-  tree.append(el("div", "agents-tree-heading", el("span", "", ph("caret-down"), "Agents"), count, filterDetails,
-    link(ph("plus"), "/agents/new", "agents-mini-action")), rows);
-  tree.querySelector("a").setAttribute("aria-label", "Set up an agent");
+  tree.append(el("div", "agents-tree-heading", el("span", "", ph("caret-down"), "Fleet hierarchy"), count, filterDetails), rows);
   const tabs = el("nav", "agents-work-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Work tabs");
   const stage = el("section", "agents-stage"); stage.id = "agents-work-panel"; stage.setAttribute("role", "tabpanel");
   const inspectorTabs = el("div", "agents-context-tabs"); inspectorTabs.setAttribute("role", "tablist"); inspectorTabs.setAttribute("aria-label", "Agent context");
   const inspectorBody = el("div", "agents-context-body"); inspectorBody.id = "agents-context-panel"; inspectorBody.setAttribute("role", "tabpanel"); inspectorBody.tabIndex = 0;
   const identity = el("header", "agents-context-identity");
   const scope = el("select"); scope.setAttribute("aria-label", "Work context");
-  const scopeControl = el("label", "agents-context-scope", el("span", "agents-meta", "Work context"), scope);
+  const scopeControl = el("label", "agents-context-scope", meta("Work context"), scope);
   const files = createFileExplorer();
   const inspector = el("aside", "agents-inspector", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
-  const close = button("Close context", () => drawer.close(), "ac-button");
+  const close = action("Close context", () => drawer.close(), "quiet", "x");
   const drawer = el("dialog", "agents-context-drawer", el("header", "agents-drawer-head", el("strong", "", "Agent context"), close)); drawer.setAttribute("aria-label", "Agent context");
   const contextTrigger = button(ph("sidebar-simple"), () => { drawer.append(inspector); drawer.showModal(); close.focus(); }, "agents-mini-action agents-context-trigger");
   contextTrigger.setAttribute("aria-label", "Open agent context"); contextTrigger.setAttribute("aria-haspopup", "dialog");
@@ -145,11 +146,8 @@ export async function mountAgents(root) {
   const top = el("div", "agents-work-header", tabs, profileLink, contextTrigger);
   const center = el("div", "agents-center", top, stage);
   const layout = el("div", "agents-layout", center, inspector);
-  const footer = el("footer", "agents-statusbar", ...["claude", "codex"].map(provider => {
-    const label = el("span", "agents-usage", runnerMark(provider), el("span", "", "Usage unavailable"));
-    label.title = `${providerLabel(provider)} quota is not reported by this host`;
-    return label;
-  }), el("span", "agents-host", "Local workspace · 1 host"));
+  const fleetStatus = el("span", "agents-usage", "Checking fleet");
+  const footer = el("footer", "agents-statusbar", fleetStatus, el("span", "agents-host", "Local workspace"));
   const preview = el("dialog", "ac-dialog agents-source-dialog"); preview.setAttribute("aria-label", "Source details");
   let requestedFile = params.has("run") ? params.get("file") : null;
   let fleet, overview, selected, detail, run, stale = false, detailStale = false, runStale = false, currentContext = requestedFile ? "Files" : "Home";
@@ -162,7 +160,7 @@ export async function mountAgents(root) {
   const tabScroll = new Map();
   let activeWorkTab;
   let workerChats, workerChatsError = false, workerChat, chatPages;
-  let jobActivity, jobTitle, jobPrompt, jobResult, jobFeedback, chips, nextProvider, profileControl;
+  let jobActivity, jobTitle, jobPrompt, jobResult, jobFeedback, chips, profileControl, observation;
 
   function route(bot, options = {}) {
     const search = new URLSearchParams();
@@ -171,9 +169,11 @@ export async function mountAgents(root) {
     if (options.run) search.set("run", options.run);
     if (options.chat) search.set("chat", options.chat);
     if (options.new) search.set("new", "1");
+    if (options.auto && !options.new) search.set("auto", "1");
+    if (!options.run && !options.chat && !options.new && !options.auto) search.set("view", "overview");
     return `/agents?${search}`;
   }
-  const chief = () => selected?.id === "chief-of-staff" && !runId;
+  const chief = () => selected?.id === "chief-of-staff" && !runId && conversationView;
   const activeWork = () => {
     const chatId = new URLSearchParams(location.search).get("chat");
     return runId ? { kind: "job", id: runId }
@@ -225,7 +225,9 @@ export async function mountAgents(root) {
   const avatar = agent => agentAvatar(agent, agent.id === "chief-of-staff" ? overview?.profile?.avatar : agent.avatar);
   const identityAvatar = agent => el("span", "agents-avatar-wrap", avatar(agent),
     working(agent) ? el("span", "agents-avatar-badge", mark("running")) : null);
-  const jobHref = job => route(job.agentId || selected.id, { run: job.id });
+  const jobHref = job => job.state === "needs_review" ? jobPath(job.agentId || selected.id, job.id)
+    : job.conversationId && job.evidenceAvailability?.activity === "not-applicable"
+      ? route(job.agentId || selected.id, { chat: job.conversationId }) : route(job.agentId || selected.id, { run: job.id });
   const chatsFor = agent => agent.id === "chief-of-staff" ? overview : agent.id === selected?.id ? workerChats : undefined;
   const jobMeta = job => durationLabel(job.startedAt, job.finishedAt ?? job.lastObservedAt) || (job.dueAt ? new Date(job.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
   function jobRow(job, nested = false) {
@@ -245,31 +247,32 @@ export async function mountAgents(root) {
     return row;
   }
   function renderTree() {
-    const sorted = [...(fleet?.agents ?? [])].sort((a, b) => (sort.value === "chief" ? Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff")
-      : sort.value === "next" ? (Date.parse(a.nextJobAt) || Infinity) - (Date.parse(b.nextJobAt) || Infinity) : 0) || a.name.localeCompare(b.name));
+    const sorted = [...(fleet?.agents ?? [])].sort((a, b) => Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff")
+      || (sort.value === "next" ? (Date.parse(a.nextJobAt) || Infinity) - (Date.parse(b.nextJobAt) || Infinity) : 0) || a.name.localeCompare(b.name));
     const q = query.value.trim().toLocaleLowerCase();
     const filtered = sorted.filter(agent => (status.value === "all" || (status.value === "attention" ? agent.attentionCount || agent.state === "unavailable" : agent.state === status.value)) && `${agent.name} ${agent.id}`.toLocaleLowerCase().includes(q));
     count.textContent = `${filtered.length}/${sorted.length}`;
-    refreshChildren(rows, filtered.length ? filtered.map(agent => {
+    const agentRows = filtered.map(agent => {
       const current = selected?.id === agent.id;
       const select = key(link("", route(agent.id), "agents-bot-row"), `bot-${agent.id}`);
       if (current) select.setAttribute("aria-current", "true");
       const live = working(agent);
       select.append(...[identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "agents-truncate", agent.name), meta(agentLabel(agent))),
         live ? mark("running") : null, live ? meta(String(live)) : null].filter(Boolean));
-      const pin = key(el("button", "agents-pin agents-mini-action", ph("crosshair")), `pin-${agent.id}`);
-      pin.type = "button"; pin.dataset.agentsAction = "pin"; pin.dataset.agentId = agent.id;
-      pin.setAttribute("aria-label", `${agentPinned(agent.id) ? "Unpin" : "Pin"} ${agent.name}`);
-      pin.setAttribute("aria-pressed", String(agentPinned(agent.id)));
-      const details = key(link(ph("gear"), agentPath(agent.id), "agents-mini-action agents-agent-settings"), `detail-${agent.id}`); details.setAttribute("aria-label", `${agent.name} details`);
+      const pin = key(pinControl("agents", agent.id, agent.name), `pin-${agent.id}`);
       const children = current ? el("div", "agents-children",
         ...((chatsFor(agent)?.conversations ?? []).map(chat => {
           const item = key(link(el("span", "agents-truncate", ph("house"), chat.title), route(agent.id, { chat: chat.id }), "agents-child"), `chat-${chat.id}`);
           if (!runId && new URLSearchParams(location.search).get("chat") === chat.id) item.setAttribute("aria-current", "location");
           return item;
         })), ...jobs(agent).filter(job => !job.conversationId || job.id === runId).sort((a, b) => Number(b.state === "running") - Number(a.state === "running")).slice(0, 12).map(job => jobRow(job, true))) : null;
-      return key(el("div", "agents-bot", el("div", "agents-bot-line", select, pin, details), children), `bot-group-${agent.id}`);
-    }) : [empty(fleet ? sorted.length ? "No agents match those filters." : "No agents yet." : "Agent status unavailable.")]);
+      return key(el("div", `agents-bot${agent.id === "chief-of-staff" ? "" : " agents-worker"}`, el("div", "agents-bot-line", select, pin), children), `bot-group-${agent.id}`);
+    });
+    refreshChildren(rows, filtered.length ? [
+      ...agentRows.filter((_, index) => filtered[index].id === "chief-of-staff"),
+      ...(filtered.some(agent => agent.id !== "chief-of-staff") ? [el("p", "agents-tree-role", sorted.some(agent => agent.id === "chief-of-staff") ? "Workers" : "Agents"),
+        ...agentRows.filter((_, index) => filtered[index].id !== "chief-of-staff")] : []),
+    ] : [empty(fleet && !stale ? sorted.length ? "No agents match those filters." : "No agents yet." : "Agent status unavailable.")]);
   }
   function tab(name, href, active, leading) {
     const item = key(link("", href, "ac-tab agents-work-tab"), `tab-${href}`);
@@ -281,14 +284,14 @@ export async function mountAgents(root) {
     if (!selected) return;
     const query = new URLSearchParams(location.search);
     const chatId = query.get("chat");
-    const automatic = !chatId || query.get("auto") === "1";
     const chats = chatsFor(selected)?.conversations ?? [];
-    profileLink.href = profileUrl(selected.id, !runId);
-    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)),
-      ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && !automatic && chat.id === chatId, ph("chats"))),
+    profileLink.href = profileUrl(selected.id, !runId && conversationView);
+    const list = [tab(`${selected.name} · Overview`, route(selected.id), !runId && !conversationView, avatar(selected)),
+      ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
     if (chatId && !runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected chat", route(selected.id, { chat: chatId }), true, ph("chats")));
+    if (conversationView && !chatId && !runId) list.push(tab("Conversation", route(selected.id, { new: query.get("new") === "1", auto: true }), true, ph("chats")));
     for (const [index, item] of list.entries()) item.id = `agents-work-tab-${index}`;
     refreshChildren(tabs, list);
     const active = tabs.querySelector('[aria-selected="true"]');
@@ -393,7 +396,7 @@ export async function mountAgents(root) {
       meta(operation.detail),
       ...(operation.references.length ? [meta(`References: ${operation.references.join(", ")}`)] : []),
       ...(draft ? [el("strong", "", draft.subject), meta(`To: ${draft.to}`),
-        el("details", "", el("summary", "", "View local draft"), el("div", "agents-mail-draft-body", draft.body))] : []),
+        disclosure("View local draft", el("div", "agents-mail-draft-body", draft.body))] : []),
       link("View originating job", route(operation.agentId, { run: operation.jobId }), "agents-task-row")), `gmail-operation-${operation.id}`);
   }
   function results() {
@@ -427,7 +430,6 @@ export async function mountAgents(root) {
     const control = event.target.closest("[data-agents-action]");
     if (!control) return;
     switch (control.dataset.agentsAction) {
-      case "pin": toggleAgentPin(control.dataset.agentId); renderTree(); break;
       case "source": {
         const source = sources().find(item => item.identity === control.dataset.sourceId);
         if (source) openSource(source, control);
@@ -448,7 +450,7 @@ export async function mountAgents(root) {
     const evidenceUnavailable = category => unavailable || data?.evidenceAvailability?.[category] === "unavailable";
     const evidenceNotices = category => jobEvidenceNotices(data ?? {}, [category]);
     const notApplicable = category => data?.evidenceAvailability?.[category] === "not-applicable";
-    const profile = key(link(identityAvatar(selected), profileUrl(selected.id, !runId), "agents-profile-link"), "agent-profile");
+    const profile = key(link(identityAvatar(selected), profileUrl(selected.id, !runId && conversationView), "agents-profile-link"), "agent-profile");
     profile.dataset.profileKey = "inspector";
     profile.append(el("span", "agents-bot-copy", el("strong", "agents-truncate", selected.name), meta(agentLabel(selected))));
     profile.title = "View profile";
@@ -457,7 +459,7 @@ export async function mountAgents(root) {
       profileControl,
       key(link(ph("gear"), agentPath(selected.id), "agents-mini-action"), "agent-settings"),
     ].filter(Boolean));
-    identity.querySelector('[data-agents-key="agent-settings"]').setAttribute("aria-label", "Manage agent");
+    identity.querySelector('[data-agents-key="agent-settings"]').setAttribute("aria-label", "Agent details");
     const detailLink = (label, suffix) => key(link(label, `${agentPath(selected.id)}${suffix}`, "agents-task-row"), suffix);
     const fallback = unavailable ? "Status unavailable." : !data ? "Checking work context…" : "Nothing recorded.";
     const attentionPartial = data?.decisionUnavailable.length || (!work && (detailStale || !detail));
@@ -552,7 +554,6 @@ export async function mountAgents(root) {
             more.disabled = page.loading;
             return [page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
           })),
-          link("New chat", route(selected.id, { new: true }), "ac-button"),
         ];
         break;
       }
@@ -599,7 +600,7 @@ export async function mountAgents(root) {
         group("Closed", jobGroup("closed"), fallback),
         ...evidenceNotices("schedules").map(empty),
         group("Automations", (data?.schedules ?? []).map(item => {
-          const row = key(link(el("span", "agents-truncate", title(item)), `${agentPath(selected.id)}?tab=jobs#agent-schedule`, "agents-task-row"), `schedule-${item.id}`);
+          const row = key(el("div", "agents-task-row", el("span", "agents-truncate", title(item))), `schedule-${item.id}`);
           row.prepend(ph("calendar-dots"));
           row.append(meta(`${item.enabled ? data.pauseReason ? "Dispatch paused" : `Due ${new Date(item.nextDueAt).toLocaleDateString()}` : "Paused"}${data.staleEvidence?.includes("schedules") ? " · Last confirmed" : ""}`));
           row.title = `${item.id} · ${item.enabled ? `Next due ${localTime(item.nextDueAt)}${data.pauseReason ? ` · ${data.pauseReason}` : ""}` : "Schedule paused"}`;
@@ -633,6 +634,92 @@ export async function mountAgents(root) {
   inspectorBody.setAttribute("aria-labelledby", `agents-context-${currentContext.toLowerCase()}`); bindTabKeys(inspectorTabs, true);
   drawer.addEventListener("close", () => { if (drawer.open) return; layout.append(inspector); if (contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true }); });
   matchMedia("(min-width: 1200px)").addEventListener("change", event => { if (event.matches && drawer.open) drawer.close(); });
+  function renderObservation() {
+    if (!observation) return;
+    const snapshot = contextSnapshot();
+    const data = snapshot?.data;
+    const current = data?.available !== false ? data : null;
+    const counts = Object.fromEntries((current?.groups ?? []).map(item => [item.name, item]));
+    const chiefAgent = fleet.agents.find(agent => agent.id === "chief-of-staff");
+    const workers = fleet.agents.filter(agent => agent.id !== "chief-of-staff");
+    const member = (agent, role) => {
+      const item = key(link("", route(agent.id), "agents-observation-member"), `member-${agent.id}`);
+      item.append(identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "", agent.name),
+        meta(`${role} · ${agentLabel(agent)}`)));
+      if (agent.id === selected.id) item.setAttribute("aria-current", "true");
+      return item;
+    };
+    const scope = selected.taskSummary;
+    const earnings = stale ? "Receipt status unconfirmed" : {
+      earning: "Confirmed receipts recorded",
+      "not-earning": "No confirmed receipts",
+      unavailable: "Receipt status unavailable",
+    }[selected.earnings] ?? "Receipt status unavailable";
+    const number = value => Number.isFinite(value) ? value.toLocaleString() : "Unavailable";
+    const charges = detail && !detailStale && detail.providers.every(provider => Number.isFinite(provider.costNanos))
+      && !detail.unresolvedUsage ? new Intl.NumberFormat(undefined, {
+        style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 6,
+      }).format(detail.providers.reduce((sum, provider) => sum + provider.costNanos, 0) / 1e9) : "Unconfirmed";
+    const metric = (label, value) => el("div", "agents-metric", el("dt", "", label), el("dd", "", value));
+    const currentRecords = [
+      ...(counts.active?.jobs ?? []),
+      ...(counts.planned?.jobs ?? []).filter(job => new Date(job.dueAt).getTime() <= Date.now()),
+    ];
+    const pending = failed => (current?.pendingMessages ?? []).filter(message => Boolean(message.dispatchError) === failed).map(message =>
+      key(link(el("span", "", failed ? "Needs review · " : "Queued · ", title(message)), route(selected.id, { chat: message.conversationId }),
+        "agents-task-row"), `message-${message.id}`));
+    const rows = (records, fallback) => records.length ? el("div", "agents-observation-rows", ...records) : empty(fallback);
+    const block = (label, content, action) => key(el("section", "agents-observation-card",
+      el("div", "agents-observation-heading", el("h3", "", label), action), content), label);
+    const lastConfirmed = snapshot?.error || isStale(selected) || selected.state === "unavailable";
+    const unavailable = !current || current.available === false || snapshot?.error;
+    const noRecords = unavailable ? "Activity records unavailable." : "No work recorded in this group.";
+    const activity = job => {
+      const state = stateOf(job, unavailable, current?.pauseReason);
+      const phase = state === "running" || state === "waiting" ? job.activity : null;
+      const row = key(link(el("span", "agents-bot-copy", el("strong", "", title(job)),
+        meta([stateLabels[state], phase, jobTime(job)].filter(Boolean).join(" · "))), jobHref(job),
+        "agents-task-row"), `job-${job.id}`);
+      row.prepend(mark(state));
+      return row;
+    };
+    const review = [...(counts.review?.jobs ?? []).map(job => jobRow(job)), ...pending(true), ...reviewRows(null, current)];
+    const results = (counts.closed?.jobs ?? []).slice(0, 6).map(job =>
+      key(link(el("span", "agents-bot-copy", el("strong", "", title(job)),
+        meta(`${stateLabels[stateOf(job, snapshot?.error)]} · ${jobTime(job)}`)), jobHref(job),
+        "agents-task-row"), `job-${job.id}`));
+    const dispatcher = overview?.stale ? null : overview?.dispatcher?.agents.find(item => item.agentId === selected.id);
+    refreshChildren(observation, [
+      el("header", "agents-observation-header", el("h2", "", "Fleet hierarchy"), meta("Follow the recorded work of your agents.")),
+      el("div", "agents-observation-team", chiefAgent ? member(chiefAgent, "Chief of Staff") : empty("No Chief of Staff recorded."),
+        el("div", "agents-observation-workers", meta(chiefAgent ? "Workers" : "Agents"),
+          ...(workers.length ? workers.map(agent => member(agent, chiefAgent ? "Worker" : "Agent")) : [empty("No Workers recorded.")]))),
+      el("header", "agents-observation-header", link(el("div", "agents-observation-identity", identityAvatar(selected),
+        el("div", "agents-bot-copy", el("h2", "", selected.name), meta(`${selected.id === "chief-of-staff" ? "Chief of Staff" : chiefAgent ? "Worker" : "Agent"} · ${agentLabel(selected)}`))), profileUrl(selected.id), "agents-profile-link"),
+        link("Agent details", agentPath(selected.id), "ac-button")),
+      lastConfirmed ? evidenceStatus(`Some information is unavailable.${snapshot?.data ? ` Last checked ${localTime(snapshot.data.checkedAt)}.` : ""}`, "waiting") : null,
+      block("Business", el("div", "agents-observation-rows",
+        el("p", "agents-observation-scope", scope ?? "Business scope unavailable."),
+        meta(earnings),
+        meta(dispatchLabel(dispatcher))), link("Money", `${agentPath(selected.id)}?tab=money`, "ws-link")),
+      review.length ? key(card(el("h3", "", "Needs you"), rows(review, noRecords)), "Needs you") : null,
+      block("Current activity", el("div", "agents-observation-rows",
+        current?.pauseReason ? meta(current.pauseReason) : null,
+        rows([...currentRecords.map(activity), ...pending(false)], unavailable ? "Current activity unavailable." : "No work running or due."),
+        counts.active?.count > counts.active?.jobs.length ? link("Open active work records", `/jobs?agent=${encodeURIComponent(selected.id)}&group=active`) : null)),
+      block("Performance", el("div", "agents-observation-rows",
+        el("dl", "agents-metrics",
+          metric("Recorded results", number(current?.results?.count)),
+          metric("Closed jobs", number(counts.closed?.count)),
+          metric("Provider calls this month", number(selected.state === "unavailable" ? null : selected.callsThisMonth)),
+          metric("Tokens this month", number(selected.state === "unavailable" ? null : selected.monthTokens)),
+          metric("Model charges this month", !detail || detailStale ? "Unavailable" : charges)),
+        current?.historicalPartial ? meta("Some historical completion times were not recorded.") : null,
+        detail?.unresolvedUsage > 0 ? meta("Some model charges remain unconfirmed.") : null)),
+      block("Recent outcomes", rows(results, unavailable ? "Result history unavailable." : "No completed or failed jobs recorded."),
+        counts.closed?.count > results.length ? link("More records", `${agentPath(selected.id)}?tab=jobs`, "ws-link") : null),
+    ].filter(Boolean));
+  }
   function mountStage() {
     if (chief()) {
       chiefMounted = true;
@@ -652,7 +739,7 @@ export async function mountAgents(root) {
       identity.append(profileControl);
       top.insertBefore(stage.querySelector("#chief-conversation-menu"), contextTrigger);
       import("./workspace-chief.js").catch(() => stage.replaceChildren(empty("Conversation could not load."), link("Open Chief chat", "/chief")));
-    } else if (!runId) {
+    } else if (!runId && conversationView) {
       const newChat = link(ph("plus"), route(selected.id, { new: true }), "agents-mini-action");
       newChat.setAttribute("aria-label", "New chat");
       top.insertBefore(newChat, contextTrigger);
@@ -661,32 +748,17 @@ export async function mountAgents(root) {
         void refreshContext();
         void refresh();
       });
-    } else {
+    } else if (runId) {
       const scroll = el("div", "agents-run-scroll");
       jobTitle = el("h2", "", "Checking work…"); jobPrompt = el("div", "agents-job-prompt"); jobResult = { answer: el("div", "agents-job-answer ac-prose") };
       jobActivity = createRunActivity(`${selected.id}/${runId || "home"}`); jobFeedback = el("p", "agents-meta");
       scroll.append(jobTitle, jobPrompt, jobActivity.element, jobResult.answer, jobFeedback);
-      const draft = el("textarea");
-      draft.rows = 2;
-      draft.maxLength = 4000;
-      draft.placeholder = `Draft a job for ${selected.name}…`;
-      draft.setAttribute("aria-label", `Draft a job for ${selected.name}`);
-      draft.value = readAgentJobDraft(selected.id);
-      draft.addEventListener("input", () => saveAgentJobDraft(selected.id, draft.value));
-      const review = el("button", "ac-send", ph("arrow-up"));
-      review.type = "submit";
-      review.setAttribute("aria-label", "Review job draft");
-      nextProvider = el("span", "agents-next-provider");
-      const composer = el("form", "agents-job-action", draft,
-        el("div", "agents-job-action-tools", meta("Review before starting"), nextProvider, review));
-      composer.addEventListener("submit", event => {
-        event.preventDefault();
-        saveAgentJobDraft(selected.id, draft.value);
-        location.assign(`/jobs/new?agent=${encodeURIComponent(selected.id)}&draft=1`);
-      });
-      const jobFooter = el("div", "agents-run-footer", composer,
-        el("div", "agents-composer-context", meta(`Local workspace · ${selected.name}`), meta("Local")));
-      stage.append(scroll, jobFooter);
+      stage.append(scroll);
+    } else {
+      observation = el("div", "agents-run-scroll agents-observation");
+      observation.tabIndex = 0;
+      observation.setAttribute("aria-label", "Fleet and agent activity");
+      stage.append(observation);
     }
   }
   function renderRun() {
@@ -714,14 +786,10 @@ export async function mountAgents(root) {
   }
   function render() {
     renderTree();
+    fleetStatus.textContent = stale ? "Fleet status unavailable" : `${fleet?.agents.length ?? 0} agents`;
     if (!selected) return;
-    renderTabs(); renderInspector(); renderRun();
+    renderTabs(); renderInspector(); renderRun(); renderObservation();
     const current = detailStale ? null : detail;
-    if (nextProvider) {
-      const model = modelCaption("Next job", current?.nextJob);
-      if (nextProvider.textContent !== model) nextProvider.textContent = model;
-      nextProvider.title = current?.nextJob?.unavailableReason || "Configured next job. Historical requests retain their recorded model.";
-    }
     if (workerChat) {
       const textModel = current && { provider: current.nextProvider, model: current.nextModel, unavailableReason: current.nextModelUnavailableReason };
       const workModel = current?.nextJob?.provider !== "chatgpt" && current?.nextJob
@@ -814,6 +882,7 @@ export async function mountAgents(root) {
 
       if (!fleet) { root.querySelector(".agents-loading")?.replaceChildren("Agent status unavailable. Retrying…"); return; }
       if (!fleet.agents.length) {
+        fleetStatus.textContent = stale ? "Fleet status unavailable" : "0 agents";
         if (!initialized) {
           const body = next[0].status === "fulfilled" ? agentSetupEmpty()
             : el("p", "agents-loading", "Agent status unavailable. Retrying…");
@@ -827,6 +896,7 @@ export async function mountAgents(root) {
       if (initialized && nextSelected.id !== selected.id) { location.assign(route(nextSelected.id)); return; }
       if (!initialized && params.has("bot") && params.get("bot") !== nextSelected.id) { location.replace(route(nextSelected.id)); return; }
       selected = nextSelected;
+      if (!initialized && !runId && !conversationView && hasPendingConversation(selected.id)) conversationView = true;
       const records = await Promise.allSettled([get(`/api/agents/${encodeURIComponent(selected.id)}`), runId ? get(`/api${jobPath(selected.id, runId)}`) : Promise.resolve(null), refreshContext(),
         selected.id === "chief-of-staff" ? Promise.resolve(null) : get(`/api/agents/${encodeURIComponent(selected.id)}/conversations`)]);
       if (leaving) return;

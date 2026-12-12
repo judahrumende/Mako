@@ -70,8 +70,7 @@
       </div>
       <p id="chief-send-error" class="chief-error" role="alert" hidden></p>
       <form id="chief-composer" class="chief-composer">
-        <label class="visually-hidden" for="chief-message">Message your Chief of Staff</label>
-        <textarea id="chief-message" rows="1" maxlength="4000" placeholder="Send a message" disabled></textarea>
+        <textarea id="chief-message" aria-label="Message your Chief of Staff" rows="2" maxlength="4000" placeholder="Message Chief of Staff" disabled></textarea>
         <div class="chief-composer-tools">
         <details class="chief-menu chief-prompt-menu" id="chief-prompt-menu">
           <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg>Prompts</summary>
@@ -81,14 +80,10 @@
             <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Team progress</button>
           </div>
         </details>
-          <button type="button" class="chief-control chief-model-trigger" id="chief-model-trigger" aria-haspopup="dialog" aria-controls="chief-model-dialog" aria-expanded="false" disabled>Checking model…</button>
            <select class="chief-control chief-work-mode" id="chief-work-mode" aria-label="Conversation work mode" title="Use workspace files, enabled public research, shared Gmail and routine Worker assignments within approved limits.">
              <option value="files">Authorized work</option>
              <option value="text">Text reply</option>
           </select>
-          <button type="submit" class="chief-send" id="chief-send" aria-label="Send message" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
-          </button>
         </div>
       </form>
       <p class="chief-composer-hint" id="chief-composer-hint" hidden role="status"></p>
@@ -135,16 +130,6 @@
   <div class="chief-dialog-body" id="chief-activity-body"></div>
 </dialog>
 </div>
-
-<dialog class="chief-model-dialog" id="chief-model-dialog" aria-labelledby="chief-model-title">
-  <header class="chief-model-header">
-    <h2 id="chief-model-title">Choose model</h2>
-    <button type="button" class="chief-control chief-model-close" data-model-close aria-label="Close model picker"><svg aria-hidden="true"><use href="/workspace-icons.svg#close"/></svg></button>
-  </header>
-  <p class="chief-model-caption">For the next request. Effort follows the provider’s supported setting.</p>
-  <div class="chief-model-options" role="radiogroup" aria-label="Inference models"></div>
-  <p class="chief-model-notice" role="status"></p>
-</dialog>
 
 <dialog class="chief-dialog chief-card-dialog" id="chief-card-dialog" aria-label="Chief profile and results">
   <header class="chief-dialog-header"><h2>Chief of Staff</h2><button type="button" class="chief-control" data-chief-close>Close</button></header>

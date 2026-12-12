@@ -59,7 +59,7 @@
   overflow: hidden;
 }
 #profile-identity h1 { margin: 1rem 0 .45rem; font-size: 1.75rem; line-height: 1.22; font-weight: 550; letter-spacing: -.025em; }
-.profile-presence { display: flex; align-items: center; gap: .75rem; color: var(--ac-muted); }
+#profile-identity .ar-row { justify-content: center; }
 .profile-summary {
   display: grid;
   grid-template-columns: repeat(3,minmax(0,1fr));

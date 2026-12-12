@@ -1,5 +1,6 @@
 import { setupNotice } from "./fix-guide.js";
-import { agentPath, aud, button, el, get, jobPath, link } from "./workspace-ui.js";
+import { agentPath, aud, el, get, jobPath, link } from "./workspace-ui.js";
+import { action, meta, status } from "./workspace-library.js";
 import { amountCents, chiefMission, investmentForecast, recommendedFunds } from "./chief-forecast.js";
 import { braveConnectionPanel, braveStatusLabel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
@@ -108,9 +109,8 @@ function renderBusinessReview(review) {
   function updatePlan() {
     const [method, plan] = select.value.split(":").map(Number);
     const selected = review.plans.find(item => item.method === method && item.plan === plan);
-    details.replaceChildren();
     if (!selected) {
-      details.textContent = "The proposal needs current buyer evidence, reconciled costs, or an approved budget before a worker can be assigned.";
+      details.replaceChildren(status("The proposal needs current buyer evidence, reconciled costs, or an approved budget before a worker can be assigned.", "attention"));
       lessons.replaceChildren();
       sourceList.replaceChildren();
       return;
@@ -232,8 +232,8 @@ async function loadOptionalConnections() {
     if (request !== sharedToolsRead) return;
     braveConnection = undefined;
     gmailConnection = undefined;
-    panel.replaceChildren(el("p", "ws-meta", "Shared connection status unavailable."),
-      button("Try again", loadOptionalConnections));
+    panel.replaceChildren(status("Shared connection status unavailable.", "failed"),
+      action("Try again", loadOptionalConnections));
   }
 }
 
@@ -378,9 +378,7 @@ function applyIdeas() {
     .sort((a, b) => (b.quote - b.allowance) - (a.quote - a.allowance))[0];
   $("ideas-hint").textContent = top.quote ? "The highlighted idea fits the planning budget." : "A catalog comparison fits this budget.";
   $("idea-chips").replaceChildren(...[top, ...missionIdeas.filter(idea => idea !== top)].map(idea => {
-    const button = el("button", "button button-quiet", idea.label);
-    button.type = "button";
-    button.addEventListener("click", () => {
+    return action(idea.label, () => {
       const nextDraft = instructions.value.trim() ? instructions.value.trim() + "\n\n" + idea.prompt : idea.prompt;
       $("idea-error").hidden = nextDraft.length <= instructions.maxLength;
       $("idea-error").textContent = "Shorten the instructions to make room for this idea.";
@@ -389,8 +387,7 @@ function applyIdeas() {
         saveDraft();
         $("idea-announcement").textContent = "Idea added to instructions.";
       }
-    });
-    return button;
+    }, idea === top ? "secondary" : "quiet");
   }));
 }
 
@@ -645,7 +642,7 @@ function renderSetupConnection() {
 }
 
 function retirementControl(onError) {
-  const retire = button("Retire unpublished approval", async () => {
+  const retire = action("Retire unpublished approval", async () => {
     if (!confirm("Confirm no Worker was published. Retire this approval and release its unused reservation?")) return;
     retire.disabled = true;
     try {
@@ -657,16 +654,20 @@ function retirementControl(onError) {
     } catch (error) {
       onError(error.message);
     } finally { retire.disabled = false; }
-  });
+  }, "danger");
   return retire;
 }
 
-function showApprovalReview(message, canRetire) {
+function showApprovalReview(message, canRetire, legacy) {
   const loading = $("setup-loading");
   loading.replaceChildren(message, " ", link("Open originating job", jobPath("chief-of-staff", proposalId)));
   if (canRetire) {
-    loading.append(el("br"), el("span", "ws-meta", "If you decide not to resume this unpublished setup, you can retire its saved approval."),
+    loading.append(el("br"), meta(legacy
+      ? "Retire the unused reservation, then ask the Chief of Staff for a new proposal if you still need this Worker."
+      : "If you decide not to resume this unpublished setup, you can retire its saved approval."),
       el("br"), retirementControl(message => loading.append(el("br"), el("span", "", message))));
+  } else if (legacy) {
+    loading.append(el("br"), link("Review funding in Finance", "/finance?tab=growth"));
   }
 }
 
@@ -682,6 +683,17 @@ async function init() {
     }
   } catch {
     $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
+  }
+  if (chief && !legacyConnection) {
+    try {
+      const { mountOwnerSetup } = await import("./workspace-owner-setup.js");
+      await mountOwnerSetup({ gmailNotice });
+    } catch {
+      $("setup-layout").hidden = true;
+      $("setup-loading").hidden = false;
+      $("setup-loading").replaceChildren("Couldn’t load Chief of Staff setup. ", link("Try again", location.pathname));
+    }
+    return;
   }
   renderSetupConnection();
   if (!chief && !proposalId) {
@@ -746,11 +758,17 @@ async function init() {
           return;
         }
         if (proposal.state === "retired") {
-          $("setup-loading").replaceChildren("This Worker approval was retired. ", link("Return to Inbox", "/inbox?group=proposals"));
+          $("setup-loading").replaceChildren("This Worker approval was retired. ",
+            link("Open originating job", jobPath("chief-of-staff", proposalId)), " ",
+            link("Return to Inbox", "/inbox?group=proposals"));
           return;
         }
         if (proposal.state === "needs_review") {
-          showApprovalReview("The recorded Worker approval needs your review before setup can continue.", proposal.canRetire);
+          const legacy = proposal.reason === "legacy_commitment";
+          showApprovalReview(legacy
+            ? `This older approval is missing the exact setup and can’t be resumed.${proposal.canRetire
+              ? "" : " Check the originating job and the Worker’s funding before taking further action."}`
+            : "The recorded Worker approval needs your review before setup can continue.", proposal.canRetire, legacy);
           return;
         }
         recordedApproval = proposal.request;

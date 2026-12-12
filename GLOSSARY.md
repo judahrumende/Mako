@@ -1,11 +1,20 @@
 # Archipelago
 
-Archipelago is a private local workspace where an owner directs a fleet of agents and inspects their work.
+Archipelago is a private local workspace for a fleet of agents that seeks to earn revenue on behalf of its owner.
 
 ## Language
 
+**Owner**:
+The person on whose behalf the fleet operates and who establishes its authority. The **Chief of Staff** handles routine operations.
+
 **Chief of Staff**:
-The agent responsible for coordinating the owner's work, assigning tasks to **Workers**, and overseeing the fleet.
+The agent responsible for operating the fleet on behalf of the **Owner**, coordinating and assigning work to **Workers**.
+
+**Autopilot**:
+The fleet's ongoing effort to earn revenue under the authority established by the **Owner**, with routine operations handled by the **Chief of Staff** and exceptions requiring an **Owner decision** surfaced to the owner.
+
+**Autopilot pause**:
+A fleet-wide suspension of new work that leaves the status of work already in progress independently observable.
 
 **Worker**:
 An independent agent responsible for its own **Business**. It reports to the **Chief of Staff** and has its own conversations, memory, and workspace.
@@ -49,6 +58,9 @@ An agent's recorded piece of work, with its instructions, status, and actual res
 **Job execution evidence**:
 Recorded facts about a **Job**'s execution, including its activity, provider attempts, outputs, **Sources**, and **Subagent** work. Its availability and freshness are distinct from the Job's recorded status.
 
+**Active agent**:
+An agent with fresh **Job execution evidence** confirming that work is in progress. Availability or a queued **Job** alone does not qualify.
+
 **Owner resolution**:
 An owner's recorded disposition of a **Job** that does not establish that an agent committed a response.
 
@@ -72,3 +84,15 @@ An action that requires the owner's approval before an agent can proceed.
 
 **Approved model spending policy**:
 The owner's authorization of an agent's model usage and applicable monetary spending limits. Subscription allowances, reserved paid requests, estimated charges, and confirmed charges are distinct facts.
+
+**Confirmed revenue**:
+Customer receipts with verified settlement that have not been reversed.
+
+**Tracked funds**:
+Recorded starting funds plus later deposits and **Confirmed revenue**, less withdrawals and recorded paid expenses in the same currency. This figure is distinct from a bank balance and **Profit**.
+
+**Funds performance**:
+The change in **Tracked funds** over a period, excluding the effect of deposits and withdrawals. An **Owner** deposit of $500 and $50 in **Confirmed revenue** with no expenses yield $50 in funds performance.
+
+**Profit**:
+Revenue less applicable expenses on a reconciled accounting and currency basis. It is unknown when required evidence is missing.

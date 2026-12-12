@@ -39,7 +39,8 @@
   "license": "MIT",
   "packageManager": "pnpm@10.28.1",
   "scripts": {
-    "build": "tsc && pnpm -r build",
+    "build": "pnpm build:workspace && tsc && pnpm -r build",
+    "build:workspace": "node scripts/build-workspace-islands.mjs",
     "dev": "tsx watch src/index.ts",
     "demo:portfolio": "tsx src/dashboard/server.ts",
     "test": "vitest run",
@@ -52,6 +53,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@designcodeio/threeui": "1.2.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@solana/web3.js": "^1.98.0",
     "@types/better-sqlite3": "^7.6.0",
@@ -69,6 +71,7 @@
     "simple-git": "^3.24.0",
     "siwe": "^2.3.0",
     "tailwindcss": "^4.3.5",
+    "three": "0.165.0",
     "tweetnacl": "^1.0.3",
     "ulid": "^2.3.0",
     "yaml": "^2.4.0"

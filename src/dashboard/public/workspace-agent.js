@@ -1,7 +1,8 @@
 import { currentChiefOverview } from "./workspace-activity.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { profileUrl } from "./profile-navigation.js";
-import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, quiet, row, rowList, setCurrent } from "./workspace-ui.js";
+import { card, meta, status as reviewStatus } from "./workspace-library.js";
+import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, row, rowList, setCurrent } from "./workspace-ui.js";
 import { agentCardSection, agentJobRow, agentRole, agentScope, dispatchLabel } from "./workspace-agent-cards.js";
 
 const id = agentIdFromLocation();
@@ -74,13 +75,13 @@ if (id) {
     const setupNeeded = !credential?.configured;
     const hold = agent.reviews.length > 0 || agent.usageReviews.length > 0;
     const first = id === "chief-of-staff" && !agent.jobs.length;
-    const run = `/jobs/new?agent=${encodeURIComponent(id)}${first ? "&first=1" : ""}`;
     const needsFirstCheck = first && !agent.connectionCheckedAt;
     const next = hold ? link("Review outstanding items", `${path("jobs")}#reviews`, primary)
       : agent.state === "paused" ? link("Open settings", path("settings"), primary)
-      : setupNeeded || needsFirstCheck ? link(setupNeeded ? "Fix connection" : "Check connection", `${path("settings")}#providers`, primary)
-      : link(first ? "Review first job" : justCreated ? "Give it a job" : "Run a job", run, primary);
-    refreshContent(actions, next);
+        : setupNeeded || needsFirstCheck ? link(setupNeeded ? "Fix connection" : "Check connection", `${path("settings")}#providers`, primary)
+        : null;
+    refreshContent(actions, ...[next].filter(Boolean));
+    actions.hidden = !next;
     refreshContent(avatar, agentAvatar(agent, chiefAvatar ?? agent.avatar));
     role.textContent = agentRole(agent);
     refreshContent(schedule, el("div", "ws-section-head", el("h2", "", "Schedules"),
@@ -111,7 +112,7 @@ if (id) {
     state.className = status.className;
     state.removeAttribute("data-state");
     state.dataset.tone = status.dataset.tone ?? "neutral";
-    state.textContent = status.textContent;
+    refreshContent(state, ...status.childNodes);
     const lastActivity = Math.max(0, ...jobs.flatMap(job => [job.lastEventAt, job.finishedAt, job.startedAt]
       .filter(value => value !== null && value !== undefined).map(value => new Date(value).getTime()).filter(Number.isFinite)),
     ...(id === "chief-of-staff" && team?.chiefPresence?.lastActivityAt ? [team.chiefPresence.lastActivityAt] : []));
@@ -123,10 +124,10 @@ if (id) {
         el("p", "", `${providerName} ${setupNeeded ? "needs setup before this agent can use it." : "is configured but has not been checked."}`),
         link("Manage connection", `${path("settings")}#providers`)) : null;
     const overview = el("div", "ws-agent-overview-cards",
-      justCreated ? el("section", "ws-agent-card ws-stack-small", el("h2", "", "Agent created"),
-        el("p", "", "Your agent has been saved. Review its connection and give it a job when you’re ready.")) : null,
-      hold ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small",
-        el("h2", "", "Needs your review"), badge("Waiting for you", "warn"),
+      justCreated ? card(el("h2", "", "Agent created"),
+        el("p", "", "Your agent has been saved. Recorded activity will appear here.")) : null,
+      hold ? card(
+        el("h2", "", "Needs your review"), reviewStatus("Waiting for you", "attention"),
         el("p", "", "Review outstanding jobs or model charges before further work."), link("Open reviews", `${path("jobs")}#reviews`)) : null,
       active ? agentCardSection("Current job", rowList([jobRow(active)], ""))
         : agent.state === "running" ? agentCardSection("Current job", el("p", "ws-meta", "Current job details unavailable.")) : null,
@@ -139,8 +140,7 @@ if (id) {
       agentCardSection("Next", queued.length ? rowList(queued.slice(0, 3).map(jobRow), "") :
         el("p", "ws-meta", summary?.nextJobAt ? `Next job ${recordedTime(summary.nextJobAt) ?? "time unavailable"}` : "No future job recorded."), link("View jobs and schedules", path("jobs"))),
       notice,
-      el("p", "ws-meta", `${!dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`),
-      first ? link("Preview first job", run, quiet) : null);
+      meta(`${!dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`));
     refreshContent($("agent-overview"), overview);
     $("usage-warning").href = `${path("jobs")}#reviews`;
   });

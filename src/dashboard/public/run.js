@@ -1,5 +1,6 @@
 import { get, jobPath, noAgentsMessage, pendingKey, readAgentJobDraft, readPendingRun, saveAgentJobDraft } from "./workspace-ui.js";
 import { providersOffNotice } from "./fix-guide.js";
+import { field } from "./workspace-library.js";
 
 const workflows = {
   custom: {
@@ -81,15 +82,12 @@ function renderWorkflow() {
   currentWorkflow = workflowSelect.value;
   $("run-description").textContent = workflow().description;
   answers.replaceChildren(...workflow().fields.map((text, index) => {
-    const label = document.createElement("label");
-    label.className = "run-field";
-    label.textContent = text;
-    const input = document.createElement("textarea");
+    const label = field(text, { type: "textarea", value: drafts.get(currentWorkflow)?.[index] ?? workflow().starter ?? "" });
+    label.classList.add("run-field");
+    const input = label.querySelector("textarea");
     input.rows = workflow().fields.length === 1 ? 6 : index === 2 ? 4 : 2;
     input.maxLength = ["custom", "chief"].includes(currentWorkflow) ? 4000 : 1000;
     input.required = true;
-    input.value = drafts.get(currentWorkflow)?.[index] ?? workflow().starter ?? "";
-    label.append(input);
     return label;
   }));
   syncMode();

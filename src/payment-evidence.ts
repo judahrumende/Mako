@@ -30,12 +30,13 @@ export function activePaymentParameters(now: number) {
   return { verifiedSince: now - merchantVerificationMaxAge };
 }
 
-export function activePayments(db: Database.Database, now = Date.now(), filter: { agent?: string; reference?: string } = {}) {
-  return db.prepare<[ReturnType<typeof activePaymentParameters> & { agent: string | null; reference: string | null }], ActivePayment>(`
+export function activePayments(db: Database.Database, now = Date.now(), filter: { agent?: string; reference?: string } = {},
+  sql = (query: string) => query) {
+  return db.prepare<[ReturnType<typeof activePaymentParameters> & { agent: string | null; reference: string | null }], ActivePayment>(sql(`
     SELECT * FROM (${activePaymentRelation})
     WHERE (@agent IS NULL OR agent=@agent) AND (@reference IS NULL OR reference=@reference)
     ORDER BY receivedAt,reference
-  `).all({ ...activePaymentParameters(now), agent: filter.agent ?? null, reference: filter.reference ?? null });
+  `)).all({ ...activePaymentParameters(now), agent: filter.agent ?? null, reference: filter.reference ?? null });
 }
 
 export function exactPayment(payments: Iterable<ActivePayment>, terms: {

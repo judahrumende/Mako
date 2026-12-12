@@ -1,4 +1,5 @@
-import { aud, badge, button, el, get, link, localTime, primary, quiet } from "./workspace-ui.js";
+import { aud, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { action as button, allocation, card, disclosure, field as inputField, grow, meta, metric, row as inline, status } from "./workspace-library.js";
 import { braveConnectionPanel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
@@ -25,19 +26,17 @@ const post = body => get("/api/sales", {
 });
 
 function field(label, name, options = {}) {
-  const control = el(options.multiline ? "textarea" : "input");
-  if (!options.multiline) control.type = options.type ?? "text";
+  if (options.type === "checkbox") return el("label", "payment-check",
+    Object.assign(el("input"), { type: "checkbox", name, required: options.required !== false, checked: options.checked ?? false,
+      value: options.value ?? "", autocomplete: "off" }), label);
+  const wrapper = inputField(label, { type: options.multiline ? "textarea" : options.type, value: options.value ?? "" });
+  const control = wrapper.querySelector("input, textarea");
   control.name = name;
   control.required = options.required !== false;
-  control.value = options.value ?? "";
   control.autocomplete = "off";
   if (options.max) control.maxLength = options.max;
   if (options.type === "file") control.accept = ".csv,text/csv";
-  if (options.type === "checkbox") {
-    control.checked = options.checked ?? false;
-    return el("label", "payment-check", control, label);
-  }
-  return el("label", "ws-stack-small", label, control);
+  return wrapper;
 }
 
 function form(label, children, action) {
@@ -74,7 +73,7 @@ async function perform(control, action) {
   }
 }
 
-function action(label, payload, style = quiet) {
+function action(label, payload, style = "quiet") {
   return button(label, event => perform(event.currentTarget, () => post(payload)), style);
 }
 
@@ -85,7 +84,7 @@ function external(label, url) {
   return anchor;
 }
 
-function reveal(label, target, style = primary) {
+function reveal(label, target) {
   return button(label, () => {
     const node = $(target);
     if (!node) return;
@@ -96,7 +95,7 @@ function reveal(label, target, style = primary) {
     if (focus.tagName !== "SUMMARY") focus.tabIndex = -1;
     focus.focus();
     focus.scrollIntoView({ block: "nearest" });
-  }, style);
+  }, "primary");
 }
 
 function updateSharedConnections(connections, revision) {
@@ -112,8 +111,8 @@ function connectionPanels(state, revision) {
   const business = state.business;
   const demand = state.search.demandTest;
   const usd = mills => `US$${(mills / 1000).toFixed(mills % 10 ? 3 : 2)}`;
-  const managed = el("section", "ws-panel ws-stack-small",
-    el("div", "ws-section-head", el("h2", "", "Business tools"), badge(business.connected ? "Connected" : "Not connected")),
+  const managed = card(
+    inline(grow(el("h2", "", "Business tools")), business.connected ? status("Connected", "success") : status("Not connected")),
     el("p", "", "One MCP connection for your entire workspace. Chief of Staff can research businesses and manage approved customer conversations through a dedicated inbox."),
     !business.connected ? el("div", "ws-stack-small",
       el("p", "ws-meta", "Connect a Composio project with Instant Tools enabled. You won't need a Brave Search key, Gmail account or Google Cloud project."),
@@ -123,13 +122,14 @@ function connectionPanels(state, revision) {
       ], values => post({ action: "connect-business", key: values.get("key") }))) : null,
     business.connected ? el("div", "ws-stack-small",
       el("p", "ws-meta", `Published rates: ${usd(business.costs.inbox)} per month for one inbox, ${usd(business.costs.search)} per search and ${usd(business.costs.send)} per email. Provider billing is separate from inference. The allowance below does not automatically renew.`),
-      el("p", "", `${usd(business.reservedMills)} reserved at published rates of ${usd(business.allowanceMills)} approved. Check actual charges in Composio.`),
+      allocation(business.allowanceMills, [["Reserved at published rates", business.reservedMills]], "approved", usd),
+      meta("Check actual charges in Composio."),
       el("p", "ws-meta", `${usd(business.reportedMills)} reported by the provider. ${business.unreportedCalls} completed paid calls did not include a charge.`),
-      el("details", "ws-stack-small", el("summary", "", "Reconnect project"),
+      disclosure("Reconnect project",
         form("Reconnect business tools", [field("Composio project API key", "key", { type: "password", max: 512 })],
           values => post({ action: "connect-business", key: values.get("key") }))),
       (() => {
-        const settings = el("details", "sales-message ws-stack-small", el("summary", "", "Market and spending allowance"),
+        const settings = disclosure("Market and spending allowance",
           form("Save business tool allowance", [
             field("Target market or region", "market", { value: business.market, max: 80 }),
             field("Total approved business tool allowance (USD)", "allowance", { value: (business.allowanceMills / 1000).toFixed(2), max: 6 }),
@@ -161,15 +161,14 @@ function connectionPanels(state, revision) {
         ], values => post({ action: "acknowledge-business-cost", approved: values.has("approved") }))) : null) : null);
   const search = state.search;
   const previousDiscovery = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]");
-  const searchSection = el("details", "ws-panel",
-    el("summary", "", "Business discovery · ", search.enabled && !business.connected ? "Enabled" : "Not enabled"),
+  const searchSection = disclosure(`Business discovery · ${search.enabled && !business.connected ? "Enabled" : "Not enabled"}`,
     el("p", "ws-meta", "Find public company websites with one Brave Search request per UTC day. Search results are potential leads, not consent or confirmed sales. Brave billing is separate; set a usage limit in your account."),
     form("Save discovery settings", [
       field("Target market or region", "market", { value: search.market, max: 80 }),
       field("Enable automatic daily discovery", "enabled", { type: "checkbox", checked: search.enabled, required: false }),
     ], values => post({ action: "save-search", market: values.get("market"), enabled: values.has("enabled") })),
     search.last ? el("p", "ws-meta", `${search.last.day} · ${search.last.message} ${search.last.found} new sources.`) : null,
-      search.enabled && demand && !demand.blocker ? action("Research market now", { action: "discover" }, primary) : null);
+      search.enabled && demand && !demand.blocker ? action("Research market now", { action: "discover" }, "primary") : null);
   searchSection.open = previousDiscovery?.open ?? !state.brave.configured;
   searchSection.dataset.braveDiscovery = "";
   const container = $("sales-connections");
@@ -187,8 +186,7 @@ function connectionPanels(state, revision) {
     gmailNotice = "";
     mail.id = "gmail-connection";
     mail.open = location.hash === "#gmail-connection" || !state.gmail.connected && search.configured;
-    const legacy = el("details", "ws-panel ws-stack-small",
-      el("summary", "", "Existing Brave and Gmail connections"),
+    const legacy = disclosure("Existing Brave and Gmail connections",
       el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
       brave, business.connected ? null : searchSection, mail);
     legacy.id = "legacy-sales-connections";
@@ -238,17 +236,17 @@ function demandPanel(state) {
     ] : []),
     field("I approve this 14-day test and the existing spending allowance.", "approved", { type: "checkbox" }),
   ], values => post({ action: "restart-demand-test", ...Object.fromEntries(values), approved: values.has("approved"), freeOnly: values.has("freeOnly") }));
-  const panel = el("section", "ws-panel ws-stack-small",
+  const panel = card(
     el("div", "ws-section-head", el("h3", "", "First customers"), el("strong", "", `${state.customers} / 10`)),
     test ? el("p", "", `${test.hypothesis} · ${aud(state.auditOfferVersions[test.offerVersion].amountCents)}`) : el("p", "", "No active demand test. Choose a reachable buyer and an offer."),
     test ? el("div", "sales-counts",
       ...[[test.conversations, "Conversations"], [test.offers, "Quotes"], [test.accepted, "Accepted quotes"], [test.paidCustomers, "Paid and accepted"]]
-        .map(([value, label]) => el("div", "", el("strong", "", String(value)), el("span", "ws-meta", label)))) : null,
+        .map(([value, label]) => metric(String(value), label))) : null,
     test ? el("p", "ws-meta", `${test.minutes} of ${test.timeLimitMinutes} owner minutes · ${test.channel}`) : null,
     test?.offers ? el("p", "ws-meta", `${test.pending} pending quotes · ${test.expired} expired`) : null,
     test?.blocker ? el("p", "", test.blocker) : null);
   if (!test || test.blocker) panel.append(start);
-  else panel.append(el("details", "sales-message ws-stack-small", el("summary", "", "Test details"),
+  else panel.append(disclosure("Test details",
     form("Record owner time", [
       field("Minutes spent", "minutes", { type: "number" }),
       field("What you worked on", "evidence", { max: 1200 }),
@@ -279,7 +277,7 @@ function demandPanel(state) {
     ], values => post({ action: "record-demand-evidence", kind: "buyer-request", ...Object.fromEntries(values), approved: values.has("approved") })),
     form("Close test", [field("Reason", "evidence", { max: 600 })],
       values => post({ action: "close-demand-test", evidence: values.get("evidence"), approved: true }))));
-  if (test?.observations.length) panel.append(el("details", "sales-message ws-stack-small", el("summary", "", "Evidence"),
+  if (test?.observations.length) panel.append(disclosure("Evidence",
     ...test.observations.map(row => {
       const details = row.details ? JSON.parse(row.details) : null;
       return el("div", "ws-stack-small", el("strong", "", row.kind),
@@ -287,7 +285,7 @@ function demandPanel(state) {
         details ? el("p", "ws-meta", row.kind === "research" ? `${details.type} · ${details.verified ? "Source checked" : "Public search result · needs review"}` :
           [details.fit, details.budget ?? "Budget unknown", details.deadline ?? "Deadline unknown", details.responseRoute].join(" · ")) : null);
     })));
-  if (state.experiments.length > 1) panel.append(el("details", "sales-message ws-stack-small", el("summary", "", "Previous tests"),
+  if (state.experiments.length > 1) panel.append(disclosure("Previous tests",
     ...state.experiments.slice(1).map(row => el("p", "", `${row.hypothesis} · ${row.offers} quotes · ${row.paidCustomers} paid and accepted · ${row.blocker}`))));
   const packet = el("pre", "sales-message-text");
   const prepare = button("Prepare offer and sample", async event => {
@@ -306,14 +304,14 @@ function demandPanel(state) {
       ].join("\n");
     } catch (error) { packet.textContent = error.message; }
     finally { control.disabled = false; }
-  }, quiet);
-  panel.append(el("details", "sales-message ws-stack-small", el("summary", "", "Share an offer"),
+  }, "quiet");
+  panel.append(disclosure("Share an offer",
     el("p", "ws-meta", "Review the sample and share it only through an authorized channel."),
     prepare, packet, button("Copy prepared offer", async () => {
       if (!packet.textContent.startsWith("Supplier price-change review")) return;
       try { await navigator.clipboard.writeText(packet.textContent); $("sales-status").textContent = "Offer copied."; }
       catch { $("sales-status").textContent = "Select and copy the offer text."; }
-    }, quiet)));
+    }, "quiet")));
   return panel;
 }
 
@@ -389,10 +387,6 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
   const attention = leadAttention(lead, order);
-  const details = el("details", "ws-panel sales-lead",
-    el("summary", "", el("span", "", lead.organization), badge(stage(lead, order), attention ? "warn" : undefined)));
-  details.id = `sales-${lead.id}`;
-  details.dataset.leadId = lead.id;
   const body = el("div", "ws-stack-small sales-lead-body",
     el("p", "", lead.evidence),
     lead.enquiry ? el("div", "sales-message ws-stack-small",
@@ -409,8 +403,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     ], values => post({ action: "qualify", id: lead.id, email: values.get("email"), consent: values.get("consent"), expiry: values.get("expiry"), approved: values.has("approved") })));
   }
   if (lead.email) body.append(el("p", "ws-meta", `Approved recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
-  if (demand && !demand.blocker) body.append(el("details", "sales-message ws-stack-small",
-    el("summary", "", "Record buyer evidence"),
+  if (demand && !demand.blocker) body.append(disclosure("Record buyer evidence",
     form("Record conversation", [field("Recent problem, current solution, budget and deadline", "evidence", { multiline: true, max: 1200 })],
       values => post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id, evidence: values.get("evidence"), approved: true })),
     form("Record reason lost", [field("Actual objection or reason", "evidence", { multiline: true, max: 1200 })],
@@ -419,7 +412,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     const organization = el("select");
     organization.name = "organizationId";
     for (const other of leads.filter(item => item.id !== lead.id)) organization.append(new Option(other.organization, other.id));
-    body.append(el("details", "sales-message ws-stack-small", el("summary", "", "Link same organization"),
+    body.append(disclosure("Link same organization",
       form("Confirm organization identity", [
         el("label", "", "Existing organization", organization),
         field("Evidence these contacts belong to the same buyer", "evidence", { max: 1200 }),
@@ -428,12 +421,12 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   }
   if (lead.stage === "qualified" && lead.messages.length === 0) {
     body.append(el("p", "ws-meta", "Chief of Staff can draft an offer automatically. You can also use the standard offer."),
-      action("Prepare standard offer", { action: "draft", id: lead.id }, primary),
+      action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
       action("Prepare AUD price list offer", { action: "draft", id: lead.id, currency: "AUD" }));
   }
   for (const message of lead.messages) {
     const item = el("div", "sales-message ws-stack-small",
-      el("div", "ws-section-head", el("strong", "", message.subject), badge(message.state === "sending" ? "Unconfirmed" : message.state)),
+      inline(grow(el("strong", "", message.subject)), message.state === "sending" ? status("Unconfirmed", "waiting") : status(message.state)),
       el("p", "sales-message-text", message.body));
     const delivery = message.id.startsWith("delivery-");
     const correction = message.id.startsWith("correction-");
@@ -478,7 +471,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   const latest = lead.messages.at(-1);
   const freshRequest = latest?.state === "sent" && freshReplies.some(reply => reply.receivedAt >= latest.sentAt && reply.id !== latest.replyId);
   if (lead.stage === "invoiced" && !pending && freshRequest) {
-    body.append(el("details", "sales-message ws-stack-small", el("summary", "", "Prepare a repeat offer"),
+    body.append(disclosure("Prepare a repeat offer",
       el("p", "ws-meta", "Use the original conversation only when the buyer requests another comparison. Monitoring covers one comparison in one prepaid UTC month. No automatic renewal."),
       form("Prepare repeat offer draft", [...offerFields(), currencyField(previous.scope.includes("AUD currency") ? "AUD" : "USD"),
         field("The buyer requested another offer.", "approved", { type: "checkbox" }),
@@ -497,8 +490,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     versionChoice.name = "offerVersion";
     for (const [key, terms] of Object.entries(versions)) versionChoice.append(new Option(`${aud(terms.amountCents)} · Up to ${terms.rowLimit} rows`, key));
     versionChoice.value = version;
-    const create = el("details", "sales-invoice sales-message",
-      el("summary", "", repeat ? pending ? "Finish pending repeat invoice" : "Customer accepted a repeat offer" : "Customer accepted the offer"),
+    const create = disclosure(repeat ? pending ? "Finish pending repeat invoice" : "Customer accepted a repeat offer" : "Customer accepted the offer",
       el("p", "ws-meta", `${repeat ? "Verify the fresh reply explicitly accepts the chosen price, period and exact scope. Monitoring covers one comparison per prepaid UTC month only." : `Verify the reply explicitly accepts ${aud(versions[version].amountCents)} and the exact scope.`} Attach two approved price lists in the same currency. Work starts only after the matching bank receipt is confirmed.`),
       pending ? el("p", "", `Retry the original accepted ${previous.offer} offer${previous.period ? ` for ${previous.period}` : ""} using the same files.`) : null,
       form("Create invoice and payment email draft", [
@@ -510,7 +502,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         ...(pending && !pinnedContract ? [] : [
           field("Supplier", "supplier", { value: pinnedContract?.supplier ?? "", max: 120 }),
           field("Price unit", "unit", { value: pinnedContract?.unit ?? "each", max: 120 }),
-          el("details", "ws-stack-small", el("summary", "", "Approved CSV columns"),
+          disclosure("Approved CSV columns",
             field("Old SKU column", "beforeSku", { value: pinnedContract?.before.sku ?? "sku", max: 120 }),
             field("Old price column", "beforePrice", { value: pinnedContract?.before.price ?? "unit_price", max: 120 }),
             field("New SKU column", "afterSku", { value: pinnedContract?.after.sku ?? "sku", max: 120 }),
@@ -533,6 +525,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
              before: { sku: values.get("beforeSku"), price: values.get("beforePrice") },
              after: { sku: values.get("afterSku"), price: values.get("afterPrice") } } } : {}) });
       }));
+    create.classList.add("sales-invoice");
     body.append(create);
   }
   if (lead.orderId) {
@@ -550,8 +543,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       if (report?.state === "delivered") {
         const latestCorrection = outcomes.filter(item => item.orderId === accepted.orderId &&
           ["correction", "resolved"].includes(item.kind)).at(-1);
-        if (latestCorrection?.kind === "correction") row.append(el("details", "ws-stack-small",
-          el("summary", "", "Prepare verified correction"),
+        if (latestCorrection?.kind === "correction") row.append(disclosure("Prepare verified correction",
           form("Prepare correction draft", [
             field("Correction evidence", "evidence", { value: latestCorrection.evidence, max: 1200 }),
             field("Corrected old price list", "before", { type: "file" }),
@@ -567,7 +559,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         const kind = el("select");
         kind.name = "kind";
         kind.append(new Option("Feedback", "feedback"), new Option("Correction requested", "correction"), new Option("Correction resolved", "resolved"));
-        row.append(el("details", "ws-stack-small", el("summary", "", "Record customer outcome"),
+        row.append(disclosure("Record customer outcome",
           form("Save outcome", [
             el("label", "ws-stack-small", "Outcome", kind),
             field("Buyer feedback or correction evidence", "evidence", { multiline: true, max: 1200 }),
@@ -580,13 +572,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       }
       if (lead.stage === "invoiced" && ["queued", "delivering"].includes(report?.state) &&
           !lead.messages.some(message => message.orderId === accepted.orderId && message.id.startsWith("delivery-"))) {
-        row.append(action("Prepare verified report email", { action: "draft-delivery", id: lead.id, orderId: accepted.orderId }, primary));
+        row.append(action("Prepare verified report email", { action: "draft-delivery", id: lead.id, orderId: accepted.orderId }, "primary"));
       }
       body.append(row);
     }
   }
   if (lead.stage !== "declined") body.append(action(lead.orderId ? "Stop contact" : "Close prospect", { action: "decline", id: lead.id }));
-  details.append(body);
+  const details = disclosure(el("span", "", lead.organization), body);
+  details.classList.add("sales-lead");
+  details.querySelector("summary").append(status(stage(lead, order), attention ? "attention" : "neutral"));
+  details.id = `sales-${lead.id}`;
+  details.dataset.leadId = lead.id;
   return details;
 }
 
@@ -637,24 +633,24 @@ async function load() {
     nextDetail = "No immediate review item in the recorded pipeline. Connect a mailbox when you are ready.";
     nextControl = reveal("View connections", "sales-connections");
   }
-  $("sales-overview").replaceChildren(el("section", "ws-stack-small sales-pipeline-summary",
+  $("sales-overview").replaceChildren(card(
     el("h2", "", "Pipeline overview"),
     el("section", "sales-next",
-      el("div", "ws-stack-small", el("p", "ws-meta", "Next action"), el("h3", "", nextTitle),
+      el("div", "ws-stack-small", meta("Next action"), el("h3", "", nextTitle),
         next && !toolReview ? el("strong", "", next.lead.organization) : null, el("p", "", nextDetail)),
       nextControl),
     el("div", "sales-counts",
-      el("div", "", el("strong", "", String(state.summary.total)), el("span", "ws-meta", "Prospects recorded")),
-      el("div", "", el("strong", "", String(qualified)), el("span", "ws-meta", "Qualified contacts")),
-      el("div", "", el("strong", "", String(drafts)), el("span", "ws-meta", "Prospects with drafts")),
-      el("div", "", el("strong", "", String(invoices)), el("span", "ws-meta", "Invoices issued"))),
-    el("p", "ws-meta", `${aud(paid)} in confirmed bank receipts from this pipeline. Only confirmed deposits count as revenue.`)));
+      metric(String(state.summary.total), "Prospects recorded"),
+      metric(String(qualified), "Qualified contacts"),
+      metric(String(drafts), "Prospects with drafts"),
+      metric(String(invoices), "Invoices issued")),
+    meta(`${aud(paid)} in confirmed bank receipts from this pipeline. Only confirmed deposits count as revenue.`)));
   const offerOpen = $("sales-offer")?.open;
-  const offerPanel = el("details", "ws-panel ws-stack-small", el("summary", "sales-offer-summary",
-    el("span", "", "Supplier price-change audit"), el("strong", "", aud(offer.amountCents))),
+  const offerPanel = disclosure(el("span", "", "Supplier price-change audit"),
     el("p", "", offer.scope),
     !state.businessIdentityConfigured ? el("p", "ws-meta", "Set the business identity before issuing invoices. ", link("Billing settings", "/finance?tab=checkout")) : null);
   offerPanel.id = "sales-offer";
+  offerPanel.querySelector("summary").append(el("strong", "", aud(offer.amountCents)));
   offerPanel.open = offerOpen ?? false;
   $("sales-demand").replaceChildren(el("h2", "", "Demand and offer"),
     demandPanel(state),
@@ -671,8 +667,8 @@ async function load() {
     return panel;
   }) : [el("p", "ws-empty", "No prospects yet. Enable business discovery or add an opt-in referral.")]));
   if (state.summary.total > 100) $("sales-leads").append(el("div", "ws-actions",
-    salesOffset > 0 ? button("Previous prospects", event => perform(event.currentTarget, async () => { salesOffset -= 100; }), quiet) : null,
-    salesOffset + 100 < state.summary.total ? button("Next prospects", event => perform(event.currentTarget, async () => { salesOffset += 100; }), quiet) : null));
+    salesOffset > 0 ? button("Previous prospects", event => perform(event.currentTarget, async () => { salesOffset -= 100; }), "quiet") : null,
+    salesOffset + 100 < state.summary.total ? button("Next prospects", event => perform(event.currentTarget, async () => { salesOffset += 100; }), "quiet") : null));
   $("sales-add-form").replaceChildren(form("Add prospect", [
     field("Organization name", "organization", { max: 240 }),
     field("Public source URL", "sourceUrl", { type: "url", max: 1500 }),

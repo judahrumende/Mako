@@ -27,11 +27,20 @@ export type GrowthCostAllocation = {
   sourceId: string; target: string; category: "cash" | "labor"; amountCents: number; evidence: string;
 };
 
+type WorkerCommitment = {
+  jobId: string; agentId: string; reference: string; amountCents: number;
+  actualCents: number; evidence: string | null; closedAt: number | null;
+};
+type ReleasedWorkerCommitment = Pick<WorkerCommitment, "jobId" | "agentId" | "reference" | "amountCents"> & { releasedAt: number };
+
 export function growthWorkerCommitments(db: Database.Database) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='growth_worker_commitments'").get()) return [];
-  return db.prepare<[], {
-    jobId: string; agentId: string; reference: string; amountCents: number; actualCents: number; evidence: string | null; closedAt: number | null;
-  }>("SELECT * FROM growth_worker_commitments ORDER BY agentId").all();
+  return db.prepare<[], WorkerCommitment>("SELECT * FROM growth_worker_commitments ORDER BY agentId").all();
+}
+
+export function growthReleasedWorkerCommitments(db: Database.Database) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='growth_worker_releases'").get()) return [];
+  return db.prepare<[], ReleasedWorkerCommitment>("SELECT * FROM growth_worker_releases ORDER BY jobId").all();
 }
 
 export function growthAccounting(db: Database.Database) {
@@ -58,6 +67,10 @@ export function growthAccounting(db: Database.Database) {
       jobId TEXT PRIMARY KEY, agentId TEXT NOT NULL UNIQUE, reference TEXT NOT NULL UNIQUE,
       amountCents INTEGER NOT NULL, actualCents INTEGER NOT NULL DEFAULT 0, evidence TEXT, closedAt INTEGER
     );
+    CREATE TABLE IF NOT EXISTS growth_worker_releases (
+      jobId TEXT PRIMARY KEY, agentId TEXT NOT NULL, reference TEXT NOT NULL,
+      amountCents INTEGER NOT NULL, releasedAt INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS growth_cost_allocations (
       sourceId TEXT PRIMARY KEY, target TEXT NOT NULL,
       category TEXT NOT NULL CHECK(category IN ('cash','labor')),
@@ -70,7 +83,12 @@ export function growthAccounting(db: Database.Database) {
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(growth_sale_tax)").all().some(column => column.name === "evidence")) {
     db.exec("ALTER TABLE growth_sale_tax ADD COLUMN evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'");
   }
-  const accepted = (now = Date.now()) => db.prepare<[ReturnType<typeof activePaymentParameters>], GrowthAcceptance & { amountCents: number }>(`
+  return growthAccountingStore(db, growthAccountingReads(db));
+}
+
+export function growthAccountingReads(db: Database.Database, sql = (query: string) => query, paymentEvidenceAvailable = true) {
+  const accepted = (now = Date.now()) => !paymentEvidenceAvailable ? [] : db.prepare<[ReturnType<typeof activePaymentParameters>], GrowthAcceptance & { amountCents: number }>(sql(`
+    SELECT * FROM (
     WITH payments AS (${activePaymentRelation})
     SELECT a.*, p.amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_acceptances a
     JOIN payments p ON p.reference=a.reference AND p.rail='bank'
@@ -78,10 +96,10 @@ export function growthAccounting(db: Database.Database) {
     UNION ALL SELECT a.*, p.amountCents, COALESCE(t.gstCents,0) AS gstCents FROM growth_card_acceptances a
     JOIN payments p ON p.reference=a.reference AND p.rail='card'
     LEFT JOIN growth_sale_tax t ON t.reference=a.reference
-    ORDER BY reference`).all(activePaymentParameters(now));
-  const reconciliation = () => db.prepare<[], GrowthReconciliation>(`
+    ) ORDER BY reference`)).all(activePaymentParameters(now));
+  const reconciliation = () => db.prepare<[], GrowthReconciliation>(sql(`
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
-    FROM growth_reconciliation WHERE id=1`).get();
+    FROM growth_reconciliation WHERE id=1`)).get();
   const allocations = () => growthWorkerCommitments(db);
   const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
   function capital(policy: {
@@ -92,13 +110,13 @@ export function growthAccounting(db: Database.Database) {
     const review = reconciliation();
     const acceptedCents = sales.reduce((sum, sale) => sum + sale.amountCents, 0);
     const gstCents = sales.reduce((sum, sale) => sum + (sale.gstCents ?? 0), 0);
-    const missingTax = db.prepare<[], { reference: string }>(`SELECT reference FROM (
+    const missingTax = db.prepare<[], { reference: string }>(sql(`SELECT reference FROM (
       SELECT reference FROM growth_acceptances UNION ALL SELECT reference FROM growth_card_acceptances
-    ) WHERE reference NOT IN (SELECT reference FROM growth_sale_tax)`).all().map(row => row.reference);
-    const directCostCents = db.prepare<[], { cents: number }>(`SELECT COALESCE(SUM(deliveryCostCents),0) AS cents
-      FROM (SELECT deliveryCostCents FROM growth_acceptances UNION ALL SELECT deliveryCostCents FROM growth_card_acceptances)`).get()?.cents ?? 0;
-    const cardFeesCents = db.prepare<[], { cents: number }>(`SELECT COALESCE(SUM(feeCents),0) AS cents
-      FROM (SELECT feeCents FROM bank_card_allocations UNION ALL SELECT feeCents FROM bank_card_adjustments)`).get()?.cents ?? 0;
+    ) WHERE reference NOT IN (SELECT reference FROM growth_sale_tax)`)).all().map(row => row.reference);
+    const directCostCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(deliveryCostCents),0) AS cents
+      FROM (SELECT deliveryCostCents FROM growth_acceptances UNION ALL SELECT deliveryCostCents FROM growth_card_acceptances)`)).get()?.cents ?? 0;
+    const cardFeesCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(feeCents),0) AS cents
+      FROM (SELECT feeCents FROM bank_card_allocations UNION ALL SELECT feeCents FROM bank_card_adjustments)`)).get()?.cents ?? 0;
     const workers = allocations();
     const workerPaidCents = workers.reduce((sum, worker) => sum + worker.actualCents, 0);
     const workerReservedCents = workers.reduce((sum, worker) => sum +
@@ -137,8 +155,18 @@ export function growthAccounting(db: Database.Database) {
       review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax,
     };
   }
+  return { capital, accepted, reconciliation, allocations, costAllocations };
+}
+
+function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof growthAccountingReads>) {
+  const { reconciliation, costAllocations } = reads;
   return {
-    capital, accepted, reconciliation, allocations, costAllocations,
+    ...reads,
+    workerCommitmentHistory: () => db.prepare<[], WorkerCommitment & { releasedAt: number | null }>(`
+      SELECT jobId,agentId,reference,amountCents,actualCents,evidence,closedAt,NULL AS releasedAt FROM growth_worker_commitments
+      UNION ALL
+      SELECT jobId,agentId,reference,amountCents,0,NULL,releasedAt,releasedAt FROM growth_worker_releases
+      ORDER BY agentId,jobId`).all(),
     acceptanceHistory: () => db.prepare<[], GrowthAcceptance>("SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances").all(),
     resolveTax(reference: string, gstCents: number, evidence: string) {
       const sale = db.prepare<[string, string], { amountCents: number }>(`
@@ -194,11 +222,23 @@ export function growthAccounting(db: Database.Database) {
         (1,@evidence,@cashExpensesCents,@laborCents,@holdsCents,@otherCommitmentsCents,@reconciledAt,@sourceFingerprint,@usdRateCents)`).run(record);
     },
     reserveWorker(jobId: string, agentId: string, reference: string, amountCents: number) {
-      db.prepare("INSERT INTO growth_worker_commitments (jobId,agentId,reference,amountCents) VALUES (?,?,?,?)")
-        .run(jobId, agentId, reference, amountCents);
+      const result = db.prepare(`INSERT INTO growth_worker_commitments (jobId,agentId,reference,amountCents)
+        SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM growth_worker_releases WHERE jobId=?)`)
+        .run(jobId, agentId, reference, amountCents, jobId);
+      if (!result.changes) throw new Error("This Worker approval was retired.");
+    },
+    releaseUnpublishedWorker(jobId: string, releasedAt: number) {
+      if (!db.inTransaction) throw new Error("Release unpublished Worker funding in the finance transaction.");
+      const commitment = db.prepare<[string], Omit<ReleasedWorkerCommitment, "releasedAt">>(`
+        DELETE FROM growth_worker_commitments WHERE jobId=? AND actualCents=0 AND evidence IS NULL AND closedAt IS NULL
+        RETURNING jobId,agentId,reference,amountCents`).get(jobId);
+      if (!commitment) throw new Error("No unused Worker commitment to release.");
+      db.prepare(`INSERT INTO growth_worker_releases (jobId,agentId,reference,amountCents,releasedAt)
+        VALUES (@jobId,@agentId,@reference,@amountCents,@releasedAt)`).run({ ...commitment, releasedAt });
     },
     releaseFailedWorker(jobId: string, agentId: string) {
-      db.prepare("DELETE FROM growth_worker_commitments WHERE jobId=? AND agentId=? AND actualCents=0").run(jobId, agentId);
+      db.prepare(`DELETE FROM growth_worker_commitments
+        WHERE jobId=? AND agentId=? AND actualCents=0 AND evidence IS NULL AND closedAt IS NULL`).run(jobId, agentId);
     },
     recordWorkerCost(agentId: string, actualCents: number, evidence: string) {
       const result = db.prepare("UPDATE growth_worker_commitments SET actualCents=?,evidence=? WHERE agentId=? AND actualCents<=?")
