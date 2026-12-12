@@ -19,7 +19,9 @@ After launch, open the Chief of Staff chat with its actual initial review visibl
 
 ## Ongoing operations
 
-Home is the default compact overview. Show confirmed revenue, categorized costs and a profit figure only when accounting evidence supports it. Keep AUD and USD values distinct. Keep the receipt trend, businesses, recent results, automation status and outstanding owner decisions. Link the working agent count to `/live#working` instead of duplicating the execution list.
+Home is the default five-second fleet check at `/` and `/workspace`. Show confirmed receipts, paid purchases and model costs. Keep AUD and USD separate. Distinguish zero from unavailable amounts and show profit only when accounting evidence supports it. Keep the receipt trend on Home, additional costs under Cost details and the monthly calendar in Finance.
+
+Show Business summaries, recent results, automation status and outstanding owner decisions with their original review and recovery links. Link the confirmed working count to `/live#working` for execution details. If activity cannot be confirmed, explain why instead of showing zero. Restore the count and navigation indicator together when fresh evidence returns.
 
 The owner can pause or resume new fleet work using a single persisted control. Work already in progress retains its actual state. The local server can continue operating after the browser closes; the dashboard explains host availability and never implies execution while the Mac is unavailable.
 

@@ -27,21 +27,28 @@ try {
     assert.equal((await fetch(`${origin}/${asset}`)).status, 200);
   }
   assert.deepEqual(await (await fetch(`${origin}/api/fleet/pause`)).json(), { paused: false });
-  const main = page.locator("#workspace-view");
+  const main = page.getByRole("main");
   const text = value => main.getByText(value, { exact: true });
-  const metric = (label, amount) => main.locator(".owner-home-metrics .owner-home-metric")
-    .filter({ has: page.getByText(label, { exact: true }) }).getByText(amount, { exact: true });
-  const visit = async () => {
-    await page.goto(`${origin}/workspace`);
+  const metric = (label, amount) => main.getByRole("term").filter({ hasText: label })
+    .locator("..").getByText(amount, { exact: true });
+  const visit = async (path = "/") => {
+    await page.goto(`${origin}${path}`);
     await page.getByRole("heading", { level: 1, name: "Home" }).waitFor();
   };
   const capture = name => page.screenshot({ path: join(evidence, `${name}.png`), fullPage: page.viewportSize().width > 390 });
-  await visit();
+  await visit("/workspace");
   await text("You don’t have any agents yet.").waitFor();
   assert.equal(await main.getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
   assert.equal(await main.getByRole("heading", { name: "Financial overview" }).isVisible(), false);
   assert.equal(await main.getByRole("button", { name: "Pause operations" }).isVisible(), false);
   await capture("fresh-dark");
+  await page.evaluate(() => window.archipelagoTheme.setPreference("light"));
+  await page.setViewportSize({ width: 320, height: 600 });
+  await visit();
+  await main.getByRole("link", { name: "Set up an agent" }).click();
+  await page.waitForURL("**/agents/new/chief-of-staff*");
+  await page.evaluate(() => window.archipelagoTheme.setPreference("dark"));
+  await page.setViewportSize({ width: 1268, height: 789 });
 
   const chiefDir = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate the fleet.", openRouterKey: "fixture" });
   await visit();
@@ -86,8 +93,15 @@ try {
     await metric("Paid purchases", "AUD 12.50").waitFor();
     await metric("Model costs", "USD 0.25").waitFor();
     await metric("Profit", "Unavailable").waitFor();
-    const active = main.locator(`a[href="/jobs/supplier-audit/${running}"]`);
-    await active.locator(".ac-spinner").waitFor();
+    const active = main.getByRole("link", { name: "1 agent working" });
+    await active.waitFor();
+    const navigation = page.getByRole("navigation", { name: "Main navigation" });
+    const liveIndicator = navigation.getByRole("link", { name: "Live · 1 agent working" });
+    await liveIndicator.waitFor();
+    const business = main.getByRole("link", { name: /Supplier audit/ }).filter({ hasText: "Confirmed receipts" });
+    await business.getByText("Working", { exact: true }).waitFor();
+    assert.equal(await main.getByText("Inspect actual supplier catalogue").count(), 0, "Execution details belong on Live");
+    assert.equal(await main.getByRole("heading", { name: "Live operations" }).count(), 0);
     const reviewLink = main.locator(`a[href="/jobs/chief-of-staff/${review}"]`);
     await reviewLink.waitFor();
     assert.equal(await text("Purchase from Review data shop").locator("..").locator("..").getAttribute("href"), "/finance?tab=purchases&agent=supplier-audit");
@@ -102,7 +116,7 @@ try {
     await text("Fleet pause saved.").waitFor();
     assert.equal(fleetPaused(), true);
     assert.equal(await pause.evaluate(node => node === document.activeElement), true);
-    assert.equal(await active.locator(".ac-spinner").count(), 1, "Pausing does not rewrite a running job's evidence");
+    assert.equal(await active.isVisible(), true, "Pausing does not rewrite a running job's evidence");
     await visit();
     await main.getByRole("button", { name: "Resume operations" }).waitFor();
     await main.getByRole("button", { name: "Resume operations" }).click();
@@ -134,10 +148,11 @@ try {
     await main.getByRole("combobox", { name: "Period" }).selectOption("30");
     await range.waitFor();
     assert.equal(await range.getAttribute("max"), "29");
-    const calendar = main.locator("#calendar");
-    await calendar.locator('[aria-current="date"]').click();
-    assert.equal(await calendar.locator(".finance-calendar-day").count(), 42);
-    await calendar.getByRole("button", { name: "Show whole month" }).click();
+    assert.equal(await text("Merchant processing fees").isVisible(), false);
+    await text("Cost details").click();
+    await text("Merchant processing fees").waitFor();
+    await text("Cost details").click();
+    assert.equal(await main.getByRole("link", { name: "Finance", exact: true }).getAttribute("href"), "/finance");
 
     for (const theme of ["dark", "light"]) {
       await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
@@ -150,19 +165,27 @@ try {
     await page.emulateMedia({ reducedMotion: "reduce" });
     jobs.observe(claim, Date.now());
     await page.reload();
-    await active.locator(".ac-spinner").waitFor();
-    assert.equal(await active.locator(".ac-spinner").evaluate(node => getComputedStyle(node).animationName), "none");
+    await active.waitFor();
     await page.route("**/api/chief/overview", route => route.abort());
     await active.focus();
     await page.evaluate(() => dispatchEvent(new Event("focus")));
-    await active.getByText("Execution unconfirmed", { exact: true }).waitFor();
-    const scheduled = main.locator(".owner-home-counts .owner-home-metric")
-      .filter({ has: page.getByText("Scheduled", { exact: true }) });
-    await scheduled.getByText("—", { exact: true }).waitFor({ timeout: 5000 });
-    assert.equal(await active.locator(".ac-spinner").count(), 0);
-    assert.equal(await active.evaluate(node => node === document.activeElement), true);
+    const unavailable = main.getByRole("link", { name: "Activity unavailable" });
+    await unavailable.waitFor();
+    assert.equal(await business.getByText("Working", { exact: true }).count(), 0);
+    assert.equal(await unavailable.evaluate(node => node === document.activeElement), true);
     await capture("unavailable-320");
+    await page.setViewportSize({ width: 1268, height: 789 });
+    await navigation.getByRole("link", { name: "Live", exact: true }).waitFor();
     await page.unroute("**/api/chief/overview");
+    jobs.observe(claim);
+    await page.evaluate(() => dispatchEvent(new Event("focus")));
+    await active.waitFor();
+    await liveIndicator.waitFor();
+    await page.setViewportSize({ width: 320, height: 600 });
+    await active.press("Enter");
+    await page.waitForURL(`${origin}/live#working`);
+    await main.locator(`a[href="/jobs/supplier-audit/${running}"]`).waitFor();
+    await visit();
     db.raw.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, status, cost_nanos)
       VALUES (?, ?, ?, 'job', 'chatgpt', 'fixture-model', 'actual', NULL)`).run("unconfirmed-usage", new Date().toISOString(), "result-fixture");
     await page.route("**/api/finance-receipts-trend?*", route => route.abort());
