@@ -166,8 +166,9 @@ try {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       }
       try {
+        await button(/All businesses/).press("Enter");
         await removeAgent("alpha");
-        await page.goto(live);
+        await button(/alpha/).waitFor({ state: "hidden", timeout: 12000 });
         await button("Compare businesses").press("Enter");
         await compared("beta").press("Space");
         assert.ok(await compared("beta").isChecked());
