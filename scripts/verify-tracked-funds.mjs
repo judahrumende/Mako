@@ -135,6 +135,8 @@ try {
   await page.getByRole("img", { name: /^AUD\s0.00$/ }).waitFor();
   assert.equal(await page.getByRole("group", { name: "Financial events" }).count(), 0);
   await page.clock.setFixedTime(new Date(clock()));
+  await period.getByRole("button", { name: "1D", exact: true }).click();
+  await metric.getByRole("button", { name: "Tracked funds" }).click();
   const { orderOperations } = await import("../src/order-operations.ts");
   const { saveRevenueTargets } = await import("../src/dashboard/revenue-goals.ts");
   saveRevenueTargets({ week: 10, month: 100, halfYear: 1000, year: 10000 });

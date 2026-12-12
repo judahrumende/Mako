@@ -1,4 +1,6 @@
 html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscreen { display: none; }
+.ws-live .ws-heading { justify-content: flex-start; align-items: center; gap: var(--space-3); }
+#live-fullscreen { margin-left: auto; }
 [data-spectator] body.workspace-ui.ws-live { margin: 0; }
 [data-spectator] :is(#ws-rail, #ws-sidebar-slot, #ws-rail-tooltip, .ws-toolbar, .skip-link) { display: none; }
 [data-spectator] .ws-content { padding-block-start: var(--space-3); max-width: none; }
@@ -114,11 +116,16 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
 }
 .live-ticks [data-current] { height: 85%; border-left: 1px dashed; }
 .live-events { margin: 0 5px var(--space-3); }
-.live-markers { position: relative; overflow: auto; max-height: 6rem; }
+.live-markers {
+  --marker-size: 2rem;
+  position: relative;
+  overflow: auto;
+  max-height: calc(3 * var(--marker-size));
+}
 .live-markers .ar-action {
   position: absolute;
-  width: 2rem;
-  height: 2rem;
+  width: var(--marker-size);
+  height: var(--marker-size);
   min-height: 0;
   padding: 0;
   font-size: 1rem;
@@ -133,13 +140,27 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
   font-size: var(--text-meta);
 }
 .live-preview .ar-row { flex-wrap: wrap; }
-@media (pointer: coarse) {
-  #portfolio .ar-segments .ar-action { min-height: var(--ac-touch); }
+@media (any-pointer: coarse), (max-width: 36em) {
+  .live-markers { --marker-size: var(--ac-touch); }
+  #live-fullscreen, #portfolio .ar-segments .ar-action, #feed-filters .ar-action,
+  #portfolio :is(.live-comparison button, .ar-choice, summary, a), .live-inspection a {
+    min-height: var(--ac-touch);
+  }
+  #portfolio a, .live-inspection a { display: inline-flex; align-items: center; }
+  #feed-filters .ar-action { min-width: var(--ac-touch); flex: auto; padding-inline: var(--space-1); }
+}
+@media (max-width: 36em) {
+  #feed-filters, #feed-filters .ar-segments { width: 100%; }
+  #working-title, #watchlist-title { margin-bottom: var(--space-2); }
 }
 @media (max-width: 30em) {
   #portfolio .ar-segments[aria-label=Metric] { display: grid; width: 100%; grid-template-columns: 1fr 1.25fr .7fr; align-items: stretch; }
   #portfolio .ar-segments .ar-action { padding-inline: var(--space-1); white-space: normal; }
-  #portfolio .ar-segments[aria-label=Timeframe] { display: grid; width: 100%; grid-template-columns: repeat(4, 1fr); }
+  #portfolio .ar-segments[aria-label=Timeframe] {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(auto-fit, minmax(max(23%, var(--ac-touch)), 1fr));
+  }
 }
 #portfolio details {
   margin-top: var(--space-3);

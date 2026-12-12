@@ -1,4 +1,5 @@
 import { action, label, meta, stack, toggle } from "./workspace-library.js";
+import { rememberScope } from "./workspace-live-preferences.js";
 import { aud, el, recordedTime } from "./workspace-ui.js";
 
 export function svg(tag, attributes) {
@@ -49,6 +50,7 @@ export function mountComparison(single, bindInspection) {
     roster = undefined;
     show(panel.hidden);
     save();
+    rememberScope();
   });
 
   function save() {
@@ -85,12 +87,19 @@ export function mountComparison(single, bindInspection) {
     if (names !== roster) {
       roster = names;
       const ids = new Set(workers.map(worker => worker.agentId));
+      const hadSelection = selected.size > 0;
       for (const id of selected) if (!ids.has(id)) selected.delete(id);
+      if (hadSelection && !selected.size) {
+        show(false);
+        save();
+        return;
+      }
       save();
       choices.replaceChildren(...workers.map(({ name, agentId }) => toggle(name, selected.has(agentId), checked => {
         if (checked) selected.add(agentId);
         else selected.delete(agentId);
         save();
+        rememberScope();
         render();
       })));
     }
