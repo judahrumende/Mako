@@ -22,6 +22,7 @@ try {
     page.setDefaultTimeout(5000);
     await page.goto(origin + "/live");
     await page.getByRole("main").getByRole("link", { name: "Set up an agent" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Enter fullscreen" }).count(), 0);
     pages.push(page);
   }
   await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review catalogs.", openRouterKey: "fixture" });
@@ -50,6 +51,9 @@ try {
     });
     await page.keyboard.press("Enter");
     await exit.waitFor();
+    await main.getByRole("slider", { name: /Confirmed revenue · 1W/ }).waitFor();
+    await main.getByText("1W · By confirmation time").waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const { x, y, width, height } = await exit.boundingBox();
     const expectExit = visible => page.waitForFunction(([x, y, visible]) => {
       const target = document.elementFromPoint(x, y)?.closest("button");
@@ -58,8 +62,13 @@ try {
     await expectExit(false);
     withFinance(f => f.confirm({ reference: `AP0${index}`, agent: "alpha", amountCents: index ? 6000 : 5000,
       receivedAt: Date.now(), statementId: `payment-${index}` }));
+    const amount = index ? /AUD\s*60\.00/ : /AUD\s*50\.00/;
     const feed = main.getByRole("region", { name: "Activity feed" });
-    await feed.getByRole("link", { name: index ? /AUD\s*60\.00/ : /AUD\s*50\.00/ }).waitFor({ timeout: 15000 });
+    await feed.getByRole("link", { name: amount }).waitFor({ timeout: 15000 });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const payment = page.getByRole("listitem").getByRole("img", { name: amount });
+    await payment.waitFor();
+    assert.ok(await payment.evaluate(node => node.getBoundingClientRect().top < innerHeight));
     await expectExit(false);
     await page.mouse.move(30, 200);
     await expectExit(true);
