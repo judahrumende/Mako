@@ -1,3 +1,4 @@
+import { liveFeed } from "./live-feed.js";
 import { salesService, salesDecisions } from "./sales-service.js";
 import { trackedFunds } from "../tracked-funds.js";
 import { isAgentId } from "../fleet-paths.js";
@@ -7,6 +8,11 @@ import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/live/feed" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try { return sendJson(response, 200, liveFeed(searchParams.get("agent"))); }
+    catch { return sendJson(response, 503, { error: "Activity feed unavailable." }); }
+  }
   if (pathname === "/api/growth" && (request.method === "GET" || request.method === "POST")) {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Open Finance on this computer." });
     try {

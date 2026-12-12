@@ -1,3 +1,4 @@
+import "./workspace-live-feed.js";
 import { observeWorking } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
 import { label, meta, stack, timeline } from "./workspace-library.js";

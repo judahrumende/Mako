@@ -153,6 +153,7 @@ function invoiceRow(invoice) {
       status.textContent = "Select and copy the invoice text.";
     }
   }));
+  if (new URLSearchParams(location.search).get("invoice") === invoiceId) details.open = true;
   if (invoice.state === "awaiting_payment" && !invoice.cardReference) {
     const form = element("form");
     const checkbox = formField("I matched the deposit and reference in Westpac", "confirmed", { type: "checkbox" });
