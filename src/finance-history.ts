@@ -51,8 +51,15 @@ function cardEvents(db: Database.Database, events: Posting[], sql: (query: strin
   return expected === rows.length && !mismatch;
 }
 
-export function financeHistory(now: number) {
-  const snapshot = readFinanceDatabase(db => {
+export type FinanceHistory = ReturnType<typeof financeHistory>;
+
+export function availableHistory(now: number, read = readFinanceDatabase) {
+  try { return financeHistory(now, read); }
+  catch { return null; }
+}
+
+export function financeHistory(now: number, read = readFinanceDatabase) {
+  const snapshot = read(db => {
     const events: Posting[] = [];
     const schema = financeReadSchema(db);
     const { sql } = schema;

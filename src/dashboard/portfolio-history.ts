@@ -1,11 +1,12 @@
+import { financeHistory, type FinanceHistory } from "../finance-history.js";
 import { invoiceJobReferences } from "../order-operations.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { trackedFunds } from "../tracked-funds.js";
 import { getRevenueGoals } from "./revenue-goals.js";
 
-function achievedGoals(from: number, now: number) {
+function achievedGoals(from: number, now: number, ledger: FinanceHistory) {
   try {
-    return getRevenueGoals(now, { readOnly: true }).milestones.flatMap(goal =>
+    return getRevenueGoals(now, { readOnly: true, ledger }).milestones.flatMap(goal =>
       goal.achievedAt === null || goal.achievedAt < from ? [] : [{
         id: `milestone:${goal.id}:${goal.targetAud}`, at: goal.achievedAt, type: "milestone",
         reason: `${goal.label} target reached`, amountCents: goal.targetAud * 100,
@@ -17,7 +18,8 @@ function achievedGoals(from: number, now: number) {
 }
 
 export function portfolioHistory(period: { from: number; now: number; agentId: string | null }) {
-  const funds = trackedFunds(period);
+  const ledger = financeHistory(period.now);
+  const funds = trackedFunds(period, ledger);
   const invoices = new Map<string, string>();
   const jobs = new Map<string, { agent: string; id: string }>();
   const agents = new Set(funds.events.flatMap(event => event.reference && event.agentId ? [event.agentId] : []));
@@ -45,6 +47,6 @@ export function portfolioHistory(period: { from: number; now: number; agentId: s
     const key = event.proposalId ? `proposal:${event.proposalId}` : `invoice:${event.agentId}:${event.reference}`;
     return { ...event, href: invoices.get(key) ?? event.href, job: jobs.get(key) };
   });
-  const milestones = period.agentId === null && funds.revenueCents !== null ? achievedGoals(period.from, period.now) : [];
+  const milestones = period.agentId === null && funds.revenueCents !== null ? achievedGoals(period.from, period.now, ledger) : [];
   return { ...funds, events, milestones };
 }

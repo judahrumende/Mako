@@ -87,8 +87,7 @@ export function businessWatchlist({ from, now = Date.now() }: Omit<Period, "agen
   return { from, checkedAt: now, rows: [{ agentId: null, name: "All businesses", ...summary(ledger.ordered, ledger.opening) }, ...workers] };
 }
 
-export function trackedFunds({ from, now = Date.now(), agentId = null }: Period) {
-  const ledger = financeHistory(now);
+export function trackedFunds({ from, now = Date.now(), agentId = null }: Period, ledger = financeHistory(now)) {
   const entries = agentId === null ? ledger.ordered : ledger.ordered.filter(event => event.agentId === agentId);
   const opening = agentId === null ? ledger.opening : workerOpening(ledger, entries, workerProfile(agentId).createdAt, now);
   const costs = (agentId === null ? agentIds() : [agentId]).map(id => {

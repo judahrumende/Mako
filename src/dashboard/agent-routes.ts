@@ -192,7 +192,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
     }
     try {
       const data = workspaceAgentWork(agentWork[1], work);
-      const decisions = workspaceOwnerDecisions(agentWork[1], data.jobIds);
+      const decisions = workspaceOwnerDecisions({ agentId: agentWork[1], jobIds: data.jobIds });
       return sendJson(response, 200, { ...data, decisions: decisions.rows, decisionUnavailable: decisions.unavailable });
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check this work context." });

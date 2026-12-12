@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { agentIds } from "../fleet-paths.js";
-import { financeHistory } from "../finance-history.js";
+import { availableHistory, type FinanceHistory } from "../finance-history.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
 
 const [week, month, halfYear, year] = milestones;
@@ -72,14 +72,14 @@ function readSettings(firstAgentAt: number | null, readOnly: boolean) {
   }
 }
 
-export function getRevenueGoals(now = Date.now(), { readOnly = false } = {}) {
+export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = availableHistory(now) }: {
+  readOnly?: boolean; ledger?: FinanceHistory | null;
+} = {}) {
   let firstAgentAt: number | null = null;
-  let historyComplete = true;
+  let historyComplete = ledger !== null && (ledger.snapshot?.paymentEvidenceAvailable ?? true);
   const sales = new Map<string, { agent: string; settledAt: number; amountCents: bigint }>();
   try {
-    const { snapshot, ordered } = financeHistory(now);
-    if (snapshot && !snapshot.paymentEvidenceAvailable) historyComplete = false;
-    for (const event of ordered) {
+    for (const event of ledger?.ordered ?? []) {
       if (event.type !== "payment" && event.type !== "reversal") continue;
       if (!event.reference || !event.agentId) continue;
       const sale = sales.get(event.reference) ?? { agent: event.agentId, settledAt: 0, amountCents: 0n };

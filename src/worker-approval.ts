@@ -366,8 +366,8 @@ export async function createWorkerFromApproval(input: NewAgentInput, approval: P
   return saved;
 }
 
-export function workerApprovalStatuses(): Map<string, ApprovalStatus> {
-  const statuses = readFinanceDatabase(db => {
+export function workerApprovalStatuses(read = readFinanceDatabase): Map<string, ApprovalStatus> {
+  const statuses = read(db => {
     const result = new Map<string, ApprovalStatus>();
     if (hasApprovals(db)) {
       for (const row of db.prepare<[], CreationRow>("SELECT * FROM worker_approvals").all()) {

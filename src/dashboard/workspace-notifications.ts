@@ -2,7 +2,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { agentIds, fleetDirectory } from "../fleet-paths.js";
-import { readFinanceDatabase } from "../manual-finance.js";
+import { availableHistory } from "../finance-history.js";
+import { readFinanceDatabase, readFinanceRecords } from "../manual-finance.js";
+import { workerApprovalStatuses } from "../worker-approval.js";
 import { activePayments } from "../payment-evidence.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { executionStatus, JobStore } from "../state/jobs.js";
@@ -90,7 +92,7 @@ function agentReviews(agent: string, now: number) {
   });
 }
 
-function pendingReviews(history: ReturnType<typeof notificationHistory>, now: number) {
+function pendingReviews(history: ReturnType<typeof notificationHistory>, now: number, decisions: ReturnType<typeof workspaceOwnerDecisions>) {
   const notices: (WorkspaceNotification & { resolved?: boolean })[] = [];
   function reconcile(scope: string, pending: WorkspaceNotification[]) {
     const prefix = `review:${scope}:`;
@@ -112,7 +114,6 @@ function pendingReviews(history: ReturnType<typeof notificationHistory>, now: nu
       if (!item.resolved && !current.has(item.id)) notices.push({ ...item, resolved: true });
     }
   }
-  const decisions = workspaceOwnerDecisions();
   for (const kind of ["purchase", "proposal", "sales"] as const) {
     if (decisions.unavailable.includes(kind)) continue;
     reconcile(kind, decisions.rows.filter(item => item.kind === kind).map(item => ({
@@ -127,19 +128,40 @@ function pendingReviews(history: ReturnType<typeof notificationHistory>, now: nu
   return notices;
 }
 
+function notificationSnapshot(now: number) {
+  function available<T>(read: () => T) {
+    try { return read(); }
+    catch { return null; }
+  }
+  function collect(read: typeof readFinanceDatabase) {
+    const ledger = availableHistory(now, read);
+    const confirmed = new Set<string>();
+    if (ledger?.ordered.some(event => event.type === "payment")) {
+      for (const row of read(db => activePayments(db, now)) ?? []) {
+        confirmed.add(`${row.rail === "card" ? "card" : "payment"}:${row.reference}`);
+      }
+    }
+    const approvals = available(() => workerApprovalStatuses(read));
+    const purchases = available(() => readFinanceRecords(store => store.purchases(), read) ?? []);
+    return { ledger, confirmed, finance: { approvals, purchases } };
+  }
+  const result = available(() => readFinanceDatabase(db => collect(action => action(db))));
+  if (result === undefined) return collect(() => undefined);
+  return result ?? { ledger: null, confirmed: new Set<string>(), finance: { approvals: null, purchases: null } };
+}
+
 function refreshNotifications() {
   const checkedAt = Date.now();
-  const { events } = businessEvents();
+  const { ledger, confirmed, finance } = notificationSnapshot(checkedAt);
+  const { events } = businessEvents(ledger);
   const previous = notificationHistory();
   const known = new Set(previous.items.map(item => item.id));
-  const notices = pendingReviews(previous, checkedAt);
-  const confirmed = events.some(event => event.kind === "payment") && readFinanceDatabase(db =>
-    new Set(activePayments(db, checkedAt).map(row => `${row.rail === "card" ? "card" : "payment"}:${row.reference}`)));
+  const notices = pendingReviews(previous, checkedAt, workspaceOwnerDecisions({ finance }));
   const payments = new Map<string, { amountCents: number; label: string }>();
   for (const event of events) {
     if (event.kind !== "payment" && event.kind !== "customer") continue;
     if (event.kind === "payment") {
-      if (!confirmed || !confirmed.has(event.id)) continue;
+      if (!confirmed.has(event.id)) continue;
       payments.set(event.id, { amountCents: event.amountCents, label: event.label });
     }
     if (known.has(event.id)) continue;
@@ -148,7 +170,7 @@ function refreshNotifications() {
       message: event.kind === "payment" ? `${aud.format(event.amountCents / 100)} · ${event.label}` : event.label,
     });
   }
-  for (const goal of getRevenueGoals(checkedAt).milestones) {
+  for (const goal of getRevenueGoals(checkedAt, { ledger }).milestones) {
     if (goal.achievedAt === null) continue;
     notices.push({
       id: `milestone:${goal.id}:${goal.targetAud}`, kind: "milestone", occurredAt: goal.achievedAt,

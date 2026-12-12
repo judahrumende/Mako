@@ -169,8 +169,8 @@ function financeRecords(db: Database.Database, sql = (query: string) => query, r
   };
 }
 
-export function readFinanceRecords<T>(action: (records: ReturnType<typeof financeRecords>) => T) {
-  return readFinanceDatabase(db => {
+export function readFinanceRecords<T>(action: (records: ReturnType<typeof financeRecords>) => T, read = readFinanceDatabase) {
+  return read(db => {
     const schema = financeReadSchema(db);
     return action(financeRecords(db, schema.sql, schema.paymentEvidenceAvailable));
   });

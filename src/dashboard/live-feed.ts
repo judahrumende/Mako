@@ -3,7 +3,7 @@ import type { Delegation } from "../conversations/delegation-records.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { jobEvidenceFields, jobResolvedByOwner, type Job } from "../state/jobs.js";
 import { readSales, type SalesAcceptance, type Lead } from "../sales-store.js";
-import { financeHistory, type Posting } from "../finance-history.js";
+import { availableHistory, type FinanceHistory, type Posting } from "../finance-history.js";
 
 export type FeedEvent = {
   id: string;
@@ -29,7 +29,7 @@ export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
   const agents = agentIds();
   if (workerId !== null && (!agents.includes(workerId) || workerId === chief)) throw new Error("Unknown Business.");
-  const { events, unavailable } = businessEvents(workerId, limit);
+  const { events, unavailable } = businessEvents(availableHistory(checkedAt), workerId, limit);
   for (const agent of agents) {
     if (workerId !== null && agent !== workerId && agent !== chief) continue;
     try {
@@ -82,7 +82,7 @@ export function liveFeed(workerId: string | null = null) {
   return { events: recent, unavailable: [...unavailable], checkedAt, limit };
 }
 
-export function businessEvents(workerId: string | null = null, maxRows = -1) {
+export function businessEvents(ledger: FinanceHistory | null, workerId: string | null = null, maxRows = -1) {
   const events: FeedEvent[] = [];
   const unavailable = new Set<FeedEvent["category"]>();
   if (workerId === null) try {
@@ -100,8 +100,8 @@ export function businessEvents(workerId: string | null = null, maxRows = -1) {
       });
     }
   } catch { unavailable.add("Customers"); }
-  try {
-    const { ordered, snapshot } = financeHistory(Date.now());
+  if (ledger) {
+    const { ordered, snapshot } = ledger;
     if (snapshot && !snapshot.paymentEvidenceAvailable) unavailable.add("Money");
     for (const { id, type, at, amountCents, agentId, reference, href } of ordered) {
       if (type === "opening" || (workerId !== null && workerId !== agentId)) continue;
@@ -112,6 +112,6 @@ export function businessEvents(workerId: string | null = null, maxRows = -1) {
         href: reference && href.includes("tab=invoices") ? `${href}&invoice=${encodeURIComponent(reference)}` : href,
       });
     }
-  } catch { unavailable.add("Money"); }
+  } else unavailable.add("Money");
   return { events, unavailable };
 }

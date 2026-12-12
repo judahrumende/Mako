@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notificationHistory, recordNotifications, type WorkspaceNotification } from "../dashboard/workspace-notifications.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -17,6 +18,49 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
+});
+
+it.each(["tracked-funds", "notifications"])("keeps /api/%s consistent when a reversal commits after its ledger read", async view => {
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  const now = Date.now() + 1000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  withFinance(finance => finance.confirm({ reference: "AP01", agent: "chief-of-staff", statementId: "bank",
+    amountCents: 100000, receivedAt: now }));
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    let reads = 0;
+    const close = Database.prototype.close;
+    vi.spyOn(Database.prototype, "close").mockImplementation(function (this: Database.Database) {
+      const ledger = this.readonly && this.name === join(home, "manual-finance.db");
+      const result = close.call(this);
+      if (ledger && ++reads === 1) withFinance(finance => finance.reverse("AP01", "chief-of-staff", "Correction"));
+      return result;
+    });
+    const refresh = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/${view}`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const before = await refresh();
+    expect(reads).toBe(1);
+    const after = await refresh();
+    expect(reads).toBe(2);
+    if (view === "tracked-funds") {
+      expect(before).toMatchObject({ revenueCents: 100000, milestones: [{ at: now }] });
+      expect(after).toMatchObject({ revenueCents: 0, milestones: [] });
+    } else {
+      expect(before.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "payment", payment: expect.objectContaining({ amountCents: 100000 }) }),
+        expect.objectContaining({ kind: "milestone" }),
+      ]));
+      expect(after.items).not.toContainEqual(expect.objectContaining({ payment: expect.anything() }));
+    }
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
 });
 
 it("dates a revenue milestone at the first qualifying receipt and removes it on reversal", async () => {

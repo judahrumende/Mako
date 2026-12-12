@@ -297,9 +297,9 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
   });
 }
 
-export function workspacePendingProposals(limit = 30) {
+export function workspacePendingProposals(limit = 30, observed?: ReturnType<typeof workerApprovalStatuses>) {
   if (!agentIds({ order: "filesystem" }).includes("chief-of-staff")) return [];
-  const approvals = workerApprovalStatuses();
+  const approvals = observed ?? workerApprovalStatuses();
   return readAgent("chief-of-staff", db => {
     const rows = db.prepare<[], Pick<JobRow, "id" | "dueAt" | "output">>(`SELECT id, due_at AS dueAt, output FROM agent_jobs
       WHERE state = 'succeeded' AND instr(output, 'worker-proposal') > 0
