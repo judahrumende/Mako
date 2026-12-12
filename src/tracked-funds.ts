@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { readFinanceDatabase } from "./manual-finance.js";
 import { financeReadSchema } from "./finance-read-schema.js";
-import { agentIds } from "./fleet-paths.js";
+import { agentDirectory, agentIds } from "./fleet-paths.js";
+import { loadAgent } from "./local-config.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { modelCosts } from "./dashboard/profile-finance.js";
 
@@ -51,7 +52,7 @@ function cardEvents(db: Database.Database, events: Posting[], sql: (query: strin
   return expected === rows.length && !mismatch;
 }
 
-export function trackedFunds({ from, now = Date.now(), agentId = null }: Period) {
+function history(now: number) {
   const snapshot = readFinanceDatabase(db => {
     const events: Posting[] = [];
     const schema = financeReadSchema(db);
@@ -93,8 +94,12 @@ export function trackedFunds({ from, now = Date.now(), agentId = null }: Period)
     return { events, paymentEvidenceAvailable, supported: paymentEvidenceAvailable && capital[0]?.priorCosts === priorCosts &&
       capital.reduce((total, row) => total + row.amountCents, 0) === seed };
   });
-  const ordered = (snapshot?.events ?? []).filter(e => e.at <= now && (agentId === null || e.agentId === agentId))
+  const ordered = (snapshot?.events ?? []).filter(e => e.at <= now)
     .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  return { snapshot, ordered };
+}
+
+function project({ snapshot, ordered }: ReturnType<typeof history>, from: number, now: number) {
   const opening = snapshot?.supported ? ordered.find(e => e.type === "opening") : undefined;
   const start = opening ? Math.max(from, opening.at) : null;
   let balance = 0;
@@ -123,17 +128,48 @@ export function trackedFunds({ from, now = Date.now(), agentId = null }: Period)
   }
   const changeCents = openingCents === null ? null : balance - openingCents;
   const performanceCents = changeCents === null ? null : changeCents - flows;
+  return {
+    events, series: Array.from(points, ([at, values]) => ({ at, ...values })),
+    coverage: !snapshot ? "missing" : start === from ? "complete" : "partial", coveredFrom: start,
+    fundsCents: opening ? balance : null, openingCents, changeCents, performanceCents,
+    revenueCents: snapshot?.paymentEvidenceAvailable ? revenue : null, profitCents: null,
+    performancePercent: performanceCents !== null && openingCents !== null && openingCents > 0 ? performanceCents * 100 / openingCents : null,
+  };
+}
+
+export function businessWatchlist({ from, now = Date.now() }: Omit<Period, "agentId">) {
+  const { snapshot, ordered } = history(now);
+  const postings = new Map<string, Posting[]>();
+  for (const event of ordered) {
+    if (event.agentId === null) continue;
+    const entries = postings.get(event.agentId);
+    if (entries) entries.push(event);
+    else postings.set(event.agentId, [event]);
+  }
+  function summary(entries: Posting[]) {
+    const { events, ...values } = project({ snapshot, ordered: entries }, from, now);
+    return { ...values, activityCount: events.length };
+  }
+  const workers = agentIds().filter(id => id !== "chief-of-staff").map(agentId => {
+    const values = summary(postings.get(agentId) ?? []);
+    try {
+      const { name, avatar } = loadAgent(agentDirectory(agentId));
+      return { agentId, name, avatar, ...values };
+    } catch {
+      return { agentId, name: agentId, profileUnavailable: true, ...values };
+    }
+  });
+  return { from, checkedAt: now, rows: [{ agentId: null, name: "All businesses", ...summary(ordered) }, ...workers] };
+}
+
+export function trackedFunds({ from, now = Date.now(), agentId = null }: Period) {
+  const { snapshot, ordered } = history(now);
+  const entries = agentId === null ? ordered : ordered.filter(event => event.agentId === agentId);
   const costs = (agentId === null ? agentIds() : [agentId]).map(id => {
     try {
       const amounts = readAgentSnapshot(id, db => modelCosts(db, { from, now }));
       return { agentId: id, currency: "USD", ...amounts };
     } catch { return { agentId: id, currency: "USD", unavailable: true }; }
   });
-  return {
-    from, checkedAt: now, agentId, currency: "AUD", events, series: Array.from(points, ([at, values]) => ({ at, ...values })),
-    coverage: !snapshot ? "missing" : start === from ? "complete" : "partial", coveredFrom: start,
-    fundsCents: opening ? balance : null, openingCents, changeCents, performanceCents,
-    revenueCents: snapshot?.paymentEvidenceAvailable ? revenue : null, profitCents: null, modelCosts: costs,
-    performancePercent: performanceCents !== null && openingCents !== null && openingCents > 0 ? performanceCents * 100 / openingCents : null,
-  };
+  return { from, checkedAt: now, agentId, currency: "AUD", modelCosts: costs, ...project({ snapshot, ordered: entries }, from, now) };
 }

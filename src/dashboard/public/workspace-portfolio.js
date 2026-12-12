@@ -43,12 +43,18 @@ function plot(data) {
 }
 
 let last;
-let reading = false;
+let request;
 async function refresh() {
-  if (reading || document.hidden) return;
-  reading = true;
+  if (request || document.hidden) return;
+  const agent = new URLSearchParams(location.search).get("business");
+  const from = Date.now() - 86_400_000;
+  const params = new URLSearchParams({ from });
+  if (agent) params.set("agent", agent);
+  const reading = request = get(`/api/tracked-funds?${params}`);
+  window.dispatchEvent(new CustomEvent("live:period", { detail: { from } }));
   try {
-    const data = await get("/api/tracked-funds");
+    const data = await reading;
+    if (request !== reading) return;
     last = data;
     audNumber(data.fundsCents, amount);
     plot(data);
@@ -63,9 +69,18 @@ async function refresh() {
       : data.coveredFrom === null ? "Partial history. Opening funds unavailable."
       : `Partial 1D history. Change and performance since ${recordedTime(data.coveredFrom)}.`;
   } catch {
+    if (request !== reading) return;
     audNumber(last?.fundsCents ?? null, amount, true);
     coverage.textContent = last ? `Stale. Last confirmed ${recordedTime(last.checkedAt)}. Retrying…` : "Financial history unavailable. Retrying…";
-  } finally { reading = false; }
+  } finally { if (request === reading) request = undefined; }
 }
 
+window.addEventListener("live:business", () => {
+  request = last = undefined;
+  audNumber(null, amount);
+  chart.replaceChildren();
+  summary.replaceChildren();
+  coverage.textContent = "Checking financial history…";
+  void refresh();
+});
 observeChiefOverview(refresh, () => 5000);

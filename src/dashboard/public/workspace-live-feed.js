@@ -14,7 +14,7 @@ const stamp = new Intl.DateTimeFormat(undefined, {
   day: "numeric", month: "short", hour: "numeric", minute: "numeric", second: "numeric",
 });
 let filter = "All";
-let business = new URLSearchParams(location.search).get("agent");
+let business = new URLSearchParams(location.search).get("business");
 let snapshot;
 let request;
 let offline = false;
