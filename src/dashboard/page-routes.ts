@@ -36,7 +36,7 @@ const assets = new Map([
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
-for (const name of ["checkout", "composer", "delete", "background", "command"]) {
+for (const name of ["checkout", "composer", "delete", "background", "notices", "command"]) {
   const file = `workspace-${name}`;
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });

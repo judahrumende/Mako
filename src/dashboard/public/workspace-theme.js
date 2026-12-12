@@ -25,9 +25,10 @@
     get preference() { return preference; },
     setPreference(next) {
       if (!choices.includes(next)) return;
+      try { localStorage.setItem(key, next); } catch { return false; }
       preference = next;
-      try { localStorage.setItem(key, next); } catch {}
       apply();
+      return true;
     },
   };
   system.addEventListener("change", () => { if (preference === "system") apply(); });

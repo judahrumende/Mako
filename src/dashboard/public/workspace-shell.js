@@ -1,4 +1,5 @@
 import { initializeSidebar } from "./workspace-sidebar.js";
+import "./workspace-notices.js";
 
 const $ = id => document.getElementById(id);
 const menu = $("ws-menu");

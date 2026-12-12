@@ -1,5 +1,6 @@
 import { agentPath, agentSetupEmpty, aud, button, el, get, heading, jobRow, link, primary, proposalPath, quiet, row, rowList, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
 import { action, card, field, stack, status as badge } from "./workspace-library.js";
+import { notify } from "./workspace-notices.js";
 
 const root = document.getElementById("workspace-view");
 const [, page = "", agentId, jobId] = location.pathname.split("/");
@@ -149,8 +150,12 @@ async function settings() {
       apiKey.value = "";
       apiStatus.textContent = "GPT-6 Luna access checked.";
       apiSave.textContent = "Check and replace API key";
+      notify({ id: "settings-openai", kind: "success", message: "API key saved." });
       await refresh();
-    } catch (error) { apiStatus.textContent = error.message; }
+    } catch (error) {
+      apiStatus.textContent = error.message;
+      notify({ id: "settings-openai", kind: "error", message: "Couldn’t save API key." });
+    }
     finally { apiSave.disabled = false; }
   }, primary);
   addEventListener("pagehide", () => { apiKey.value = ""; });
@@ -192,22 +197,34 @@ async function settings() {
   }
 
   const themeOptions = el("fieldset", "ws-theme-options", el("legend", "", "Theme"));
+  const themeError = el("p", "ws-meta", "Allow browser storage to save your theme.");
+  themeError.hidden = true;
   for (const [value, label] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
     const input = el("input");
     input.type = "radio";
     input.name = "appearance-theme";
     input.value = value;
     input.checked = window.archipelagoTheme.preference === value;
-    input.addEventListener("change", () => window.archipelagoTheme.setPreference(value));
+    input.addEventListener("change", () => {
+      const saved = window.archipelagoTheme.setPreference(value);
+      themeError.hidden = saved;
+      if (saved) {
+        notify({ id: "settings-theme", kind: "success", message: `${label} theme saved.` });
+      } else {
+        syncTheme();
+        notify({ id: "settings-theme", kind: "error", message: "Couldn’t save theme." });
+      }
+    });
     themeOptions.append(el("label", "", input, el("span", "", label)));
   }
-  document.addEventListener("workspace:theme", () => {
+  function syncTheme() {
     for (const input of themeOptions.querySelectorAll("input")) {
       input.checked = window.archipelagoTheme.preference === input.value;
     }
-  });
+  }
+  document.addEventListener("workspace:theme", syncTheme);
   const groups = [
-    ["appearance", "Appearance", el("p", "", "Match your device or choose light or dark for this browser."), themeOptions],
+    ["appearance", "Appearance", el("p", "", "Match your device or choose light or dark for this browser."), themeOptions, themeError],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
     ["help", "Help", el("p", "", "Find setup, connection and recovery guidance."), link("Open help", "/help")],
