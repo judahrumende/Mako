@@ -42,6 +42,7 @@ export function cardSettlement(db: Database.Database) {
       refundCents INTEGER NOT NULL, feeCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, evidence TEXT NOT NULL,
       batchReference TEXT REFERENCES bank_receipts(reference)
     );
+    CREATE TABLE IF NOT EXISTS card_adjustment_times (statementId TEXT PRIMARY KEY, at INTEGER NOT NULL);
   `);
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_card_allocations)").all().some(column => column.name === "verifiedAt")) {
     db.exec("ALTER TABLE bank_card_allocations ADD COLUMN verifiedAt INTEGER NOT NULL DEFAULT 0");
@@ -79,6 +80,7 @@ export function cardSettlement(db: Database.Database) {
       const refunded = db.prepare<[string], { cents: number }>("SELECT COALESCE(SUM(refundCents),0) AS cents FROM bank_card_adjustments WHERE reference=?").get(input.reference)?.cents ?? 0;
       if (!allocation || refunded + input.refundCents > allocation.grossCents) throw new Error("Adjustment exceeds the captured sale.");
       db.prepare("INSERT INTO bank_card_adjustments (statementId,reference,refundCents,feeCents,receivedAt,evidence,batchReference) VALUES (@statementId,@reference,@refundCents,@feeCents,@receivedAt,@evidence,@batchReference)").run(input);
+      db.prepare("INSERT INTO card_adjustment_times VALUES (?,?)").run(input.statementId, Date.now());
       db.prepare("UPDATE bank_card_allocations SET active=0 WHERE reference=?").run(input.reference);
     },
     batchReference(batchId: string) {
