@@ -11,6 +11,7 @@ const list = document.getElementById("working-agents");
 const status = document.getElementById("working-status");
 const countdown = document.getElementById("working-time");
 const rows = new Map();
+let overview;
 let next;
 
 function duration(ms) {
@@ -24,7 +25,7 @@ function tick() {
   if (document.hidden) return;
   const now = Date.now();
   for (const { elapsed, job } of rows.values()) {
-    elapsed.textContent = job.startedAt == null ? "—" : duration(now - job.startedAt);
+    if (!elapsed.hidden) elapsed.textContent = job.startedAt == null ? "—" : duration(now - job.startedAt);
   }
   countdown.textContent = next > now ? `Next scheduled job in ${duration(next - now)}` : "";
 }
@@ -64,7 +65,8 @@ function workingRow(job) {
   const action = meta(job.activity);
   const elapsed = el("span", "live-elapsed");
   const name = label("");
-  const toggle = el("button", "live-agent", avatar(job), el("span", "ws-working-dot"), name,
+  const dot = el("span", "ws-working-dot");
+  const toggle = el("button", "live-agent", avatar(job), dot, name,
     action, elapsed, workspaceIcon("next", "ws-run-chevron"));
   const path = jobPath(job.agentId, job.id);
   const inspect = link("", path, "button button-quiet");
@@ -75,23 +77,24 @@ function workingRow(job) {
   const panel = el("div", "live-inspection", inspect, notice, body);
   const node = el("div", "", toggle, panel);
   let reading = false;
+  let confirmed = true;
   let record;
   async function refresh() {
-    if (reading || panel.hidden || document.hidden) return;
+    if (reading || panel.hidden || document.hidden || !confirmed) return;
     reading = true;
     let stale = false;
     try {
       const current = await get(`/api${path}`);
       if (current.agentId !== job.agentId || current.id !== job.id) throw new Error("Job scope changed");
       record = retainJobEvidence(record, current);
-      notice.textContent = "";
+      notice.textContent = confirmed ? "" : `Last confirmed ${recordedTime(record.checkedAt)}.`;
     } catch {
       stale = true;
       notice.textContent = `Evidence unavailable.${record ? ` Last confirmed ${recordedTime(record.checkedAt)}.` : ""} Retrying…`;
     } finally {
       reading = false;
     }
-    if (record && node.isConnected) renderEvidence(body, record, stale);
+    if (record && node.isConnected) renderEvidence(body, record, stale || !confirmed);
   }
   panel.hidden = true;
   toggle.setAttribute("aria-expanded", "false");
@@ -100,7 +103,9 @@ function workingRow(job) {
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     void refresh();
   });
-  function update(current) {
+  function update(current, active = true) {
+    confirmed = active;
+    dot.hidden = elapsed.hidden = !active;
     if (job.agentName !== current.agentName || job.avatar !== current.avatar) toggle.firstElementChild.replaceWith(avatar(current));
     if (name.textContent !== current.agentName) {
       name.textContent = current.agentName;
@@ -108,17 +113,32 @@ function workingRow(job) {
       body.setAttribute("aria-label", `${current.agentName}’s activity`);
     }
     job = current;
-    action.textContent = job.activity;
-    toggle.title = `${job.agentName} · ${job.activity}`;
-    void refresh();
+    action.textContent = active ? job.activity : "Execution unconfirmed";
+    toggle.title = `${job.agentName} · ${action.textContent}`;
+    if (active) void refresh();
+    else {
+      notice.textContent = record ? `Last confirmed ${recordedTime(record.checkedAt)}.` : "Evidence unavailable.";
+      if (record) renderEvidence(body, record, true);
+    }
   }
-  return { node, elapsed, get job() { return job; }, update };
+  return { node, elapsed, get job() { return job; }, get expanded() { return !panel.hidden; }, update };
 }
 
-function renderRows(agents) {
+function executionUnconfirmed(job) {
+  const sameJob = candidate => candidate.agentId === job.agentId && candidate.id === job.id;
+  return overview.stale || overview.partialAgents.includes(job.agentId)
+    || overview.working.some(sameJob)
+    || overview.active.some(candidate => sameJob(candidate) && candidate.state === "running" && !candidate.fresh);
+}
+
+function renderRows(agents, scoped) {
   const current = new Map(agents.map(job => [job.agentId, job.id]));
   for (const [id, row] of rows) {
     if (current.get(id) === row.job.id) continue;
+    if (!current.has(id) && row.expanded && scoped(row.job) && executionUnconfirmed(row.job)) {
+      row.update(row.job, false);
+      continue;
+    }
     if (row.node.contains(document.activeElement)) {
       const heading = document.getElementById("working-title");
       heading.tabIndex = -1;
@@ -138,7 +158,6 @@ function renderRows(agents) {
   });
 }
 
-let overview;
 function renderWorking(working, data) {
   overview = data;
   const business = selectedBusiness();
@@ -148,7 +167,7 @@ function renderWorking(working, data) {
   layout.hidden = Boolean(empty);
   if (empty && !setup.firstChild) setup.append(agentSetupEmpty());
   if (!empty) setup.replaceChildren();
-  renderRows(agents);
+  renderRows(agents, scoped);
   const messages = [];
   const dispatcher = data?.dispatcher.agents.find(scoped);
   const unavailable = !data || data.stale || (business === null ? data.partialAgents.length : !dispatcher);
