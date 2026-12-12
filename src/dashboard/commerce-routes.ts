@@ -1,6 +1,7 @@
 import { liveFeed } from "./live-feed.js";
 import { salesService, salesDecisions } from "./sales-service.js";
-import { businessWatchlist, trackedFunds } from "../tracked-funds.js";
+import { businessWatchlist } from "../tracked-funds.js";
+import { portfolioHistory } from "./portfolio-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
 import { growthService } from "../commerce/growth-service.js";
 import { compareSupplierExports } from "../skills/supplier-export.js";
@@ -125,8 +126,8 @@ export async function commerceRoutes({ request, response, pathname, searchParams
     }
     try {
       if (agentId !== null && !agentIds().includes(agentId)) return sendJson(response, 404, { error: "Business unavailable." });
-      return sendJson(response, 200, pathname === "/api/live/watchlist"
-        ? businessWatchlist({ from, now }) : trackedFunds({ from, now, agentId }));
+      if (pathname === "/api/live/watchlist") return sendJson(response, 200, businessWatchlist({ from, now }));
+      return sendJson(response, 200, portfolioHistory({ from, now, agentId }));
     } catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
   }
   if (pathname === "/api/finance-receipts-trend" && request.method === "GET") {

@@ -8,7 +8,7 @@ const legacyTables = {
   purchase_budget: "id seedCents reserveCents reinvestPercent minimumReturnPercent",
   purchase_requests: "id agent merchant checkout reason amountCents expectedRevenueCents actualCents status createdAt",
   bank_receipts: "reference agent amountCents receivedAt confirmedAt",
-  bank_reversals: "reference reversedAt",
+  bank_reversals: "reference reversedAt reason",
   bank_card_routes: "reference agent merchantReference amountCents",
   bank_card_allocations: "reference batchReference grossCents feeCents active verifiedAt",
   bank_card_adjustments: "reference refundCents feeCents batchReference statementId receivedAt",
@@ -34,6 +34,7 @@ export function financeReadSchema(db: Database.Database) {
   }
   legacyColumn("bank_card_allocations", "verifiedAt", "0");
   legacyColumn("bank_card_adjustments", "batchReference", "NULL");
+  legacyColumn("bank_reversals", "reason", "NULL");
   return {
     sql: (query: string) => missing.length ? `WITH ${missing.join(", ")} ${query}` : query,
     paymentEvidenceAvailable: tables.has("bank_receipts") && tables.has("bank_reversals") &&

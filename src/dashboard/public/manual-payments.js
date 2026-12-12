@@ -223,6 +223,12 @@ async function load() {
       (a.status === "pending" && b.status === "pending" ? b.expectedRevenueCents / b.amountCents - a.expectedRevenueCents / a.amountCents : 0);
   });
   $("#purchase-rows").replaceChildren(...(ranked.length ? ranked.map(row => purchaseRow(row, budget)) : [element("p", "No purchase requests yet.")]));
+  const purchase = new URLSearchParams(location.search).get("purchase");
+  const selected = $("#purchase-rows").children[ranked.findIndex(row => row.id === purchase)];
+  if (selected) {
+    selected.tabIndex = -1;
+    selected.focus();
+  }
   $("#invoice-rows").replaceChildren(...(orders.length ? orders.map(invoiceRow) : [element("p", "No invoices yet.")]));
   if (status.textContent === "Loading payment records…") status.textContent = "";
 }

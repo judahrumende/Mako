@@ -53,6 +53,17 @@ try {
       await page.getByRole("img", { name: /^AUD\s630.00$/ }).waitFor();
       await page.getByText(/Funds performance.*AUD\s50.00.*50%/).waitFor();
       await page.getByText(/opening funds.*AUD\s100.00/i).waitFor();
+      const markers = page.getByRole("group", { name: "Financial events" });
+      const preview = page.getByRole("region", { name: "Event details" });
+      await markers.getByRole("button", { name: /Deposit.*500\.00/ }).hover();
+      await preview.getByText(/Deposit.*500\.00/).waitFor();
+      await markers.getByRole("button", { name: /Payment.*50\.00/ }).focus();
+      await preview.getByText(/Payment.*50\.00/).waitFor();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await preview.getByText("AP01", { exact: true }).waitFor();
+      await markers.getByRole("button", { name: /Withdrawal.*20\.00/ }).tap();
+      await preview.getByText(/Withdrawal.*20\.00/).waitFor();
       if (process.env.EVIDENCE && [320, 1440].includes(width)) {
         await page.screenshot({ path: `${process.env.EVIDENCE}/${theme}-${width}.png`, fullPage: true });
       }
@@ -122,8 +133,62 @@ try {
   await page.getByText(/Opening funds unavailable/).waitFor();
   await metric.getByRole("button", { name: "Confirmed revenue" }).click();
   await page.getByRole("img", { name: /^AUD\s0.00$/ }).waitFor();
+  assert.equal(await page.getByRole("group", { name: "Financial events" }).count(), 0);
+  await page.clock.setFixedTime(new Date(clock()));
+  const { orderOperations } = await import("../src/order-operations.ts");
+  const { saveRevenueTargets } = await import("../src/dashboard/revenue-goals.ts");
+  saveRevenueTargets({ week: 10, month: 100, halfYear: 1000, year: 10000 });
+  const agent = "chief-of-staff";
+  withFinance(finance => {
+    finance.saveBank({ name: "Fixture Business", bsb: "032001", accountNumber: "123456" });
+    finance.propose({ id: "p1", agent, merchant: "Shop", reason: "Export licence", checkout: "https://example.com",
+      amountCents: 1000, expectedRevenueCents: 5000 });
+    finance.decide("p1", "approved");
+  });
+  const orders = orderOperations(agent);
+  const order = await orders.issue({ id: "fixture-order", recipient: "buyer@example.net", optedIn: true,
+    amountAud: "12.50", prompt: "Compare exports." });
+  Date.now = () => now;
+  const paid = await orders.settle(order.id, { statementId: "settled", receivedAt: now, amountCents: 1250 });
+  withFinance(finance => {
+    finance.decide("p1", "paid", 900);
+    finance.reverse("AP01", agent, "Refund");
+  });
+  Date.now = clock;
+  const markers = page.getByRole("group", { name: "Financial events" });
+  const preview = page.getByRole("region", { name: "Event details" });
+  for (const [width, theme] of [[1440, "dark"], [320, "light"]]) {
+    await visit(width, theme);
+    const goal = markers.getByRole("button", { name: /Revenue milestone.*10\.00/ });
+    await goal.focus();
+    await preview.getByText(/1 week target reached/).waitFor();
+    await preview.getByRole("link", { name: "Revenue goal" }).click();
+    await page.getByText(/1 week.*target/).first().waitFor();
+    await visit(width, theme);
+    await goal.waitFor();
+    assert.equal(await markers.getByRole("button").count(), 7);
+    await markers.getByRole("button", { name: /Paid expense.*9\.00/ }).tap();
+    await preview.getByText(/Export licence/).waitFor();
+    await preview.getByRole("link", { name: "Purchase" }).click();
+    await page.getByRole("article").filter({ hasText: "Export licence" }).waitFor();
+    await visit(width, theme);
+    await markers.getByRole("button", { name: /Payment reversed/ }).focus();
+    await preview.getByText(/Refund/).waitFor();
+    assert.equal(await preview.getByRole("link", { name: "Open job" }).count(), 0);
+    await markers.getByRole("button", { name: /Payment.*12\.50/ }).tap();
+    assert.equal(await preview.getByRole("link", { name: "Open job" }).getAttribute("href"), `/jobs/${agent}/${paid.jobId}`);
+    await preview.getByRole("link", { name: "Invoice" }).click();
+    await page.getByText(`Invoice ${order.invoiceId}`, { exact: false }).first().waitFor();
+  }
+  await orders.reverse(order.id, "Refund");
+  await visit(390, "dark");
+  await markers.getByRole("button", { name: /Payment reversed.*12\.50/ }).focus();
+  assert.equal(await markers.getByRole("button", { name: /Revenue milestone/ }).count(), 0);
+  assert.equal(await preview.getByRole("link", { name: "Open job" }).count(), 1);
+  await preview.getByRole("link", { name: "Open job" }).click();
+  await page.waitForURL(`${origin}/jobs/${agent}/${paid.jobId}`);
   assert.deepEqual(errors, []);
-  console.log(`${engine.name()} verified setup, coverage, all periods, inspection, rolling revenue, recovery and business scope.`);
+  console.log(`${engine.name()} verified setup, coverage, all periods, inspection, rolling revenue, recovery, business scope, simultaneous markers, record links and reversals.`);
 } finally {
   await fixture.dispose();
 }

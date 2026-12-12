@@ -25,7 +25,7 @@ detail.id = "goal-detail";
 detail.hidden = true;
 detail.setAttribute("aria-live", "polite");
 list.after(detail);
-let selectedId;
+let selectedId = new URLSearchParams(location.search).get("goal");
 let signature;
 let request = 0;
 let editing = false;
