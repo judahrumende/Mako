@@ -85,6 +85,14 @@ it("keeps simultaneous outcomes in stable order and shows only committed Chief c
     expect(new Set(feed.events.map(event => event.id)).size).toBe(2);
     expect(liveFeed().events).toEqual(feed.events);
     expect(JSON.stringify(feed)).not.toMatch(/provisional text|private error/);
+    const interrupted = jobs.enqueue("Check invoice");
+    const uncertain = jobs.claim(now, now + 60_000)!;
+    jobs.markEffect(uncertain);
+    jobs.interrupt(uncertain, "Unconfirmed", "retry");
+    jobs.review(interrupted, "succeeded");
+    expect(liveFeed().events).toContainEqual(expect.objectContaining({
+      href: `/jobs/chief-of-staff/${interrupted}`, label: expect.stringContaining("Owner marked"),
+    }));
   } finally {
     worker.close();
     chief.close();

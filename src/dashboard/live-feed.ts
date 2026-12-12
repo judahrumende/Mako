@@ -1,7 +1,7 @@
 import { agentIds } from "../fleet-paths.js";
 import type { Delegation } from "../conversations/delegation-records.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
-import type { Job } from "../state/jobs.js";
+import { jobEvidenceFields, jobResolvedByOwner, type Job } from "../state/jobs.js";
 import { readSales, type SalesAcceptance, type Lead } from "../sales-store.js";
 import { readFinanceDatabase } from "../manual-finance.js";
 
@@ -62,21 +62,23 @@ export function liveFeed(workerId: string | null = null) {
           }
           if (workerId !== null) return;
         }
-        const jobs = db.prepare<[], Pick<Job, "id" | "state" | "output" | "finishedAt">>(`
-          SELECT id, state, finished_at AS finishedAt, substr(trim(output),1,180) AS output
+        type Outcome = Pick<Job, "id" | "state" | "output" | "finishedAt" | "resolution" | "failureKind" | "error">;
+        const jobs = db.prepare<[], Outcome>(`
+          SELECT id, state, error, ${jobEvidenceFields(db)}, substr(trim(output),1,180) AS output
           FROM agent_jobs WHERE state IN ('succeeded','failed')
-          ORDER BY finished_at DESC, id LIMIT ${limit}`).all();
+          ORDER BY finishedAt DESC, id LIMIT ${limit}`).all();
         for (const job of jobs) {
           if (job.finishedAt === null) {
             unavailable.add("Agents");
             continue;
           }
           const failed = job.state === "failed";
-          const summary = !failed && agent === chief && job.output ? ` · ${job.output}` : "";
+          const owner = jobResolvedByOwner(job);
+          const summary = !owner && !failed && agent === chief && job.output ? ` · ${job.output}` : "";
           events.push({
             category: "Agents", kind: failed ? "failed" : "completed",
-            id: `job:${agent}:${job.id}`, at: job.finishedAt, workerId: agent === chief ? null : agent,
-            label: `${config.name} · Job ${failed ? "failed" : "completed"}${summary}`,
+            id: `job:${agent}:${job.id}:${job.finishedAt}`, at: job.finishedAt, workerId: agent === chief ? null : agent,
+            label: `${config.name} · ${owner ? "Owner marked job" : "Job"} ${failed ? "failed" : "completed"}${summary}`,
             href: `/jobs/${agent}/${encodeURIComponent(job.id)}`,
           });
         }

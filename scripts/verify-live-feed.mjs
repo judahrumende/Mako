@@ -87,7 +87,7 @@ try {
     const result = `Reviewed catalog ${index + 1}`;
     chief.enqueue(result);
     const claim = chief.claim(Date.now(), Date.now() + 60_000);
-    await page.getByRole("region", { name: "Working now" }).getByRole("link", { name: /Coral/ }).waitFor();
+    await page.getByRole("region", { name: "Working now" }).getByRole("button", { name: /Coral/ }).waitFor();
     const reading = catalogs.nth(8);
     await reading.focus();
     const position = () => reading.evaluate(node => node.getBoundingClientRect().top - node.closest("ol").getBoundingClientRect().top);
