@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkoutStyles, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
 
@@ -17,11 +17,23 @@ const threeui = {
   },
 };
 
-for (const name of ["checkout", "composer", "delete", "background", "numbers"]) {
+const externalSonnerStyles = {
+  name: "sonner-external-css",
+  setup(builder) {
+    builder.onLoad({ filter: /\/sonner\/dist\/index\.mjs$/ }, ({ path }) => {
+      const source = readFileSync(path, "utf8");
+      const contents = source.replace(/^__insertCSS\(.*\);?$/m, 'import "sonner/dist/styles.css";');
+      if (contents === source) throw new Error("Check Sonner's stylesheet injection against dashboard CSP");
+      return { contents };
+    });
+  },
+};
+
+for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers"]) {
   const entry = `scripts/workspace-${name}.tsx`;
   const { outputFiles } = await build({
     entryPoints: [entry],
-    plugins: name === "background" ? [threeui] : [],
+    plugins: name === "background" ? [threeui] : name === "notices" ? [externalSonnerStyles] : [],
     external: name === "background" ? ["./fonts/fragment-mono.woff2"] : [],
     outdir,
     tsconfig: "design-reference/library/react/checkout/tsconfig.json",

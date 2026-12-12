@@ -36,7 +36,7 @@ const assets = new Map([
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
-for (const name of ["checkout", "composer", "delete", "background", "numbers"]) {
+for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers"]) {
   const file = `workspace-${name}`;
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
@@ -53,10 +53,10 @@ for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usag
 for (const file of ["workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
-for (const file of ["workspace-library.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
+for (const file of ["workspace-library.js", "workspace-live.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
-for (const file of ["workspace-library.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
+for (const file of ["workspace-library.css", "workspace-live.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
 assets.set("/kit/owner-operating-model.css", { file: "owner-operating-model.css", type: "text/css; charset=utf-8" });
@@ -123,6 +123,8 @@ function workspaceRoute(pathname: string, query: URLSearchParams): {
     return { section: "Work", file: "workspace-sales.html", module: "workspace-sales.js" };
   if (pathname === "/work" || pathname === "/sandbox-checkout")
     return { section: "Work", file: pathname === "/work" ? "work.html" : "sandbox-checkout.html" };
+  if (pathname === "/live")
+    return { section: "Live", file: "workspace-live.html", module: "workspace-live.js" };
   if (pathname === "/finance")
     return { section: "Finance", file: "workspace-finance.html", module: "workspace-finance.js" };
   const section = pathname === "/" || pathname === "/workspace" ? "Home" : pathname === "/agents" ? "Agents"

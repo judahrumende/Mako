@@ -1,0 +1,44 @@
+#live-layout:not([hidden]) {
+  display: grid;
+  gap: var(--space-6);
+  grid-template-areas: "portfolio" "working" "watchlist" "feed";
+  grid-template-columns: minmax(0, 1fr);
+}
+#portfolio { grid-area: portfolio; }
+#working { grid-area: working; min-width: 0; }
+#watchlist { grid-area: watchlist; }
+#feed { grid-area: feed; }
+#working-status, #working-time {
+  font-size: var(--text-body-sm);
+  color: var(--ws-muted);
+}
+.live-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  color: var(--ws-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.live-agent:hover { background: var(--color-nav-hover); }
+.live-agent .ws-avatar { width: 28px; height: 28px; }
+.live-agent :is(.ar-label, .ar-meta) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25rem;
+}
+.live-agent .ar-label { max-width: 32%; flex-shrink: 0; }
+.live-elapsed {
+  margin-left: auto;
+  font: var(--text-meta) var(--font-code);
+  color: var(--ws-muted);
+}
+
+@media (min-width: 60em) {
+  #live-layout:not([hidden]) {
+    grid-template-areas: "portfolio working" "watchlist working" "feed feed";
+    grid-template-columns: minmax(0, 7fr) minmax(18rem, 3fr);
+  }
+}

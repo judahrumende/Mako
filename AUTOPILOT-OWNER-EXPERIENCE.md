@@ -19,11 +19,13 @@ After launch, open the Chief of Staff chat with its actual initial review visibl
 
 ## Ongoing operations
 
-Home is a compact financial and operational dashboard in the existing charcoal design system. Use actual confirmed revenue, categorized costs and a profit figure only when supporting accounting evidence permits it. Keep AUD and USD values distinct. Show the receipt trend, live agent activity, businesses, recent results and outstanding owner decisions. The layout fills naturally with recorded activity; no sample Workers or synthetic transactions appear.
+Home is the default compact overview. Show confirmed revenue, categorized costs and a profit figure only when accounting evidence supports it. Keep AUD and USD values distinct. Keep the receipt trend, businesses, recent results, automation status and outstanding owner decisions. Link the working agent count to `/live#working` instead of duplicating the execution list.
 
 The owner can pause or resume new fleet work using a single persisted control. Work already in progress retains its actual state. The local server can continue operating after the browser closes; the dashboard explains host availability and never implies execution while the Mac is unavailable.
 
-The five primary destinations are Home, Chief of Staff, Agents, Finance and Settings. Home surfaces genuine decisions and links directly to their authorized review. Agents focuses on observation of the hierarchy, business and activity, without routine creation, assignment or scheduling controls. Keep existing review links, records, recovery paths and supported legacy routes accessible where needed. The future contextual Jobs experience and automatic bank settlement are outside this change.
+The six primary destinations are Home, Live, Chief of Staff, Agents, Finance and Settings. Home links genuine decisions to their authorized review. Agents focuses on observation of the hierarchy, business and activity, without routine creation, assignment or scheduling controls. Keep existing review links, records, recovery paths and supported legacy routes accessible where needed.
+
+Live at `/live` is a read-only portfolio view. Watching must never start work or call paid providers. The Home count, green Live indicator and Working now list use the same fresh Job evidence. Count each working agent once, including the Chief. Exclude paused agents and queued or stale work. Explain missing evidence separately from confirmed inactivity. Show a countdown only for a known future Job. Keep inspection links scoped to the original agent and Job.
 
 ## Design and acceptance
 
