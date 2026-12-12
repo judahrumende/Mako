@@ -26,6 +26,59 @@ function seed(seedCents: number, reserveCents = 100) {
 }
 const receipt = { agent: "alpha", reference: "AP01", statementId: "private-bank-id", amountCents: 5000, receivedAt: 500 };
 
+it("compares Workers with different verified balances without treating fleet deposits as earnings", async () => {
+  seed(10000);
+  vi.setSystemTime(2000);
+  for (const id of ["alpha", "beta", "idle"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review", openRouterKey: "fixture" });
+  }
+  function payment(agent: string, reference: string, amountCents: number) {
+    withFinance(f => f.confirm({ agent, reference, amountCents, statementId: reference, receivedAt: Date.now() }));
+  }
+  vi.setSystemTime(3000);
+  payment("alpha", "AP01", 10000);
+  payment("beta", "AP02", 50000);
+  vi.setSystemTime(4000);
+  seed(60000);
+  payment("alpha", "AP03", 1000);
+  vi.setSystemTime(5000);
+  payment("beta", "AP04", 5000);
+  expect(businessWatchlist({ from: 3500 }).rows).toMatchObject([
+    { agentId: null, fundsCents: 126000, performanceCents: 6000 },
+    { agentId: "alpha", openingCents: 10000, performancePercent: 10 },
+    { agentId: "beta", openingCents: 50000, performancePercent: 10 },
+    { agentId: "idle", openingCents: 0, performancePercent: null },
+  ]);
+  expect(trackedFunds({ from: 3500, agentId: "alpha" })).toMatchObject({ fundsCents: 11000, performancePercent: 10 });
+  expect(businessWatchlist({ from: 1500 }).rows[1]).toMatchObject({
+    coverage: "partial", performancePercent: null,
+    series: [{ at: 1500, fundsCents: null }, { at: 2000, fundsCents: 0 }, { at: 3000, fundsCents: 10000 },
+      { at: 4000, fundsCents: 11000 }, { at: 5000, fundsCents: 11000 }],
+  });
+});
+
+it("reports percentage steps net of capital and withholds percentages for incomplete Worker history", async () => {
+  seed(10000);
+  vi.setSystemTime(2000);
+  withFinance(f => f.confirm(receipt));
+  vi.setSystemTime(3000);
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review", openRouterKey: "fixture" });
+  seed(60000);
+  vi.setSystemTime(4000);
+  seed(58000);
+  vi.setSystemTime(5000);
+  withFinance(f => f.reverse("AP01", "alpha", "Refund"));
+  const [fleet, alpha] = businessWatchlist({ from: 1500 }).rows;
+  expect(fleet?.series).toMatchObject([
+    { at: 1500, performancePercent: 0 }, { at: 2000, performancePercent: 50 },
+    { at: 3000, performancePercent: 50 }, { at: 4000, performancePercent: 50 },
+    { at: 5000, performancePercent: 0 },
+  ]);
+  expect(alpha).toMatchObject({ openingCents: null, performancePercent: null, series: [
+    { at: 1500, performancePercent: null }, { at: 2000, performancePercent: null }, { at: 5000, performancePercent: null },
+  ] });
+});
+
 it("lists current Workers, retaining attributable revenue without inventing opening capital", async () => {
   for (const id of ["chief-of-staff", "alpha", "beta"]) {
     const directory = await createConfiguredAgent({ id, name: id, instructions: "Review", openRouterKey: "fixture" });

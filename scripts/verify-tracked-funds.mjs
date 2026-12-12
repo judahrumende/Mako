@@ -111,8 +111,13 @@ try {
   await page.getByRole("img", { name: /^AUD\s630.00$/ }).waitFor();
   await page.unroute("**/api/tracked-funds*");
   await page.getByText(/Last confirmed/).waitFor({ state: "hidden" });
-  const worker = await createConfiguredAgent({ id: "studio", name: "Studio", instructions: "Review.", openRouterKey: "fixture" });
-  createDatabase(stateFile(worker)).close();
+  Date.now = () => now - 60 * 60_000;
+  try {
+    const worker = await createConfiguredAgent({ id: "studio", name: "Studio", instructions: "Review.", openRouterKey: "fixture" });
+    createDatabase(stateFile(worker)).close();
+  } finally {
+    Date.now = clock;
+  }
   await page.goto(`${origin}/live?business=studio`);
   await page.getByText(/Opening funds unavailable/).waitFor();
   await metric.getByRole("button", { name: "Confirmed revenue" }).click();

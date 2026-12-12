@@ -47,7 +47,8 @@ function sparkline(row, checkedAt) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 96 24");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `${funds ? "Fleet funds" : "Revenue"} trend by confirmation time`);
+  const series = !funds ? "Revenue" : row.agentId === null ? "Fleet funds" : "Business funds";
+  svg.setAttribute("aria-label", `${series} trend by confirmation time`);
   const path = document.createElementNS(svg.namespaceURI, "path");
   const steps = points.map(p => `H${96 * (p.at - start) / Math.max(1, checkedAt - start)}V${y(p[metric])}`);
   path.setAttribute("d", `M0 ${y(points[0][metric])}${steps.join("")}`);
@@ -83,7 +84,7 @@ function render(data) {
   showSelection();
 }
 
-async function refresh(from) {
+async function refresh({ from, period }) {
   const reading = get(`/api/live/watchlist?from=${from}`);
   request = reading;
   try {
@@ -91,11 +92,13 @@ async function refresh(from) {
     if (request !== reading) return;
     last = data;
     render(data);
+    window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data, period } }));
     status.textContent = data.rows[0].coverage === "missing" ? "No recorded funds or revenue yet."
       : data.rows[0].revenueCents === null ? "Payment attribution incomplete. Only known activity is shown."
-      : data.rows.length === 1 ? "" : "Worker trends show confirmed revenue. Funds and performance require attributable opening funds.";
+      : data.rows.length === 1 ? "" : "Trends show tracked funds, or confirmed revenue when opening funds are unavailable.";
   } catch {
     if (request !== reading) return;
+    window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data: null, period } }));
     status.textContent = `Watchlist unavailable.${last ? ` Last confirmed ${recordedTime(last.checkedAt)}.` : ""} Retrying…`;
   }
 }
@@ -103,4 +106,4 @@ async function refresh(from) {
 const initial = new URLSearchParams(location.search);
 if (initial.has("agent") || initial.has("business")) select(initial.get("business") || initial.get("agent") || null);
 else showSelection();
-window.addEventListener("live:period", event => void refresh(event.detail.from));
+window.addEventListener("live:period", event => void refresh(event.detail));

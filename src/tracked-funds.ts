@@ -18,6 +18,7 @@ type Posting = {
 };
 
 type Period = { from: number; now?: number; agentId?: string | null };
+type Opening = Pick<Posting, "at" | "amountCents">;
 
 function cardEvents(db: Database.Database, events: Posting[], sql: (query: string) => string) {
   const rows = db.prepare<[], {
@@ -96,20 +97,43 @@ function history(now: number) {
   });
   const ordered = (snapshot?.events ?? []).filter(e => e.at <= now)
     .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-  return { snapshot, ordered };
+  const opening: Opening | undefined = snapshot?.supported ? ordered.find(e => e.type === "opening") : undefined;
+  return { snapshot, ordered, opening };
 }
 
-function project({ snapshot, ordered }: ReturnType<typeof history>, from: number, now: number) {
-  const opening = snapshot?.supported ? ordered.find(e => e.type === "opening") : undefined;
+function workerProfile(agentId: string) {
+  try {
+    const { name, avatar, createdAt } = loadAgent(agentDirectory(agentId));
+    return { name, avatar, createdAt };
+  } catch {
+    return { name: agentId, profileUnavailable: true };
+  }
+}
+
+function workerOpening(ledger: ReturnType<typeof history>, entries: Posting[], createdAt: number | undefined, now: number) {
+  if (!ledger.opening || !createdAt || createdAt <= ledger.opening.at || createdAt > now ||
+      entries.some(event => event.at < createdAt || (event.receivedAt ?? event.at) < createdAt)) return;
+  return { at: createdAt, amountCents: 0 };
+}
+
+function project({ snapshot, ordered, opening }: ReturnType<typeof history>, from: number, now: number) {
   const start = opening ? Math.max(from, opening.at) : null;
   let balance = 0;
   let openingCents = opening?.amountCents ?? null;
   let flows = 0;
   let revenue = 0;
   const events = [];
-  const points = new Map<number, { fundsCents: number | null; revenueCents: number | null }>();
-  const point = (at: number) => points.set(at, { fundsCents: start !== null && at >= start ? balance : null,
-    revenueCents: snapshot?.paymentEvidenceAvailable ? revenue : null });
+  const points = new Map<number, { fundsCents: number | null; revenueCents: number | null; performancePercent: number | null }>();
+  const point = (at: number) => {
+    const fundsCents = start !== null && at >= start ? balance : null;
+    const performancePercent = fundsCents !== null && openingCents !== null && openingCents > 0
+      ? (fundsCents - openingCents - flows) * 100 / openingCents : null;
+    points.set(at, { fundsCents, revenueCents: snapshot?.paymentEvidenceAvailable ? revenue : null, performancePercent });
+  };
+  if (start !== null && start > from && start <= (ordered[0]?.at ?? now)) {
+    point(from);
+    point(start);
+  }
   for (const event of ordered) {
     if (event.at >= from && !points.size) point(from);
     if (event.type !== "opening" && openingCents !== null && start !== null && event.at < start) {
@@ -133,43 +157,40 @@ function project({ snapshot, ordered }: ReturnType<typeof history>, from: number
     coverage: !snapshot ? "missing" : start === from ? "complete" : "partial", coveredFrom: start,
     fundsCents: opening ? balance : null, openingCents, changeCents, performanceCents,
     revenueCents: snapshot?.paymentEvidenceAvailable ? revenue : null, profitCents: null,
-    performancePercent: performanceCents !== null && openingCents !== null && openingCents > 0 ? performanceCents * 100 / openingCents : null,
+    performancePercent: points.get(now)?.performancePercent ?? null,
   };
 }
 
 export function businessWatchlist({ from, now = Date.now() }: Omit<Period, "agentId">) {
-  const { snapshot, ordered } = history(now);
+  const ledger = history(now);
   const postings = new Map<string, Posting[]>();
-  for (const event of ordered) {
+  for (const event of ledger.ordered) {
     if (event.agentId === null) continue;
     const entries = postings.get(event.agentId);
     if (entries) entries.push(event);
     else postings.set(event.agentId, [event]);
   }
-  function summary(entries: Posting[]) {
-    const { events, ...values } = project({ snapshot, ordered: entries }, from, now);
+  function summary(ordered: Posting[], opening: Opening | undefined) {
+    const { events, ...values } = project({ ...ledger, ordered, opening }, from, now);
     return { ...values, activityCount: events.length };
   }
   const workers = agentIds().filter(id => id !== "chief-of-staff").map(agentId => {
-    const values = summary(postings.get(agentId) ?? []);
-    try {
-      const { name, avatar } = loadAgent(agentDirectory(agentId));
-      return { agentId, name, avatar, ...values };
-    } catch {
-      return { agentId, name: agentId, profileUnavailable: true, ...values };
-    }
+    const entries = postings.get(agentId) ?? [];
+    const { createdAt, ...profile } = workerProfile(agentId);
+    return { agentId, ...profile, ...summary(entries, workerOpening(ledger, entries, createdAt, now)) };
   });
-  return { from, checkedAt: now, rows: [{ agentId: null, name: "All businesses", ...summary(ordered) }, ...workers] };
+  return { from, checkedAt: now, rows: [{ agentId: null, name: "All businesses", ...summary(ledger.ordered, ledger.opening) }, ...workers] };
 }
 
 export function trackedFunds({ from, now = Date.now(), agentId = null }: Period) {
-  const { snapshot, ordered } = history(now);
-  const entries = agentId === null ? ordered : ordered.filter(event => event.agentId === agentId);
+  const ledger = history(now);
+  const entries = agentId === null ? ledger.ordered : ledger.ordered.filter(event => event.agentId === agentId);
+  const opening = agentId === null ? ledger.opening : workerOpening(ledger, entries, workerProfile(agentId).createdAt, now);
   const costs = (agentId === null ? agentIds() : [agentId]).map(id => {
     try {
       const amounts = readAgentSnapshot(id, db => modelCosts(db, { from, now }));
       return { agentId: id, currency: "USD", ...amounts };
     } catch { return { agentId: id, currency: "USD", unavailable: true }; }
   });
-  return { from, checkedAt: now, agentId, currency: "AUD", modelCosts: costs, ...project({ snapshot, ordered: entries }, from, now) };
+  return { from, checkedAt: now, agentId, currency: "AUD", modelCosts: costs, ...project({ ...ledger, ordered: entries, opening }, from, now) };
 }
