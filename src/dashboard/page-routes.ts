@@ -36,7 +36,7 @@ const assets = new Map([
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
-for (const name of ["checkout", "composer", "delete", "background", "notices"]) {
+for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers"]) {
   const file = `workspace-${name}`;
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
@@ -164,9 +164,11 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
         html += `<template id="agents-chief-template">${chief}</template>`;
       }
       const guided = page.file === "workspace-setup.html" || (pathname === "/work" && searchParams.get("view") === "sample");
-      return send(response, 200, page.module
+      const nonce = randomBytes(18).toString("base64");
+      const document = page.module
         ? workspacePage(page.section, html, page.module, guided)
-        : existingWorkspacePage(page.section, html, guided), "text/html; charset=utf-8");
+        : existingWorkspacePage(page.section, html, guided);
+      return send(response, 200, document.replace("<main ", `<main nonce="${nonce}" `), "text/html; charset=utf-8", nonce);
     } catch {
       return send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");
     }
