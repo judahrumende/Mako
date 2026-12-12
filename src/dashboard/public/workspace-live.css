@@ -7,7 +7,44 @@
 #portfolio { grid-area: portfolio; }
 #working { grid-area: working; min-width: 0; }
 #watchlist { grid-area: watchlist; }
-#feed { grid-area: feed; }
+#feed { grid-area: feed; min-width: 0; }
+#feed-filters { min-width: 0; }
+#feed-status {
+  font-size: var(--text-body-sm);
+  color: var(--ws-muted);
+}
+#feed-status:empty { display: none; }
+#feed-events {
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  max-height: 20rem;
+  overflow: auto;
+  overflow-anchor: none;
+  list-style: none;
+}
+.live-event {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2);
+  color: var(--ws-ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  font-size: var(--text-body-sm);
+  border-top: 1px solid var(--ws-line);
+}
+.live-event:hover { background: var(--color-nav-hover); }
+.live-event:focus-visible { outline-offset: -2px; }
+.live-event time {
+  color: var(--ws-muted);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 36em) {
+  .live-event { grid-template-columns: 1fr; gap: var(--space-1); }
+}
 #working-status, #working-time {
   font-size: var(--text-body-sm);
   color: var(--ws-muted);

@@ -7,6 +7,7 @@ import { chromium } from "playwright";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
 import { agentConversation } from "../conversations/history.js";
 import { chiefConversation } from "../dashboard/chief-service.js";
+import { liveFeed } from "../dashboard/live-feed.js";
 import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
 import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conversations/delegation-service.js";
@@ -59,6 +60,14 @@ function assign(task: string, conversationId = chat) {
     return assignment;
   });
 }
+
+it("links a Worker’s delegation to the originating Chief job without mixing in fleet commentary", () => {
+  const assignment = assign("Research Acme suppliers.");
+  expect(liveFeed("alpha").events).toMatchObject([{
+    workerId: "alpha", kind: "delegation", label: expect.stringContaining("queued"),
+    href: `/jobs/chief-of-staff/${assignment.originJobId}`,
+  }]);
+});
 
 it("groups related reworded assignments without merging unrelated work or a separate Chief chat", () => {
   const initial = assign("Research Acme supplier prices.");

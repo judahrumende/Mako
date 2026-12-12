@@ -1,3 +1,4 @@
+import "./workspace-live-feed.js";
 import { observeWorking } from "./workspace-activity.js";
 import { label, meta } from "./workspace-library.js";
 import { agentAvatar, agentSetupEmpty, el, jobPath, link, recordedTime } from "./workspace-ui.js";

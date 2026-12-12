@@ -9,6 +9,7 @@ import { send, type RouteContext } from "./dashboard-http.js";
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
+  ["/workspace-live-feed.js", { file: "workspace-live-feed.js", type: "text/javascript; charset=utf-8" }],
   ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
   ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
