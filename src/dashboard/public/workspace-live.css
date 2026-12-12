@@ -13,6 +13,14 @@
 #portfolio .ar-segments { max-width: 100%; margin-bottom: var(--space-3); }
 #portfolio .ar-segments .ar-action { min-height: 2rem; white-space: nowrap; flex: auto; }
 #portfolio .ar-stack { gap: var(--space-1); }
+.live-comparison:not(:has(> button[hidden])) { margin-block: var(--space-3); }
+.live-comparison > button { align-self: flex-start; }
+.live-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.live-choices .ar-choice { min-width: 0; max-width: 100%; }
 #portfolio[data-trend=gain] { --trend: var(--success); }
 #portfolio[data-trend=loss] { --trend: var(--danger); }
 .live-funds { font-size: clamp(1.625rem, 4.5vw, 3.5rem); line-height: 1.15; font-weight: 500; letter-spacing: -.04em; }

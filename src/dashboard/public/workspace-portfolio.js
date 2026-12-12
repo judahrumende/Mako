@@ -1,4 +1,5 @@
 import { observeChiefOverview } from "./workspace-activity.js";
+import { mountComparison, svg } from "./workspace-comparison.js";
 import { meta, segments, stack } from "./workspace-library.js";
 import { setNumber } from "./workspace-numbers.js";
 import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
@@ -62,18 +63,14 @@ const timeframes = segments("Timeframe", Object.keys(periods), period, choice =>
   period = choice;
   reset();
 });
-portfolio.append(metricsControl, amount, summary, chart, axis, timeframes, coverage, details);
+const single = el("div", "", chart, axis);
+const surface = { cursor, vertical, horizontal, readout };
+portfolio.append(metricsControl, amount, summary, mountComparison(single, bindInspection), single, timeframes, coverage, details);
 
-function svg(tag, attributes) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-  return node;
-}
-
-let selected;
-function clearInspection() {
-  selected = undefined;
-  vertical.hidden = horizontal.hidden = readout.hidden = true;
+function clearInspection(view = surface) {
+  view.selected = undefined;
+  view.vertical.hidden = view.readout.hidden = true;
+  if (view.horizontal) view.horizontal.hidden = true;
 }
 
 function plot(data, field) {
@@ -117,39 +114,46 @@ function plot(data, field) {
   endpoint.style.top = `${y(data[field])}%`;
   scale.replaceChildren(meta(`High ${money(high)}`), meta(`Low ${money(low)}`));
   axis.replaceChildren(meta(recordedTime(start)), meta(recordedTime(end)));
-  bindInspection({ points, field, name, start, end, x, y });
+  const describe = at => {
+    const value = points.findLast(point => point.at <= at)?.[field] ?? null;
+    return { text: money(value), top: value === null ? null : y(value) };
+  };
+  bindInspection(surface, { points, name, start, end, x, describe });
 }
 
-function bindInspection({ points, field, name, start, end, x, y }) {
+function bindInspection(view, { points, name, start, end, x, describe }) {
+  const { cursor, vertical, horizontal, readout } = view;
   cursor.setAttribute("aria-label", `${name} · Inspect by time`);
   cursor.setAttribute("aria-valuemin", start);
   cursor.setAttribute("aria-valuemax", end);
 
   function inspect(time, show = true) {
     const at = Math.max(start, Math.min(end, Math.round(time)));
-    const value = points.findLast(point => point.at <= at)?.[field] ?? null;
-    const text = `${clock.format(at)} · ${money(value)}`;
+    const preview = describe(at);
+    const text = `${clock.format(at)} · ${preview.text}`;
     cursor.setAttribute("aria-valuenow", at);
     cursor.setAttribute("aria-valuetext", text);
-    if (!show) return clearInspection();
-    selected = at;
+    if (!show) return clearInspection(view);
+    view.selected = at;
     vertical.hidden = readout.hidden = false;
     vertical.style.left = `${x(at)}%`;
-    horizontal.hidden = value === null;
-    if (value !== null) horizontal.style.top = `${y(value)}%`;
+    if (horizontal) {
+      horizontal.hidden = preview.top === null;
+      if (preview.top !== null) horizontal.style.top = `${preview.top}%`;
+    }
     readout.textContent = text;
   }
-  cursor.onfocus = () => inspect(selected ?? end);
-  cursor.onblur = clearInspection;
+  cursor.onfocus = () => inspect(view.selected ?? end);
+  cursor.onblur = () => clearInspection(view);
   cursor.onpointerdown = cursor.onpointermove = event => {
     const box = cursor.getBoundingClientRect();
     inspect(start + (end - start) * (event.clientX - box.left) / box.width);
   };
   cursor.onpointerleave = event => {
-    if (event.pointerType === "mouse") clearInspection();
+    if (event.pointerType === "mouse") clearInspection(view);
   };
   cursor.onkeydown = event => {
-    const at = selected ?? end;
+    const at = view.selected ?? end;
     switch (event.key) {
       case "Home": inspect(start); break;
       case "End": inspect(end); break;
@@ -157,12 +161,12 @@ function bindInspection({ points, field, name, start, end, x, y }) {
       case "ArrowDown": inspect(points.findLast(p => p.at < at)?.at ?? start); break;
       case "ArrowRight":
       case "ArrowUp": inspect(points.find(p => p.at > at)?.at ?? end); break;
-      case "Escape": clearInspection(); return;
+      case "Escape": clearInspection(view); return;
       default: return;
     }
     event.preventDefault();
   };
-  inspect(selected ?? end, selected !== undefined);
+  inspect(view.selected ?? end, view.selected !== undefined);
 }
 
 function render({ metricChanged = false, previous } = {}) {
@@ -211,7 +215,7 @@ async function refresh() {
   if (agent) params.set("agent", agent);
   const read = get(`/api/tracked-funds?${params}`);
   request = read;
-  window.dispatchEvent(new CustomEvent("live:period", { detail: { from } }));
+  window.dispatchEvent(new CustomEvent("live:period", { detail: { from, period } }));
   const previous = last;
   try {
     const data = await read;
