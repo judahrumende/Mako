@@ -123,7 +123,6 @@
 }
 .owner-home-panel-head a.ws-link { font-size: var(--ac-caption); min-height: var(--ac-row); margin: 0; }
 .owner-home-metrics,
-.owner-home-counts,
 .owner-home-cost-values {
   margin: 0;
   display: grid;
@@ -145,11 +144,7 @@
 .owner-home-metrics > :first-child { --measure: var(--ar-series-0); }
 .owner-home-metrics > :nth-child(2) { --measure: var(--ar-series-3); }
 .owner-home-metrics > :nth-child(3) { --measure: var(--ar-series-2); }
-.owner-home-counts > :first-child { --measure: var(--ar-series-4); }
-.owner-home-counts > :nth-child(2) { --measure: var(--ar-series-1); }
-.owner-home-counts > :last-child { --measure: var(--ar-series-2); }
-.owner-home-metrics > :not(:last-child) dt::before,
-.owner-home-counts dt::before {
+.owner-home-metrics > :not(:last-child) dt::before {
   content: "";
   display: inline-block;
   margin-inline-end: .45rem;
@@ -158,11 +153,6 @@
   background: var(--measure);
   border-radius: 2px;
 }
-.owner-outcomes[hidden] { display: none; }
-.owner-outcomes { --ar-series-1: var(--ar-series-3); }
-.owner-outcomes .ar-bar { max-width: 2.25rem; }
-.owner-outcomes .ar-plot { justify-content: space-between; }
-.owner-home-counts dt { overflow-wrap: anywhere; }
 .owner-home-metrics .owner-home-metric:last-child dd:not(.ws-meta) { color: var(--ac-muted); }
 .owner-home-grid {
   min-width: 0;
@@ -175,19 +165,6 @@
 .owner-home-cost-values .owner-home-metric + .owner-home-metric {
   padding-top: var(--ac-space-3);
   border-top: var(--ac-hairline) solid var(--ac-line);
-}
-.owner-home-counts {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ac-space-2);
-  padding: var(--ac-space-3);
-  background: var(--ac-inspector);
-  border: none;
-  border-radius: var(--ac-r-panel);
-}
-.owner-home-counts .owner-home-metric dd:not(.ws-meta) { font-size: 1.5rem; }
-.owner-home-counts .owner-home-metric + .owner-home-metric {
-  padding-inline-start: var(--ac-space-3);
-  border-inline-start: var(--ac-hairline) solid var(--ac-line);
 }
 .owner-home .ws-row {
   padding: var(--ac-space-2) var(--ac-space-1);
@@ -222,8 +199,6 @@
 @container owner-home (max-width: 30rem) {
   .owner-home-control { justify-items: start; text-align: left; }
   .owner-home .ws-row .ac-status { max-width: 100%; }
-  .owner-home-counts { padding-inline: var(--ac-space-2); }
-  .owner-home-counts .owner-home-metric + .owner-home-metric { padding-inline-start: var(--ac-space-2); }
 }
 @container owner-home (max-width: 18rem) {
   .owner-home-panel, .owner-home-finance { padding: var(--ac-space-3); }
