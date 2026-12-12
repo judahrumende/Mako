@@ -5,9 +5,9 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { upgradeFinanceHistory, withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
-import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { createConfiguredAgent, saveAgentProfile, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { trackedFunds } from "../tracked-funds.js";
+import { businessWatchlist, trackedFunds } from "../tracked-funds.js";
 
 let home: string;
 beforeEach(() => {
@@ -25,6 +25,25 @@ function seed(seedCents: number, reserveCents = 100) {
   withFinance(f => f.saveBudget({ seedCents, reserveCents, reinvestPercent: 50, minimumReturnPercent: 200 }));
 }
 const receipt = { agent: "alpha", reference: "AP01", statementId: "private-bank-id", amountCents: 5000, receivedAt: 500 };
+
+it("lists current Workers, retaining attributable revenue without inventing opening capital", async () => {
+  for (const id of ["chief-of-staff", "alpha", "beta"]) {
+    const directory = await createConfiguredAgent({ id, name: id, instructions: "Review", openRouterKey: "fixture" });
+    if (id === "alpha") saveAgentProfile(directory, { name: "Atlas", avatar: "sage" });
+  }
+  seed(10000);
+  withFinance(f => f.confirm({ ...receipt, agent: "chief-of-staff", reference: "AP02", statementId: "second" }));
+  vi.setSystemTime(2000);
+  withFinance(f => f.confirm(receipt));
+  vi.setSystemTime(3000);
+  expect(businessWatchlist({ from: 1500 }).rows).toMatchObject([
+    { agentId: null, fundsCents: 20000, performanceCents: 5000, revenueCents: 5000 },
+    { agentId: "alpha", name: "Atlas", avatar: "sage", fundsCents: null, performanceCents: null,
+      revenueCents: 5000, series: [{ at: 1500, revenueCents: 0 }, { at: 2000, revenueCents: 5000 }, { at: 3000, revenueCents: 5000 }] },
+    { agentId: "beta", revenueCents: 0, fundsCents: null },
+  ]);
+  expect(businessWatchlist({ from: 2500 }).rows[1]?.revenueCents).toBe(0);
+});
 
 it("keeps unreconciled USD estimates out of AUD and does not infer Profit", async () => {
   const dir = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review", openRouterKey: "fixture" });

@@ -1,5 +1,5 @@
-import "./workspace-live-feed.js";
-import { observeWorking } from "./workspace-activity.js";
+import { selectedBusiness } from "./workspace-watchlist.js";
+import { observeWorking, workingAgents } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
 import { label, meta, stack, timeline } from "./workspace-library.js";
 import { executionPresentation } from "./workspace-run-activity.js";
@@ -138,26 +138,37 @@ function renderRows(agents) {
   });
 }
 
-observeWorking((agents, data) => {
+let overview;
+function renderWorking(working, data) {
+  overview = data;
+  const business = selectedBusiness();
+  const scoped = job => business === null || (business !== "chief-of-staff" && job.agentId === business);
+  const agents = working.filter(scoped);
   const empty = data && !data.stale && !data.partialAgents.length && !data.dispatcher.agents.length;
   layout.hidden = Boolean(empty);
   if (empty && !setup.firstChild) setup.append(agentSetupEmpty());
   if (!empty) setup.replaceChildren();
   renderRows(agents);
   const messages = [];
-  const unavailable = !data || data.stale || data.partialAgents.length;
+  const dispatcher = data?.dispatcher.agents.find(scoped);
+  const unavailable = !data || data.stale || (business === null ? data.partialAgents.length : !dispatcher);
   if (unavailable) {
     const checked = recordedTime(data?.checkedAt);
     messages.push(`Activity unavailable${agents.length ? " for some agents" : ""}.${checked ? ` Last checked ${checked}.` : ""} Retrying…`);
   }
-  const unconfirmed = data && !data.stale && (data.summary.unconfirmed || data.working.length > agents.length);
+  const unconfirmed = data && !data.stale && ((business === null ? data.summary.unconfirmed : dispatcher?.unconfirmed)
+    || data.working.filter(scoped).length > agents.length);
   if (unconfirmed) messages.push("Execution unconfirmed. Recent evidence is missing.");
   if (!unavailable && !agents.length && !unconfirmed) {
-    messages.push(data.dispatcher.state === "paused" ? "Automation paused." : "No agents working.");
+    const state = business === null ? data.dispatcher.state : dispatcher.state;
+    messages.push(state === "paused" ? "Automation paused." : "No agents working.");
   }
   const message = messages.join(" ");
   if (status.textContent !== message) status.textContent = message;
-  next = !agents.length && !unavailable && !unconfirmed ? data.nextScheduledAt : null;
+  next = !agents.length && !unavailable && !unconfirmed
+    ? (business === null ? data.nextScheduledAt : dispatcher?.nextScheduledAt) : null;
   tick();
-});
+}
+observeWorking(renderWorking);
+window.addEventListener("live:business", () => renderWorking(workingAgents(overview), overview));
 setInterval(tick, 1000);
