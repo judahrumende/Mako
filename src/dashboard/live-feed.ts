@@ -20,9 +20,9 @@ export type FeedEvent = {
 const chief = "chief-of-staff";
 const limit = 60;
 
-function payments(workerId: string | null) {
+function payments(workerId: string | null, maxRows: number) {
   type Payment = { agent: string; reference: string; amountCents: number; at: number; card: number };
-  return readFinanceDatabase(db => db.prepare<{ workerId: string | null }, Payment>(`
+  return readFinanceDatabase(db => db.prepare<{ workerId: string | null; maxRows: number }, Payment>(`
     SELECT * FROM (
       SELECT agent, reference, amountCents, confirmedAt AS at, 0 AS card FROM bank_receipts
         WHERE reference NOT LIKE 'CARD-%' AND reference NOT IN (SELECT batchReference FROM bank_card_allocations)
@@ -34,15 +34,14 @@ function payments(workerId: string | null) {
         JOIN bank_receipts r ON r.reference = a.batchReference
         WHERE c.amountCents = a.grossCents
     ) WHERE @workerId IS NULL OR agent = @workerId
-    ORDER BY at DESC, reference, amountCents LIMIT ${limit}`).all({ workerId }));
+    ORDER BY at DESC, reference, amountCents LIMIT @maxRows`).all({ workerId, maxRows }));
 }
 
 export function liveFeed(workerId: string | null = null) {
-  const events: FeedEvent[] = [];
-  const unavailable = new Set<FeedEvent["category"]>();
   const checkedAt = Date.now();
   const agents = agentIds();
   if (workerId !== null && (!agents.includes(workerId) || workerId === chief)) throw new Error("Unknown Business.");
+  const { events, unavailable } = businessEvents(workerId, limit);
   for (const agent of agents) {
     if (workerId !== null && agent !== workerId && agent !== chief) continue;
     try {
@@ -85,12 +84,25 @@ export function liveFeed(workerId: string | null = null) {
       });
     } catch { unavailable.add("Agents"); }
   }
+  events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+  const counts = new Map<string, number>();
+  const recent = events.filter(({ category }) => {
+    const count = (counts.get(category) ?? 0) + 1;
+    counts.set(category, count);
+    return count <= limit;
+  });
+  return { events: recent, unavailable: [...unavailable], checkedAt, limit };
+}
+
+export function businessEvents(workerId: string | null = null, maxRows = -1) {
+  const events: FeedEvent[] = [];
+  const unavailable = new Set<FeedEvent["category"]>();
   if (workerId === null) try {
     type Customer = Pick<SalesAcceptance, "leadId" | "acceptedAt"> & Pick<Lead, "organization">;
-    const customers = readSales(db => db.prepare<[], Customer>(`
+    const customers = readSales(db => db.prepare<[number], Customer>(`
       SELECT leadId, organization, min(acceptedAt) AS acceptedAt FROM sales_orders
       JOIN sales_leads ON sales_leads.id = leadId
-      GROUP BY leadId ORDER BY acceptedAt DESC, leadId LIMIT ${limit}`).all());
+      GROUP BY leadId ORDER BY acceptedAt DESC, leadId LIMIT ?`).all(maxRows));
     for (const customer of customers ?? []) {
       events.push({
         category: "Customers", kind: "customer", workerId: null,
@@ -101,7 +113,7 @@ export function liveFeed(workerId: string | null = null) {
     }
   } catch { unavailable.add("Customers"); }
   try {
-    for (const payment of payments(workerId) ?? []) {
+    for (const payment of payments(workerId, maxRows) ?? []) {
       const { amountCents, agent, reference, at } = payment;
       const reversed = amountCents < 0;
       const kind = reversed ? "reversal" : "payment";
@@ -113,12 +125,5 @@ export function liveFeed(workerId: string | null = null) {
       });
     }
   } catch { unavailable.add("Money"); }
-  events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
-  const counts = new Map<string, number>();
-  const recent = events.filter(({ category }) => {
-    const count = (counts.get(category) ?? 0) + 1;
-    counts.set(category, count);
-    return count <= limit;
-  });
-  return { events: recent, unavailable: [...unavailable], checkedAt, limit };
+  return { events, unavailable };
 }
