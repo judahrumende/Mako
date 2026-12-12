@@ -1,0 +1,19 @@
+[data-sonner-toaster][data-sonner-theme] {
+  --normal-bg: var(--ac-surface);
+  --normal-text: var(--ac-ink);
+  --normal-border: var(--ac-line);
+  font-family: inherit;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  max-width: 320px;
+  padding: 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-sonner-toast] a {
+  margin-inline-start: auto;
+  color: inherit;
+  text-decoration: underline;
+}
