@@ -26,8 +26,8 @@ try {
     await page.waitForURL("**/agents/new/chief-of-staff*");
     await page.goto(origin + "/live#working");
     await page.getByRole("button", { name: "Search workspace" }).click();
-    await page.getByRole("searchbox").fill("Live");
-    await page.getByRole("dialog").getByRole("link", { name: "Live" }).click();
+    await page.getByRole("combobox").fill("Live");
+    await page.getByRole("dialog").getByRole("option", { name: "Live", exact: true }).click();
     await page.waitForURL(origin + "/live");
   }
   const { createConfiguredAgent, stateFile } = await import("../src/local-config.ts");
