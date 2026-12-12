@@ -52,25 +52,27 @@ export function saveRevenueTargets(input: unknown): void {
   }
 }
 
-function readSettings(firstAgentAt: number | null) {
-  if (firstAgentAt === null && !fs.existsSync(path.join(fleetDirectory(), "revenue-goals.db"))) {
-    return { startedAt: null, targets: defaults };
+function readSettings(firstAgentAt: number | null, readOnly: boolean) {
+  const file = path.join(fleetDirectory(), "revenue-goals.db");
+  if ((readOnly || firstAgentAt === null) && !fs.existsSync(file)) {
+    return { startedAt: firstAgentAt, targets: defaults };
   }
-  const db = openSettings();
+  if (readOnly && !fs.lstatSync(file).isFile()) throw new Error("Invalid revenue settings file.");
+  const db = readOnly ? new Database(file, { readonly: true, fileMustExist: true, timeout: 100 }) : openSettings();
   try {
-    if (firstAgentAt !== null) {
+    if (!readOnly && firstAgentAt !== null) {
       db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('startedAt', ?)").run(String(firstAgentAt));
     }
     const read = db.prepare<[string], { value: string }>("SELECT value FROM settings WHERE key = ?");
     const start = read.get("startedAt");
     const targets = read.get("targetsAud");
-    return { startedAt: start ? Number(start.value) : null, targets: targets ? parseTargets(JSON.parse(targets.value)) : defaults };
+    return { startedAt: start ? Number(start.value) : firstAgentAt, targets: targets ? parseTargets(JSON.parse(targets.value)) : defaults };
   } finally {
     db.close();
   }
 }
 
-export function getRevenueGoals(now = Date.now()) {
+export function getRevenueGoals(now = Date.now(), { readOnly = false } = {}) {
   let firstAgentAt: number | null = null;
   let historyComplete = true;
   const agents = agentIds().map(id => {
@@ -90,7 +92,7 @@ export function getRevenueGoals(now = Date.now()) {
     }
     return { id, collected };
   });
-  const { startedAt, targets } = readSettings(firstAgentAt);
+  const { startedAt, targets } = readSettings(firstAgentAt, readOnly);
   const receipts = agents.flatMap(agent => agent.collected)
     .filter(receipt => startedAt !== null && receipt.settledAt >= startedAt)
     .sort((a, b) => a.settledAt - b.settledAt);

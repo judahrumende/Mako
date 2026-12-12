@@ -135,6 +135,13 @@ function hasTable(db: Database.Database, name: string) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 }
 
+export function invoiceJobReferences(agent: string) {
+  const file = path.join(agentDirectory(agent), "bank-orders.db");
+  return readOrdersDb(file, db => hasTable(db, "bank_report_orders")
+    ? db.prepare<[], { invoiceId: string; jobId: string | null }>("SELECT invoiceId, jobId FROM bank_report_orders").all()
+    : []) ?? [];
+}
+
 function checkOrderFile(file: string, flags: number) {
   const fd = fs.openSync(file, flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY, 0o600);
   try {

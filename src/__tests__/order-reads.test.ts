@@ -70,6 +70,16 @@ it("reads missing reports through the CLI and dashboard without creating any dat
   expect(fs.existsSync(financeFile)).toBe(false);
 });
 
+it("observes unlinked receipts without creating goal settings or inventing a job", async () => {
+  withFinance(finance => finance.confirm({ agent, reference: "AP01", statementId: "private",
+    amountCents: 5000, receivedAt: Date.now() }));
+  const response = await fetch(`${origin}/api/tracked-funds`);
+  const body = await response.json();
+  expect(body).toMatchObject({ events: [{ type: "payment", reference: "AP01" }], milestones: [] });
+  expect(body.events[0]).not.toHaveProperty("job");
+  expect([orderFile, state, path.join(home, "revenue-goals.db")].filter(file => fs.existsSync(file))).toEqual([]);
+});
+
 it("reads legacy order and finance records without migrations or trusting the old paid flag", async () => {
   withFinance(finance => finance.saveBank(bank));
   const order = await orderOperations(agent).issue({

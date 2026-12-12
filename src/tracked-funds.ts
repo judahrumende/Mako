@@ -14,6 +14,9 @@ type Posting = {
   amountCents: number;
   type: "opening" | "deposit" | "withdrawal" | "payment" | "reversal" | "expense";
   href: string;
+  reference?: string;
+  reason?: string;
+  proposalId?: string;
   receivedAt?: number;
 };
 
@@ -35,10 +38,10 @@ function cardEvents(db: Database.Database, events: Posting[], sql: (query: strin
       WHERE c.amountCents=a.grossCents AND (d.batchReference IS NULL OR batch.reference IS NOT NULL)`)).all();
   for (const row of rows) {
     const key = row.adjustment ? createHash("sha256").update(row.adjustment).digest("hex") : row.reference;
-    const source = { agentId: row.agent, at: row.at, receivedAt: row.receivedAt, href: "/finance?tab=checkout" };
+    const source = { agentId: row.agent, at: row.at, receivedAt: row.receivedAt, href: "/finance?tab=checkout", reference: row.reference };
     if (row.gross) events.push({ ...source, type: row.adjustment ? "reversal" : "payment",
       id: `card:${key}`, amountCents: row.gross });
-    if (row.fee) events.push({ ...source, type: "expense", id: `card-fee:${key}`, amountCents: -row.fee });
+    if (row.fee) events.push({ ...source, type: "expense", id: `card-fee:${key}`, amountCents: -row.fee, reason: "Card fee" });
   }
   const expected = db.prepare<[], number>(sql(`
     SELECT (SELECT COUNT(*) FROM bank_card_allocations) + (SELECT COUNT(*) FROM bank_card_adjustments)
@@ -66,24 +69,29 @@ function history(now: number) {
     }
     for (const row of db.prepare<[], {
       reference: string; agent: string; confirmedAt: number; receivedAt: number; amountCents: number; reversedAt: number | null;
-    }>(sql(`SELECT reference,agent,confirmedAt,receivedAt,amountCents,reversedAt
+      reason: string | null;
+    }>(sql(`SELECT reference,agent,confirmedAt,receivedAt,amountCents,reversedAt,reason
         FROM bank_receipts LEFT JOIN bank_reversals USING(reference)
         WHERE reference NOT IN (SELECT batchReference FROM bank_card_allocations) AND reference NOT LIKE 'CARD-%'`)).all()) {
-      const source = { agentId: row.agent, href: `/finance?tab=invoices&agent=${encodeURIComponent(row.agent)}` };
+      const source = { agentId: row.agent, reference: row.reference, href: `/finance?tab=invoices&agent=${encodeURIComponent(row.agent)}` };
       events.push({ ...source, id: `payment:${row.reference}`, type: "payment", at: row.confirmedAt,
         amountCents: row.amountCents, receivedAt: row.receivedAt });
       if (row.reversedAt !== null) events.push({ ...source, id: `reversal:${row.reference}`, type: "reversal",
-        at: row.reversedAt, amountCents: -row.amountCents });
+        at: row.reversedAt, amountCents: -row.amountCents, reason: row.reason ?? "Bank reversal" });
     }
     const paymentEvidenceAvailable = cardEvents(db, events, sql) && schema.paymentEvidenceAvailable;
-    for (const row of db.prepare<[], { id: string; agent: string; amount: number; at: number; tab: string }>(sql(`
-      SELECT 'purchase:' || id AS id, agent, actualCents AS amount, at, 'purchases' AS tab
+    for (const row of db.prepare<[], {
+      id: string; agent: string; amount: number; at: number; reason: string; purchase: string | null; proposal: string | null;
+    }>(sql(`
+      SELECT 'purchase:' || id AS id, agent, actualCents AS amount, at, merchant || ' · ' || reason AS reason, id AS purchase, NULL AS proposal
         FROM purchase_requests JOIN purchase_payments USING(id) WHERE status='paid'
       UNION ALL
-      SELECT 'worker:' || jobId || ':' || totalCents, agentId, deltaCents, at, 'growth'
+      SELECT 'worker:' || jobId || ':' || totalCents, agentId, deltaCents, at, 'Worker cost', NULL, jobId
         FROM worker_cost_changes JOIN growth_worker_commitments USING(jobId)`)).all()) {
-      events.push({ type: "expense", id: row.id, amountCents: -row.amount, agentId: row.agent, at: row.at,
-        href: `/finance?tab=${row.tab}&agent=${encodeURIComponent(row.agent)}` });
+      events.push({ type: "expense", id: row.id, amountCents: -row.amount, agentId: row.agent, at: row.at, reason: row.reason,
+        ...(row.proposal && { proposalId: row.proposal }),
+        href: row.purchase ? `/finance?tab=purchases&agent=${encodeURIComponent(row.agent)}&purchase=${encodeURIComponent(row.purchase)}`
+          : "/finance?tab=growth" });
     }
     const priorCosts = db.prepare<[], number>(sql(`
       SELECT (SELECT COALESCE(SUM(actualCents),0) FROM purchase_requests WHERE status='paid'

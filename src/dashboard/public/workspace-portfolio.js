@@ -1,6 +1,7 @@
 import { observeChiefOverview } from "./workspace-activity.js";
 import { meta, segments, stack } from "./workspace-library.js";
 import { setNumber } from "./workspace-numbers.js";
+import { financialMarkers } from "./workspace-markers.js";
 import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
 
 const money = cents => cents == null ? "Unavailable" : aud(cents);
@@ -43,6 +44,7 @@ const readout = el("span", "live-readout");
 const scale = el("div", "live-scale");
 const axis = el("div", "live-axis");
 const chart = el("div", "live-plot", graph, endpoint, cursor, vertical, horizontal, scale, readout);
+const markers = financialMarkers(chart);
 const coverage = meta("Checking financial history…");
 coverage.setAttribute("role", "status");
 const profitReason = "Profit unavailable. Expenses and currency conversions are not fully reconciled.";
@@ -62,7 +64,7 @@ const timeframes = segments("Timeframe", Object.keys(periods), period, choice =>
   period = choice;
   reset();
 });
-portfolio.append(metricsControl, amount, summary, chart, axis, timeframes, coverage, details);
+portfolio.append(metricsControl, amount, summary, chart, axis, markers.panel, timeframes, coverage, details);
 
 function svg(tag, attributes) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -117,6 +119,7 @@ function plot(data, field) {
   endpoint.style.top = `${y(data[field])}%`;
   scale.replaceChildren(meta(`High ${money(high)}`), meta(`Low ${money(low)}`));
   axis.replaceChildren(meta(recordedTime(start)), meta(recordedTime(end)));
+  markers.update(data, field, start, x);
   bindInspection({ points, field, name, start, end, x, y });
 }
 
@@ -175,7 +178,10 @@ function render({ metricChanged = false, previous } = {}) {
   summary.replaceChildren();
   chart.toggleAttribute("data-changed", previous != null && previous !== value);
   chart.hidden = axis.hidden = value == null;
-  if (chart.hidden) clearInspection();
+  if (chart.hidden) {
+    clearInspection();
+    markers.clear();
+  }
   details.hidden = metric === "Profit";
   const range = period === "LIVE" ? "LIVE · Last 15 minutes" : period;
   let message = "Checking financial history…";
@@ -198,6 +204,7 @@ function render({ metricChanged = false, previous } = {}) {
       : metric !== "Tracked funds" || data.coverage === "complete" ? `${range} · By confirmation time`
       : data.coveredFrom === null ? "Partial history. Opening funds unavailable."
       : `Partial ${range} history. Change and performance since ${recordedTime(data.coveredFrom)}.`;
+    if (data.milestones === null) message += " Revenue milestones unavailable.";
   }
   if (stale) message = data ? `${message} Stale. Last confirmed ${recordedTime(data.checkedAt)}. Retrying…` : "Financial history unavailable. Retrying…";
   if (coverage.textContent !== message) coverage.textContent = message;
