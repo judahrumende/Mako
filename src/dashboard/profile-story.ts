@@ -170,7 +170,14 @@ export function businessStory({ businessAssignment }: Pick<AgentConfig, "busines
     return { label: "Unavailable", steps: [], price: null };
   }
   const label = saved[2].split(/\s+/).slice(0, 3).join(" ");
-  const steps = [stage("terms", "Approved plan", saved[4])];
-  if (price) steps.push(stage("payment", "Customer price", price));
+  const steps: Stage[] = [];
+  for (const match of procedure.matchAll(/^(\d+)\. ([\w -]{1,48}): (.+?) Check: /gm)) {
+    if (Number(match[1]) !== steps.length + 1) break;
+    const title = match[2].replace(/[-_]/g, " ").replace(/^./, c => c.toUpperCase());
+    const action = match[3];
+    if (/[$€£¥]|\b(?:AUD|USD|dollars?|cents?)\b/i.test(action)) break;
+    steps.push(stage("report", title, action));
+  }
+  if (!steps.length) steps.push(stage("terms", "Approved plan", saved[4]));
   return { label, steps, price };
 }

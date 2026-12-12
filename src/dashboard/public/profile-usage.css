@@ -86,14 +86,10 @@
   border-radius: 3px;
   background: var(--fill);
 }
-.pu-1, .pu-key .pu-1 { --fill: #183d68; }
-.pu-2, .pu-key .pu-2 { --fill: #205fa6; }
-.pu-3, .pu-key .pu-3 { --fill: #3089fa; }
-.pu-4, .pu-key .pu-4 { --fill: #7abaff; }
-[data-theme="light"] .pu-1 { --fill: #c2e0ff; }
-[data-theme="light"] .pu-2 { --fill: #85bfff; }
-[data-theme="light"] .pu-3 { --fill: #3787f6; }
-[data-theme="light"] .pu-4 { --fill: #155bc7; }
+.pu-1, .pu-key .pu-1 { --fill: color-mix(in srgb, var(--activity-blue) 30%, var(--canvas)); }
+.pu-2, .pu-key .pu-2 { --fill: color-mix(in srgb, var(--activity-blue) 55%, var(--canvas)); }
+.pu-3, .pu-key .pu-3 { --fill: color-mix(in srgb, var(--activity-blue) 80%, var(--canvas)); }
+.pu-4, .pu-key .pu-4 { --fill: var(--activity-blue); }
 .pu-grid .pu-cell {
   appearance: none;
   border: none;
@@ -161,8 +157,8 @@
 .pu-controls { margin-top: 8px; gap: 2px; }
 .pu-controls .button { min-height: 44px; padding-inline: 8px; }
 .pu-key[hidden], .pu-scroll[hidden] { display: none; }
-@media (pointer: coarse) {
-  .pu-plot { min-width: calc(var(--weeks) * 28px); }
+@media (any-pointer: coarse) {
+  .pu-plot { min-width: calc(var(--weeks) * (44px + var(--gap))); }
 }
 @media (forced-colors: active) {
   .pu-grid .pu-cell { border: 1px solid ButtonText; }

@@ -50,16 +50,24 @@ function showFleet({ workers, paused, dispatch, decisions }) {
   node("count").textContent = workers.length;
   const incomplete = !decisions || decisions.unavailable.length > 0;
   const rows = decisions?.rows ?? [];
-  node("pending").textContent = incomplete ? rows.length ? `${rows.length}+` : "Unknown" : rows.length;
+  node("pending").textContent = incomplete ? "Unknown" : rows.length;
   node("dispatch").textContent = [
     !paused && ({ manual: "Manual dispatch only.", paused: "Dispatch paused.", unknown: "Dispatch status unavailable." }[dispatch ?? "unknown"]),
     incomplete && "Some decisions are unavailable.",
   ].filter(Boolean).join(" ");
   node("reviews").hidden = !rows.length;
-  if (JSON.stringify(current?.fleet?.decisions) !== JSON.stringify(decisions)) {
-    node("decisions").replaceChildren(...rows.map(({ title, href, action }) =>
-      link(el("span", "", title, el("small", "", action)), href, "profile-review")));
+  const list = node("decisions");
+  const links = new Map(Array.from(list.children, item => [item.dataset.key, item]));
+  for (const { id, kind, title, href, action, stale } of rows) {
+    const key = `${kind}:${id}`;
+    const item = links.get(key) ?? link("", href, "profile-review");
+    item.dataset.key = key;
+    item.href = href;
+    item.replaceChildren(el("span", "", title, el("small", "", stale ? `Last confirmed · ${action}` : action)));
+    if (!item.isConnected) list.append(item);
+    links.delete(key);
   }
+  for (const item of links.values()) item.remove();
   showWorkers(workers);
 }
 
@@ -72,17 +80,37 @@ function render(data) {
       node("chart").after(node("story"));
     }
   }
-  const missing = [];
-  if (current && !data.usage && current.usage) {
-    missing.push("Token activity");
-    data.usage = current.usage;
+  const missing = new Set();
+  const confirmed = {};
+  function retain(key, label, value, previous) {
+    if (value) {
+      confirmed[key] = data.checkedAt;
+      return value;
+    }
+    if (!previous || !current?.confirmed[key]) return value;
+    confirmed[key] = current.confirmed[key];
+    missing.add(`${label} (${localTime(confirmed[key])})`);
+    return previous;
   }
+  data.usage = retain("usage", "Token activity", data.usage, current?.usage);
   for (const [field, label] of [["ledger", "Finances"], ["costs", "Model costs"]]) {
-    if (!data.finance[field] && current?.finance[field]) {
-      missing.push(label);
-      data.finance[field] = current.finance[field];
+    data.finance[field] = retain(field, label, data.finance[field], current?.finance[field]);
+  }
+  if (data.fleet) {
+    const previous = new Map(current?.fleet.workers.map(worker => [worker.id, worker]));
+    data.fleet.workers = data.fleet.workers.map(worker => {
+      const saved = retain(`worker:${worker.id}`, "Workers", worker.state !== "unavailable" && worker, previous.get(worker.id));
+      return saved && saved !== worker ? { ...saved, state: "unavailable", fresh: false } : worker;
+    });
+    const decisions = data.fleet.decisions ??= { rows: [], unavailable: ["proposal", "sales", "purchase"] };
+    for (const row of decisions.rows) confirmed[`decision:${row.kind}:${row.id}`] = data.checkedAt;
+    for (const row of current?.fleet.decisions.rows ?? []) {
+      if (decisions.unavailable.includes(row.kind) && retain(`decision:${row.kind}:${row.id}`, "Decisions", null, row)) {
+        decisions.rows.push({ ...row, stale: true });
+      }
     }
   }
+  data.confirmed = confirmed;
   body.hidden = false;
   showIdentity(data);
   if (data.fleet) showFleet(data.fleet);
@@ -93,7 +121,8 @@ function render(data) {
     renderUsage(node("stats"), node("chart"), data.usage);
   }
   renderInsights(node("insights"), data.finance, data.fleet?.workers.length ?? null);
-  node("notice").textContent = missing.length ? `Last confirmed values shown: ${missing.join(", ")}.` : "";
+  data.notice = missing.size ? `Last confirmed values shown: ${[...missing].join(", ")}.` : "";
+  node("notice").textContent = data.notice;
   current = data;
 }
 
@@ -114,14 +143,16 @@ async function refresh() {
       return;
     }
     if (current) {
-      showIdentity({ ...current, state: "unavailable" });
+      current.state = "unavailable";
+      showIdentity(current);
       if (current.fleet) {
         showWorkers(current.fleet.workers.map(worker => ({ ...worker, state: "unavailable" })));
+        node("pause").textContent = node("pending").textContent = "Unknown";
         node("dispatch").textContent = "Dispatch status unavailable.";
       }
     }
     node("notice").textContent = current
-      ? `Refresh unavailable. Last confirmed ${localTime(current.checkedAt)}.`
+      ? `Refresh unavailable. Last checked ${localTime(current.checkedAt)}. ${current.notice}`
       : "Couldn’t load the profile. Retrying…";
   }
   clearTimeout(timer);

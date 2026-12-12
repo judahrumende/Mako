@@ -96,5 +96,6 @@ it("keeps an older approved procedure distinct from the current catalog", async 
       procedure: "Method 1: Archive checks. Plan 1: Verify records.\nApproved customer price: AUD 25.00\n1. audit: Verify records. Check: PRIVATE_CHECK" } });
   const data = await (await profile("archive")).json();
   expect(data.story).toMatchObject({ label: "Archive checks", price: "AUD 25.00" });
+  expect(data.story.steps).toContainEqual(expect.objectContaining({ title: "Audit", detail: "Verify records." }));
   expect(JSON.stringify(data)).not.toMatch(/Subscription tools|PRIVATE_CHECK|PRIVATE_INSTRUCTIONS/);
 });

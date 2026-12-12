@@ -36,6 +36,9 @@ export function editIdentity({ id, name, avatar = "initials" }, onSaved) {
   upload.type = "file";
   upload.accept = formats.join(",");
   const error = el("div", "identity-error");
+  error.id = "profile-save-error";
+  field.setAttribute("aria-describedby", error.id);
+  upload.setAttribute("aria-describedby", error.id);
   error.setAttribute("role", "alert");
   const save = el("button", primary, "Save profile");
   const cancel = button("Cancel", () => dialog.close());
@@ -87,13 +90,31 @@ export function editIdentity({ id, name, avatar = "initials" }, onSaved) {
     field.disabled = options.disabled = cancel.disabled = save.disabled = true;
     save.textContent = "Saving…";
     error.textContent = "";
+    const endpoint = `/api/agents/${encodeURIComponent(id)}/profile`;
+    const name = field.value.trim();
     let saved;
     try {
-      saved = await get(`/api/agents/${encodeURIComponent(id)}/profile`, {
+      saved = await get(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: field.value.trim(), avatar }),
+        body: JSON.stringify({ name, avatar }),
       });
     } catch (failure) {
+      if (!failure.status || failure.status >= 500 || failure.status === 200) {
+        save.textContent = "Checking…";
+        const checked = await get(endpoint).catch(() => null);
+        if (checked?.name === name && checked.avatar === avatar) {
+          dialog.close();
+          onSaved({ name, avatar });
+          return;
+        }
+        if (!checked) {
+          cancel.disabled = false;
+          save.textContent = "Save unconfirmed";
+          error.textContent = "Couldn’t confirm the save. Close and refresh the profile before trying again.";
+          cancel.focus();
+          return;
+        }
+      }
       field.disabled = options.disabled = cancel.disabled = save.disabled = false;
       save.textContent = "Save profile";
       error.textContent = failure.message;

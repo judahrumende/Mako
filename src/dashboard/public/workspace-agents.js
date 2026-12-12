@@ -140,7 +140,9 @@ export async function mountAgents(root) {
   const drawer = el("dialog", "agents-context-drawer", el("header", "agents-drawer-head", el("strong", "", "Agent context"), close)); drawer.setAttribute("aria-label", "Agent context");
   const contextTrigger = button(ph("sidebar-simple"), () => { drawer.append(inspector); drawer.showModal(); close.focus(); }, "agents-mini-action agents-context-trigger");
   contextTrigger.setAttribute("aria-label", "Open agent context"); contextTrigger.setAttribute("aria-haspopup", "dialog");
-  const top = el("div", "agents-work-header", tabs, contextTrigger);
+  const profileLink = link("Profile", "", "ac-tab agents-work-tab");
+  profileLink.dataset.profileKey = "tab";
+  const top = el("div", "agents-work-header", tabs, profileLink, contextTrigger);
   const center = el("div", "agents-center", top, stage);
   const layout = el("div", "agents-layout", center, inspector);
   const footer = el("footer", "agents-statusbar", ...["claude", "codex"].map(provider => {
@@ -281,9 +283,8 @@ export async function mountAgents(root) {
     const chatId = query.get("chat");
     const automatic = !chatId || query.get("auto") === "1";
     const chats = chatsFor(selected)?.conversations ?? [];
-    const profile = tab("Profile", profileUrl(selected.id, !runId), false, ph("user-circle"));
-    profile.dataset.profileKey = "tab";
-    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)), profile,
+    profileLink.href = profileUrl(selected.id, !runId);
+    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)),
       ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && !automatic && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
