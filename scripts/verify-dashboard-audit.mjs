@@ -379,10 +379,9 @@ try {
   await shortcutPanel.getByRole("button", { name: "Search workspace" }).click();
   const search = page.getByRole("dialog", { name: "Search workspace" });
   const foundJobs = page.waitForResponse(response => response.url().includes("/api/jobs?title=") && response.ok());
-  await search.getByRole("searchbox").fill("practical business");
+  await search.getByRole("combobox").fill("practical business");
   assert.ok((await (await foundJobs).json()).jobs.some(job => `/jobs/${job.agentId}/${job.id}` === jobRoute));
-  await search.getByRole("link", { name: /Write a short plan/ }).waitFor();
-  await page.keyboard.press("ArrowDown");
+  await search.getByRole("option", { name: /Write a short plan/, selected: true }).waitFor();
   await page.keyboard.press("Enter");
   await page.waitForURL(origin + jobRoute);
   await page.getByRole("heading", { level: 1 }).waitFor();
