@@ -1,5 +1,6 @@
 import { agentPath, agentSetupEmpty, aud, button, el, get, heading, jobRow, link, primary, proposalPath, quiet, row, rowList, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
 import { action, card, field, stack, status as badge } from "./workspace-library.js";
+import { setNumber } from "./workspace-numbers.js";
 
 const root = document.getElementById("workspace-view");
 const [, page = "", agentId, jobId] = location.pathname.split("/");
@@ -154,7 +155,9 @@ async function settings() {
     finally { apiSave.disabled = false; }
   }, primary);
   addEventListener("pagehide", () => { apiKey.value = ""; });
+  const connectedCount = el("span", "", "Checking…");
   const connections = el("div", "ws-stack-small",
+    el("p", "ws-meta", "AI connections ready: ", connectedCount, " of 2"),
     el("h3", "", "Preferred · ChatGPT plan"),
     el("p", "", "Uses your shared plan for text replies. Review your usage and disable extra credit purchases in ChatGPT if you want to stay within the included allowance."),
     chatStatus, el("div", "ws-actions", chatConnect, manage),
@@ -166,6 +169,7 @@ async function settings() {
     link("View agent settings", "/agents"));
   const refreshConnections = async () => {
     const [chat, api] = await Promise.all([get("/api/chatgpt").catch(() => null), get("/api/openai").catch(() => null)]);
+    setNumber(connectedCount, chat && api && !chat.fixture ? [chat, api].filter(item => item.connected).length : null);
     chatStatus.textContent = !chat ? "Couldn’t check ChatGPT." : chat.fixture ? "ChatGPT is disabled in fixture mode." : chat.connected
       ? `Connected as ${chat.email}${chat.model ? ` · ${chat.model}` : " · No eligible model"}` : "Not connected";
     chatConnect.textContent = chat?.connected ? "Reconnect ChatGPT" : "Connect ChatGPT";

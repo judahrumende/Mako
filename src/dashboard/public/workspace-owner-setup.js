@@ -1,6 +1,7 @@
 import { aud, el, get, link } from "./workspace-ui.js";
 import { action, label, meta, status as badge } from "./workspace-library.js";
 import { amountCents, chiefMission, investmentForecast, recommendedFunds } from "./chief-forecast.js";
+import { audNumber } from "./workspace-numbers.js";
 import { ownerCapability, ownerTools } from "./workspace-owner-tools.js";
 
 const stages = ["connect", "invest", "enable", "launch"];
@@ -81,6 +82,8 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
   const discard = $("owner-discard");
   const funds = $("owner-funds");
   const reserve = $("owner-reserve");
+  const recommended = document.createElement("span");
+  $("owner-recommended").append("Recommended ", recommended);
   const reinvest = $("owner-reinvest");
   const minimumReturn = $("owner-return");
   const fields = { investment: funds, reserve, reinvest, minimumReturn };
@@ -194,8 +197,7 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
   function refreshForecast() {
     const seedCents = amountCents(funds.value);
     const reserveCents = amountCents(reserve.value);
-    const recommendation = recommendedFunds(reserveCents ?? finance.budget.reserveCents);
-    $("owner-recommended").textContent = `Recommended ${aud(recommendation)}`;
+    audNumber(reserveCents === null ? null : recommendedFunds(reserveCents), recommended);
     $("owner-policy-summary").textContent = `${reserveCents === null ? "Invalid reserve" : aud(reserveCents) + " reserve"} · ${reinvest.value || "—"}% reinvest · ${minimumReturn.value || "—"}% return`;
     if (seedCents === null || reserveCents === null) {
       $("owner-forecast-summary").textContent = "Enter valid AUD amounts to estimate the scenario.";

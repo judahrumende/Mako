@@ -17,7 +17,7 @@ const threeui = {
   },
 };
 
-for (const name of ["checkout", "composer", "delete", "background"]) {
+for (const name of ["checkout", "composer", "delete", "background", "numbers"]) {
   const entry = `scripts/workspace-${name}.tsx`;
   const { outputFiles } = await build({
     entryPoints: [entry],
