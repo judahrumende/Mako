@@ -159,6 +159,23 @@ try {
       await button(/alpha/).press("Enter");
       await main.getByRole("slider", { name: /Confirmed revenue.*1H/ }).waitFor();
       await button(/alpha/, true).waitFor();
+      await rename(worker, removed);
+      try {
+        await page.goto(live);
+        await button("Compare businesses").press("Enter");
+        await compared("beta").press("Space");
+        assert.ok(await compared("beta").isChecked());
+        await rename(agentDirectory("beta"), `${fixture.fleet}/beta`);
+        try {
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await button("Exit comparison").waitFor({ state: "hidden", timeout: 12000 });
+          assert.ok(await button(/All businesses/).evaluate(node => document.activeElement === node));
+        } finally {
+          await rename(`${fixture.fleet}/beta`, agentDirectory("beta"));
+        }
+      } finally {
+        await rename(removed, worker);
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }
