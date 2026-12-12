@@ -1,4 +1,5 @@
 import { aud, el, get, row, rowList } from "./workspace-ui.js";
+import { audNumber } from "./workspace-numbers.js";
 import { action, card, grow, icon, iconButton, meta, row as inline } from "./workspace-library.js";
 
 const trendDate = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
@@ -148,9 +149,9 @@ export function receiptLine(points, selectedDate) {
     current = index;
     const point = points[index];
     selector.value = String(index);
-    const label = `${trendDate.format(point.date)} · ${aud(point.cents)}`;
-    selector.setAttribute("aria-valuetext", label);
-    amount.textContent = label;
+    date.textContent = `${trendDate.format(point.date)} · `;
+    selector.setAttribute("aria-valuetext", date.textContent + aud(point.cents));
+    audNumber(point.cents, value);
     cursor.setAttribute("d", `M${x(index)} 8 V130`);
     marker.setAttribute("cx", String(x(index)));
     marker.setAttribute("cy", String(y(index)));
@@ -183,7 +184,9 @@ export function receiptLine(points, selectedDate) {
   selector.min = "0";
   selector.max = String(points.length - 1);
   selector.setAttribute("aria-label", "Day on the money received chart");
-  const amount = el("output", "ws-receipt-value");
+  const date = el("span");
+  const value = el("span");
+  const amount = el("output", "ws-receipt-value", date, value);
   selector.addEventListener("input", () => pick(selector.valueAsNumber));
   function scrub(event) {
     const box = chart.getBoundingClientRect();

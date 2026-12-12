@@ -1,3 +1,5 @@
+@import "./workspace-numbers.css";
+
 :root:has(.workspace-ui) {
   font-size: 100%;
   --ws-toolbar-height: var(--app-header);
@@ -105,6 +107,15 @@ body.workspace-ui::before, body.workspace-ui::after { content: none; }
 .ws-brand { display: flex; align-items: center; gap: .625rem; min-height: 40px; padding: 0 .625rem; color: var(--ws-ink); font-size: var(--text-body); font-weight: 600; text-decoration: none; margin-bottom: 1.5rem; }
 .ws-brand img { flex: none; }
 .ws-navigation { display: grid; gap: .125rem; }
+.ws-navigation a[data-working]::after, .ws-working-dot {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--success);
+}
+.ws-rail .ws-navigation a[data-working]::after { position: absolute; top: .4rem; right: .5rem; }
 .ws-navigation a { display: flex; align-items: center; gap: var(--space-2); padding: 0 10px; min-height: 36px; color: var(--icon-action); text-decoration: none; border-radius: var(--radius-lg); font-size: var(--text-body-sm); font-weight: 500; transition: background-color var(--motion-fast), color var(--motion-fast); }
 .ws-navigation a:hover { background: var(--color-nav-hover); color: var(--ws-ink); }
 .ws-navigation a[aria-current] { position: relative; background: var(--selected); color: var(--text); font-weight: 600; }

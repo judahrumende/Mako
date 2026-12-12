@@ -6,7 +6,7 @@ import { createBrowserFixture, sendChatCompletion } from "./verification-fixture
 const fixture = await createBrowserFixture({ prefix: "archipelago-owner-agents-", allowPaid: "1", openRouterKeyProbe: true });
 const requestReceived = Promise.withResolvers();
 const release = Promise.withResolvers();
-const destinations = ["Home", "Chief of Staff", "Agents", "Finance", "Settings"];
+const destinations = ["Home", "Live", "Chief of Staff", "Agents", "Finance", "Settings"];
 let page;
 let jobUrl;
 try {

@@ -123,7 +123,7 @@ Use semantic surface fills and hairlines to separate checklist and activity rows
 
 ## Navigation and shortcuts
 
-Keep five destinations in the rail: Home, Chief of Staff, Agents, Finance, and Settings. The sidebar supports finding and inspecting real records. Remove routine creation, assignment and scheduling prompts from the owner's primary experience. Home shows genuine owner decisions, linked to their existing review actions. Show unavailable data explicitly. Pins, visit history, and the desktop expansion preference are local to the browser; resolve record titles and statuses from the workspace.
+Keep six destinations in the rail: Home, Live, Chief of Staff, Agents, Finance, and Settings. The sidebar supports finding and inspecting real records. Remove routine creation, assignment and scheduling prompts from the owner's primary experience. Home shows genuine owner decisions, linked to their existing review actions. Show unavailable data explicitly. Pins, visit history, and the desktop expansion preference are local to the browser; resolve record titles and statuses from the workspace.
 
 ## Visual hierarchy
 

@@ -49,15 +49,18 @@ it("counts work independently of the list limit and separates historical, fresh 
       expect(snapshot.summary.daily?.[6]).toEqual({ day: "2026-12-06", completed: 1, failed: 1 });
       expect(snapshot.summary.daily?.[0]).toEqual({ day: "2026-11-30", completed: 0, failed: 0 });
       expect(snapshot.active).toHaveLength(30);
+      expect(snapshot.working).toMatchObject([{ agentId: "alpha", id: activeId, expiresAt: now + 20_000 }]);
       expect(snapshot.active[0]).toMatchObject({ id: activeId, execution: "fresh", startedAt: now, finishedAt: null });
       expect(workspaceJobPreviews([{ agentId: "alpha", id: activeId }]).jobs[0])
         .toMatchObject({ id: activeId, execution: "fresh", fresh: true });
       expect(snapshot.dispatcher).toMatchObject({ state: "manual", agents: [{ agentId: "alpha", state: "manual" }] });
       expect(snapshot.next).toMatchObject({ kind: "job", dueAt: now, agentName: "Alpha" });
+      expect(snapshot.nextScheduledAt).toBe(now + 10_000);
       expect(snapshot.reviews[0]?.id).toBe(reviewId);
 
       // A successful read does not refresh a worker claim.
       snapshot = workspaceActivity(now + 21_000);
+      expect(snapshot.working).toEqual([]);
       expect(snapshot.summary).toMatchObject({ running: 0, unconfirmed: 1, queued: 36 });
       expect(snapshot.active[0]).toMatchObject({ id: activeId, execution: "unconfirmed", fresh: false, lastObservedAt: now });
       jobs.observe(active, now + 22_000);
@@ -67,8 +70,11 @@ it("counts work independently of the list limit and separates historical, fresh 
       expect(workspaceActivity().dispatcher).toMatchObject({ state: "paused", agents: [{ pauseScope: "fleet" }] });
       pauseFleet(false);
       jobs.pause("Owner paused");
+      clock.mockReturnValue(now + 22_000);
+      expect(workspaceActivity()).toMatchObject({ working: [], nextScheduledAt: null });
       expect(workspaceActivity().dispatcher).toMatchObject({ state: "paused", agents: [{ pauseScope: "agent", pauseReason: "Owner paused" }] });
       jobs.resume();
+      expect(workspaceActivity().working).toMatchObject([{ agentId: "alpha" }]);
 
       clock.mockReturnValue(now + 30_000);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
@@ -125,6 +131,7 @@ it("reports Chief-only durable presence and actual outputs even when the fleet r
       const chat = jobs.claim(now, now + 300_000, true, chatId)!;
       clock.mockReturnValue(now + 1);
       recordChiefActivity(db.raw, chatId, "prepare");
+      expect(chiefOverview().working).toMatchObject([{ agentId: "chief-of-staff", activity: "Preparing response" }]);
       expect(chiefOverview().chiefPresence).toMatchObject({
         state: "running", activity: "Preparing response", lastActivityAt: now + 1, lastCompletedAt: null,
       });
@@ -136,6 +143,7 @@ it("reports Chief-only durable presence and actual outputs even when the fleet r
       clock.mockReturnValue(now + 22_000);
       expect(chiefOverview().chiefPresence).toMatchObject({ state: "running", lastActivityAt: now + 22_000 });
       jobs.complete(chat, "Operations draft");
+      expect(chiefOverview().working).toEqual([]);
       const completedAt = now + 22_000;
       clock.mockReturnValue(now + 23_000);
       jobs.enqueueOnce("result-2", "Research summary", "Research result");

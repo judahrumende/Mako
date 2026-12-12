@@ -1,4 +1,5 @@
-import { refreshChiefOverview } from "./workspace-activity.js";
+import { audNumber, setNumber } from "./workspace-numbers.js";
+import { observeWorking, refreshChiefOverview, workingAgents, workingLabel } from "./workspace-activity.js";
 import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobTarget, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { agent, card, chart as activityChart, grow, icon, label, metric as activityMetric, meta, row as inline } from "./workspace-library.js";
@@ -8,7 +9,6 @@ const readInterval = 10_000;
 const financeInterval = 30_000;
 const countLabel = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const money = cents => Number.isFinite(cents) ? aud(cents) : "Unavailable";
-const usd = nanos => `USD ${(nanos / 1e9).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 9 })}`;
 const status = (label, state, mark) => {
   const node = el("span", "ac-status", el("span", `ac-mark ${mark}`, ""), label);
   node.dataset.state = state;
@@ -61,14 +61,15 @@ function metric(label, value, description) {
 }
 
 function modelCosts(growth, fleet) {
-  if (!Array.isArray(growth?.providerCosts)) return ["Unavailable", "Couldn’t check recorded model costs."];
+  if (!Array.isArray(growth?.providerCosts)) return { usd: null, note: "Couldn’t check recorded model costs." };
   const known = growth.providerCosts.filter(charge => Number.isFinite(charge.costNanos));
   const incomplete = growth.providerCosts.length !== known.length || !fleet || fleet.agents.some(agent => agent.state === "unavailable");
   const total = known.reduce((sum, charge) => sum + charge.costNanos, 0);
-  return [
-    incomplete && !known.length ? "Unconfirmed" : usd(total),
-    incomplete ? "Reported amounts only · some charges unconfirmed." : "Recorded amounts to date · includes API estimates.",
-  ];
+  return {
+    usd: incomplete && !known.length ? null : total / 1e9,
+    unavailable: "Unconfirmed",
+    note: incomplete ? "Reported amounts only · some charges unconfirmed." : "Recorded amounts to date · includes API estimates.",
+  };
 }
 
 function workRow(job, stale) {
@@ -194,7 +195,9 @@ export async function mountHome(root) {
   let chartSignature;
   let chartUnavailable = false;
 
-  const operating = el("div", "owner-home-operating", "Checking fleet status…");
+  const fleetStatus = el("span", "", "Checking fleet status…");
+  const workingLink = link("Checking activity…", "/live#working");
+  const operating = el("div", "owner-home-operating", fleetStatus, " · ", workingLink);
   operating.setAttribute("role", "status");
   const pauseNote = meta("Pause stops new dispatch. In-flight work may stop at a safe checkpoint.");
   const pauseFeedback = el("p", "ws-meta owner-home-pause-feedback");
@@ -209,6 +212,9 @@ export async function mountHome(root) {
     el("div", "owner-home-title", el("h1", "", "Home"), operating, updated, decisionLink), autopilotControl);
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
+  const receipts = el("span");
+  const purchases = el("span");
+  const modelCostsValue = el("span");
   const period = el("select", "", new Option("Last 7 days", "7"), new Option("Last 30 days", "30"));
   const trend = panel("Confirmed receipt trend", el("label", "owner-home-period", el("span", "", "Period"), period));
   const chart = el("div", "owner-home-chart");
@@ -259,8 +265,6 @@ export async function mountHome(root) {
     const overview = value("overview");
     const dispatcher = overview?.dispatcher;
     const current = !overviewStale();
-    const running = overview?.active.filter(job => job.state === "running" && isWorking(job, !current)) ?? [];
-    const inFlight = overview?.active.some(job => job.state === "running") || fleet?.agents.some(agent => agent.state === "running");
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");
@@ -272,10 +276,11 @@ export async function mountHome(root) {
     else if (dispatcher?.state === "manual") label = clock("Manual execution only");
     else if (dispatcher?.state === "paused") label = clock("Dispatch blocked", "attention");
     else label = clock("Dispatcher status unavailable");
-    const activeAgents = new Set(running.map(job => job.agentId)).size;
-    const text = el("span", "", label, activeAgents ? ` · ${countLabel(activeAgents, "agent")} active`
-      : inFlight ? " · Execution unconfirmed" : "");
-    if (operating.innerHTML !== text.outerHTML) operating.replaceChildren(text);
+    if (fleetStatus.innerHTML !== label.outerHTML) fleetStatus.replaceChildren(label);
+    const count = workingAgents(overview).length;
+    const activity = !current || (!count && overview.partialAgents.length) ? "Activity unavailable"
+      : !count && (overview.summary.unconfirmed || overview.working.length) ? "Execution unconfirmed" : workingLabel(count);
+    if (workingLink.textContent !== activity) workingLink.textContent = activity;
     pauseControl.textContent = saving ? "Saving…" : pauseKnown ? paused ? "Resume operations" : "Pause operations" : "Pause status unavailable";
     pauseControl.setAttribute("aria-disabled", String(saving || !pauseKnown));
     autopilotControl.hidden = pauseKnown && !paused && !stale("fleet") && fleet?.agents.length === 0;
@@ -291,11 +296,15 @@ export async function mountHome(root) {
     const fleet = value("fleet");
     const growth = value("growth");
     const finances = fleet?.finances;
-    const [modelAmount, modelNote] = modelCosts(growth, fleet);
+    const model = modelCosts(growth, fleet);
     const receiptNote = Number.isFinite(finances?.grossCents) ? stale("fleet") ? "Last confirmed fleet total" : "Current fleet · reversals excluded" : "Receipt total unavailable";
-    headline.replaceChildren(metric("Confirmed receipts", money(finances?.grossCents), receiptNote),
-      metric("Paid purchases", money(finances?.spentCents), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
-      metric("Model costs", modelAmount, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : modelNote),
+    setNumber(modelCostsValue, model.usd, {
+      format: { style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 9 },
+      stale: stale("growth"), unavailable: model.unavailable,
+    });
+    headline.replaceChildren(metric("Confirmed receipts", audNumber(finances?.grossCents, receipts, stale("fleet")), receiptNote),
+      metric("Paid purchases", audNumber(finances?.spentCents, purchases, stale("fleet")), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
+      metric("Model costs", modelCostsValue, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : model.note),
       metric("Profit", "Unavailable", "Complete reconciled profit is not recorded."));
     const reconciled = growth?.reconciled === true && !stale("growth");
     replaceRegion(costs, [el("dl", "owner-home-cost-values",
@@ -316,7 +325,7 @@ export async function mountHome(root) {
     const summary = overview?.summary;
     const number = n => oldOverview || (partial && !n) ? "—" : String(n ?? "—");
     const totals = el("dl", "owner-home-counts",
-      metric("Working", number(confirmed.length), summary?.running > confirmed.length ? "Confirmed observations" : "Assignments"),
+      metric("Working", number(workingAgents(overview).length), "Agents"),
       metric("Queued", number(summary?.queued), "Due"),
       metric("Scheduled", number(summary?.scheduled), "Upcoming"));
     const dispatcher = overview?.dispatcher;
@@ -532,4 +541,10 @@ export async function mountHome(root) {
   });
   window.addEventListener("focus", refresh);
   await refresh();
+  observeWorking((agents, data) => {
+    sources.set("overview", { value: data, stale: !data || data.stale === true, at: Date.now() });
+    renderHeader();
+    renderActivity();
+    scheduleFreshness();
+  });
 }

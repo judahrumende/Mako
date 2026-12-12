@@ -1,6 +1,7 @@
 import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
+import { audNumber } from "./workspace-numbers.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { agentSetupEmpty, aud, comparisonBar, el, get, link, row, rowList } from "./workspace-ui.js";
+import { agentSetupEmpty, comparisonBar, el, get, link, row, rowList } from "./workspace-ui.js";
 import { action, card, grow, meta, navigation, row as inline, status as state } from "./workspace-library.js";
 
 const $ = id => document.getElementById(id);
@@ -23,10 +24,9 @@ $("finance-tabs").replaceChildren(...groups.map(([label, items]) =>
     navigation(label, items.map(([id, name, glyph]) => [name, target(id, selected), glyph]), target(current, selected)))));
 
 function recordedMoney({ grossCents, spentCents, netCents }, pending) {
-  const money = amount => amount === null ? "Unavailable" : aud(amount);
   const scale = grossCents !== null && spentCents !== null ? Math.max(grossCents, spentCents) : 0;
   const entry = (label, amount, compare = true) => el("div", "ws-finance-ledger-entry",
-    el("dt", "", label), el("dd", "", money(amount)),
+    el("dt", "", label), el("dd", "", audNumber(amount)),
     compare && scale > 0 ? comparisonBar(amount, scale) : null);
   const ledger = card(
     inline(grow(el("h2", "", "Recorded to date")), meta("AUD")),

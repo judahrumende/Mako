@@ -1,4 +1,5 @@
 import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
+import { setNumber } from "./workspace-numbers.js";
 import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
 import { action, card, disclosure, icon as ph, meta, status as evidenceStatus } from "./workspace-library.js";
 import { dispatchLabel } from "./workspace-agent-cards.js";
@@ -127,6 +128,9 @@ export async function mountAgents(root) {
   const filterDetails = el("details", "agents-filter", el("summary", "", ph("sliders-horizontal"), "Filters"), el("div", "agents-filter-fields", query, status, sort));
   const rows = el("div", "agents-tree-rows");
   const count = el("span", "agents-meta"); count.setAttribute("role", "status");
+  const matches = el("span");
+  const total = el("span");
+  count.append(matches, "/", total);
   tree.append(el("div", "agents-tree-heading", el("span", "", ph("caret-down"), "Fleet hierarchy"), count, filterDetails), rows);
   const tabs = el("nav", "agents-work-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Work tabs");
   const stage = el("section", "agents-stage"); stage.id = "agents-work-panel"; stage.setAttribute("role", "tabpanel");
@@ -251,7 +255,8 @@ export async function mountAgents(root) {
       || (sort.value === "next" ? (Date.parse(a.nextJobAt) || Infinity) - (Date.parse(b.nextJobAt) || Infinity) : 0) || a.name.localeCompare(b.name));
     const q = query.value.trim().toLocaleLowerCase();
     const filtered = sorted.filter(agent => (status.value === "all" || (status.value === "attention" ? agent.attentionCount || agent.state === "unavailable" : agent.state === status.value)) && `${agent.name} ${agent.id}`.toLocaleLowerCase().includes(q));
-    count.textContent = `${filtered.length}/${sorted.length}`;
+    setNumber(matches, fleet ? filtered.length : null, { stale, unavailable: "—" });
+    setNumber(total, fleet ? sorted.length : null, { stale, unavailable: "—" });
     const agentRows = filtered.map(agent => {
       const current = selected?.id === agent.id;
       const select = key(link("", route(agent.id), "agents-bot-row"), `bot-${agent.id}`);
