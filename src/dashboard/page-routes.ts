@@ -37,13 +37,14 @@ const assets = new Map([
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
-for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers"]) {
+for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers", "command"]) {
   const file = `workspace-${name}`;
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
 }
 assets.set("/workspace-controls.css", { file: "workspace-controls.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-dom.js", { file: "workspace-dom.js", type: "text/javascript; charset=utf-8" });
+assets.set("/workspace-notification-centre.js", { file: "workspace-notification-centre.js", type: "text/javascript; charset=utf-8" });
 
 for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });

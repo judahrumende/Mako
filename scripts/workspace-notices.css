@@ -17,3 +17,41 @@
   color: inherit;
   text-decoration: underline;
 }
+
+.workspace-ui .ws-bell {
+  position: relative;
+  font-size: 1.25rem;
+}
+
+.ws-bell-count:not(:empty) {
+  position: absolute;
+  inset: 0 0 auto auto;
+  padding: 0 .25rem;
+  border-radius: 1rem;
+  background: var(--ac-ink);
+  color: var(--ac-surface);
+  font: 600 .6875rem/1rem var(--ac-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-notification-list {
+  max-height: 52dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .25rem;
+}
+
+.ws-notification-list h3 {
+  font-size: var(--ac-ui);
+  margin: 0;
+}
+
+.ws-notification-list article {
+  padding-block: .75rem;
+  border-bottom: 1px solid var(--ac-line);
+  overflow-wrap: anywhere;
+}
+
+.ws-notification-list .ar-row {
+  flex-wrap: wrap;
+}

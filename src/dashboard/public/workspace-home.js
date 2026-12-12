@@ -1,8 +1,8 @@
 import { audNumber, setNumber } from "./workspace-numbers.js";
-import { observeWorking, refreshChiefOverview, workingAgents, workingLabel } from "./workspace-activity.js";
-import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
-import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobTarget, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
-import { agent, card, chart as activityChart, grow, icon, label, metric as activityMetric, meta, row as inline } from "./workspace-library.js";
+import { observeWorking, workingLabel } from "./workspace-activity.js";
+import { receiptLine } from "./workspace-receipt-chart.js";
+import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
+import { agent, card, disclosure, grow, icon, label, meta, row as inline } from "./workspace-library.js";
 
 const executionFreshMs = 20_000;
 const readInterval = 10_000;
@@ -17,22 +17,6 @@ const status = (label, state, mark) => {
 };
 const clock = (label, state = "unavailable") => status(label, state, "ph ph-clock");
 const fresh = (at, now = Date.now()) => Number.isFinite(at) && at <= now && now - at < executionFreshMs;
-const isWorking = (job, stale) => !stale && job.fresh === true && fresh(job.lastObservedAt);
-
-function workStatus(job, stale) {
-  if (job.ownerResolved) return clock("Resolved by owner");
-  switch (job.state) {
-    case "running":
-      return !isWorking(job, stale) ? clock("Execution unconfirmed")
-        : job.activity === "Waiting for response" ? clock(job.activity, "waiting") : status("Working", "running", "ac-spinner");
-    case "succeeded":
-      return status(job.hasCommittedOutput ? "Completed" : "Completed · no result", "done", "ph ph-check-circle");
-    case "failed": return status("Failed", "failed", "ph ph-x-circle");
-    case "needs_review": return status("Needs review", "attention", "attention-dot");
-    case "queued": return status("Queued", "queued", "ac-queued");
-    default: return clock("Status unavailable");
-  }
-}
 
 function panel(title, action) {
   const heading = el("h2", "", title);
@@ -72,22 +56,20 @@ function modelCosts(growth, fleet) {
   };
 }
 
-function workRow(job, stale) {
-  const state = job.state === "running" && !isWorking(job, stale);
-  const activity = state ? recordedTime(job.lastObservedAt) ? `Last observed ${recordedTime(job.lastObservedAt)}` : "Last observation unavailable"
-    : job.activity;
+function resultRow(job, stale) {
   return row({
     title: jobTitle(job.title ?? ""),
-    subtitle: [job.agentName, activity, jobTime(job), stale || job.lastConfirmed ? "Last confirmed" : null].filter(Boolean).join(" · "),
-    href: job.state === "queued" ? jobTarget(job) : jobPath(job.agentId, job.id), end: workStatus(job, stale),
+    subtitle: [job.agentName, job.activity, jobTime(job), stale || job.lastConfirmed ? "Last confirmed" : null].filter(Boolean).join(" · "),
+    href: jobPath(job.agentId, job.id), end: job.ownerResolved ? clock("Resolved by owner") : jobStatus(job),
   });
 }
 
-function businessRow(agent, profile, stale) {
+function businessRow(agent, profile, stale, working) {
   const chief = agent.id === "chief-of-staff";
   const unavailable = stale || agent.state === "unavailable";
-  const agentBadge = unavailable ? clock("Status unavailable")
-    : agent.state === "running" ? workStatus(agent, false) : agentStatus(agent);
+  const agentBadge = working ? status("Working", "running", "ac-spinner")
+    : unavailable ? clock("Status unavailable")
+    : agent.state === "running" ? clock("Execution unconfirmed") : agentStatus(agent);
   return row({
     title: agent.name, identity: agent.id, avatarSelection: chief ? profile?.avatar : undefined,
     subtitle: [chief ? "Chief of Staff" : agent.taskSummary, !chief && !unavailable
@@ -182,6 +164,7 @@ export async function mountHome(root) {
     }
   };
   const overviewStale = () => stale("overview") || !fresh(value("overview")?.checkedAt);
+  let workingIds = new Set();
   let paused;
   let pauseKnown = false;
   let saving = false;
@@ -220,44 +203,24 @@ export async function mountHome(root) {
   const chart = el("div", "owner-home-chart");
   const chartNotice = meta("Checking confirmed receipts…");
   trend.body.replaceChildren(chart, chartNotice);
-  const costs = panel("Costs & profit", link("Finance", "/finance"));
-  const operations = panel("Live operations");
+  const costs = el("dl", "owner-home-cost-values");
   const businesses = panel("Businesses & workers", link("Agents", "/agents"));
   const allDecisions = link("View all decisions", "/inbox");
   allDecisions.hidden = true;
   const decisions = panel("Owner decisions", allDecisions);
   decisions.node.id = "owner-decisions";
   const recent = panel("Recent results");
-  const outcomes = el("div", "owner-outcomes ar-stack");
-  recent.body.before(outcomes);
-  let outcomeSignature;
-  function showOutcomes(summary, partial) {
-    const days = !partial && summary?.historyComplete ? summary.daily : null;
-    const signature = JSON.stringify(days);
-    if (signature === outcomeSignature) return;
-    outcomeSignature = signature;
-    const focused = outcomes.contains(document.activeElement);
-    const expanded = outcomes.querySelector("details")?.open;
-    outcomes.hidden = !days?.some(day => day.completed || day.failed);
-    outcomes.replaceChildren();
-    if (!outcomes.hidden) {
-      const total = days.reduce((sum, day) => sum + day.completed + day.failed, 0);
-      const chart = activityChart(["Completed", "Failed"],
-        days.map(day => [day.day, day.completed, day.failed]));
-      chart.querySelector("details").open = Boolean(expanded);
-      outcomes.append(activityMetric(String(total), total === 1 ? "job · 7 UTC days" : "jobs · 7 UTC days"), chart);
-    }
-    if (focused) (outcomes.querySelector("summary") ?? recent.heading).focus({preventScroll: true});
-  }
   const host = el("footer", "owner-home-host",
     el("span", "", "Local operation"), meta("You can close this tab. The local service can keep working while this Mac is awake and its connections are available. Work cannot run when the Mac is unavailable."));
   const scope = el("p", "ws-warning owner-home-notice");
   scope.hidden = true;
   scope.setAttribute("role", "status");
   const financialOverview = card(
-    el("div", "owner-home-panel-head", el("h2", "", "Financial overview"), meta("Recorded to date")), headline);
+    el("div", "owner-home-panel-head", el("h2", "", "Financial overview"), link("Finance", "/finance")), headline,
+    disclosure("Cost details", costs,
+      meta("Receipts and expenses are not a bank balance. USD model costs are not converted to AUD without verified conversion evidence.")));
   financialOverview.classList.add("owner-home-finance");
-  const dashboard = el("div", "owner-home-grid", trend.node, operations.node, businesses.node, decisions.node, recent.node, costs.node);
+  const dashboard = el("div", "owner-home-grid", trend.node, decisions.node, recent.node, businesses.node);
   showWorkspacePage(root, header, scope, setup, financialOverview, dashboard, host);
 
   function renderHeader() {
@@ -277,10 +240,6 @@ export async function mountHome(root) {
     else if (dispatcher?.state === "paused") label = clock("Dispatch blocked", "attention");
     else label = clock("Dispatcher status unavailable");
     if (fleetStatus.innerHTML !== label.outerHTML) fleetStatus.replaceChildren(label);
-    const count = workingAgents(overview).length;
-    const activity = !current || (!count && overview.partialAgents.length) ? "Activity unavailable"
-      : !count && (overview.summary.unconfirmed || overview.working.length) ? "Execution unconfirmed" : workingLabel(count);
-    if (workingLink.textContent !== activity) workingLink.textContent = activity;
     pauseControl.textContent = saving ? "Saving…" : pauseKnown ? paused ? "Resume operations" : "Pause operations" : "Pause status unavailable";
     pauseControl.setAttribute("aria-disabled", String(saving || !pauseKnown));
     autopilotControl.hidden = pauseKnown && !paused && !stale("fleet") && fleet?.agents.length === 0;
@@ -307,11 +266,10 @@ export async function mountHome(root) {
       metric("Model costs", modelCostsValue, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : model.note),
       metric("Profit", "Unavailable", "Complete reconciled profit is not recorded."));
     const reconciled = growth?.reconciled === true && !stale("growth");
-    replaceRegion(costs, [el("dl", "owner-home-cost-values",
+    costs.replaceChildren(
       metric("Merchant processing fees", money(growth?.cardFeesCents), stale("growth") ? "Last recorded AUD total" : "AUD · recorded fees"),
       metric("Additional cash expenses", reconciled ? money(growth.review?.cashExpensesCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current expense reconciliation required"),
-      metric("Economic labor", reconciled ? money(growth.review?.laborCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current economic cost reconciliation required")),
-      meta("Receipts and expenses are not a bank balance. USD model costs are not converted to AUD without verified conversion evidence.")]);
+      metric("Economic labor", reconciled ? money(growth.review?.laborCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current economic cost reconciliation required"));
   }
 
   function renderActivity() {
@@ -320,32 +278,11 @@ export async function mountHome(root) {
     const oldOverview = overviewStale();
     const partial = oldOverview || overview?.partial || !overview?.summary?.complete;
     const active = overview?.active ?? [];
-    const running = active.filter(job => job.state === "running");
-    const confirmed = running.filter(job => isWorking(job, oldOverview));
     const summary = overview?.summary;
-    const number = n => oldOverview || (partial && !n) ? "—" : String(n ?? "—");
-    const totals = el("dl", "owner-home-counts",
-      metric("Working", number(workingAgents(overview).length), "Agents"),
-      metric("Queued", number(summary?.queued), "Due"),
-      metric("Scheduled", number(summary?.scheduled), "Upcoming"));
-    const dispatcher = overview?.dispatcher;
-    const freshness = recordedTime(dispatcher?.lastObservedAt);
-    const displayed = active.slice(0, Math.max(running.length, 6));
-    replaceRegion(operations, [totals,
-      partial ? meta("Work status is incomplete. Showing available or last-confirmed records.") : null,
-      running.length > confirmed.length ? meta(`${countLabel(running.length - confirmed.length, "execution claim")} unconfirmed.`) : null,
-      !oldOverview && !overview?.searchUnavailable && overview?.searchStatus?.state === "running" ? meta("Business discovery is recorded as running.") : null,
-      dispatcher?.reason && !oldOverview && !(pauseKnown && dispatcher.fleetPaused !== paused) ? meta(dispatcher.reason) : null,
-      freshness ? meta(`${!oldOverview && fresh(dispatcher.lastObservedAt) ? "Dispatcher observed" : "Last dispatcher observation"} ${freshness}`) : meta("Dispatcher observation unavailable"),
-      rowList(displayed.map(job => workRow(job, oldOverview || overview.partialAgents?.includes(job.agentId))), partial ? "Current work could not be fully checked." : "No jobs running or due."),
-      active.length > displayed.length || summary?.queued + summary?.running + summary?.unconfirmed > displayed.length
-        ? meta("Showing current execution and the first due jobs.") : null,
-      !oldOverview && summary?.scheduled > 0 && overview?.next ? meta(`Next recorded work: ${overview.next.agentName} · ${jobTitle(overview.next.title)} · ${recordedTime(overview.next.dueAt) ?? "Time unavailable"}`) : null]);
     const results = overview?.recent ?? [];
-    showOutcomes(summary, partial);
     replaceRegion(recent, [
       meta(oldOverview ? "Result refresh unavailable. Showing last-confirmed records." : partial ? "Some result records are unavailable." : "Most recent recorded job outcomes"),
-      rowList(results.map(job => workRow(job, oldOverview)), partial ? "Results could not be fully checked." : "No finished work recorded yet.")]);
+      rowList(results.map(job => resultRow(job, oldOverview)), partial ? "Results could not be fully checked." : "No finished work recorded yet.")]);
 
     const workers = fleet?.agents ?? [];
     const chief = workers.find(agent => agent.id === "chief-of-staff");
@@ -354,12 +291,12 @@ export async function mountHome(root) {
     const ordered = [...(chief ? [chief] : []), ...other];
     replaceRegion(businesses, [
       meta(fleetPartial ? "Some agent records are unavailable." : `${countLabel(other.length, chief ? "worker" : "agent")}${chief ? " · 1 Chief of Staff" : ""}`),
-      rowList(ordered.map(agent => businessRow(agent, agent === chief ? overview?.profile : null, stale("fleet"))),
+      rowList(ordered.map(agent => businessRow(agent, agent === chief ? overview?.profile : null, stale("fleet"), workingIds.has(agent.id))),
         fleetPartial ? "Couldn’t check business and worker records." : "No agents recorded.")]);
     if (!stale("fleet") && fleet?.agents.length === 0) {
       if (!setup.childElementCount) setup.append(setupGuide());
     } else if (setup.childElementCount) {
-      if (setup.contains(document.activeElement)) operations.heading.focus({ preventScroll: true });
+      if (setup.contains(document.activeElement)) workingLink.focus({ preventScroll: true });
       setup.replaceChildren();
     }
 
@@ -403,7 +340,6 @@ export async function mountHome(root) {
       growth?.orders?.length || growth?.providerCosts?.length || growth?.cardFeesCents;
     const onlySetup = !fleetPartial && workers.length === 0 && !decisionsPartial && !hasRecords;
     financialOverview.hidden = dashboard.hidden = onlySetup;
-    if (!onlySetup && !dashboard.querySelector("#calendar")) operations.node.after(financeCalendar());
     scope.hidden = !["fleet", "overview", "purchases", "growth", "readiness"].some(stale) && !partial && !fleetPartial;
     const notice = "Some workspace activity is unavailable. Checking again automatically.";
     if (scope.textContent !== notice) scope.textContent = notice;
@@ -420,8 +356,7 @@ export async function mountHome(root) {
     clearTimeout(freshnessTimer);
     if (document.hidden) return;
     const overview = value("overview");
-    const timestamps = [overview?.checkedAt, overview?.dispatcher?.lastObservedAt,
-      ...(overview?.active ?? []).map(job => job.lastObservedAt), ...(value("fleet")?.agents ?? []).map(agent => agent.lastObservedAt)];
+    const timestamps = [overview?.checkedAt, overview?.dispatcher?.lastObservedAt];
     const deadline = Math.min(...timestamps.filter(at => fresh(at)).map(at => at + executionFreshMs));
     if (Number.isFinite(deadline)) freshnessTimer = setTimeout(() => {
       renderHeader();
@@ -514,7 +449,6 @@ export async function mountHome(root) {
     try {
       const reads = [
         update("fleet", () => get("/api/agents")),
-        update("overview", refreshChiefOverview),
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
         readPause(),
@@ -540,11 +474,16 @@ export async function mountHome(root) {
     }
   });
   window.addEventListener("focus", refresh);
-  await refresh();
   observeWorking((agents, data) => {
+    workingIds = new Set(agents.map(agent => agent.agentId));
+    const activity = agents.length ? workingLabel(agents.length)
+      : !data || data.stale || data.partialAgents.length ? "Activity unavailable"
+      : data.summary.unconfirmed || data.working.length ? "Execution unconfirmed" : workingLabel(0);
+    if (workingLink.textContent !== activity) workingLink.textContent = activity;
     sources.set("overview", { value: data, stale: !data || data.stale === true, at: Date.now() });
     renderHeader();
     renderActivity();
     scheduleFreshness();
   });
+  await refresh();
 }
