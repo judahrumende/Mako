@@ -113,6 +113,27 @@ export function observeChiefOverview(listener, interval) {
   scheduleOverview();
 }
 
+export function workingAgents(data, now = Date.now()) {
+  return !data || data.stale ? [] : data.working.filter(job => job.expiresAt > now);
+}
+
+export const workingLabel = count => `${count} agent${count === 1 ? "" : "s"} working`;
+
+export function observeWorking(listener) {
+  let deadline;
+  function update(data) {
+    clearTimeout(deadline);
+    const now = Date.now();
+    const agents = workingAgents(data, now);
+    if (agents.length) {
+      const expiresAt = Math.min(...agents.map(job => job.expiresAt));
+      deadline = setTimeout(() => update(data), expiresAt - now);
+    }
+    listener(agents, data);
+  }
+  observeChiefOverview(update, data => data?.working.length ? 1500 : 5000);
+}
+
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer);

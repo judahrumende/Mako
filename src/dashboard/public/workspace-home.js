@@ -1,4 +1,4 @@
-import { refreshChiefOverview } from "./workspace-activity.js";
+import { observeWorking, refreshChiefOverview, workingAgents, workingLabel } from "./workspace-activity.js";
 import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobTarget, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { agent, card, chart as activityChart, grow, icon, label, metric as activityMetric, meta, row as inline } from "./workspace-library.js";
@@ -194,7 +194,9 @@ export async function mountHome(root) {
   let chartSignature;
   let chartUnavailable = false;
 
-  const operating = el("div", "owner-home-operating", "Checking fleet status…");
+  const fleetStatus = el("span", "", "Checking fleet status…");
+  const workingLink = link("Checking activity…", "/live#working");
+  const operating = el("div", "owner-home-operating", fleetStatus, " · ", workingLink);
   operating.setAttribute("role", "status");
   const pauseNote = meta("Pause stops new dispatch. In-flight work may stop at a safe checkpoint.");
   const pauseFeedback = el("p", "ws-meta owner-home-pause-feedback");
@@ -259,8 +261,6 @@ export async function mountHome(root) {
     const overview = value("overview");
     const dispatcher = overview?.dispatcher;
     const current = !overviewStale();
-    const running = overview?.active.filter(job => job.state === "running" && isWorking(job, !current)) ?? [];
-    const inFlight = overview?.active.some(job => job.state === "running") || fleet?.agents.some(agent => agent.state === "running");
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");
@@ -272,10 +272,11 @@ export async function mountHome(root) {
     else if (dispatcher?.state === "manual") label = clock("Manual execution only");
     else if (dispatcher?.state === "paused") label = clock("Dispatch blocked", "attention");
     else label = clock("Dispatcher status unavailable");
-    const activeAgents = new Set(running.map(job => job.agentId)).size;
-    const text = el("span", "", label, activeAgents ? ` · ${countLabel(activeAgents, "agent")} active`
-      : inFlight ? " · Execution unconfirmed" : "");
-    if (operating.innerHTML !== text.outerHTML) operating.replaceChildren(text);
+    if (fleetStatus.innerHTML !== label.outerHTML) fleetStatus.replaceChildren(label);
+    const count = workingAgents(overview).length;
+    const activity = !current || (!count && overview.partialAgents.length) ? "Activity unavailable"
+      : !count && (overview.summary.unconfirmed || overview.working.length) ? "Execution unconfirmed" : workingLabel(count);
+    if (workingLink.textContent !== activity) workingLink.textContent = activity;
     pauseControl.textContent = saving ? "Saving…" : pauseKnown ? paused ? "Resume operations" : "Pause operations" : "Pause status unavailable";
     pauseControl.setAttribute("aria-disabled", String(saving || !pauseKnown));
     autopilotControl.hidden = pauseKnown && !paused && !stale("fleet") && fleet?.agents.length === 0;
@@ -316,7 +317,7 @@ export async function mountHome(root) {
     const summary = overview?.summary;
     const number = n => oldOverview || (partial && !n) ? "—" : String(n ?? "—");
     const totals = el("dl", "owner-home-counts",
-      metric("Working", number(confirmed.length), summary?.running > confirmed.length ? "Confirmed observations" : "Assignments"),
+      metric("Working", number(workingAgents(overview).length), "Agents"),
       metric("Queued", number(summary?.queued), "Due"),
       metric("Scheduled", number(summary?.scheduled), "Upcoming"));
     const dispatcher = overview?.dispatcher;
@@ -532,4 +533,10 @@ export async function mountHome(root) {
   });
   window.addEventListener("focus", refresh);
   await refresh();
+  observeWorking((agents, data) => {
+    sources.set("overview", { value: data, stale: !data || data.stale === true, at: Date.now() });
+    renderHeader();
+    renderActivity();
+    scheduleFreshness();
+  });
 }

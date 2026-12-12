@@ -1,5 +1,6 @@
 const navigation = [
   ["Home", "/workspace", "home"],
+  ["Live", "/live", "activity"],
   ["Chief of Staff", "/chief", "chief"],
   ["Agents", "/agents", "agents"],
   ["Finance", "/finance", "finance"],

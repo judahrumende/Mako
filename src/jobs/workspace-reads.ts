@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { loadAgent, stateFile } from "../local-config.js";
-import { JobStore, conversationJobPrefix, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { JobStore, conversationJobPrefix, executionFreshMs, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { jobExecutionEvidence, readEvidence, preserveEvidenceCoverage, type ExecutionJob } from "./job-execution-evidence.js";
@@ -450,15 +450,23 @@ export function workspaceActivity(at?: number) {
           state: "queued" as const, agentId, agentName, conversationId: message.conversationId,
           ...unlinkedTurnEvidence(message, checkedAt),
         }));
-        const active = [...read(`state='running' OR (state='queued' AND due_at<=${checkedAt})`,
-          "CASE WHEN state='running' THEN 0 ELSE 1 END,dueAt ASC,id", 30).map(present), ...pending];
+        const claims = read(`state='running' OR (state='queued' AND due_at<=${checkedAt})`,
+          "CASE WHEN state='running' THEN 0 ELSE 1 END,dueAt ASC,id", 30);
+        const active = [...claims.map(present), ...pending];
         const running = active.filter(row => row.state === "running");
         const freshJob = running.find(row => row.fresh);
+        const claim = claims.find(row => row.id === freshJob?.id);
+        const working = dispatcherState !== "paused" && freshJob && claim?.leaseUntil != null && freshJob.lastObservedAt != null
+          ? [{ ...freshJob, avatar: config.avatar ?? config.chiefProfile?.avatar,
+              expiresAt: Math.min(claim.leaseUntil, freshJob.lastObservedAt + executionFreshMs) }] : [];
         const usageReviewCount = hasTable(db, "provider_usage") ? usageToReview(db, freshJob).length : 0;
         const recent = read("state IN ('succeeded','failed')", "finishedAt IS NULL, finishedAt DESC, dueAt DESC, id DESC", 8).map(present);
         const review = read("state='needs_review'", "dueAt ASC,id", 30).map(present);
         const scheduled = read(`state='queued' AND due_at>${checkedAt}`, "dueAt ASC,id", 30).map(present);
         const schedules = jobs.eligibleSchedules();
+        const upcoming = dispatcherState === "paused" ? [] : [
+          scheduled[0]?.dueAt, schedules.find(row => row.dueAt > checkedAt)?.dueAt,
+        ].filter((at): at is number => at !== undefined);
         const nextJob = jobs.next();
         const next = [
           ...(nextJob ? [{ kind: "job" as const, id: nextJob.id, title: visibleJobPrompt(db, nextJob).slice(0, 96), dueAt: nextJob.dueAt }] : []),
@@ -474,7 +482,7 @@ export function workspaceActivity(at?: number) {
         const failed = byState("failed");
         const pendingCount = countUndispatchedConversationMessages(db, agentId);
         const runningCount = running.filter(row => row.fresh).length;
-        return { dispatcher, active, recent, review, scheduled, next, days, usageReviewCount, counts: {
+        return { dispatcher, working, upcoming, active, recent, review, scheduled, next, days, usageReviewCount, counts: {
           running: runningCount, unconfirmed: (byState("running")?.count ?? 0) - runningCount,
           queued: (queued?.count ?? 0) - (queued?.scheduled ?? 0) + pendingCount,
           scheduled: (queued?.scheduled ?? 0) + schedules.length,
@@ -513,6 +521,8 @@ export function workspaceActivity(at?: number) {
       : state === "manual" ? "Explicit job launch required."
       : state === "paused" ? agentDispatchers.find(row => row.pauseReason)?.pauseReason ?? undefined : undefined };
   return { checkedAt, summary, dispatcher, partial,
+    working: agents.flatMap(row => row.working).sort((a, b) => a.agentId.localeCompare(b.agentId)),
+    nextScheduledAt: partial.length ? null : agents.flatMap(row => row.upcoming).sort((a, b) => a - b)[0] ?? null,
     chargeReviews: agents.filter(row => row.usageReviewCount > 0).map(row => ({
       agentId: row.dispatcher.agentId, agentName: row.dispatcher.agentName, count: row.usageReviewCount })),
     next: agents.flatMap(row => row.next).sort((a, b) => a.dueAt - b.dueAt)[0] ?? null,
