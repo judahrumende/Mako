@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notificationHistory, recordNotifications, type WorkspaceNotification } from "../dashboard/workspace-notifications.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { getRevenueGoals } from "../dashboard/revenue-goals.js";
+import { createConfiguredAgent } from "../local-config.js";
+import { withFinance } from "../manual-finance.js";
 
 let home: string;
 beforeEach(() => {
@@ -11,8 +14,25 @@ beforeEach(() => {
   vi.stubEnv("ARCHIPELAGO_HOME", home);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
+});
+
+it("dates a revenue milestone at the first qualifying receipt and removes it on reversal", async () => {
+  const start = Date.parse("2026-12-10T12:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review catalogs.", openRouterKey: "fixture" });
+  clock.mockReturnValue(start + 3000);
+  withFinance(finance => {
+    for (const i of [3, 1, 2]) {
+      finance.confirm({ reference: `AP0${i}`, agent: "alpha", statementId: `bank-${i}`,
+        amountCents: i === 3 ? 100 : 50000, receivedAt: start + i * 1000 });
+    }
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ status: "met", achievedAt: start + 2000 });
+    finance.reverse("AP02", "alpha", "Correction");
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ achievedAt: null });
+  });
 });
 
 const decision: WorkspaceNotification = {

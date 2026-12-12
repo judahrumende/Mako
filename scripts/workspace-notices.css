@@ -18,6 +18,25 @@
   text-decoration: underline;
 }
 
+.ws-notice-payment .ws-number {
+  color: var(--ac-success);
+  font-size: 1.125rem;
+}
+
+.ws-notice-milestone [data-icon] {
+  color: var(--ac-attention);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ws-notice-milestone [data-icon] {
+    animation: milestone-arrival 460ms ease-out;
+  }
+}
+
+@keyframes milestone-arrival {
+  50% { transform: scale(1.3) rotate(-12deg); }
+}
+
 .workspace-ui .ws-bell {
   position: relative;
   font-size: 1.25rem;

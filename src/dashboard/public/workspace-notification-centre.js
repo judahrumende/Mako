@@ -1,4 +1,4 @@
-import { action, dialog, iconButton, meta, row, stack } from "./workspace-library.js";
+import { action, dialog, iconButton, meta, row, stack, toggle } from "./workspace-library.js";
 import { hideNotice, notify } from "./workspace-notices.js";
 import { el, get, link, localTime } from "./workspace-ui.js";
 
@@ -8,7 +8,49 @@ const headings = {
   milestone: "Milestones", customer: "New customers",
 };
 
+function notificationSounds() {
+  const key = "archipelago.notificationSounds";
+  const cues = { payment: [660, 880], milestone: [880, 1320], decision: [520, 390] };
+  let enabled = false;
+  let audio;
+  try { enabled = localStorage.getItem(key) === "on"; } catch {}
+
+  function unlock() {
+    if (!enabled || !window.AudioContext) return;
+    try {
+      audio ??= new AudioContext();
+      if (audio.state === "suspended") void audio.resume().catch(() => {});
+    } catch {}
+  }
+  document.addEventListener("click", unlock);
+  document.addEventListener("keydown", unlock);
+
+  const control = toggle("Notification sounds", enabled, checked => {
+    enabled = checked;
+    try { localStorage.setItem(key, enabled ? "on" : "off"); } catch {}
+    unlock();
+  }, "switch");
+
+  function play(kind) {
+    if (!enabled || !cues[kind] || audio?.state !== "running") return;
+    const [from, to] = cues[kind];
+    const start = audio.currentTime + (kind === "milestone" ? 0.2 : 0);
+    const tone = audio.createOscillator();
+    const gain = audio.createGain();
+    tone.frequency.value = from;
+    tone.frequency.exponentialRampToValueAtTime(to, start + 0.12);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.055, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + 0.25);
+  }
+  return { control, play };
+}
+
 export function notificationBell() {
+  const sounds = notificationSounds();
   const bell = iconButton("bell", "Notifications", open);
   bell.className = "ws-icon-control ws-bell";
   bell.setAttribute("aria-haspopup", "dialog");
@@ -28,7 +70,7 @@ export function notificationBell() {
 
   function open() {
     input.value = "";
-    const modal = dialog("Notifications", input, error, list);
+    const modal = dialog("Notifications", input, sounds.control, error, list);
     modal.addEventListener("close", () => bell.focus({ preventScroll: true }));
     input.focus();
     render();
@@ -103,16 +145,30 @@ export function notificationBell() {
       bell.title = bell.dataset.label = `Notifications, ${next.unread} unread`;
       bell.setAttribute("aria-label", bell.title);
       if (JSON.stringify(history) === JSON.stringify(next)) return;
+      const previous = new Set(history?.items.map(item => item.id));
+      const announced = new Set();
+      const initial = !history;
       history = next;
       for (const item of history.items) {
-        if (item.kind !== "decision" && item.kind !== "critical") continue;
         const id = `history:${item.id}`;
+        if (item.kind !== "decision" && item.kind !== "critical") {
+          if (initial || previous.has(item.id) || item.dismissed || item.read || item.resolved ||
+              announced.has(item.kind) || Date.now() - item.occurredAt > 60000) continue;
+          announced.add(item.kind);
+          notify({ ...item, id, onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
+          sounds.play(item.kind);
+          continue;
+        }
         if (item.dismissed || item.resolved) {
           if (visible.delete(id)) hideNotice(id);
         } else if (!visible.has(id)) {
           visible.add(id);
           notify({ ...item, id, kind: "critical",
             onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
+          if (!initial && !previous.has(item.id) && !announced.has(item.kind)) {
+            announced.add(item.kind);
+            sounds.play(item.kind);
+          }
         }
       }
       render();
