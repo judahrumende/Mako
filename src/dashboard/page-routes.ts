@@ -11,6 +11,7 @@ const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
   ["/workspace-live-feed.js", { file: "workspace-live-feed.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-markers.js", { file: "workspace-markers.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-live-fullscreen.js", { file: "workspace-live-fullscreen.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-watchlist.js", { file: "workspace-watchlist.js", type: "text/javascript; charset=utf-8" }],
   ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],

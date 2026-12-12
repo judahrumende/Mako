@@ -36,10 +36,12 @@ function render() {
   if (status.textContent !== message) status.textContent = message;
 
   const nodes = [...list.children];
+  const visible = new Set(events.map(event => event.id));
   const edge = list.getBoundingClientRect().top;
-  const anchor = list.scrollTop > 0 && nodes.find(node => node.getBoundingClientRect().bottom > edge);
+  const anchor = list.scrollTop > 0 && nodes.find(node => visible.has(node.dataset.id) && node.getBoundingClientRect().bottom > edge);
   const top = anchor && anchor.getBoundingClientRect().top - edge;
   const previous = new Map(nodes.map(node => [node.dataset.id, node]));
+  for (const [id, node] of previous) if (!visible.has(id)) node.remove();
   for (const [index, event] of events.entries()) {
     let node = previous.get(event.id);
     if (!node) {
@@ -54,10 +56,8 @@ function render() {
     const text = event.category === "Money" ? `${event.label} · ${aud(event.amountCents)}` : event.label;
     const label = node.querySelector("span");
     if (label.textContent !== text) label.textContent = text;
-    previous.delete(event.id);
     if (list.children[index] !== node) list.insertBefore(node, list.children[index] ?? null);
   }
-  for (const node of previous.values()) node.remove();
   if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - top;
 }
 
@@ -78,16 +78,23 @@ async function refresh() {
     for (const category of ["Money", "Agents", "Customers"]) {
       if (!data.unavailable.includes(category)) confirmed.set(category, data.checkedAt);
     }
-    if (snapshot && data.unavailable.length) {
-      const current = new Set(data.events.map(event => event.id));
-      const retained = snapshot.events.filter(event => data.unavailable.includes(event.category) && !current.has(event.id));
-      const sorted = data.events.concat(retained).sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
-      const counts = new Map();
-      data.events = sorted.filter(({ category }) => {
-        counts.set(category, (counts.get(category) ?? 0) + 1);
-        return counts.get(category) <= data.limit;
-      });
+    const focused = document.activeElement.closest("#feed-events li")?.dataset.id;
+    const events = new Map(data.events.map(event => [event.id, event]));
+    for (const event of snapshot?.events ?? []) {
+      if (!events.has(event.id) && (event.id === focused || data.unavailable.includes(event.category))) {
+        events.set(event.id, event);
+      }
     }
+    const sorted = [...events.values()].sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+    const counts = new Map();
+    const pinned = events.get(focused);
+    if (pinned) counts.set(pinned.category, 1);
+    data.events = sorted.filter(event => {
+      if (event === pinned) return true;
+      const count = (counts.get(event.category) ?? 0) + 1;
+      counts.set(event.category, count);
+      return count <= data.limit;
+    });
     snapshot = data;
     offline = false;
   } catch {
