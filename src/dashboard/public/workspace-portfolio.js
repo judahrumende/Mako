@@ -1,12 +1,13 @@
 import { observeChiefOverview } from "./workspace-activity.js";
-import { mountComparison, svg } from "./workspace-comparison.js";
+import { mountComparison } from "./workspace-comparison.js";
 import { meta, segments, stack } from "./workspace-library.js";
 import { preference, remember } from "./workspace-live-preferences.js";
 import { setNumber } from "./workspace-numbers.js";
 import { financialMarkers } from "./workspace-markers.js";
-import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
+import { chartValues, extent, money, percent, steps, svg } from "./workspace-live-chart.js";
+import { el, get, link, recordedTime } from "./workspace-ui.js";
 
-const money = cents => cents == null ? "Unavailable" : aud(cents);
+const values = chartValues();
 const format = { style: "currency", currency: "AUD", currencyDisplay: "code" };
 const metrics = { "Tracked funds": "fundsCents", "Confirmed revenue": "revenueCents", Profit: "profitCents" };
 const day = 86_400_000;
@@ -46,7 +47,6 @@ const readout = el("span", "live-readout");
 const scale = el("div", "live-scale");
 const axis = el("div", "live-axis");
 const chart = el("div", "live-plot", graph, endpoint, cursor, vertical, horizontal, scale, readout);
-const markers = financialMarkers(chart);
 const coverage = meta("Checking financial history…");
 coverage.setAttribute("role", "status");
 const profitReason = "Profit unavailable. Expenses and currency conversions are not fully reconciled.";
@@ -68,7 +68,8 @@ const timeframes = segments("Timeframe", Object.keys(periods), period, choice =>
   remember("period", period);
   reset();
 });
-const single = el("div", "", chart, axis, markers.panel);
+const markers = financialMarkers(chart, metricsControl);
+const single = el("div", "", chart, axis, markers.panel, values.panel);
 const surface = { cursor, vertical, horizontal, readout };
 portfolio.append(metricsControl, amount, summary, mountComparison(single, bindInspection), single, timeframes, coverage, details);
 
@@ -84,13 +85,7 @@ function plot(data, field) {
   const end = data.checkedAt;
   const span = end - start;
   const points = data.series.filter(p => p.at >= start);
-  let low = data[field];
-  let high = low;
-  for (const point of points) {
-    if (point[field] == null) continue;
-    low = Math.min(low, point[field]);
-    high = Math.max(high, point[field]);
-  }
+  const { low, high } = extent([points], field, data[field]);
   const x = at => span ? 100 * (at - start) / span : 100;
   const y = value => high === low ? 50 : 90 - 74 * (value - low) / (high - low);
   const name = `${metric} · ${period}`;
@@ -100,20 +95,11 @@ function plot(data, field) {
   gradient.append(svg("stop", { offset: 0, "stop-color": "currentColor", "stop-opacity": .2 }),
     svg("stop", { offset: 1, "stop-color": "currentColor", "stop-opacity": .01 }));
   image.append(gradient);
-  let line = "";
-  let left;
-  for (const [index, point] of points.entries()) {
-    const value = point[field];
-    if (value == null) continue;
-    const right = x(point.at);
-    if (!line) left = right;
-    line += line ? `H${right}V${y(value)}` : `M${left} ${y(value)}`;
-    if (points[index + 1]?.[field] == null) {
-      image.append(svg("path", { d: `${line}V100H${left}Z`, fill: "url(#portfolio-fill)" }),
-        svg("path", { d: line, stroke: "currentColor" }));
-      line = "";
-    }
+  for (const { line, left } of steps(points, field, x, y)) {
+    image.append(svg("path", { d: `${line}V100H${left}Z`, fill: "url(#portfolio-fill)" }),
+      svg("path", { d: line, stroke: "currentColor" }));
   }
+  values.update(name, [{ name: metric, series: points }], field, money);
   graph.replaceChildren(image);
   endpoint.hidden = stale;
   endpoint.style.top = `${y(data[field])}%`;
@@ -184,7 +170,7 @@ function render({ metricChanged = false, previous } = {}) {
   });
   summary.replaceChildren();
   chart.toggleAttribute("data-changed", previous != null && previous !== value);
-  chart.hidden = axis.hidden = value == null;
+  values.panel.hidden = chart.hidden = axis.hidden = value == null;
   if (chart.hidden) {
     clearInspection();
     markers.clear();
@@ -197,10 +183,8 @@ function render({ metricChanged = false, previous } = {}) {
     portfolio.dataset.trend = gain > 0 ? "gain" : gain < 0 ? "loss" : "neutral";
     if (value != null) plot(data, field);
     if (metric === "Tracked funds") {
-      const percent = data.performancePercent === null ? "Percentage unavailable"
-        : `${data.performancePercent.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
       summary.append(
-        el("span", "live-performance", `Funds performance ${gain > 0 ? "+" : ""}${money(gain)} · ${percent}`),
+        el("span", "live-performance", `Funds performance ${gain > 0 ? "+" : ""}${money(gain)} · ${percent(data.performancePercent)}`),
         meta(`Change ${money(data.changeCents)} · Opening funds ${money(data.openingCents)}`),
         meta(`Confirmed revenue ${money(data.revenueCents)} · ${range}`));
     } else {

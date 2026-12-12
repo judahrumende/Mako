@@ -130,7 +130,7 @@ try {
     Date.now = clock;
   }
   await page.goto(`${origin}/live?business=studio`);
-  await page.getByText(/Opening funds unavailable/).waitFor();
+  await page.getByText(/Partial history. Opening funds unavailable/).waitFor();
   await metric.getByRole("button", { name: "Confirmed revenue" }).click();
   await page.getByRole("img", { name: /^AUD\s0.00$/ }).waitFor();
   assert.equal(await page.getByRole("group", { name: "Financial events" }).count(), 0);
@@ -182,7 +182,18 @@ try {
     await preview.getByRole("link", { name: "Invoice" }).click();
     await page.getByText(`Invoice ${order.invoiceId}`, { exact: false }).first().waitFor();
   }
+  await visit(390, "dark");
+  await markers.getByRole("button", { name: /Payment.*12\.50/ }).press("Enter");
+  const jobLink = preview.getByRole("link", { name: "Open job" });
+  await jobLink.focus();
+  withFinance(finance => finance.saveBudget({ seedCents: 59000, reserveCents: 1000, reinvestPercent: 50, minimumReturnPercent: 200 }));
+  await markers.getByRole("button", { name: /Deposit.*10\.00/ }).waitFor();
+  assert.ok(await jobLink.evaluate(node => document.activeElement === node));
+  const milestone = markers.getByRole("button", { name: /Revenue milestone/ });
+  await milestone.press("Enter");
   await orders.reverse(order.id, "Refund");
+  await milestone.waitFor({ state: "hidden" });
+  assert.ok(await markers.evaluate(group => group.contains(document.activeElement)));
   await visit(390, "dark");
   await markers.getByRole("button", { name: /Payment reversed.*12\.50/ }).focus();
   assert.equal(await markers.getByRole("button", { name: /Revenue milestone/ }).count(), 0);

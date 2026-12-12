@@ -35,6 +35,33 @@ it("dates a revenue milestone at the first qualifying receipt and removes it on 
   });
 });
 
+it("counts the attributed gross sale once and deducts a standalone refund before dating the qualifying receipt", async () => {
+  const start = Date.parse("2026-12-10T12:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review catalogs.", openRouterKey: "fixture" });
+  clock.mockReturnValue(start + 3000);
+  withFinance(finance => {
+    const sale = { reference: "AP01", merchantReference: "checkout", transactionId: "tx1",
+      grossCents: 100000, feeCents: 100, verifiedAt: start };
+    finance.bindCardRoute({ ...sale, agent: "alpha", amountCents: 100000 });
+    const batch = { batchId: "batch", statementId: "deposit", amountCents: 99900, receivedAt: start + 1000, rows: [sale] };
+    finance.settleCardBatch(batch);
+    finance.settleCardBatch(batch);
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ collectedAud: 1000, achievedAt: start + 1000 });
+    finance.recordCardAdjustment({ statementId: "adjustment", reference: "AP01", receivedAt: start + 2000,
+      evidence: "Verified debit", refundCents: 1000, feeCents: 50 });
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ collectedAud: 990, achievedAt: null });
+    finance.confirm({ reference: "AP02", agent: "alpha", statementId: "bank", amountCents: 1000, receivedAt: start + 3000 });
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ collectedAud: 1000, achievedAt: start + 3000 });
+    const next = { ...sale, reference: "AP03", merchantReference: "second", transactionId: "tx2", grossCents: 2000 };
+    finance.bindCardRoute({ ...next, agent: "alpha", amountCents: 2000 });
+    finance.settleCardBatch({ batchId: "second", statementId: "netted", amountCents: 850, receivedAt: start + 3000, rows: [next],
+      adjustments: [{ reference: "AP01", statementId: "refund", refundCents: 1000, feeCents: 50, evidence: "Verified debit" }] });
+    expect(getRevenueGoals().milestones[0]).toMatchObject({ collectedAud: 1010, achievedAt: start + 3000 });
+  });
+});
+
 const decision: WorkspaceNotification = {
   id: "proposal:one", kind: "decision", message: "Review Coral",
   occurredAt: 1750000000000, reviewUrl: "/inbox/worker-proposals/one",

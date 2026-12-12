@@ -18,6 +18,21 @@
   text-decoration: underline;
 }
 
+@media (pointer: coarse) {
+  [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button],
+  [data-sonner-toast] a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+    padding-inline-start: 48px;
+    --toast-close-button-transform: translate(0, 0);
+  }
+}
+
 .ws-notice-payment .ws-number {
   color: var(--ac-success);
   font-size: 1.125rem;

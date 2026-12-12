@@ -14,8 +14,9 @@ try {
       await context.addInitScript(value => localStorage.setItem("archipelago.theme", value), theme);
       const page = await context.newPage();
       page.setDefaultTimeout(4000);
+      page.setDefaultNavigationTimeout(20000);
       await page.goto(`${origin}/settings`);
-      const bell = count => page.getByRole("button", { name: `Notifications, ${count} unread`, exact: true });
+      const bell = count => page.getByRole("button", { name: `Notifications, ${count} unread`, exact: true, includeHidden: true });
       const modal = page.getByRole("dialog", { name: "Notifications", exact: true });
       const search = modal.getByRole("searchbox", { name: "Search notifications" });
       await bell(0).waitFor();
@@ -43,13 +44,29 @@ try {
       await modal.getByRole("heading", { name: "Decisions" }).waitFor();
       await modal.getByRole("heading", { name: "New customers" }).waitFor();
       await search.fill(customer.message);
-      await modal.getByRole("button", { name: "Mark as read" }).click();
+      const dismiss = modal.getByRole("button", { name: "Dismiss", exact: true });
+      const markRead = modal.getByRole("button", { name: "Mark as read" });
+      for (const [index, control] of [dismiss, markRead].entries()) {
+        await control.focus();
+        recordNotifications([{ ...customer, id: `other:${name}:${index}`, message: `Other ${index}` }]);
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await bell(3 + index).waitFor({ state: "attached" });
+        assert.ok(await control.evaluate(node => node === document.activeElement));
+      }
+      await markRead.press("Enter");
       await modal.getByText(/· Read$/).waitFor();
+      assert.ok(await modal.getByRole("link", { name: customer.message }).evaluate(node => node === document.activeElement));
+      await search.fill("Other");
+      for (const count of [2, 1]) {
+        await markRead.first().click();
+        await bell(count).waitFor({ state: "attached" });
+      }
       await search.fill("unknown");
       await modal.getByText("No matching notifications.").waitFor();
       await search.fill(decision.message.toUpperCase());
-      await modal.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await dismiss.press("Enter");
       await modal.getByText(/Dismissed.*Pending/).waitFor();
+      assert.ok(await modal.getByRole("link", { name: decision.message }).evaluate(node => node === document.activeElement));
       await page.keyboard.press("Escape");
       await modal.waitFor({ state: "hidden" });
       assert.ok(await bell(1).evaluate(node => node === document.activeElement));

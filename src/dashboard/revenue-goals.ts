@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { agentIds } from "../fleet-paths.js";
-import { readFinanceRecords } from "../manual-finance.js";
+import { financeHistory } from "../finance-history.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
 
 const [week, month, halfYear, year] = milestones;
@@ -75,6 +75,21 @@ function readSettings(firstAgentAt: number | null, readOnly: boolean) {
 export function getRevenueGoals(now = Date.now(), { readOnly = false } = {}) {
   let firstAgentAt: number | null = null;
   let historyComplete = true;
+  const sales = new Map<string, { agent: string; settledAt: number; amountCents: bigint }>();
+  try {
+    const { snapshot, ordered } = financeHistory(now);
+    if (snapshot && !snapshot.paymentEvidenceAvailable) historyComplete = false;
+    for (const event of ordered) {
+      if (event.type !== "payment" && event.type !== "reversal") continue;
+      if (!event.reference || !event.agentId) continue;
+      const sale = sales.get(event.reference) ?? { agent: event.agentId, settledAt: 0, amountCents: 0n };
+      if (event.type === "payment") sale.settledAt = event.receivedAt ?? event.at;
+      sale.amountCents += BigInt(event.amountCents);
+      sales.set(event.reference, sale);
+    }
+  } catch {
+    historyComplete = false;
+  }
   const agents = agentIds().map(id => {
     const directory = agentDirectory(id);
     const collected: { settledAt: number; amountCents: bigint }[] = [];
@@ -83,9 +98,9 @@ export function getRevenueGoals(now = Date.now(), { readOnly = false } = {}) {
       const createdAt = config.createdAt ?? Math.floor(fs.statSync(directory).birthtimeMs);
       if (createdAt > 0 && createdAt <= now) firstAgentAt = Math.min(firstAgentAt ?? createdAt, createdAt);
       else historyComplete = false;
-      for (const invoice of readFinanceRecords(finance => finance.receipts(id)) ?? []) {
-        if (invoice.receivedAt > now) continue;
-        collected.push({ settledAt: Math.max(createdAt, invoice.receivedAt), amountCents: BigInt(invoice.amountCents) });
+      for (const sale of sales.values()) {
+        if (sale.agent !== id || sale.settledAt > now || sale.amountCents <= 0n) continue;
+        collected.push({ settledAt: Math.max(createdAt, sale.settledAt), amountCents: sale.amountCents });
       }
     } catch {
       historyComplete = false;

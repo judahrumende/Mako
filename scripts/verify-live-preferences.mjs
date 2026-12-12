@@ -57,6 +57,16 @@ try {
       const preview = main.getByRole("region", { name: "Event details" });
       await preview.getByText("Financial record").click();
       await preview.getByText("AP01", { exact: true }).waitFor();
+      if (theme === "dark" && width === 1440) {
+        const summary = preview.getByText("Financial record");
+        await summary.focus();
+        withFinance(f => f.confirm({ agent: "alpha", reference: "AP02", amountCents: 700,
+          statementId: "AP02", receivedAt: Date.now() }));
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await button(/Payment.*7\.00/).waitFor({ timeout: 12000 });
+        assert.ok(await summary.evaluate(node => document.activeElement === node));
+        assert.ok(await preview.getByText("AP01", { exact: true }).isVisible());
+      }
       if (process.env.EVIDENCE) {
         await page.evaluate(() => window.scrollTo(0, 0));
         await page.screenshot({ path: `${process.env.EVIDENCE}/${engine.name()}-${theme}-${width}.png`, fullPage: true });
@@ -112,8 +122,12 @@ try {
       assert.equal(await compared("beta").isChecked(), true);
       const worker = agentDirectory("alpha");
       const removed = `${fixture.fleet}/removed`;
+      await button(/alpha/).focus();
       await rename(worker, removed);
       try {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await button(/alpha/).waitFor({ state: "hidden", timeout: 12000 });
+        assert.ok(await button(/All businesses/).evaluate(node => document.activeElement === node));
         await page.goto(live);
         await button(/All businesses/, true).waitFor();
         assert.equal(await compared("beta").isChecked(), true);

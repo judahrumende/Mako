@@ -14,6 +14,7 @@ const assets = new Map([
   ["/workspace-markers.js", { file: "workspace-markers.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-live-fullscreen.js", { file: "workspace-live-fullscreen.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-watchlist.js", { file: "workspace-watchlist.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-live-chart.js", { file: "workspace-live-chart.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-comparison.js", { file: "workspace-comparison.js", type: "text/javascript; charset=utf-8" }],
   ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
