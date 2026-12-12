@@ -1,3 +1,26 @@
+html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscreen { display: none; }
+[data-spectator] body.workspace-ui.ws-live { margin: 0; }
+[data-spectator] :is(#ws-rail, #ws-sidebar-slot, #ws-rail-tooltip, .ws-toolbar, .skip-link) { display: none; }
+[data-spectator] .ws-content { padding-block-start: var(--space-3); max-width: none; }
+[data-spectator] .ws-heading {
+  padding-inline-end: 9rem;
+  margin-bottom: var(--space-3);
+  align-items: center;
+}
+[data-spectator=idle] :is(#live-fullscreen, .ar-segments button:not([aria-pressed=true])) {
+  opacity: 0;
+  pointer-events: none;
+}
+[data-spectator=idle] .ar-segments { background: transparent; }
+[data-spectator=idle] .ar-segments button[aria-pressed=true] {
+  background: transparent;
+  box-shadow: none;
+}
+[data-spectator] #live-fullscreen {
+  position: fixed;
+  inset: var(--space-2) var(--space-3) auto auto;
+  z-index: var(--layer-sticky);
+}
 #live-layout:not([hidden]) {
   display: grid;
   gap: var(--space-6);
@@ -205,4 +228,9 @@
     grid-template-areas: "portfolio working" "watchlist working" "feed feed";
     grid-template-columns: minmax(0, 7fr) minmax(18rem, 3fr);
   }
+  [data-spectator] #live-layout:not([hidden]) {
+    grid-template-areas: "portfolio working" "feed feed" "watchlist watchlist";
+    gap: var(--space-3);
+  }
+  [data-spectator] #working { max-height: 65vh; overflow-y: auto; }
 }
