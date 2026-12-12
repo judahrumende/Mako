@@ -113,7 +113,7 @@ Lead with the total in medium Geist, tabular figures and near-white ink. Keep it
 
 Keep the mapping stable across date filters. Let legends wrap on mobile. Pair each colour with text and keep primary actions neutral. Status marks use their own named roles, including mint for success and coral for failure.
 
-Home uses the same chart for completed jobs in cyan and failed jobs in pink over seven UTC days. Hide the chart for incomplete, stale or empty history and retain the recorded results and availability message. Finance uses cyan for confirmed receipts. Keep the 246-operation example in the library only.
+Home lists recent results and links the confirmed working count to Live. Keep the weekly job outcome chart in Chief activity and the monthly receipt calendar in Finance. Finance uses cyan for confirmed receipts. Keep the 246-operation example in the library only.
 
 ## Layout
 
