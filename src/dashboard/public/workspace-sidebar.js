@@ -1,7 +1,7 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { mountCommand } from "./workspace-command.js";
 import { agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, primary, readPendingRun, workspaceIcon as svgIcon } from "./workspace-ui.js";
-import { observeChiefOverview, teamStatus } from "./workspace-activity.js";
+import { observeChiefOverview, observeWorking, teamStatus, workingLabel } from "./workspace-activity.js";
 
 const storageKey = "archipelago.sidebar.records.v1";
 const agentPattern = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -496,6 +496,15 @@ export function initializeSidebar(sidebar) {
   }
   window.addEventListener("focus", refreshWhenVisible);
   document.addEventListener("visibilitychange", refreshWhenVisible);
+  const liveLinks = document.querySelectorAll('.ws-navigation a[href="/live"]');
+  observeWorking(agents => {
+    const label = agents.length ? `Live · ${workingLabel(agents.length)}` : "Live";
+    for (const item of liveLinks) {
+      item.toggleAttribute("data-working", agents.length > 0);
+      item.setAttribute("aria-label", label);
+      item.dataset.label = label;
+    }
+  });
   observeChiefOverview(data => {
     chiefOverview = data;
     renderChief();
