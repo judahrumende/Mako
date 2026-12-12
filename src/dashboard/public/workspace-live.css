@@ -10,17 +10,76 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.live-funds { font-size: clamp(1.625rem, 4vw, 3rem); font-weight: 500; }
+#portfolio .ar-segments { max-width: 100%; margin-bottom: var(--space-3); }
+#portfolio .ar-segments .ar-action { min-height: 2rem; white-space: nowrap; flex: auto; }
+#portfolio .ar-stack { gap: var(--space-1); }
+#portfolio[data-trend=gain] { --trend: var(--success); }
+#portfolio[data-trend=loss] { --trend: var(--danger); }
+.live-funds { font-size: clamp(1.625rem, 4.5vw, 3.5rem); line-height: 1.15; font-weight: 500; letter-spacing: -.04em; }
+.live-performance { color: var(--trend); font-weight: 500; }
+.live-plot {
+  position: relative;
+  height: clamp(13rem, 34vh, 26rem);
+  margin: var(--space-3) 5px 0;
+  background: repeating-linear-gradient(transparent 0 calc(25% - 1px), var(--ws-line) calc(25% - 1px) 25%);
+}
+.live-graph, .live-cursor { position: absolute; inset: 0; }
+.live-graph, .live-endpoint { color: var(--trend); }
 .live-plot svg {
   display: block;
   width: 100%;
-  height: clamp(10rem, 24vh, 18rem);
+  height: 100%;
   fill: none;
   stroke-width: 2;
 }
 .live-plot path { vector-effect: non-scaling-stroke; }
-.live-axis { display: flex; justify-content: space-between; gap: var(--space-3); }
+.live-cursor { cursor: crosshair; touch-action: pan-y; }
+.live-vertical, .live-horizontal, .live-endpoint, .live-readout, .live-scale {
+  position: absolute;
+  pointer-events: none;
+}
+.live-vertical { inset-block: 0; border-left: 1px dashed var(--ws-muted); }
+.live-horizontal { inset-inline: 0; border-top: 1px dashed var(--ws-muted); }
+.live-endpoint {
+  right: -4px;
+  margin-top: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 14%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-plot[data-changed] .live-endpoint { transition: top 180ms ease-out, color 180ms; }
+  .live-plot[data-changed] .live-graph svg { animation: live-update 180ms ease-out; }
+}
+@keyframes live-update { from { opacity: .7; } }
+.live-scale, .live-axis:not([hidden]) { display: flex; justify-content: space-between; gap: var(--space-3); }
+.live-scale { inset: 0 0 auto; }
+.live-scale :last-child { text-align: right; }
+.live-plot:has(.live-readout:not([hidden])) .live-scale { visibility: hidden; }
+.live-readout {
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 100%;
+  text-align: center;
+  font-size: var(--text-meta);
+  background: var(--ac-raised);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--ac-r-control);
+}
+.live-axis { margin: var(--space-2) 0 var(--space-4); }
 .live-axis :last-child { text-align: right; }
+@media (pointer: coarse) {
+  #portfolio .ar-segments .ar-action { min-height: var(--ac-touch); }
+}
+@media (max-width: 30em) {
+  #portfolio .ar-segments[aria-label=Metric] { display: grid; width: 100%; grid-template-columns: 1fr 1.25fr .7fr; align-items: stretch; }
+  #portfolio .ar-segments .ar-action { padding-inline: var(--space-1); white-space: normal; }
+  #portfolio .ar-segments[aria-label=Timeframe] { display: grid; width: 100%; grid-template-columns: repeat(4, 1fr); }
+}
 #portfolio details {
   margin-top: var(--space-3);
   font-size: var(--text-body-sm);
