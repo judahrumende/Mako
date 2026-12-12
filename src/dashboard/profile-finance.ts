@@ -32,8 +32,8 @@ function settledAmounts(agent: string | null) {
   }) ?? null;
 }
 
-function modelCosts(db: Database.Database) {
-  return db.prepare<[], {
+export function modelCosts(db: Database.Database, period?: { from: number; now: number }) {
+  return db.prepare<[{ start: string | null; end: string | null }], {
     confirmedNanos: number | null;
     estimatedNanos: number | null;
     reservedNanos: number | null;
@@ -49,8 +49,9 @@ function modelCosts(db: Database.Database) {
            COUNT(*) FILTER (WHERE u.status IN ('pending', 'unresolved')
              OR (u.provider <> 'chatgpt' AND u.cost_nanos IS NULL)) AS unresolved
     FROM provider_usage u LEFT JOIN usage_reconciliations r USING (attempt_id)
-    WHERE u.status <> 'rejected'
-  `).get() ?? null;
+    WHERE u.status <> 'rejected' AND (@start IS NULL OR u.started_at BETWEEN @start AND @end)
+  `).get({ start: period ? new Date(period.from).toISOString() : null,
+    end: period ? new Date(period.now).toISOString() : null }) ?? null;
 }
 
 export function profileFinance(db: Database.Database, id: string) {

@@ -67,6 +67,10 @@ export function growthAccounting(db: Database.Database) {
       jobId TEXT PRIMARY KEY, agentId TEXT NOT NULL UNIQUE, reference TEXT NOT NULL UNIQUE,
       amountCents INTEGER NOT NULL, actualCents INTEGER NOT NULL DEFAULT 0, evidence TEXT, closedAt INTEGER
     );
+    CREATE TABLE IF NOT EXISTS worker_cost_changes (
+      jobId TEXT NOT NULL, totalCents INTEGER NOT NULL, deltaCents INTEGER NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY(jobId,totalCents)
+    );
     CREATE TABLE IF NOT EXISTS growth_worker_releases (
       jobId TEXT PRIMARY KEY, agentId TEXT NOT NULL, reference TEXT NOT NULL,
       amountCents INTEGER NOT NULL, releasedAt INTEGER NOT NULL
@@ -240,11 +244,14 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       db.prepare(`DELETE FROM growth_worker_commitments
         WHERE jobId=? AND agentId=? AND actualCents=0 AND evidence IS NULL AND closedAt IS NULL`).run(jobId, agentId);
     },
-    recordWorkerCost(agentId: string, actualCents: number, evidence: string) {
+    recordWorkerCost: db.transaction((agentId: string, actualCents: number, evidence: string) => {
+      db.prepare(`INSERT INTO worker_cost_changes
+        SELECT jobId, ?, ? - actualCents, ? FROM growth_worker_commitments WHERE agentId=? AND actualCents<?`)
+        .run(actualCents, actualCents, Date.now(), agentId, actualCents);
       const result = db.prepare("UPDATE growth_worker_commitments SET actualCents=?,evidence=? WHERE agentId=? AND actualCents<=?")
         .run(actualCents, evidence, agentId, actualCents);
       if (!result.changes) throw new Error("Enter cumulative confirmed worker costs for an existing commitment.");
-    },
+    }).immediate,
     closeWorker(agentId: string) {
       db.prepare("UPDATE growth_worker_commitments SET closedAt=COALESCE(closedAt,?) WHERE agentId=?").run(Date.now(), agentId);
     },

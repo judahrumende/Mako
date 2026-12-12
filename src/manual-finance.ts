@@ -204,6 +204,29 @@ export function readFinanceOverview(agent: string | null) {
   }) ?? { bank: null, budget: baseBudget(), purchases: [] };
 }
 
+function initializeCapitalHistory(db: Database.Database) {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='capital_changes'").get()) return;
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS capital_changes (
+      id INTEGER PRIMARY KEY, at INTEGER NOT NULL, amountCents INTEGER NOT NULL, priorCosts INTEGER NOT NULL DEFAULT 0
+    )`);
+    const { sql } = financeReadSchema(db);
+    db.prepare(sql(`INSERT INTO capital_changes(at,amountCents,priorCosts)
+      SELECT ?,seedCents,
+        (SELECT COALESCE(SUM(actualCents),0) FROM purchase_requests WHERE status='paid') +
+        (SELECT COALESCE(SUM(actualCents),0) FROM growth_worker_commitments)
+      FROM purchase_budget WHERE NOT EXISTS (SELECT 1 FROM capital_changes)`)).run(Date.now());
+  }).immediate();
+}
+
+export function upgradeFinanceHistory() {
+  const file = financeFile();
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return;
+  checkFinanceFile(file, 0);
+  const db = new Database(file, { fileMustExist: true, timeout: 100 });
+  try { initializeCapitalHistory(db); } finally { db.close(); }
+}
+
 export function financeStore(db: Database.Database, beforeApproval?: () => void, cashFirst = false) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS bank_details (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL,
@@ -212,6 +235,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       abn TEXT NOT NULL, contact TEXT NOT NULL, gst TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS purchase_budget (id INTEGER PRIMARY KEY CHECK (id = 1), seedCents INTEGER NOT NULL,
       reserveCents INTEGER NOT NULL, reinvestPercent INTEGER NOT NULL, minimumReturnPercent INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS purchase_payments (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bank_receipts (reference TEXT PRIMARY KEY, agent TEXT NOT NULL,
       statementId TEXT UNIQUE NOT NULL, amountCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, confirmedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bank_reversals (reference TEXT PRIMARY KEY REFERENCES bank_receipts(reference),
@@ -225,6 +249,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
   const cards = cardSettlement(db);
   const purchase = db.prepare<[string], Purchase>("SELECT * FROM purchase_requests WHERE id = ?");
   const growth = growthAccounting(db);
+  initializeCapitalHistory(db);
   const { baseBudget, bank, businessIdentity, cashCapital } = financeOverview(db, growth);
 
   function budget() {
@@ -306,6 +331,10 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
             proposed.reserveShortfallCents > current.reserveShortfallCents) {
           throw new Error("This budget would leave existing growth commitments or the protected reserve unfunded.");
         }
+      }
+      const delta = seed - previous.seedCents;
+      if (!previous.configured || delta) {
+        db.prepare("INSERT INTO capital_changes(at,amountCents) VALUES (?,?)").run(Date.now(), delta);
       }
       db.prepare("INSERT OR REPLACE INTO purchase_budget VALUES (1, ?, ?, ?, ?)").run(seed, reserve, reinvest, minimumReturn);
     }).immediate,
@@ -390,6 +419,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
         }
       }
       db.prepare("UPDATE purchase_requests SET status = ?, actualCents = ? WHERE id = ?").run(status, actual, id);
+      if (status === "paid") db.prepare("INSERT INTO purchase_payments VALUES (?,?)").run(id, Date.now());
       return { ...row, status, actualCents: actual };
     }).immediate,
   };

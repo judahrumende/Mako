@@ -15,8 +15,10 @@ import { notificationRoutes } from "./workspace-notifications.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
 import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
+import { upgradeFinanceHistory } from "../manual-finance.js";
 
 export function createDashboardServer() {
+  try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
   const routes: RouteHandler[] = [notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];

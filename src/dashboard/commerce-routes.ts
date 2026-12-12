@@ -1,4 +1,6 @@
 import { salesService, salesDecisions } from "./sales-service.js";
+import { trackedFunds } from "../tracked-funds.js";
+import { isAgentId } from "../fleet-paths.js";
 import { growthService } from "../commerce/growth-service.js";
 import { compareSupplierExports } from "../skills/supplier-export.js";
 import type { checkoutSandbox } from "./checkout-sandbox.js";
@@ -105,6 +107,18 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       return sendJson(response, 400, { error: /^(Enter|Fill|Check|Choose|That|This|The|Supply|Unknown report|Report order)/.test(message)
         ? message : "Could not complete the payment action. Check the current state before retrying." });
     }
+  }
+  if (pathname === "/api/tracked-funds" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    const now = Date.now();
+    const from = Number(searchParams.get("from") ?? now - 86_400_000);
+    const agentId = searchParams.get("agent");
+    if (!Number.isSafeInteger(from) || from < 0 || from > now ||
+        (agentId !== null && (!isAgentId(agentId) || agentId === "chief-of-staff"))) {
+      return sendJson(response, 400, { error: "Choose a valid period and Business." });
+    }
+    try { return sendJson(response, 200, trackedFunds({ from, now, agentId })); }
+    catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
   }
   if (pathname === "/api/finance-receipts-trend" && request.method === "GET") {
     const days = searchParams.get("days");

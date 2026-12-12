@@ -1,4 +1,5 @@
 import { observeWorking } from "./workspace-activity.js";
+import "./workspace-portfolio.js";
 import { label, meta, stack, timeline } from "./workspace-library.js";
 import { executionPresentation } from "./workspace-run-activity.js";
 import { agentAvatar, agentSetupEmpty, el, get, jobPath, link, recordedTime, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";

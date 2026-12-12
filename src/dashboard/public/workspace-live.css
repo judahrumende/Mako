@@ -4,7 +4,28 @@
   grid-template-areas: "portfolio" "working" "watchlist" "feed";
   grid-template-columns: minmax(0, 1fr);
 }
-#portfolio { grid-area: portfolio; }
+#portfolio {
+  grid-area: portfolio;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.live-funds { font-size: clamp(1.625rem, 4vw, 3rem); font-weight: 500; }
+.live-plot svg {
+  display: block;
+  width: 100%;
+  height: clamp(10rem, 24vh, 18rem);
+  fill: none;
+  stroke-width: 2;
+}
+.live-plot path { vector-effect: non-scaling-stroke; }
+.live-axis { display: flex; justify-content: space-between; gap: var(--space-3); }
+.live-axis :last-child { text-align: right; }
+#portfolio details {
+  margin-top: var(--space-3);
+  font-size: var(--text-body-sm);
+  color: var(--ws-muted);
+}
 #working { grid-area: working; min-width: 0; }
 #watchlist { grid-area: watchlist; }
 #feed { grid-area: feed; }
