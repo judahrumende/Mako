@@ -10,6 +10,7 @@ const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
   ["/workspace-live-feed.js", { file: "workspace-live-feed.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-live-fullscreen.js", { file: "workspace-live-fullscreen.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-watchlist.js", { file: "workspace-watchlist.js", type: "text/javascript; charset=utf-8" }],
   ["/workspace-comparison.js", { file: "workspace-comparison.js", type: "text/javascript; charset=utf-8" }],
   ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
