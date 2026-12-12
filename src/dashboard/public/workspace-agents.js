@@ -7,6 +7,7 @@ import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gm
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
 import { createChatPages } from "./workspace-chat-pages.js";
+import { profileUrl } from "./profile-navigation.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
   ["idle", "Idle"], ["paused", "Paused"], ["attention", "Needs review"]];
@@ -219,7 +220,7 @@ export async function mountAgents(root) {
     if (waiting) return `${waiting} waiting`;
     return agentStatus(agent).textContent;
   }
-  const avatar = agent => agentAvatar(agent, agent.id === "chief-of-staff" ? overview?.profile?.avatar : undefined);
+  const avatar = agent => agentAvatar(agent, agent.id === "chief-of-staff" ? overview?.profile?.avatar : agent.avatar);
   const identityAvatar = agent => el("span", "agents-avatar-wrap", avatar(agent),
     working(agent) ? el("span", "agents-avatar-badge", mark("running")) : null);
   const jobHref = job => route(job.agentId || selected.id, { run: job.id });
@@ -280,7 +281,9 @@ export async function mountAgents(root) {
     const chatId = query.get("chat");
     const automatic = !chatId || query.get("auto") === "1";
     const chats = chatsFor(selected)?.conversations ?? [];
-    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)),
+    const profile = tab("Profile", profileUrl(selected.id, !runId), false, ph("user-circle"));
+    profile.dataset.profileKey = "tab";
+    const list = [tab(selected.name, route(selected.id), !runId && automatic, avatar(selected)), profile,
       ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && !automatic && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
@@ -444,13 +447,16 @@ export async function mountAgents(root) {
     const evidenceUnavailable = category => unavailable || data?.evidenceAvailability?.[category] === "unavailable";
     const evidenceNotices = category => jobEvidenceNotices(data ?? {}, [category]);
     const notApplicable = category => data?.evidenceAvailability?.[category] === "not-applicable";
+    const profile = key(link(identityAvatar(selected), profileUrl(selected.id, !runId), "agents-profile-link"), "agent-profile");
+    profile.dataset.profileKey = "inspector";
+    profile.append(el("span", "agents-bot-copy", el("strong", "agents-truncate", selected.name), meta(agentLabel(selected))));
+    profile.title = "View profile";
     refreshChildren(identity, [
-      identityAvatar(selected),
-      el("div", "agents-bot-copy", el("strong", "agents-truncate", selected.name), meta(agentLabel(selected))),
+      profile,
       profileControl,
       key(link(ph("gear"), agentPath(selected.id), "agents-mini-action"), "agent-settings"),
     ].filter(Boolean));
-    identity.querySelector("a").setAttribute("aria-label", "Manage agent");
+    identity.querySelector('[data-agents-key="agent-settings"]').setAttribute("aria-label", "Manage agent");
     const detailLink = (label, suffix) => key(link(label, `${agentPath(selected.id)}${suffix}`, "agents-task-row"), suffix);
     const fallback = unavailable ? "Status unavailable." : !data ? "Checking work context…" : "Nothing recorded.";
     const attentionPartial = data?.decisionUnavailable.length || (!work && (detailStale || !detail));
@@ -639,11 +645,11 @@ export async function mountAgents(root) {
       chats.setAttribute("aria-label", "Manage chats");
       chats.title = "Manage chats";
       top.insertBefore(chats, contextTrigger);
-      top.insertBefore(stage.querySelector("#chief-conversation-menu"), contextTrigger);
       profileControl = key(stage.querySelector("#chief-profile-open"), "chief-profile");
       profileControl.setAttribute("aria-label", "Edit Chief profile");
       profileControl.append(ph("sliders-horizontal"));
       identity.append(profileControl);
+      top.insertBefore(stage.querySelector("#chief-conversation-menu"), contextTrigger);
       import("./workspace-chief.js").catch(() => stage.replaceChildren(empty("Conversation could not load."), link("Open Chief chat", "/chief")));
     } else if (!runId) {
       const newChat = link(ph("plus"), route(selected.id, { new: true }), "agents-mini-action");
@@ -841,6 +847,7 @@ export async function mountAgents(root) {
     history.replaceState(null, "", url); render();
   });
   document.addEventListener("sidebar-records-changed", renderTree);
+  document.addEventListener("chief-chat-selected", render);
   observeChiefOverview(data => {
     overview = data;
     if (!initialized) return;

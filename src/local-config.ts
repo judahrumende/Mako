@@ -12,6 +12,7 @@ export { agentDirectory, fleetDirectory, legacyDirectory } from "./fleet-paths.j
 
 export interface AgentConfig {
   name: string;
+  avatar?: string;
   chiefProfile?: { avatar: string; description: string; preference: string };
   proposalJobId?: string;
   createdAt?: number;
@@ -103,6 +104,7 @@ export function loadAgent(directory: string): LoadedAgentConfig {
   }
   return {
     name: data.name, instructions: data.instructions,
+    ...(typeof data.avatar === "string" && data.avatar.length <= 150_000 ? { avatar: data.avatar } : {}),
     ...(chiefProfile ? { chiefProfile: { avatar: String(chiefProfile.avatar), description: String(chiefProfile.description), preference: String(chiefProfile.preference) } } : {}),
     ...(typeof data.proposalJobId === "string" && /^[a-zA-Z0-9-]{1,128}$/.test(data.proposalJobId) ? { proposalJobId: data.proposalJobId } : {}),
     keyEnv: wasOpenRouter || isChatGpt || isOpenAi ? data.keyEnv : `${data.keyEnv}_OPENROUTER`,
@@ -164,10 +166,9 @@ function saveAgentConfig(directory: string, config: Partial<AgentConfig>): void 
   }
 }
 
-export function saveChiefAgentProfile(directory: string, name: string, chiefProfile: NonNullable<AgentConfig["chiefProfile"]>): void {
-  if (!name.trim() || name.length > 120) throw new Error("Enter an agent name up to 120 characters.");
-  loadAgent(directory);
-  saveAgentConfig(directory, { name, chiefProfile });
+export function saveAgentProfile(directory: string, profile:
+  { name: string; avatar: string } | { name: string; chiefProfile: NonNullable<AgentConfig["chiefProfile"]> }): void {
+  saveAgentConfig(directory, profile);
 }
 
 export async function initializeAgent(id: string, instructions: string, from?: string): Promise<string> {

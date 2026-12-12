@@ -88,6 +88,10 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-context-tabs .ac-tab::after { display: none; }
 .agents-context-identity { display: flex; gap: 10px; align-items: center; padding: 16px 16px 12px; }
 .agents-context-identity strong { font-weight: 600; }
+.agents-profile-link { display: inline-flex; gap: 10px; align-items: center; min-width: 0; max-width: 100%; color: inherit; }
+.agents-context-identity .agents-profile-link { flex: 1; }
+.agents-profile-link:hover :is(strong, h2), .worker-chat-author:hover { text-decoration: underline; }
+.worker-chat-scroll > .agents-profile-link { min-height: 44px; margin-bottom: 8px; }
 .agents-context-scope { display: flex; align-items: center; gap: 8px; padding: 0 16px 12px; }
 .agents-context-scope select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--ac-control); border-radius: var(--ac-r-control); background: var(--ac-canvas); color: var(--ac-ink); font: inherit; }
 .agents-context-body { padding: 0 14px 16px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }

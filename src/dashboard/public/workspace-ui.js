@@ -201,7 +201,7 @@ export function jobTime(job) {
   const due = recordedTime(job.dueAt);
   return due ? `${new Date(job.dueAt).getTime() > Date.now() ? "Scheduled for" : "Due"} ${due}` : "Due time unavailable";
 }
-export function agentAvatar({ name, id }, avatarSelection) {
+export function agentAvatar({ name, id, avatar: savedAvatar }, avatarSelection = savedAvatar) {
   const initials = name.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase();
   const avatar = el("span", "ws-avatar", initials || "A");
   avatar.setAttribute("aria-hidden", "true");

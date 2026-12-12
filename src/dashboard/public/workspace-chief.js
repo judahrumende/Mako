@@ -6,6 +6,7 @@ import { createRunActivity, executionPresentation } from "./workspace-run-activi
 import { createChiefModelPicker } from "./workspace-chief-models.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
+import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
 const $ = id => document.getElementById(`chief-${id}`);
 const params = new URLSearchParams(location.search);
@@ -30,6 +31,8 @@ const turnNodes = new Map();
 let stampDay = "";
 let restoredAgentsScroll = false;
 const scroll = $("scroll");
+const restorePosition = trackProfileReturn("chief-of-staff", controller, scroll, turnNodes, syncScrollEdge);
+const profileLinks = document.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
 const editor = $("message");
 const relatedChat = link("Earlier related chat", "#", "ws-link");
 relatedChat.hidden = true;
@@ -160,6 +163,7 @@ function statusLine() {
 
 function renderOverview() {
   const profile = overview?.profile;
+  syncProfileLinks();
   const name = profile?.name || "Chief of Staff";
   text("name", name);
   $("name").title = name;
@@ -237,10 +241,14 @@ function createTurn(message) {
     turn.copyTimer = setTimeout(() => { copyLabel.textContent = "Copy"; }, 2000);
   }, "chief-control chief-copy"), `copy-${message.id}`);
   const details = el("div", "chief-turn-details");
+  const byline = link(authorAvatar, profileUrl("chief-of-staff", true), "chief-byline");
+  byline.append(author);
+  byline.dataset.profileKey = message.id;
+  byline.title = "View profile";
   copy.hidden = true;
   node.append(stamp, el("div", "chief-owner", message.sender && message.sender !== "You" ? el("p", "chief-meta", message.sender) : null, owner),
     el("article", "chief-response",
-      el("header", "chief-byline", authorAvatar, author), activity.element, received, copy, details));
+      byline, activity.element, received, copy, details));
   return Object.assign(turn, { copy, details });
 }
 
@@ -512,6 +520,7 @@ function acceptOverview(data) {
     if (thread.suspended) return;
     renderConversation();
     renderNotice();
+    return restorePosition?.();
   });
 }
 
@@ -522,11 +531,21 @@ function overviewInterval(data) {
   return overviewError || thread.historyError ? 5000 : active ? 1000 : 10000;
 }
 
+function syncProfileLinks() {
+  const href = profileUrl("chief-of-staff", true);
+  for (const item of profileLinks) {
+    if (overview?.profile) item.href = href;
+    else item.removeAttribute("href");
+  }
+}
+
 let lastControllerError = "";
 function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
   if (event === "selection") {
     const { id, automatic } = thread.selection;
     history.replaceState(null, "", chatUrl(id, automatic, !automatic));
+    syncProfileLinks();
+    if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
     scroll.scrollTop = 0;
   }
   if (event === "accepted") {

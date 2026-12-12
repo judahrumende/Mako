@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
-import { agentDirectory, loadAgent, saveChiefAgentProfile } from "../local-config.js";
-import { withWorkerLock } from "../dispatch-lock.js";
+import { agentDirectory, loadAgent } from "../local-config.js";
+export { saveChiefProfile } from "./profile-identity.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { JobStore } from "../state/jobs.js";
 import { chiefSearchActivity } from "../sales.js";
@@ -10,11 +10,10 @@ import { workerApprovalStatuses } from "../worker-approval.js";
 import { salesDecisions } from "./sales-service.js";
 import { workspaceActivity, workspaceChiefEvidence, workspaceProposals } from "../jobs/workspace-reads.js";
 import { chiefModelCatalog } from "../inference/chief-models.js";
-import { ConversationInputError, readConversationAgent } from "../conversations/conversation-records.js";
+import { readConversationAgent } from "../conversations/conversation-records.js";
 import { conversationLists, agentConversation } from "../conversations/history.js";
 
 const chief = "chief-of-staff";
-const presets = new Set(["initials", "ink", "sage", "rose", "violet"]);
 
 interface Profile {
   name: string;
@@ -31,46 +30,9 @@ function withChief<T>(action: (db: Database.Database) => T): T {
   return readConversationAgent(chief, action);
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConversationInputError("Enter valid conversation details.");
-  return value as Record<string, unknown>;
-}
-
-function text(value: unknown, max: number, label: string, optional = false): string {
-  if (typeof value !== "string" || value.length > max || (!optional && !value.trim())) throw new ConversationInputError(`Enter ${label} up to ${max} characters.`);
-  return value.trim();
-}
-
 function profile(): Profile {
   const config = loadAgent(agentDirectory(chief));
   return { name: config.name, avatar: "initials", description: "", preference: "", ...config.chiefProfile };
-}
-
-function avatar(value: unknown): string {
-  if (typeof value !== "string" || value.length > 150_000) throw new ConversationInputError("Choose a smaller avatar.");
-  if (presets.has(value)) return value;
-  const plain = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
-  if (!plain?.[1]) throw new ConversationInputError("Choose a PNG avatar.");
-  const buffer = Buffer.from(plain[1], "base64");
-  if (buffer.length < 33 || !buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
-      buffer.toString("ascii", 12, 16) !== "IHDR" || buffer.readUInt32BE(16) < 1 || buffer.readUInt32BE(16) > 256 ||
-      buffer.readUInt32BE(20) < 1 || buffer.readUInt32BE(20) > 256) throw new ConversationInputError("Choose a resized PNG avatar.");
-  return value;
-}
-
-export async function saveChiefProfile(input: unknown) {
-  const data = record(input);
-  const name = text(data.name, 120, "a name");
-  const image = avatar(data.avatar);
-  const description = text(data.description ?? "", 240, "a description", true);
-  const preference = text(data.preference ?? "", 240, "a communication preference", true);
-  if (!chiefExists()) throw new ConversationInputError("Set up your Chief of Staff first.");
-  const saved = await withWorkerLock(agentDirectory(chief), async () => {
-    saveChiefAgentProfile(agentDirectory(chief), name, { avatar: image, description, preference });
-    return profile();
-  });
-  if (!saved) throw new ConversationInputError("Your team is working. Try saving the profile when the current job finishes.");
-  return saved;
 }
 
 export function chiefProfile() { return profile(); }

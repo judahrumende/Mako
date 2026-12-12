@@ -1,6 +1,6 @@
 import { get, retainJobEvidence } from "./workspace-ui.js";
 
-const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+export const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic;
 const draftKey = selection => selection.id || "new";
 const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.provider === b.provider && a.model === b.model);

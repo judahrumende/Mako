@@ -1,5 +1,6 @@
 import { currentChiefOverview } from "./workspace-activity.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
+import { profileUrl } from "./profile-navigation.js";
 import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, quiet, row, rowList, setCurrent } from "./workspace-ui.js";
 import { agentCardSection, agentJobRow, agentRole, agentScope, dispatchLabel } from "./workspace-agent-cards.js";
 
@@ -45,19 +46,21 @@ if (id) {
     const item = link(label, path(key));
     return key === chosen[0] ? setCurrent(item) : item;
   }).filter(Boolean));
+  $("agent-tabs").firstElementChild.after(link("Profile", profileUrl(id)));
   const crumb = link("Back to Agents", "/agents", "ws-breadcrumb");
   $("agent-content").prepend(crumb);
   const title = $("page-title");
   const state = $("agent-state");
   const header = title.parentElement;
-  const avatar = el("div", "ws-agent-profile-avatar");
+  const avatar = link("", profileUrl(id), "ws-agent-profile-avatar");
+  avatar.setAttribute("aria-label", "View profile");
   const role = el("p");
   const activity = el("p");
   const scope = el("p", "ws-meta");
   const dispatch = el("p", "ws-meta");
   const actions = el("div", "ws-actions");
   header.append(el("div", "ws-agent-profile",
-    el("div", "ws-agent-profile-identity", avatar, el("div", "", title, state, role, activity)),
+    el("div", "ws-agent-profile-identity", avatar, el("div", "", link(title, profileUrl(id), ""), state, role, activity)),
     el("div", "ws-agent-profile-meta", scope, dispatch), actions));
   const justCreated = params.get("created") === "1";
   let revision = 0;
@@ -78,7 +81,7 @@ if (id) {
       : setupNeeded || needsFirstCheck ? link(setupNeeded ? "Fix connection" : "Check connection", `${path("settings")}#providers`, primary)
       : link(first ? "Review first job" : justCreated ? "Give it a job" : "Run a job", run, primary);
     refreshContent(actions, next);
-    refreshContent(avatar, agentAvatar(agent, chiefAvatar));
+    refreshContent(avatar, agentAvatar(agent, chiefAvatar ?? agent.avatar));
     role.textContent = agentRole(agent);
     refreshContent(schedule, el("div", "ws-section-head", el("h2", "", "Schedules"),
       badge(agent.unattended ? "Automatic dispatch eligible" : "Manual")),
@@ -93,7 +96,7 @@ if (id) {
     const summary = fleet?.agents.find(item => item.id === id);
     const dispatcher = team?.stale ? undefined : team?.dispatcher?.agents.find(item => item.agentId === id);
     if (id === "chief-of-staff" && team?.profile) chiefAvatar = team.profile.avatar;
-    refreshContent(avatar, agentAvatar(agent, chiefAvatar));
+    refreshContent(avatar, agentAvatar(agent, chiefAvatar ?? summary?.avatar ?? agent.avatar));
     scope.textContent = agentScope(summary ?? agent) ?? "Scope unavailable";
     dispatch.textContent = `Local workspace · ${dispatchLabel(dispatcher)}`;
     const jobs = agent.jobs;

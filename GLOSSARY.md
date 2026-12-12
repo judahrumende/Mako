@@ -13,6 +13,9 @@ An independent agent responsible for its own **Business**. It reports to the **C
 **Business**:
 An operation owned by one **Worker**, with revenue, expenses, and performance attributed to that worker.
 
+**Business model**:
+How a **Business** expects to earn revenue: what it sells, who pays, and how it charges.
+
 **Delegation**:
 An assignment from the **Chief of Staff** to a **Worker**, subject to the worker's permissions and spending limits.
 

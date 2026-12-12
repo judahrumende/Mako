@@ -7,6 +7,7 @@ import { agentPagePattern, jobPagePattern, proposalPagePattern } from "./dashboa
 import { send, type RouteContext } from "./dashboard-http.js";
 
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
+const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
   ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
@@ -36,6 +37,12 @@ const assets = new Map([
 
 for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
+for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usage.js", "profile-navigation.js", "profile-finance.js", "profile-story.js"]) {
+  assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
+for (const file of ["workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
 assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-theme.css", { file: "workspace-theme.css", type: "text/css; charset=utf-8" });
@@ -87,6 +94,8 @@ function workspaceRoute(pathname: string, query: URLSearchParams): {
     return { section: "Agents", file: "workspace-setup.html", module: "workspace-setup.js" };
   if (proposalPagePattern.test(pathname))
     return { section: "Inbox", file: "workspace-setup.html", module: "workspace-setup.js" };
+  if (profilePath.test(pathname))
+    return { section: "Agents", file: "workspace-profile.html", module: "workspace-profile.js" };
   if ((pathname === "/agents" && query.has("agent")) || agentPagePattern.test(pathname))
     return { section: "Agents", file: "agent.html" };
   if (pathname === "/agents") return { section: "Agents", file: "workspace-agents.html", module: "workspace-pages.js" };

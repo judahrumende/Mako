@@ -1,4 +1,5 @@
-import { el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { agentAvatar, el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 import { createRunActivity, executionPresentation, providerLabel } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
 import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
@@ -18,7 +19,11 @@ export function mountWorkerChat(stage, agent, changed) {
   relatedChat.hidden = true;
   const notice = meta(""); notice.setAttribute("role", "status");
   const history = el("div", "worker-chat-history");
-  const scroll = el("div", "agents-run-scroll worker-chat-scroll", heading, relatedChat, notice);
+  const identity = link(agentAvatar(agent, agent.avatar), profileUrl(agent.id, true), "agents-profile-link");
+  identity.append(el("strong", "agents-truncate", agent.name));
+  identity.dataset.profileKey = "worker";
+  identity.title = "View profile";
+  const scroll = el("div", "agents-run-scroll worker-chat-scroll", identity, heading, relatedChat, notice);
   scroll.tabIndex = 0; scroll.setAttribute("aria-label", "Conversation");
   const loadEarlier = button("Load earlier messages", () => void controller.loadEarlier(), "ac-button");
   loadEarlier.hidden = true;
@@ -67,6 +72,7 @@ export function mountWorkerChat(stage, agent, changed) {
   }
   scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
   new ResizeObserver(syncScrollEdge).observe(scroll);
+  const restorePosition = trackProfileReturn(agent.id, controller, scroll, turns, syncScrollEdge);
 
   const selectionUrl = selection => conversationUrl(location.href, selection);
 
@@ -136,11 +142,14 @@ export function mountWorkerChat(stage, agent, changed) {
         const provisional = meta("");
         const sourceNotice = el("div", "agents-meta");
         sourceNotice.hidden = true;
+        const author = link(agent.name, identity.href, "worker-chat-author");
+        author.dataset.profileKey = message.id;
+        author.title = "View profile";
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender || "You"} · ${localTime(message.createdAt)}`), el("div", "worker-chat-owner", message.text),
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
-          el("strong", "worker-chat-author", agent.name), activity.element, provisional, answer, sourceNotice, error, recovery);
+          author, activity.element, provisional, answer, sourceNotice, error, recovery);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);
         turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
@@ -182,12 +191,14 @@ export function mountWorkerChat(stage, agent, changed) {
     syncComposer();
     await controller.refresh();
     renderHistory(); syncComposer();
+    await restorePosition?.();
   }
 
   function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
     if (event === "selection") {
       turns.clear(); history.replaceChildren();
       window.history.replaceState(null, "", selectionUrl(thread.selection));
+      identity.href = profileUrl(agent.id, true);
     }
     if (draftChanged) restoreDraft();
     if (historyChanged) renderHistory();

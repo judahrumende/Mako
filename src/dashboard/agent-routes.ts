@@ -1,4 +1,5 @@
 import { pipeline } from "node:stream/promises";
+import { agentProfileRoute } from "./agent-profile.js";
 import { WorkspaceReadError } from "../agent/workspace.js";
 import { InferenceStop } from "../inference/client.js";
 import { createLocalAgent, getAgentDetail, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
@@ -8,7 +9,10 @@ import { RevenueExpansionPaused } from "../strict-revenue.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
 import { dashboardRunsEnabled, localHost, readJsonBody, sameLocalOrigin, send, sendJson, type RouteContext } from "./dashboard-http.js";
 
-export async function agentRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void | false> {
+export async function agentRoutes(context: RouteContext): Promise<void | false> {
+  const { request, response, pathname, searchParams } = context;
+  const profile = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/profile$/.exec(pathname);
+  if (profile?.[1]) return agentProfileRoute(context, profile[1]);
   if (pathname === "/api/playbooks" && request.method === "GET") {
     if (!localHost(request)) {
       sendJson(response, 403, { error: "Local access only." });

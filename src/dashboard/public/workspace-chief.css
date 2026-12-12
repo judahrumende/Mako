@@ -483,9 +483,10 @@
 .chief-card-identity { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px; background: var(--profile-identity-bg); }
 .chief-card-avatar { width: var(--profile-avatar); height: var(--profile-avatar); font-size: 1.375rem; box-shadow: var(--shadow-avatar); }
 .chief-card-name { min-width: 0; }
-.chief-card-name-button { min-height: 32px; padding: 0; font-size: 1.25rem; line-height: 1.625rem; font-weight: 650; overflow-wrap: anywhere; justify-content: start; }
-.chief-card-name-button strong { font-weight: 650; }
-.chief-card-name-button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+#chief-card-name { font-size: 1.25rem; line-height: 1.625rem; font-weight: 650; overflow-wrap: anywhere; }
+.chief-card-identity, a.chief-byline { color: inherit; }
+a.chief-byline { width: fit-content; }
+.chief-card-identity:hover #chief-card-name, a.chief-byline:hover h2 { text-decoration: underline; }
 .chief-card-name .chief-meta { margin-top: 0; font-size: .875rem; line-height: 1.25rem; }
 .chief-card-name .chief-profile-scope { font-size: .75rem; line-height: 1rem; color: var(--text-muted); margin-top: 4px; }
 .chief-card-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: 8px; }
@@ -583,7 +584,7 @@
   .chief-control, .workspace-ui .chief-header .chief-menu > summary, .workspace-ui .chief-prompt-menu > summary { min-height: 44px; }
   .chief-icon-control, .chief-send { width: 44px; height: 44px; }
   .chief-card-primary, .chief-output-row { min-height: 44px; }
-  .chief-card-name-button { min-height: 44px; }
+  #chief-card-edit { min-height: 44px; }
 }
 @media (max-width: 600px) {
   .chief-dialog { width: 100%; max-width: none; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; border: 0; }

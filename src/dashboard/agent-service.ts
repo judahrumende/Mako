@@ -17,10 +17,12 @@ import { parseProposalApproval, type ProposalApproval } from "../business-playbo
 import { visibleJobPrompt } from "../jobs/workspace-reads.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
+import { profileIdentity } from "./profile-identity.js";
 
 export interface AgentSummary {
   id: string;
   name: string;
+  avatar?: string;
   taskSummary: string | null;
   needsKey: boolean;
   state: "running" | "paused" | "queued" | "idle" | "unavailable";
@@ -69,6 +71,7 @@ interface AgentFinances {
 export interface AgentDetail {
   id: string;
   name: string;
+  avatar: string;
   state: AgentSummary["state"];
   fresh: boolean;
   execution: AgentSummary["execution"];
@@ -187,7 +190,7 @@ async function summaryFor(id: string): Promise<{ agent: AgentSummary; finance: A
         Number(key?.source === "managed" && !key.configured);
       const agent: AgentSummary = {
         id,
-        name: config.name,
+        ...profileIdentity(config),
         taskSummary: config.instructions.trim().split(/\r?\n|(?<=[.!?])\s/u, 1)[0]?.slice(0, 96) || null,
         needsKey: key?.source === "managed" && !key.configured,
         state,
@@ -310,7 +313,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
       });
       return {
         id,
-        name: config.name,
+        ...profileIdentity(config),
         state,
         fresh: execution === "fresh", execution,
         providerChain: config.providerChain,

@@ -1,0 +1,34 @@
+<link rel="stylesheet" href="/workspace-profile.css">
+<div class="agent-profile">
+  <p id="profile-notice" role="status">Loading profile…</p>
+  <article id="profile-body" hidden>
+    <nav aria-label="Agent" class="profile-actions">
+      <a id="profile-overview">Overview</a>
+      <a aria-current="page">Profile</a>
+      <span></span>
+      <button type="button" id="profile-edit">Edit profile</button>
+      <a id="profile-chat">Open chat</a>
+    </nav>
+    <header id="profile-identity"></header>
+    <section id="profile-fleet" aria-label="Fleet overview" hidden>
+      <div class="profile-summary">
+        <div><strong id="profile-pause"></strong>Autopilot</div>
+        <a href="#profile-directory"><strong id="profile-count"></strong>Workers managed</a>
+        <div><strong id="profile-pending"></strong>Owner decisions</div>
+      </div>
+      <p id="profile-dispatch"></p>
+      <details id="profile-reviews" hidden>
+        <summary>Needs your decision</summary>
+        <div id="profile-decisions"></div>
+      </details>
+    </section>
+    <div id="profile-stats"></div>
+    <div id="profile-story"></div>
+    <div id="profile-chart"></div>
+    <section id="profile-directory" hidden>
+      <h2>Workers</h2>
+      <div id="profile-workers"></div>
+    </section>
+    <div class="profile-insights" id="profile-insights"></div>
+  </article>
+</div>
