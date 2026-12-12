@@ -53,15 +53,13 @@ function sidebar(active: WorkspaceSection, agentWorkspace = false): string {
     </aside>
   </div>
   <dialog class="ws-sidebar-drawer" id="ws-drawer" aria-label="Workspace navigation"></dialog>
+  <link rel="stylesheet" href="/workspace-command.css">
   <dialog class="ws-search" id="ws-search" aria-labelledby="ws-search-title">
     <header>
       <h2 id="ws-search-title">Search workspace</h2>
       <button type="button" class="ws-icon-control" id="ws-search-close" aria-label="Close search">${icon("close")}</button>
     </header>
-    <label class="visually-hidden" for="ws-search-input">Search destinations, agents, and job titles</label>
-    <input id="ws-search-input" type="search" maxlength="96" placeholder="Search destinations, agents, and jobs" autocomplete="off">
-    <p class="ws-meta" id="ws-search-status" role="status"></p>
-    <div id="ws-search-results"></div>
+    <div id="ws-command"></div>
   </dialog>`;
 }
 

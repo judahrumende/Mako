@@ -1,4 +1,5 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
+import { mountCommand } from "./workspace-command.js";
 import { agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, primary, readPendingRun, workspaceIcon as svgIcon } from "./workspace-ui.js";
 import { observeChiefOverview, teamStatus } from "./workspace-activity.js";
 
@@ -67,12 +68,11 @@ export function initializeSidebar(sidebar) {
   const chiefContainer = $("ws-chief-shortcuts");
   const agentWorkspace = Boolean($("ws-agent-tree"));
   const search = $("ws-search");
-  const searchInput = $("ws-search-input");
-  const searchResults = $("ws-search-results");
-  const searchStatus = $("ws-search-status");
+  const showCommand = mountCommand($("ws-command"), updateSearch, navigate);
   $("ws-search-shortcut").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   const destinations = [...$("ws-rail").querySelectorAll("a[data-label]")]
     .map(anchor => ({ title: anchor.dataset.label, href: anchor.getAttribute("href") }));
+  const live = destinations.find(item => item.href === "/live");
   let saved = readSaved();
   let agents = null;
   let attention = [];
@@ -86,6 +86,7 @@ export function initializeSidebar(sidebar) {
   let searchOrigin;
   let searchScroll;
   let searchRevision = 0;
+  let searchSession = 0;
   let remoteResults = [];
   let remotePartial = false;
   let remoteCapped = false;
@@ -94,7 +95,9 @@ export function initializeSidebar(sidebar) {
   let visitRecorded = false;
   let chiefOverview;
   let chiefSnapshot;
-  let searchSignature;
+  let searchQuery = "";
+  let navigationStatus = "";
+  let navigationRequest;
   let fleetUnavailable = false;
 
   const shortcuts = el("div", "");
@@ -347,8 +350,27 @@ export function initializeSidebar(sidebar) {
     }
   }
 
+  async function navigate({ href, agentId }) {
+    navigationRequest?.abort();
+    if (agentId) {
+      const request = new AbortController();
+      navigationRequest = request;
+      navigationStatus = "Checking agent…";
+      renderSearch();
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+      const fleet = await get("/api/agents", { signal }).catch(() => null);
+      if (!search.open || request.signal.aborted) return;
+      if (!fleet?.agents.some(agent => agent.id === agentId)) {
+        navigationStatus = fleet ? "This agent is no longer available." : "Couldn’t check this agent. Try again.";
+        renderSearch();
+        return;
+      }
+    }
+    location.assign(href);
+  }
+
   function renderSearch() {
-    const query = searchKey(searchInput.value.trim());
+    const query = searchKey(searchQuery);
     const includes = (...texts) => !query || texts.filter(Boolean).some(text => searchKey(text).includes(query));
     const recentJobs = remainingVisits(saved.recent).map(item => jobs.get(item.id)).filter(Boolean);
     const pinnedJobs = saved.pinned.map(key => jobs.get(key)).filter(Boolean);
@@ -361,35 +383,38 @@ export function initializeSidebar(sidebar) {
         return true;
       }).slice(0, query ? 12 : 5);
     const groups = [
-      ["Destinations", destinations.filter(item => includes(item.title)).map(item => itemLink(item.title, item.href))],
+      ["Destinations", destinations.filter(item => includes(item.title))],
       ["Conversations", (chiefOverview?.conversations ?? []).filter(item => includes(item.title)).slice(0, 12)
-        .map(item => itemLink(item.title, `/chief?chat=${encodeURIComponent(item.id)}`))],
+        .map(item => ({ title: item.title, href: `/chief?chat=${encodeURIComponent(item.id)}` }))],
       ["Agents", query ? (agents ?? []).filter(agent => includes(agent.name, agent.id)).slice(0, 12)
-        .map(agent => itemLink(agent.name, agentPath(agent.id), agentStatus(agent).textContent)) : []],
-      [query ? "Matching records" : "Recent records", jobResults.map(job => itemLink(titleFor(job), jobLink(keyFor(job)), `${job.agentName} · ${jobStatus(job).textContent}`))],
+        .map(agent => ({ title: agent.name, href: agentPath(agent.id), agentId: agent.id, detail: agentStatus(agent).textContent })) : []],
+      ["Businesses", live && query ? (agents ?? [])
+        .filter(agent => agent.id !== "chief-of-staff" && includes(`${live.title} ${agent.name}`, agent.id))
+        .slice(0, 12).map(agent => ({
+          title: `${live.title} · ${agent.name}`, agentId: agent.id,
+          href: `${live.href}?business=${encodeURIComponent(agent.id)}`,
+        })) : []],
+      [query ? "Matching records" : "Recent records", jobResults.map(job => ({
+        title: titleFor(job), href: jobLink(keyFor(job)), agentId: job.agentId, detail: `${job.agentName} · ${jobStatus(job).textContent}`,
+      }))],
     ].filter(([, items]) => items.length);
-    const signature = JSON.stringify(groups.map(([name, items]) => [name, items.map(item => [item.href, item.textContent])]));
-    if (signature !== searchSignature) {
-      searchSignature = signature;
-      const focused = searchResults.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
-      searchResults.replaceChildren(...groups.map(([name, items]) => el("section", "", el("h3", "ws-search-group", name),
-        el("ul", "ws-search-results", ...items.map(item => el("li", "", item))))));
-      if (focused) ([...searchResults.querySelectorAll("a")].find(anchor => anchor.dataset.focus === focused) ?? searchInput)
-        .focus({ preventScroll: true });
-    }
-    searchStatus.textContent = remotePartial ? "Some job results are unavailable."
+    const status = remotePartial ? "Some job results are unavailable."
       : remoteCapped ? "Showing up to 12 job matches. Refine your search to see fewer results."
       : query.length === 1 ? "Type at least two characters to search all job titles."
       : !groups.length && !searchTimer && !searchRequest ? "No matching destinations, agents, or jobs." : "";
+    showCommand({ session: searchSession, groups, status: navigationStatus || status });
   }
 
-  function updateSearch() {
+  function updateSearch(value) {
+    navigationRequest?.abort();
+    navigationStatus = "";
     clearTimeout(searchTimer);
     searchTimer = undefined;
     searchRequest?.abort();
     searchRequest = undefined;
     const revision = ++searchRevision;
-    const query = searchInput.value.trim();
+    const query = value.trim();
+    searchQuery = query;
     remoteResults = [];
     remotePartial = false;
     remoteCapped = false;
@@ -420,22 +445,23 @@ export function initializeSidebar(sidebar) {
 
   function openSearch(trigger) {
     if (search.open) return;
+    ++searchSession;
     searchOrigin = trigger;
     searchScroll = { left: scrollX, top: scrollY, behavior: "instant" };
-    searchInput.value = "";
     search.showModal();
-    searchInput.focus({ preventScroll: true });
-    updateSearch();
+    updateSearch("");
     void refresh();
   }
 
   for (const trigger of document.querySelectorAll("[data-search]")) {
     trigger.addEventListener("click", () => openSearch(trigger));
   }
-  searchInput.addEventListener("input", updateSearch);
   $("ws-search-close").addEventListener("click", () => search.close());
   search.addEventListener("click", event => { if (event.target === search) search.close(); });
   search.addEventListener("close", () => {
+    if (search.open) return;
+    showCommand(null);
+    navigationRequest?.abort();
     ++searchRevision;
     clearTimeout(searchTimer);
     searchRequest?.abort();
@@ -448,29 +474,9 @@ export function initializeSidebar(sidebar) {
     if (searchScroll) window.scrollTo(searchScroll);
     searchScroll = undefined;
   });
-  search.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      search.close();
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
-    const links = [...searchResults.querySelectorAll("a")];
-    if (!links.length) return;
-    if (event.key === "Enter") {
-      if (event.target === searchInput) {
-        event.preventDefault();
-        links[0].click();
-      }
-      return;
-    }
-    event.preventDefault();
-    const index = links.indexOf(document.activeElement);
-    if (event.key === "ArrowDown") (links[index + 1] ?? searchInput).focus();
-    else (index < 0 ? links.at(-1) : links[index - 1] ?? searchInput).focus();
-  });
   document.addEventListener("keydown", event => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.target.closest("input,textarea,[contenteditable=true]")) return;
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+    if (!search.open && event.target.closest("input,textarea,[contenteditable=true]")) return;
     event.preventDefault();
     openSearch(document.activeElement);
   });
