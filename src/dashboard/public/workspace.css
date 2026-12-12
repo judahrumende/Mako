@@ -1,3 +1,5 @@
+@import "./workspace-numbers.css";
+
 :root:has(.workspace-ui) {
   font-size: 100%;
   --ws-toolbar-height: var(--app-header);

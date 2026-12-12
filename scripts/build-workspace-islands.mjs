@@ -29,7 +29,7 @@ const externalSonnerStyles = {
   },
 };
 
-for (const name of ["checkout", "composer", "delete", "background", "notices", "command"]) {
+for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers", "command"]) {
   const entry = `scripts/workspace-${name}.tsx`;
   const { outputFiles } = await build({
     entryPoints: [entry],
