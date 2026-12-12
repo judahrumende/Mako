@@ -70,8 +70,39 @@ try {
     const feed = page.getByRole("region", { name: "Activity feed" });
     await feed.getByRole("link", { name: /AUD\s*50\.00/ }).waitFor();
     assert.equal(await feed.getByRole("link", { name: /AUD\s*20\.00/ }).count(), 0);
-    await business(/Beta/).click();
+    await working.getByRole("button", { name: /Atlas/ }).press("Enter");
+    const evidence = working.getByRole("region", { name: "Atlas’s activity" });
+    await evidence.waitFor();
+    const release = Promise.withResolvers();
+    const delayed = [];
+    const deadline = AbortSignal.timeout(7000);
+    for (const path of ["live/feed", "tracked-funds"]) {
+      const held = Promise.withResolvers();
+      deadline.addEventListener("abort", () => held.reject(new Error(`Missing Alpha refresh for ${path}`)), { once: true });
+      const alpha = url => url.pathname === `/api/${path}` && url.searchParams.get("agent") === "alpha";
+      await page.route(alpha, async route => {
+        held.resolve(route.request());
+        await release.promise;
+        if (index) await route.abort();
+        else await route.continue();
+      }, { times: 1 });
+      delayed.push(held.promise);
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const requests = await Promise.all(delayed);
+    await business(/Beta/).press("Enter");
     await main.getByText(/Confirmed revenue AUD\s*0\.00/).waitFor();
+    await feed.getByText("No activity recorded yet.").waitFor();
+    const settled = requests.map(request => page.waitForEvent(index ? "requestfailed" : "requestfinished",
+      candidate => candidate === request));
+    release.resolve();
+    await Promise.all(settled);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await business(/Beta/).evaluate(node => document.activeElement === node));
+    assert.equal(await evidence.count(), 0);
+    assert.ok(await main.getByText(/Confirmed revenue AUD\s*0\.00/).isVisible());
+    assert.ok(await feed.getByText("No activity recorded yet.").isVisible());
+    assert.equal(await main.getByText(/Stale. Last confirmed/).count(), 0);
     await working.getByText("No agents working.").waitFor();
     assert.equal(await feed.getByRole("link", { name: /AUD/ }).count(), 0);
     await business(/All businesses/).click();

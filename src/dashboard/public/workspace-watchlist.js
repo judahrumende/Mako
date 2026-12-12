@@ -1,6 +1,5 @@
 import { extent, money, percent, steps, svg } from "./workspace-live-chart.js";
-import { setFeedBusiness } from "./workspace-live-feed.js";
-import { linkedScope, pruneScope, rememberScope } from "./workspace-live-preferences.js";
+import { onBusinessChange, reconcileBusinesses, selectBusiness, selectedBusiness } from "./workspace-live-business.js";
 import { label, meta } from "./workspace-library.js";
 import { agentAvatar, el, get, recordedTime } from "./workspace-ui.js";
 
@@ -11,26 +10,11 @@ const buttons = new Map();
 let request;
 let last;
 
-export function selectedBusiness() {
-  return new URLSearchParams(location.search).get("business");
-}
-
 function showSelection() {
   const id = selectedBusiness();
   const current = last?.rows.find(row => row.agentId === id);
   scope.textContent = current?.name ?? (id === null ? "All businesses" : last ? "Business unavailable" : "Checking business…");
   for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === id));
-}
-
-function select(id) {
-  const url = new URL(location.href);
-  url.searchParams.delete("agent");
-  if (id === null) url.searchParams.delete("business");
-  else url.searchParams.set("business", id);
-  history.replaceState(history.state, "", url);
-  showSelection();
-  setFeedBusiness(id);
-  window.dispatchEvent(new Event("live:business"));
 }
 
 function sparkline(row, checkedAt) {
@@ -56,10 +40,7 @@ function render(data) {
     let button = buttons.get(agentId);
     if (!button) {
       button = el("button", "live-business");
-      button.addEventListener("click", () => {
-        select(agentId);
-        rememberScope();
-      });
+      button.addEventListener("click", () => selectBusiness(agentId));
       buttons.set(agentId, button);
       list.insertBefore(button, list.children[index] ?? null);
     }
@@ -79,9 +60,8 @@ function render(data) {
     button.remove();
     buttons.delete(id);
   }
-  pruneScope(buttons);
-  if (!linkedScope && !buttons.has(selectedBusiness())) select(null);
-  else showSelection();
+  reconcileBusinesses(buttons);
+  showSelection();
 }
 
 async function refresh({ from, period }) {
@@ -103,7 +83,6 @@ async function refresh({ from, period }) {
   }
 }
 
-const initial = new URLSearchParams(location.search);
-if (initial.has("agent") || initial.has("business")) select(initial.get("business") || initial.get("agent") || null);
-else showSelection();
+showSelection();
+onBusinessChange(showSelection);
 window.addEventListener("live:period", event => void refresh(event.detail));

@@ -1,7 +1,7 @@
-import { observeChiefOverview } from "./workspace-activity.js";
+import { observeBusinessData } from "./workspace-live-business.js";
 import { segments } from "./workspace-library.js";
 import { preference, remember } from "./workspace-live-preferences.js";
-import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
+import { aud, el, link, recordedTime } from "./workspace-ui.js";
 
 const list = document.getElementById("feed-events");
 const status = document.getElementById("feed-status");
@@ -15,9 +15,7 @@ const stamp = new Intl.DateTimeFormat(undefined, {
   day: "numeric", month: "short", hour: "numeric", minute: "numeric", second: "numeric",
 });
 let filter = preference("filter", empty, "All");
-let business = new URLSearchParams(location.search).get("business");
 let snapshot;
-let request;
 let offline = false;
 const confirmed = new Map();
 
@@ -69,14 +67,16 @@ document.getElementById("feed-filters").append(segments("Activity filter", Objec
   render();
 }));
 
-async function refresh() {
-  if (request || document.hidden) return;
-  const query = business === null ? "" : `?agent=${encodeURIComponent(business)}`;
-  const reading = get(`/api/live/feed${query}`);
-  request = reading;
-  try {
-    const data = await reading;
-    if (request !== reading) return;
+observeBusinessData("/api/live/feed", {
+  clear() {
+    snapshot = undefined;
+    confirmed.clear();
+    offline = false;
+    render();
+  },
+  update(data) {
+    offline = !data;
+    if (!data) return render();
     for (const category of ["Money", "Agents", "Customers"]) {
       if (!data.unavailable.includes(category)) confirmed.set(category, data.checkedAt);
     }
@@ -98,23 +98,6 @@ async function refresh() {
       return count <= data.limit;
     });
     snapshot = data;
-    offline = false;
-  } catch {
-    if (request !== reading) return;
-    offline = true;
-  }
-  request = undefined;
-  render();
-}
-
-export function setFeedBusiness(workerId) {
-  if (business === workerId) return;
-  business = workerId;
-  snapshot = request = undefined;
-  confirmed.clear();
-  offline = false;
-  render();
-  void refresh();
-}
-
-observeChiefOverview(refresh, () => 5000);
+    render();
+  },
+});

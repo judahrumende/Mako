@@ -1,4 +1,5 @@
 import { action, label, meta, stack, toggle } from "./workspace-library.js";
+import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js";
 import { rememberScope } from "./workspace-live-preferences.js";
 import { el, recordedTime } from "./workspace-ui.js";
 import { chartValues, extent, money, percent, steps, svg } from "./workspace-live-chart.js";
@@ -36,7 +37,7 @@ export function mountComparison(single, bindInspection) {
   let roster;
   const button = action("", () => {
     if (panel.hidden) {
-      const current = new URL(location.href).searchParams.get("business");
+      const current = selectedBusiness();
       if (current) selected.add(current);
     } else {
       selected.clear();
@@ -166,7 +167,7 @@ export function mountComparison(single, bindInspection) {
     if (!stale) data = event.detail.data;
     render();
   });
-  window.addEventListener("live:business", render);
+  onBusinessChange(render);
   show(url.searchParams.has("compare"));
   const controls = stack(button, panel);
   controls.classList.add("live-comparison");

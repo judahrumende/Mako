@@ -1,4 +1,6 @@
-import { selectedBusiness } from "./workspace-watchlist.js";
+import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js";
+import "./workspace-watchlist.js";
+import "./workspace-live-feed.js";
 import { observeWorking, workingAgents } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
 import "./workspace-live-fullscreen.js";
@@ -191,5 +193,5 @@ function renderWorking(working, data) {
   tick();
 }
 observeWorking(renderWorking);
-window.addEventListener("live:business", () => renderWorking(workingAgents(overview), overview));
+onBusinessChange(() => renderWorking(workingAgents(overview), overview));
 setInterval(tick, 1000);

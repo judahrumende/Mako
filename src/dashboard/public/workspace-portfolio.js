@@ -1,11 +1,11 @@
-import { observeChiefOverview } from "./workspace-activity.js";
+import { observeBusinessData } from "./workspace-live-business.js";
 import { mountComparison } from "./workspace-comparison.js";
 import { meta, segments, stack } from "./workspace-library.js";
 import { preference, remember } from "./workspace-live-preferences.js";
 import { setNumber } from "./workspace-numbers.js";
 import { financialMarkers } from "./workspace-markers.js";
 import { chartValues, extent, money, percent, steps, svg } from "./workspace-live-chart.js";
-import { el, get, link, recordedTime } from "./workspace-ui.js";
+import { el, link, recordedTime } from "./workspace-ui.js";
 
 const values = chartValues();
 const format = { style: "currency", currency: "AUD", currencyDisplay: "code" };
@@ -30,7 +30,6 @@ const periods = {
 let period = preference("period", periods, "1D");
 let metric = preference("metric", metrics, "Tracked funds");
 let last;
-let request;
 let stale = false;
 const portfolio = document.getElementById("portfolio");
 const amount = el("div", "live-funds");
@@ -201,37 +200,22 @@ function render({ metricChanged = false, previous } = {}) {
   if (coverage.textContent !== message) coverage.textContent = message;
 }
 
-async function refresh() {
-  if (request || document.hidden) return;
-  const from = periods[period](Date.now());
-  const agent = new URLSearchParams(location.search).get("business");
-  const params = new URLSearchParams({ from });
-  if (agent) params.set("agent", agent);
-  const read = get(`/api/tracked-funds?${params}`);
-  request = read;
-  window.dispatchEvent(new CustomEvent("live:period", { detail: { from, period } }));
-  const previous = last;
-  try {
-    const data = await read;
-    if (request !== read) return;
-    last = data;
-    stale = false;
-  } catch {
-    if (request !== read) return;
-    stale = true;
-  }
-  request = null;
-  render({ previous: previous?.[metrics[metric]] });
-}
-
-function reset() {
-  request = null;
-  last = null;
-  stale = false;
-  render();
-  void refresh();
-}
-
 render();
-window.addEventListener("live:business", reset);
-observeChiefOverview(refresh, () => 5000);
+const reset = observeBusinessData("/api/tracked-funds", {
+  query() {
+    const from = periods[period](Date.now());
+    window.dispatchEvent(new CustomEvent("live:period", { detail: { from, period } }));
+    return { from };
+  },
+  clear() {
+    last = null;
+    stale = false;
+    render();
+  },
+  update(data) {
+    const previous = last?.[metrics[metric]];
+    stale = !data;
+    if (data) last = data;
+    render({ previous });
+  },
+});
