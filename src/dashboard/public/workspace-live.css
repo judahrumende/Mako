@@ -27,7 +27,37 @@
   color: var(--ws-muted);
 }
 #working { grid-area: working; min-width: 0; }
-#watchlist { grid-area: watchlist; }
+#watchlist { grid-area: watchlist; min-width: 0; }
+#live-scope, #watchlist-status {
+  color: var(--ws-muted);
+  font-size: var(--text-body-sm);
+  overflow-wrap: anywhere;
+}
+.live-business {
+  display: grid;
+  grid-template-columns: 2rem 1fr minmax(3rem, 14%) 1.25fr;
+  width: 100%;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ws-ink);
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--ws-line);
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.live-business:hover, .live-business[aria-pressed=true] { background: var(--color-nav-hover); }
+.live-business[aria-pressed=true] { box-shadow: inset 3px 0 currentColor; }
+.live-business .ws-avatar { width: 28px; height: 28px; }
+.live-business > :nth-child(2) { text-align: left; }
+.live-business > :last-child { text-align: right; }
+.live-business .ar-meta { display: block; }
+.live-business svg { width: 100%; fill: none; stroke: currentColor; stroke-width: 2; }
+@media (max-width: 36em) {
+  .live-business { grid-template-columns: 2rem 1fr 24%; }
+  .live-business > :last-child { grid-column: 2 / -1; text-align: left; }
+}
 #feed { grid-area: feed; min-width: 0; }
 #feed-filters { min-width: 0; }
 #feed-status {

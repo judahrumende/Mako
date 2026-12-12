@@ -482,8 +482,10 @@ export function workspaceActivity(at?: number) {
         const failed = byState("failed");
         const pendingCount = countUndispatchedConversationMessages(db, agentId);
         const runningCount = running.filter(row => row.fresh).length;
-        return { dispatcher, working, upcoming, active, recent, review, scheduled, next, days, usageReviewCount, counts: {
-          running: runningCount, unconfirmed: (byState("running")?.count ?? 0) - runningCount,
+        const unconfirmed = (byState("running")?.count ?? 0) - runningCount;
+        const nextScheduledAt = upcoming.length ? Math.min(...upcoming) : null;
+        return { dispatcher: { ...dispatcher, unconfirmed, nextScheduledAt }, working, upcoming, active, recent, review, scheduled, next, days, usageReviewCount, counts: {
+          running: runningCount, unconfirmed,
           queued: (queued?.count ?? 0) - (queued?.scheduled ?? 0) + pendingCount,
           scheduled: (queued?.scheduled ?? 0) + schedules.length,
           completed: completed?.recent ?? 0, failed: failed?.recent ?? 0,

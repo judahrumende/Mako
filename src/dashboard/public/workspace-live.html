@@ -1,5 +1,5 @@
 <link rel="stylesheet" href="/workspace-live.css">
-<div class="ws-heading"><h1>Live</h1></div>
+<div class="ws-heading"><h1>Live</h1><span id="live-scope"></span></div>
 <div id="live-setup"></div>
 <div id="live-layout">
   <div id="portfolio"></div>
@@ -9,7 +9,11 @@
     <p id="working-status" role="status">Checking activity…</p>
     <div id="working-time"></div>
   </section>
-  <div id="watchlist"></div>
+  <section id="watchlist" aria-labelledby="watchlist-title">
+    <h2 id="watchlist-title">Business watchlist</h2>
+    <div id="watchlist-rows"></div>
+    <p id="watchlist-status" role="status">Checking businesses…</p>
+  </section>
   <section id="feed" aria-labelledby="feed-title">
     <div class="ar-row">
       <h2 class="ar-grow" id="feed-title">Activity feed</h2>

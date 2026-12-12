@@ -1,7 +1,7 @@
 import { liveFeed } from "./live-feed.js";
 import { salesService, salesDecisions } from "./sales-service.js";
-import { trackedFunds } from "../tracked-funds.js";
-import { isAgentId } from "../fleet-paths.js";
+import { businessWatchlist, trackedFunds } from "../tracked-funds.js";
+import { agentIds, isAgentId } from "../fleet-paths.js";
 import { growthService } from "../commerce/growth-service.js";
 import { compareSupplierExports } from "../skills/supplier-export.js";
 import type { checkoutSandbox } from "./checkout-sandbox.js";
@@ -114,7 +114,7 @@ export async function commerceRoutes({ request, response, pathname, searchParams
         ? message : "Could not complete the payment action. Check the current state before retrying." });
     }
   }
-  if (pathname === "/api/tracked-funds" && request.method === "GET") {
+  if ((pathname === "/api/tracked-funds" || pathname === "/api/live/watchlist") && request.method === "GET") {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
     const now = Date.now();
     const from = Number(searchParams.get("from") ?? now - 86_400_000);
@@ -123,8 +123,11 @@ export async function commerceRoutes({ request, response, pathname, searchParams
         (agentId !== null && (!isAgentId(agentId) || agentId === "chief-of-staff"))) {
       return sendJson(response, 400, { error: "Choose a valid period and Business." });
     }
-    try { return sendJson(response, 200, trackedFunds({ from, now, agentId })); }
-    catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
+    try {
+      if (agentId !== null && !agentIds().includes(agentId)) return sendJson(response, 404, { error: "Business unavailable." });
+      return sendJson(response, 200, pathname === "/api/live/watchlist"
+        ? businessWatchlist({ from, now }) : trackedFunds({ from, now, agentId }));
+    } catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
   }
   if (pathname === "/api/finance-receipts-trend" && request.method === "GET") {
     const days = searchParams.get("days");
