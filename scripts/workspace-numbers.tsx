@@ -6,14 +6,14 @@ type Options = { format?: Format; stale?: boolean; unavailable?: string };
 const roots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
 const nonce = document.querySelector("main")?.nonce;
 
-function Figure({ value, format, stale }: Options & { value: number }) {
+export function Figure({ value, format, stale, initial }: Options & { value: number; initial?: number }) {
   const formatter = new Intl.NumberFormat(undefined, format);
   const text = formatter.format(value);
   return (
     <span className="ws-number" role="img" aria-label={text}>
       {stale || formatter.resolvedOptions().numberingSystem !== "latn" ? text : <>
         <span className="ws-number-text">{text}</span>
-        <NumberFlow nonce={nonce} value={value} format={format} aria-hidden="true" />
+        <NumberFlow nonce={nonce} value={initial ?? value} format={format} aria-hidden="true" />
       </>}
     </span>
   );

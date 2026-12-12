@@ -91,8 +91,19 @@ export function getRevenueGoals(now = Date.now()) {
     return { id, collected };
   });
   const { startedAt, targets } = readSettings(firstAgentAt);
+  const receipts = agents.flatMap(agent => agent.collected)
+    .filter(receipt => startedAt !== null && receipt.settledAt >= startedAt)
+    .sort((a, b) => a.settledAt - b.settledAt);
   return {
     startedAt, targets, historyComplete,
-    milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }),
+    milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }).map(row => {
+      if (row.status !== "met") return { ...row, achievedAt: null };
+      let remaining = BigInt(row.targetAud) * 100n;
+      for (const receipt of receipts) {
+        remaining -= receipt.amountCents;
+        if (remaining <= 0n) return { ...row, achievedAt: receipt.settledAt };
+      }
+      return { ...row, achievedAt: null };
+    }),
   };
 }
