@@ -1,5 +1,6 @@
 import { observeChiefOverview } from "./workspace-activity.js";
 import { segments } from "./workspace-library.js";
+import { preference, remember } from "./workspace-live-preferences.js";
 import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
 
 const list = document.getElementById("feed-events");
@@ -13,7 +14,7 @@ const empty = {
 const stamp = new Intl.DateTimeFormat(undefined, {
   day: "numeric", month: "short", hour: "numeric", minute: "numeric", second: "numeric",
 });
-let filter = "All";
+let filter = preference("filter", empty, "All");
 let business = new URLSearchParams(location.search).get("business");
 let snapshot;
 let request;
@@ -63,6 +64,7 @@ function render() {
 
 document.getElementById("feed-filters").append(segments("Activity filter", Object.keys(empty), filter, choice => {
   filter = choice;
+  remember("filter", filter);
   list.scrollTop = 0;
   render();
 }));

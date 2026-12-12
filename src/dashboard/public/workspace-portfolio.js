@@ -1,6 +1,7 @@
 import { observeChiefOverview } from "./workspace-activity.js";
 import { mountComparison, svg } from "./workspace-comparison.js";
 import { meta, segments, stack } from "./workspace-library.js";
+import { preference, remember } from "./workspace-live-preferences.js";
 import { setNumber } from "./workspace-numbers.js";
 import { financialMarkers } from "./workspace-markers.js";
 import { aud, el, get, link, recordedTime } from "./workspace-ui.js";
@@ -25,8 +26,8 @@ const periods = {
   "1Y": now => monthsAgo(now, 12),
   ALL: () => 0,
 };
-let period = "1D";
-let metric = "Tracked funds";
+let period = preference("period", periods, "1D");
+let metric = preference("metric", metrics, "Tracked funds");
 let last;
 let request;
 let stale = false;
@@ -58,11 +59,13 @@ const metricsControl = segments("Metric", Object.keys(metrics), metric, choice =
   if (metric === choice) return;
   clearInspection();
   metric = choice;
+  remember("metric", metric);
   render({ metricChanged: true });
 });
 const timeframes = segments("Timeframe", Object.keys(periods), period, choice => {
   if (period === choice) return;
   period = choice;
+  remember("period", period);
   reset();
 });
 const single = el("div", "", chart, axis, markers.panel);

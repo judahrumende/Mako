@@ -92,7 +92,7 @@ export function financialMarkers(chart) {
     events.forEach((event, index) => {
       const left = `${x(event.at)}%`;
       ticks.children[index].style.left = left;
-      controls.children[index].style.left = `clamp(0px, ${left} - 1rem, 100% - 2rem)`;
+      controls.children[index].style.left = `clamp(0px, ${left} - var(--marker-size) / 2, 100% - var(--marker-size))`;
     });
     arrange();
   }
@@ -109,9 +109,9 @@ export function financialMarkers(chart) {
       lanes = Math.max(lanes, index - first + 1);
     });
     buttons.forEach((button, index) => {
-      button.style.top = `${(index % lanes) * 2}rem`;
+      button.style.top = `calc(${index % lanes} * var(--marker-size))`;
     });
-    controls.style.height = `${lanes * 2}rem`;
+    controls.style.height = `calc(${lanes} * var(--marker-size))`;
   }
   new ResizeObserver(arrange).observe(controls);
   return { panel, update, clear };

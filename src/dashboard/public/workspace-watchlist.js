@@ -1,4 +1,5 @@
 import { setFeedBusiness } from "./workspace-live-feed.js";
+import { linkedScope, pruneScope, rememberScope } from "./workspace-live-preferences.js";
 import { label, meta } from "./workspace-library.js";
 import { agentAvatar, aud, el, get, recordedTime } from "./workspace-ui.js";
 
@@ -63,7 +64,10 @@ function render(data) {
     let button = buttons.get(agentId);
     if (!button) {
       button = el("button", "live-business");
-      button.addEventListener("click", () => select(agentId));
+      button.addEventListener("click", () => {
+        select(agentId);
+        rememberScope();
+      });
       buttons.set(agentId, button);
       list.insertBefore(button, list.children[index] ?? null);
     }
@@ -81,7 +85,9 @@ function render(data) {
     button.remove();
     buttons.delete(id);
   }
-  showSelection();
+  pruneScope(buttons);
+  if (!linkedScope && !buttons.has(selectedBusiness())) select(null);
+  else showSelection();
 }
 
 async function refresh({ from, period }) {
