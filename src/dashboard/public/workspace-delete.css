@@ -1,0 +1,2 @@
+
+.mp-surface.ws-recents-action{padding:0 .5rem;background:transparent;box-shadow:none;font-size:var(--text-meta)}.ws-recents-action [role=status]{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}.ws-recents-action.mp-surface button{min-height:44px;margin-block:.25rem;-webkit-touch-callout:none;-webkit-user-select:none}.ws-recents-action.mp-surface button:focus-visible{outline:2px solid var(--focus);outline-offset:2px;box-shadow:none}
