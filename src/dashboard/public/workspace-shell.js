@@ -1,5 +1,6 @@
 import { initializeSidebar } from "./workspace-sidebar.js";
 import "./workspace-notices.js";
+import { notificationBell } from "./workspace-notification-centre.js";
 
 const $ = id => document.getElementById(id);
 const menu = $("ws-menu");
@@ -32,6 +33,7 @@ if (menu && sidebar) {
     if (mode) chiefHeader.querySelector(".chief-mode").append(mode);
   }
   const { refresh } = initializeSidebar(sidebar);
+  const bell = notificationBell();
   const readPreference = () => {
     try { return localStorage.getItem(preferenceKey) !== "false"; } catch { return true; }
   };
@@ -40,6 +42,9 @@ if (menu && sidebar) {
   let drawerScroll;
 
   function dock(open, focus = false) {
+    if (!desktop.matches) menu.after(bell);
+    else if (open) collapse.before(bell);
+    else $("ws-rail-search").before(bell);
     sidebar.hidden = !open;
     document.body.classList.toggle("ws-sidebar-docked", open);
     expand.hidden = open;

@@ -11,6 +11,7 @@ import { jobRoutes } from "./job-routes.js";
 import { commerceRoutes } from "./commerce-routes.js";
 import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
+import { notificationRoutes } from "./workspace-notifications.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
 import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
@@ -18,7 +19,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 export function createDashboardServer() {
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
