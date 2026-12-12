@@ -13,7 +13,7 @@ for (const engine of [chromium, webkit]) {
     const { withFinance } = await import("../src/manual-finance.ts");
     const origin = await fixture.listen(createDashboardServer());
     const browser = await fixture.launchBrowser(engine);
-    const context = await fixture.newContext(origin, { viewport: { width: 1440, height: 800 } });
+    const context = await fixture.newContext(origin, { viewport: { width: 1440, height: 800 }, hasTouch: true });
     await context.addInitScript(() => {
       window.tones = [];
       const start = OscillatorNode.prototype.start;
@@ -101,6 +101,10 @@ for (const engine of [chromium, webkit]) {
         `${origin}/finance?tab=purchases&agent=alpha`);
       await page.waitForFunction(() => window.tones.length === 1);
       assert.equal(new Set([...paymentTones, ...await tones()]).size, 3);
+      for (const control of [purchase.getByRole("button", { name: "Close toast" }), purchase.getByRole("link", { name: "Review" })]) {
+        const box = await control.boundingBox();
+        assert.ok(box.width >= 44 && box.height >= 44, `Toast control ${box.width} × ${box.height}`);
+      }
       await purchase.getByRole("button", { name: "Close toast" }).click();
       await purchase.waitFor({ state: "hidden" });
       await page.reload();
@@ -149,12 +153,40 @@ for (const engine of [chromium, webkit]) {
       });
       await reconnect();
       await bell(72).waitFor();
-      await page.getByRole("img", { name: /AUD\s*1\.00/ }).waitFor();
+      await page.getByRole("img", { name: /AUD\s*65\.00/ }).waitFor();
+      await page.getByText("65 payments confirmed").waitFor();
       assert.deepEqual(await tones(), []);
       await bell(72).click();
       assert.equal(await sounds.isChecked(), false);
       await page.getByRole("searchbox", { name: "Search notifications" }).fill("BATCH");
       assert.equal(await page.getByRole("link", { name: /BATCH/ }).count(), 65);
+      await page.getByRole("searchbox", { name: "Search notifications" }).fill("");
+      await page.keyboard.press("Escape");
+      const peer = await context.newPage();
+      await peer.goto(`${origin}/settings`);
+      await peer.getByRole("button", { name: "Notifications, 72 unread" }).waitFor();
+      const { recordNotifications } = await import("../src/dashboard/workspace-notifications.ts");
+      recordNotifications(["month", "year"].map(id => ({ id, message: `Late milestone ${id}`, kind: "milestone",
+        occurredAt: Date.now() - 120000, reviewUrl: "/finance?tab=goals" })));
+      await reconnect();
+      await page.getByRole("listitem").getByText("Late milestone year").waitFor();
+      await page.getByRole("listitem").getByText("Late milestone month").waitFor();
+      await peer.evaluate(() => window.dispatchEvent(new Event("online")));
+      await peer.getByRole("button", { name: "Notifications, 74 unread" }).waitFor();
+      assert.equal(await peer.getByText(/Late milestone/).count(), 0);
+      await peer.close();
+      const clock = Date.now;
+      try {
+        Date.now = () => clock() - 120000;
+        settle("LATE1", 2400);
+        settle("LATE2", 1250);
+      } finally {
+        Date.now = clock;
+      }
+      await reconnect();
+      await bell(76).waitFor();
+      await page.getByRole("img", { name: /AUD\s*36\.50/ }).waitFor();
+      await page.getByText("2 payments confirmed").waitFor();
     } finally {
       db.close();
     }

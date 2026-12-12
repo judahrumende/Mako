@@ -38,16 +38,40 @@ it("keeps a transfer and reversal distinct and attributes settled card sales onc
     expect(liveFeed().events).toHaveLength(2);
     finance.settleCardBatch({ batchId: "batch", statementId: "private-card", receivedAt: now, amountCents: 960,
       rows: [{ reference: "AP02", merchantReference: "checkout", transactionId: "txn", grossCents: 1000, feeCents: 40, verifiedAt: now }] });
+    finance.recordCardAdjustment({ statementId: "private-refund", reference: "AP02", receivedAt: now - 1000,
+      evidence: "Verified debit", refundCents: 500, feeCents: 0 });
   });
   const { events } = liveFeed("alpha");
-  expect(events).toHaveLength(3);
+  expect(events).toHaveLength(5);
   expect(events).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: "payment", amountCents: 5000, at: now }),
     expect.objectContaining({ kind: "reversal", amountCents: -5000, at: now }),
     expect.objectContaining({ kind: "payment", amountCents: 1000, at: now }),
+    expect.objectContaining({ kind: "expense", amountCents: -40, at: now, href: "/finance?tab=checkout" }),
+    expect.objectContaining({ kind: "reversal", amountCents: -500, at: now, href: "/finance?tab=checkout" }),
   ]));
   expect(liveFeed().events).toEqual(events);
   expect(JSON.stringify(events)).not.toContain("private-");
+});
+
+it("separates fleet capital changes from a Worker’s paid expenses", async () => {
+  (await agent("alpha")).close();
+  withFinance(finance => {
+    for (const seedCents of [10000, 60000, 58000]) {
+      finance.saveBudget({ seedCents, reserveCents: 100, reinvestPercent: 50, minimumReturnPercent: 200 });
+    }
+    finance.propose({ id: "p1", merchant: "Coral", agent: "alpha", reason: "Catalog",
+      checkout: "https://fixture.invalid", amountCents: 500, expectedRevenueCents: 1000 });
+    finance.decide("p1", "approved");
+    expect(liveFeed("alpha").events).toEqual([]);
+    finance.decide("p1", "paid", 400);
+  });
+  expect(liveFeed().events).toMatchObject([
+    { kind: "deposit", amountCents: 50000, at: now, workerId: null },
+    { kind: "withdrawal", amountCents: -2000, at: now, workerId: null },
+    { kind: "expense", amountCents: -400, at: now, href: "/finance?tab=purchases&agent=alpha&purchase=p1" },
+  ]);
+  expect(liveFeed("alpha").events).toMatchObject([{ kind: "expense" }]);
 });
 
 it("reports the first accepted order as a fleet customer, not a payment or a Worker sale", async () => {

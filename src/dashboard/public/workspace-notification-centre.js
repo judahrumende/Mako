@@ -49,6 +49,23 @@ function notificationSounds() {
   return { control, play };
 }
 
+async function claimNotices(items) {
+  if (!items.length) return [];
+  const key = "archipelago.announcedNotices";
+  function claim() {
+    const seen = new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
+    const fresh = items.filter(item => !seen.has(item.id));
+    for (const item of fresh) seen.add(item.id);
+    if (fresh.length) localStorage.setItem(key, JSON.stringify([...seen]));
+    return fresh;
+  }
+  try {
+    return navigator.locks ? await navigator.locks.request(key, claim) : claim();
+  } catch {
+    return items;
+  }
+}
+
 export function notificationBell() {
   const sounds = notificationSounds();
   const bell = iconButton("bell", "Notifications", open);
@@ -110,19 +127,25 @@ export function notificationBell() {
   function entry(item) {
     const review = link(item.message, item.reviewUrl);
     review.addEventListener("click", event => follow(event, item));
+    function control(name, command, style) {
+      const button = action(name, () => update(item, command), style);
+      button.dataset.command = command;
+      return button;
+    }
     review.dataset.notice = item.id;
     const states = [item.read ? "Read" : "Unread"];
     if (item.dismissed) states.push("Dismissed");
     if (item.resolved) states.push("Resolved");
     else if (item.kind === "decision") states.push("Pending");
     return el("article", "", stack(review, meta(`${localTime(item.occurredAt)} · ${states.join(" · ")}`),
-      row(item.read ? null : action("Mark as read", () => update(item, "read")),
-        item.dismissed || item.resolved ? null : action("Dismiss", () => update(item, "dismiss"), "quiet"))));
+      row(item.read ? null : control("Mark as read", "read"),
+        item.dismissed || item.resolved ? null : control("Dismiss", "dismiss", "quiet"))));
   }
 
   function render() {
     if (!list.isConnected || !history) return;
-    const focused = document.activeElement.closest("article")?.querySelector("a")?.dataset.notice;
+    const active = document.activeElement;
+    const focused = list.contains(active) && active.closest("article")?.querySelector("a")?.dataset.notice;
     const query = input.value.trim().toLocaleLowerCase();
     const groups = [];
     for (const [kind, title] of Object.entries(headings)) {
@@ -132,7 +155,27 @@ export function notificationBell() {
     }
     list.replaceChildren(...(groups.length ? groups : [meta(history.items.length
       ? "No matching notifications." : "No notifications yet.")]));
-    if (focused) list.querySelector(`[data-notice="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    if (focused) {
+      const review = list.querySelector(`[data-notice="${CSS.escape(focused)}"]`);
+      const control = review?.closest("article").querySelector(`[data-command="${active.dataset.command}"]`);
+      (control ?? review ?? input).focus({ preventScroll: true });
+    }
+  }
+
+  async function announce(items) {
+    const fresh = await claimNotices(items);
+    const payments = fresh.filter(item => item.payment);
+    if (payments.length > 1) {
+      const amountCents = payments.reduce((sum, item) => sum + item.payment.amountCents, 0);
+      const label = `${payments.length} payments confirmed`;
+      notify({ id: `payments:${payments[0].id}`, kind: "payment", message: label, payment: { amountCents, label },
+        reviewUrl: "/finance?tab=invoices" });
+    }
+    for (const item of fresh) {
+      if (item.kind === "critical" || item.kind === "decision" || (item.payment && payments.length > 1)) continue;
+      notify({ ...item, id: `history:${item.id}`, onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
+    }
+    for (const kind of new Set(fresh.map(item => item.kind))) sounds.play(kind);
   }
 
   async function refresh() {
@@ -146,17 +189,13 @@ export function notificationBell() {
       bell.setAttribute("aria-label", bell.title);
       if (JSON.stringify(history) === JSON.stringify(next)) return;
       const previous = new Set(history?.items.map(item => item.id));
-      const announced = new Set();
+      const discovered = [];
       const initial = !history;
       history = next;
       for (const item of history.items) {
         const id = `history:${item.id}`;
         if (item.kind !== "decision" && item.kind !== "critical") {
-          if (initial || previous.has(item.id) || item.dismissed || item.read || item.resolved ||
-              announced.has(item.kind) || Date.now() - item.occurredAt > 60000) continue;
-          announced.add(item.kind);
-          notify({ ...item, id, onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
-          sounds.play(item.kind);
+          if (!initial && !previous.has(item.id) && !item.dismissed && !item.read && !item.resolved) discovered.push(item);
           continue;
         }
         if (item.dismissed || item.resolved) {
@@ -165,12 +204,10 @@ export function notificationBell() {
           visible.add(id);
           notify({ ...item, id, kind: "critical",
             onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
-          if (!initial && !previous.has(item.id) && !announced.has(item.kind)) {
-            announced.add(item.kind);
-            sounds.play(item.kind);
-          }
+          if (!initial && !previous.has(item.id)) discovered.push(item);
         }
       }
+      void announce(discovered);
       render();
     } catch {
       if (current === revision) unavailable("Couldn’t load notifications.");

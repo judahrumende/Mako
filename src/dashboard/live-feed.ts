@@ -3,7 +3,7 @@ import type { Delegation } from "../conversations/delegation-records.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { jobEvidenceFields, jobResolvedByOwner, type Job } from "../state/jobs.js";
 import { readSales, type SalesAcceptance, type Lead } from "../sales-store.js";
-import { readFinanceDatabase } from "../manual-finance.js";
+import { financeHistory, type Posting } from "../finance-history.js";
 
 export type FeedEvent = {
   id: string;
@@ -14,28 +14,16 @@ export type FeedEvent = {
 } & (
   | { category: "Agents"; kind: "completed" | "failed" | "delegation" }
   | { category: "Customers"; kind: "customer" }
-  | { category: "Money"; kind: "payment" | "reversal"; currency: "AUD"; amountCents: number }
+  | { category: "Money"; kind: Exclude<Posting["type"], "opening">; currency: "AUD"; amountCents: number }
 );
 
 const chief = "chief-of-staff";
 const limit = 60;
 
-function payments(workerId: string | null, maxRows: number) {
-  type Payment = { agent: string; reference: string; amountCents: number; at: number; card: number };
-  return readFinanceDatabase(db => db.prepare<{ workerId: string | null; maxRows: number }, Payment>(`
-    SELECT * FROM (
-      SELECT agent, reference, amountCents, confirmedAt AS at, 0 AS card FROM bank_receipts
-        WHERE reference NOT LIKE 'CARD-%' AND reference NOT IN (SELECT batchReference FROM bank_card_allocations)
-      UNION ALL
-      SELECT agent, reference, -amountCents, reversedAt, 0 FROM bank_reversals JOIN bank_receipts USING(reference)
-      UNION ALL
-      SELECT c.agent, c.reference, a.grossCents, r.confirmedAt, 1 FROM bank_card_allocations a
-        JOIN bank_card_routes c USING(reference)
-        JOIN bank_receipts r ON r.reference = a.batchReference
-        WHERE c.amountCents = a.grossCents
-    ) WHERE @workerId IS NULL OR agent = @workerId
-    ORDER BY at DESC, reference, amountCents LIMIT @maxRows`).all({ workerId, maxRows }));
-}
+const moneyLabels = {
+  payment: "Payment confirmed", reversal: "Payment reversed", expense: "Paid expense",
+  deposit: "Deposit", withdrawal: "Withdrawal",
+};
 
 export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
@@ -113,15 +101,15 @@ export function businessEvents(workerId: string | null = null, maxRows = -1) {
     }
   } catch { unavailable.add("Customers"); }
   try {
-    for (const payment of payments(workerId, maxRows) ?? []) {
-      const { amountCents, agent, reference, at } = payment;
-      const reversed = amountCents < 0;
-      const kind = reversed ? "reversal" : "payment";
+    const { ordered, snapshot } = financeHistory(Date.now());
+    if (snapshot && !snapshot.paymentEvidenceAvailable) unavailable.add("Money");
+    for (const { id, type, at, amountCents, agentId, reference, href } of ordered) {
+      if (type === "opening" || (workerId !== null && workerId !== agentId)) continue;
       events.push({
-        category: "Money", kind, currency: "AUD", amountCents, at,
-        workerId: agent === chief ? null : agent, id: `${payment.card ? "card" : kind}:${reference}`,
-        label: `${agent} · Payment ${reversed ? "reversed" : "confirmed"} · ${reference}`,
-        href: `/finance?tab=invoices&agent=${encodeURIComponent(agent)}&invoice=${encodeURIComponent(reference)}`,
+        category: "Money", kind: type, currency: "AUD", amountCents, at, id,
+        workerId: agentId === chief ? null : agentId,
+        label: [agentId ?? "Fleet", moneyLabels[type], reference].filter(Boolean).join(" · "),
+        href: reference && href.includes("tab=invoices") ? `${href}&invoice=${encodeURIComponent(reference)}` : href,
       });
     }
   } catch { unavailable.add("Money"); }

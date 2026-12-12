@@ -43,6 +43,10 @@ try {
       await page.goto(url);
       const main = page.getByRole("main");
       const button = name => main.getByRole("button", { name, exact: true });
+      const values = main.getByText("View values", { exact: true }).filter({ visible: true });
+      await values.press("Enter");
+      await main.getByRole("table", { name: /Tracked funds/ }).getByText(width === 320 ? /AUD\s*110.00/ : /AUD\s*1,160.00/).first().waitFor();
+      await values.press("Enter");
       await button("Compare businesses").press("Enter");
       await main.getByText(`Totals, Working now and activity feed: ${scope}`).waitFor();
       const choice = name => main.getByRole("checkbox", { name, exact: true });
@@ -50,6 +54,8 @@ try {
       await choice("beta").check();
       await choice("idle").check();
       await main.getByText(/idle · Percentage unavailable/).waitFor();
+      await values.press("Enter");
+      await main.getByRole("table", { name: /Funds performance/ }).getByText("10%", { exact: true }).first().waitFor();
       await page.reload();
       await main.getByText(/idle · Percentage unavailable/).waitFor();
       const slider = main.getByRole("slider", { name: /Funds performance/ });
@@ -69,6 +75,7 @@ try {
       }
       await button("1W").click();
       await main.getByText(/alpha · Percentage unavailable/).waitFor();
+      await main.getByRole("button", { name: /alpha.*Partial history.*since/i }).waitFor();
       assert.equal(await slider.count(), 0);
       await button("1H").click();
       await slider.press("End");

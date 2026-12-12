@@ -26,7 +26,7 @@ function showRecord(preview, event, text, when) {
   if (event.job) preview.append(link("Open job", jobPath(event.job.agent, event.job.id)));
 }
 
-export function financialMarkers(chart) {
+export function financialMarkers(chart, metrics) {
   const ticks = el("div", "live-ticks");
   chart.append(ticks);
   const controls = el("div", "live-markers");
@@ -42,6 +42,7 @@ export function financialMarkers(chart) {
   let signature;
 
   function clear() {
+    if (panel.contains(document.activeElement)) metrics.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
     panel.hidden = preview.hidden = true;
     controls.replaceChildren();
     ticks.replaceChildren();
@@ -59,7 +60,14 @@ export function financialMarkers(chart) {
     const next = JSON.stringify(events);
     if (signature !== next) {
       const previous = selected;
-      clear();
+      const active = document.activeElement;
+      const focused = panel.contains(active);
+      const expanded = preview.querySelector("details")?.open;
+      const marker = active.closest("button")?.dataset.marker;
+      selected = undefined;
+      controls.replaceChildren();
+      ticks.replaceChildren();
+      preview.hidden = true;
       signature = next;
       panel.hidden = false;
       for (const event of events) {
@@ -71,6 +79,7 @@ export function financialMarkers(chart) {
           show();
           if (click.detail === 0) preview.querySelector("summary, a").focus();
         }, "quiet");
+        button.dataset.marker = event.id;
         button.setAttribute("aria-label", [text, when, event.reason, event.reference].filter(Boolean).join(" · "));
         button.style.color = tick.style.color = `var(--${tone})`;
         button.onfocus = show;
@@ -87,6 +96,14 @@ export function financialMarkers(chart) {
           showRecord(preview, event, text, when);
         }
         if (previous === event.id) show();
+      }
+      const details = preview.querySelector("details");
+      if (details && selected && expanded) details.open = true;
+      if (focused) {
+        const control = marker ? controls.querySelector(`[data-marker="${CSS.escape(marker)}"]`)
+          : selected && (active.matches("summary") ? preview.querySelector("summary")
+            : [...preview.querySelectorAll("a")].find(link => link.href === active.href));
+        (control || controls.querySelector("[aria-current]") || controls.firstElementChild).focus({ preventScroll: true });
       }
     }
     events.forEach((event, index) => {

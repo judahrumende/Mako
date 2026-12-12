@@ -1,7 +1,8 @@
+import { extent, money, percent, steps, svg } from "./workspace-live-chart.js";
 import { setFeedBusiness } from "./workspace-live-feed.js";
 import { linkedScope, pruneScope, rememberScope } from "./workspace-live-preferences.js";
 import { label, meta } from "./workspace-library.js";
-import { agentAvatar, aud, el, get, recordedTime } from "./workspace-ui.js";
+import { agentAvatar, el, get, recordedTime } from "./workspace-ui.js";
 
 const list = document.getElementById("watchlist-rows");
 const scope = document.getElementById("live-scope");
@@ -37,24 +38,15 @@ function sparkline(row, checkedAt) {
   const metric = funds ? "fundsCents" : "revenueCents";
   const points = row.series.filter(p => p[metric] !== null);
   if (!points.length) return meta(row.activityCount ? `${row.activityCount} recorded` : "Unavailable");
-  let low = points[0][metric];
-  let high = low;
-  for (const point of points) {
-    low = Math.min(low, point[metric]);
-    high = Math.max(high, point[metric]);
-  }
+  const { low, high } = extent([points], metric, points[0][metric]);
   const start = points[0].at;
   const y = value => high === low ? 12 : 22 - 20 * (value - low) / (high - low);
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 96 24");
-  svg.setAttribute("role", "img");
   const series = !funds ? "Revenue" : row.agentId === null ? "Fleet funds" : "Business funds";
-  svg.setAttribute("aria-label", `${series} trend by confirmation time`);
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  const steps = points.map(p => `H${96 * (p.at - start) / Math.max(1, checkedAt - start)}V${y(p[metric])}`);
-  path.setAttribute("d", `M0 ${y(points[0][metric])}${steps.join("")}`);
-  svg.append(path);
-  return svg;
+  const image = svg("svg", { viewBox: "0 0 96 24", role: "img", "aria-label": `${series} trend by confirmation time` });
+  const x = at => 96 * (at - start) / Math.max(1, checkedAt - start);
+  const [path] = steps(points, metric, x, y);
+  image.append(svg("path", { d: path.line }));
+  return image;
 }
 
 function render(data) {
@@ -72,16 +64,18 @@ function render(data) {
       list.insertBefore(button, list.children[index] ?? null);
     }
     previous.delete(agentId);
-    const money = value => value === null ? "unavailable" : aud(value);
-    const percent = performancePercent === null ? "" : ` · ${performancePercent.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+    const coverage = row.coverage === "missing" ? "History unavailable"
+      : row.coverage === "complete" ? null : row.coveredFrom === null ? "Partial history · Opening funds unavailable"
+      : `Partial history · Since ${recordedTime(row.coveredFrom)}`;
     button.replaceChildren(
       agentId === null ? el("span", "", "∑") : agentAvatar({ id: agentId, name, avatar }),
       el("span", "", label(name), row.profileUnavailable ? meta("Profile unavailable") : null,
-        meta(`Revenue ${money(revenueCents)}`)),
+        meta(`Revenue ${money(revenueCents, "unavailable")}`), coverage && meta(coverage)),
       sparkline(row, data.checkedAt),
-      el("span", "", label(`Funds ${money(fundsCents)}`), meta(`Performance ${money(performanceCents)}${percent}`)));
+      el("span", "", label(`Funds ${money(fundsCents, "unavailable")}`), meta(`Performance ${money(performanceCents, "unavailable")} · ${percent(performancePercent)}`)));
   }
   for (const [id, button] of previous) {
+    if (button === document.activeElement) buttons.get(null).focus({ preventScroll: true });
     button.remove();
     buttons.delete(id);
   }

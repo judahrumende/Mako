@@ -48,7 +48,8 @@ try {
     await business(/Beta/).waitFor();
     assert.equal(await business(/Coral/).count(), 0);
     assert.match(await business(/All businesses/).innerText(), /AUD\s*170\.00/);
-    assert.match(await business(/Alpha/).innerText(), /unavailable/i);
+    assert.match(await business(/Alpha/).innerText(), /Partial history/);
+    assert.match(await business(/Alpha/).innerText(), /Percentage unavailable/);
     assert.match(await business(/Alpha/).innerText(), /AUD\s*50\.00/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await business(/Alpha/).press("Enter");
@@ -56,8 +57,12 @@ try {
     const main = page.getByRole("main");
     await main.getByText(/Confirmed revenue AUD\s*50\.00/).waitFor();
     await main.getByText(/Partial history. Opening funds unavailable/).waitFor();
+    await main.getByRole("button", { name: "Compare businesses" }).click();
+    await main.getByRole("checkbox", { name: "Alpha" }).focus();
     saveAgentProfile(worker.directory, { name: "Atlas", avatar: "ink" });
-    await page.reload();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    assert.ok(await main.getByRole("checkbox", { name: "Atlas" }).evaluate(node => document.activeElement === node));
+    await main.getByRole("button", { name: "Exit comparison" }).click();
     await watchlist.getByRole("button", { name: /Atlas/, pressed: true }).waitFor();
     const working = page.getByRole("region", { name: "Working now" });
     await working.getByRole("button", { name: /Atlas/ }).waitFor();

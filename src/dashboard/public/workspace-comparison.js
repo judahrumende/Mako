@@ -1,14 +1,8 @@
 import { action, label, meta, stack, toggle } from "./workspace-library.js";
 import { rememberScope } from "./workspace-live-preferences.js";
-import { aud, el, recordedTime } from "./workspace-ui.js";
+import { el, recordedTime } from "./workspace-ui.js";
+import { chartValues, extent, money, percent, steps, svg } from "./workspace-live-chart.js";
 
-export function svg(tag, attributes) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-  return node;
-}
-
-const percent = value => `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
 const strokes = [
   ["solid", "var(--ws-ink)", "none"],
   ["dashed", "var(--info)", "10 5"],
@@ -32,8 +26,9 @@ export function mountComparison(single, bindInspection) {
   cursor.role = "slider";
   const view = { cursor, vertical: el("div", "live-vertical"), readout: el("span", "live-readout") };
   const chart = el("div", "live-plot", graph, cursor, view.vertical, scale, view.readout);
+  const values = chartValues();
   const panel = stack(label("Funds performance comparison"), scope, meta(`Choose up to ${strokes.length} businesses.`),
-    choices, legend, status, chart, axis,
+    choices, legend, status, chart, axis, values.panel,
     meta("Each percentage uses that Business’s positive opening funds. Deposits and withdrawals don’t count. Worker funds track net payments and expenses since creation, not allocations."));
   let data;
   let period;
@@ -79,29 +74,36 @@ export function mountComparison(single, bindInspection) {
     legend.replaceChildren();
     status.textContent = stale ? `Comparison unavailable.${data ? ` Last confirmed ${recordedTime(data.checkedAt)}.` : ""} Retrying…` : "";
     if (!data) {
-      chart.hidden = axis.hidden = true;
+      values.panel.hidden = chart.hidden = axis.hidden = true;
       if (!stale) status.textContent = "Checking performance…";
       return;
     }
     const names = JSON.stringify(workers.map(worker => [worker.agentId, worker.name]));
     if (names !== roster) {
+      const focused = choices.contains(document.activeElement) && document.activeElement.value;
       roster = names;
       const ids = new Set(workers.map(worker => worker.agentId));
       const hadSelection = selected.size > 0;
       for (const id of selected) if (!ids.has(id)) selected.delete(id);
       if (hadSelection && !selected.size) {
+        if (focused) button.focus({ preventScroll: true });
         show(false);
         save();
         return;
       }
       save();
-      choices.replaceChildren(...workers.map(({ name, agentId }) => toggle(name, selected.has(agentId), checked => {
-        if (checked) selected.add(agentId);
-        else selected.delete(agentId);
-        save();
-        rememberScope();
-        render();
-      })));
+      choices.replaceChildren(...workers.map(({ name, agentId }) => {
+        const choice = toggle(name, selected.has(agentId), checked => {
+          if (checked) selected.add(agentId);
+          else selected.delete(agentId);
+          save();
+          rememberScope();
+          render();
+        });
+        choice.querySelector("input").value = agentId;
+        return choice;
+      }));
+      if (focused) (choices.querySelector(`input[value="${CSS.escape(focused)}"]`) ?? button).focus({ preventScroll: true });
     }
     const lines = [];
     for (const worker of workers) {
@@ -115,34 +117,27 @@ export function mountComparison(single, bindInspection) {
       const [style, stroke, dash] = strokes[lines.length];
       const sample = svg("svg", { width: 36, height: 8, "aria-hidden": true });
       sample.append(svg("path", { d: "M0 4H36", stroke, "stroke-width": 2, "stroke-dasharray": dash }));
-      legend.append(el("div", "ar-row", sample, meta(`${name} · ${percent(performancePercent)} · ${style} · Opening ${aud(openingCents)}`)));
+      legend.append(el("div", "ar-row", sample, meta(`${name} · ${percent(performancePercent)} · ${style} · Opening ${money(openingCents)}`)));
       lines.push({ ...worker, stroke, dash });
     }
     for (const input of choices.querySelectorAll("input")) input.disabled = !input.checked && selected.size >= strokes.length;
-    chart.hidden = axis.hidden = !lines.length;
+    values.panel.hidden = chart.hidden = axis.hidden = !lines.length;
     if (lines.length) draw(lines);
   }
 
   function draw(lines) {
     const { from: start, checkedAt: end } = data;
     const times = new Set();
-    let low = 0;
-    let high = 0;
-    for (const { series } of lines) {
-      for (const point of series) {
-        times.add(point.at);
-        low = Math.min(low, point.performancePercent);
-        high = Math.max(high, point.performancePercent);
-      }
-    }
+    const { low, high } = extent(lines.map(line => line.series), "performancePercent", 0);
+    for (const { series } of lines) for (const point of series) times.add(point.at);
     const x = at => 100 * (at - start) / Math.max(1, end - start);
     const y = value => low === high ? 50 : 90 - 74 * (value - low) / (high - low);
     const name = `Funds performance · ${period}`;
     const image = svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", role: "img",
       "aria-label": `${name} by confirmation time for ${lines.map(line => line.name).join(", ")}` });
     for (const { series, stroke, dash } of lines) {
-      const steps = series.map(point => `H${x(point.at)}V${y(point.performancePercent)}`);
-      image.append(svg("path", { d: `M0 ${y(0)}${steps.join("")}`, stroke, "stroke-dasharray": dash }));
+      const [path] = steps(series, "performancePercent", x, y, 0);
+      image.append(svg("path", { d: path.line, stroke, "stroke-dasharray": dash }));
     }
     graph.replaceChildren(image);
     scale.replaceChildren(meta(`High ${percent(high)}`), meta(`Low ${percent(low)}`));
@@ -152,6 +147,7 @@ export function mountComparison(single, bindInspection) {
       text: lines.map(({ name, series }) =>
         `${name} ${percent(series.findLast(point => point.at <= at).performancePercent)}`).join(" · "),
     });
+    values.update(name, lines, "performancePercent", percent);
     bindInspection(view, { points, name, start, end, x, describe });
   }
 
