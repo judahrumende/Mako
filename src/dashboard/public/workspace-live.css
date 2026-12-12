@@ -34,6 +34,10 @@
   color: var(--ws-muted);
 }
 .live-agent {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -43,6 +47,19 @@
   white-space: nowrap;
 }
 .live-agent:hover { background: var(--color-nav-hover); }
+.live-agent .ws-run-chevron { width: 16px; height: 16px; flex: none; }
+.live-agent[aria-expanded=true] .ws-run-chevron { transform: rotate(90deg); }
+.live-inspection {
+  padding: 0 var(--space-2) var(--space-4);
+  font-size: var(--text-body-sm);
+  overflow-wrap: anywhere;
+}
+.live-inspection > .ar-stack {
+  max-height: 48vh;
+  overflow-y: auto;
+  gap: var(--space-2);
+}
+.live-inspection p { margin: 0; white-space: pre-wrap; }
 .live-agent .ws-avatar { width: 28px; height: 28px; }
 .live-agent :is(.ar-label, .ar-meta) {
   overflow: hidden;

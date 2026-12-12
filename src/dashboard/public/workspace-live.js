@@ -1,7 +1,8 @@
 import { observeWorking } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
-import { label, meta } from "./workspace-library.js";
-import { agentAvatar, agentSetupEmpty, el, jobPath, link, recordedTime } from "./workspace-ui.js";
+import { label, meta, stack, timeline } from "./workspace-library.js";
+import { executionPresentation } from "./workspace-run-activity.js";
+import { agentAvatar, agentSetupEmpty, el, get, jobPath, link, recordedTime, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";
 
 const setup = document.getElementById("live-setup");
 const layout = document.getElementById("live-layout");
@@ -27,32 +28,112 @@ function tick() {
   countdown.textContent = next > now ? `Next scheduled job in ${duration(next - now)}` : "";
 }
 
+function steps(events) {
+  return timeline(events.map(event => [
+    event.kind === "tool" ? `Tool · ${event.label}` : event.label,
+    event.kind === "warning" ? "attention" : "waiting",
+    [recordedTime(event.at), event.status, event.detail, event.stale && "Last confirmed"].filter(Boolean).join(" · "),
+  ]));
+}
+
+function renderEvidence(body, record, stale) {
+  const { events, result, notices, subagents, subagentsStale, state } = executionPresentation(record, { stale });
+  const content = notices.map(text => meta(text));
+  if (state === "unconfirmed") content.push(meta("Execution unconfirmed."));
+  if (result.text) content.push(stack(label(result.qualifier || "Committed result"), el("p", "", result.text)));
+  content.push(steps(events.filter(event => !event.subagentId && !event.observation)));
+  for (const child of subagents) {
+    const status = child.status === "running" && (subagentsStale || state === "unconfirmed")
+      ? "Status unconfirmed" : child.status;
+    content.push(stack(label(`Subagent · ${child.title}`), meta(status), steps(child.activity)));
+  }
+  if (record.sources.length) {
+    content.push(label("Sources"));
+    for (const source of record.sources) {
+      const evidence = source.attempts.some(attempt => attempt.status === "cited") ? "Cited"
+        : source.attempts.some(attempt => attempt.status === "read") ? "Read" : "Discovered";
+      content.push(el("div", "", label(source.title), meta(`${evidence} · ${source.url}`)));
+    }
+  }
+  body.replaceChildren(...content);
+}
+
 function workingRow(job) {
-  const avatar = agentAvatar({ id: job.agentId, name: job.agentName, avatar: job.avatar });
+  const avatar = current => agentAvatar({ id: current.agentId, name: current.agentName, avatar: current.avatar });
   const action = meta(job.activity);
   const elapsed = el("span", "live-elapsed");
-  const node = link("", jobPath(job.agentId, job.id), "live-agent");
-  node.append(avatar, el("span", "ws-working-dot"), label(job.agentName), action, elapsed);
-  return { node, action, elapsed, job };
+  const name = label("");
+  const toggle = el("button", "live-agent", avatar(job), el("span", "ws-working-dot"), name,
+    action, elapsed, workspaceIcon("next", "ws-run-chevron"));
+  const path = jobPath(job.agentId, job.id);
+  const inspect = link("", path, "button button-quiet");
+  const notice = meta("Checking activity…");
+  const body = stack();
+  body.tabIndex = 0;
+  body.setAttribute("role", "region");
+  const panel = el("div", "live-inspection", inspect, notice, body);
+  const node = el("div", "", toggle, panel);
+  let reading = false;
+  let record;
+  async function refresh() {
+    if (reading || panel.hidden || document.hidden) return;
+    reading = true;
+    let stale = false;
+    try {
+      const current = await get(`/api${path}`);
+      if (current.agentId !== job.agentId || current.id !== job.id) throw new Error("Job scope changed");
+      record = retainJobEvidence(record, current);
+      notice.textContent = "";
+    } catch {
+      stale = true;
+      notice.textContent = `Evidence unavailable.${record ? ` Last confirmed ${recordedTime(record.checkedAt)}.` : ""} Retrying…`;
+    } finally {
+      reading = false;
+    }
+    if (record && node.isConnected) renderEvidence(body, record, stale);
+  }
+  panel.hidden = true;
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    void refresh();
+  });
+  function update(current) {
+    if (job.agentName !== current.agentName || job.avatar !== current.avatar) toggle.firstElementChild.replaceWith(avatar(current));
+    if (name.textContent !== current.agentName) {
+      name.textContent = current.agentName;
+      inspect.textContent = `Open ${current.agentName}’s job`;
+      body.setAttribute("aria-label", `${current.agentName}’s activity`);
+    }
+    job = current;
+    action.textContent = job.activity;
+    toggle.title = `${job.agentName} · ${job.activity}`;
+    void refresh();
+  }
+  return { node, elapsed, get job() { return job; }, update };
 }
 
 function renderRows(agents) {
-  const current = new Set(agents.map(job => job.agentId));
+  const current = new Map(agents.map(job => [job.agentId, job.id]));
   for (const [id, row] of rows) {
-    if (current.has(id)) continue;
+    if (current.get(id) === row.job.id) continue;
+    if (row.node.contains(document.activeElement)) {
+      const heading = document.getElementById("working-title");
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
     row.node.remove();
     rows.delete(id);
   }
   agents.forEach((job, index) => {
     let row = rows.get(job.agentId);
-    if (!row || row.job.id !== job.id || row.job.agentName !== job.agentName || row.job.avatar !== job.avatar) {
-      row?.node.remove();
+    if (!row) {
       row = workingRow(job);
       rows.set(job.agentId, row);
       list.insertBefore(row.node, list.children[index] ?? null);
     }
-    row.action.textContent = job.activity;
-    row.node.title = `${job.agentName} · ${job.activity}`;
+    row.update(job);
   });
 }
 
