@@ -274,8 +274,10 @@ it("keeps paused and stopped reviews out of competing ticks and never retries an
   expect(provider).toHaveBeenCalledTimes(2);
 });
 
-it.each(["Chief", "Owner"])("shows the deadline decision, blocker and %s outcome on Home without another model call", async actor => {
-  recordObjective(plan);
+it.each(["Chief", "Owner", "experiment"])("shows the deadline decision, blocker and %s outcome on Home without another model call", async actor => {
+  if (actor === "experiment") await experimentOutcome();
+  else recordObjective(plan);
+  const [objective] = commercialObjectives();
   if (actor === "Owner") {
     const jobId = admitObjective(plan.id);
     vi.spyOn(globalThis, "fetch")
@@ -304,12 +306,12 @@ it.each(["Chief", "Owner"])("shows the deadline decision, blocker and %s outcome
       return;
     }
     await page.getByText("Chief’s next action", { exact: true }).waitFor();
-    expect(await choice.innerText()).toContain(plan.nextAction);
+    expect(await choice.innerText()).toContain(actor === "experiment" ? "Review the loss in demand test" : plan.nextAction);
     expect(await choice.innerText()).toContain("Fleet paused");
     expect(requests).toHaveLength(0);
     pauseFleet(false);
     await expect.poll(() => requests.length, { timeout: 15000 }).toBe(1);
-    await expect.poll(() => commercialObjectives()[0].jobId && workspaceJob(chief, "objective-buyer-test")?.state).toBe("succeeded");
+    await expect.poll(() => commercialObjectives()[0].jobId && workspaceJob(chief, `objective-${objective.id}`)?.state).toBe("succeeded");
     await page.reload();
     await choice.getByText("Demand remains unverified.", { exact: true }).waitFor();
     expect(await choice.innerText()).toContain("Deadline");

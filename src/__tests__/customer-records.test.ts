@@ -11,8 +11,10 @@ import { withFinance } from "../manual-finance.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService, salesTick } from "../dashboard/sales-service.js";
 import { chiefWork } from "../commerce/objectives.js";
-import { recordBusinessInbound, restartSalesDemandTest, saveSalesSearch } from "../sales.js";
-import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
+import {
+  addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead,
+  recordBusinessInbound, recordSalesReply, restartSalesDemandTest, salesLead, salesOfferTerms, salesOutcomes, saveSalesSearch,
+} from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
 import { growthService, recordGrowthReview } from "../commerce/growth-service.js";
@@ -449,6 +451,21 @@ it("reviews the exact invoiced buyer reply beyond the prospect shortlist once an
   expect(requests).toHaveLength(1);
   expect(chiefWork()?.outcome).toContain("confirm the SKU");
   expect(salesLead(key.leadId).messages.filter(row => row.state === "sent")).toHaveLength(1);
+});
+
+it("reports a delivery blocker on Home when the paid report no longer matches", async () => {
+  const { key } = await issue("changed");
+  const chief = "chief-of-staff";
+  const order = await orderOperations(chief).settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(stateFile(agentDirectory(chief)));
+  try { db.prepare("UPDATE agent_jobs SET output='Changed report' WHERE id=?").run(order.invoiceId); }
+  finally { db.close(); }
+  recordGrowthReview();
+  recordGrowthReview();
+  expect(chiefWork()).toMatchObject({ finished: true, status: expect.stringContaining("Delivery blocked") });
+  const reviews = workspaceJobs("finished", chief).jobs.filter(row => row.title.startsWith("Check delivery"));
+  expect(reviews).toHaveLength(1);
+  expect(workspaceJob(chief, reviews[0].id)).toMatchObject({ state: "failed", attempts: [] });
 });
 
 it("reviews the paid artifact and correction evidence without claiming delivery or sending a correction", async () => {

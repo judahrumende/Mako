@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { agentDirectory } from "../fleet-paths.js";
+import { agentDirectory, stateFile } from "../local-config.js";
 import { requireChiefDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
@@ -12,7 +12,7 @@ import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js"
 import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
-import { readAgentSnapshot } from "../state/agent-snapshot.js";
+import { createDatabase } from "../state/database.js";
 import { JobStore, jobResolvedByOwner } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 
@@ -334,7 +334,7 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
   ].join("\n\n");
 }
 
-function deliveryReview(jobs: JobStore, order: Report) {
+function deliveryReview(jobs: JobStore, order: Report): { output: string } | { blocker: string } | undefined {
   const db = new Database(path.join(agentDirectory(chief), "bank-orders.db"), { readonly: true, fileMustExist: true });
   try {
     const saved = db.prepare<[string, string], { jobId: string | null; catalogArtifact: string | null; artifact: string | null }>(
@@ -345,30 +345,39 @@ function deliveryReview(jobs: JobStore, order: Report) {
     const verified = job && job.state === "succeeded" && !jobResolvedByOwner(job) && saved.catalogArtifact &&
       job.output === saved.catalogArtifact && (saved.artifact === null || saved.artifact === saved.catalogArtifact);
     return verified
-      ? `Paid report ${order.invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. No message was sent.`
-      : `Delivery blocked for ${order.invoiceId}. No successful report matching the approved comparison. No message was sent.`;
+      ? { output: `Paid report ${order.invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. This review sent no message.` }
+      : { blocker: `Delivery blocked for ${order.invoiceId}. No successful report matching the approved comparison. This review sent no message.` };
+  } finally { db.close(); }
+}
+
+function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"]) {
+  if (!items.length) return false;
+  requireChiefDispatch();
+  const db = createDatabase(stateFile(agentDirectory(chief)));
+  try {
+    return db.raw.transaction(() => {
+      const jobs = new JobStore(db.raw, false);
+      if (jobs.pauseReason() || jobs.reviews().length) return false;
+      for (const item of items) {
+        const result = "order" in item ? deliveryReview(jobs, item.order) : item;
+        if (!result) continue;
+        const id = `sales-${digest(item.key + ("blocker" in result ? "-blocked" : ""))}`;
+        if (jobs.get(id)) continue;
+        if ("blocker" in result) {
+          jobs.enqueueOnce(id, item.action, undefined, "followup");
+          jobs.failBeforeStart(id, result.blocker);
+        } else {
+          jobs.enqueueOnce(id, item.action, result.output, "followup");
+        }
+        return true;
+      }
+      return false;
+    }).immediate();
   } finally { db.close(); }
 }
 
 export function recordGrowthReview(snapshot = growthSnapshot()) {
-  let reviewed = false;
-  if (snapshot.followUps.length) {
-    requireChiefDispatch();
-    const next = readAgentSnapshot(chief, db => {
-      const jobs = new JobStore(db, false);
-      if (jobs.pauseReason() || jobs.reviews().length) return;
-      for (const item of snapshot.followUps) {
-        const output = "order" in item ? deliveryReview(jobs, item.order) : item.output;
-        if (!output) continue;
-        const key = `${item.key}-${digest(output)}`;
-        if (!jobs.get(`sales-${digest(key)}`)) return { key, action: item.action, output };
-      }
-    });
-    if (next) {
-      queueSalesReview(next.key, next.action, next.output);
-      reviewed = true;
-    }
-  }
+  const reviewed = reviewCommitment(snapshot.followUps);
   if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return reviewed;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({

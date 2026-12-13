@@ -20,7 +20,8 @@ import { requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
-  withSales, readSales, requireLead, orderHistory, leadView, digest, incomingReview, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
+  incomingReview,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
   salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead, type ResponsePermission,
 } from "./sales-store.js";
