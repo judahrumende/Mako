@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rename } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { chromium, webkit } from "playwright";
@@ -9,7 +9,9 @@ const fixture = await createBrowserFixture({ prefix: "archipelago-owner-home-", 
 const evidence = await mkdtemp(join(tmpdir(), "owner-home-proof-"));
 try {
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const { createConfiguredAgent, stateFile } = await import("../src/local-config.ts");
+  const { createConfiguredAgent, setUnattended, stateFile } = await import("../src/local-config.ts");
+  const { privateWrite } = await import("../src/inference/chatgpt-session.ts");
+  const { observeDispatcher } = await import("../src/state/dispatcher-observations.ts");
   const { createDatabase } = await import("../src/state/database.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
   const { fleetPaused } = await import("../src/state/fleet-state.ts");
@@ -40,7 +42,7 @@ try {
   const capture = name => page.screenshot({ path: join(evidence, `${name}.png`), fullPage: page.viewportSize().width > 390 });
   await visit("/workspace");
   await text("You don’t have any agents yet.").waitFor();
-  await text("Chief not set up · Provider work off").waitFor();
+  await text("Chief not set up · Dashboard execution off").waitFor();
   assert.equal(await main.getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
   assert.equal(await main.getByRole("heading", { name: "Financial overview" }).isVisible(), false);
   assert.equal(await main.getByRole("button", { name: "Pause operations" }).isVisible(), false);
@@ -55,14 +57,29 @@ try {
 
   const chiefDir = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate the fleet.", openRouterKey: "fixture" });
   assert.deepEqual(await readiness(), { mode: "off", chief: "configured" });
+  const profile = join(chiefDir, "agent.json");
+  await rename(profile, `${profile}.bak`);
+  assert.deepEqual(await readiness(), { mode: "off", chief: "unavailable" });
+  await visit();
+  await text("Chief status unavailable · Dashboard execution off").waitFor();
+  assert.equal(await main.getByRole("link", { name: "Set up an agent" }).count(), 0);
+  await rename(`${profile}.bak`, profile);
   process.env.ARCHIPELAGO_FIXTURE_URL = "http://127.0.0.1:1";
   await visit();
   await text("Chief configured · Simulated execution").waitFor();
   delete process.env.ARCHIPELAGO_FIXTURE_URL;
-  await page.route("**/api/workspace-readiness", route => route.fulfill({ json: { mode: "real", chief: "configured" } }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only", checkedAt: Date.now() }));
+  setUnattended(chiefDir, { lifetimeLimitNanos: 1000, dailyLimitNanos: 1000, maxRequestNanos: 1000 });
+  observeDispatcher("supervisor", true);
+  assert.deepEqual(await readiness(), { mode: "real", chief: "configured" });
   await visit();
   await text("Chief configured · Real execution mode").waitFor();
-  await page.unroute("**/api/workspace-readiness");
+  await text("Automation enabled").waitFor();
+  await unlink(join(fixture.fleet, "openai-connection.json"));
+  await visit();
+  await text("Chief configured · Dashboard execution off").waitFor();
+  await text("Automation enabled").waitFor();
+  setUnattended(chiefDir);
   await visit();
   await metric("Confirmed receipts", "AUD 0.00").waitFor();
   await text("No confirmed deposits in this period.").waitFor();
@@ -219,11 +236,6 @@ try {
     db.close();
     chiefDb.close();
   }
-  await rename(join(chiefDir, "agent.json"), join(chiefDir, "agent.bak"));
-  assert.deepEqual(await readiness(), { mode: "off", chief: "unavailable" });
-  await visit();
-  await text("Chief status unavailable · Provider work off").waitFor();
-  assert.equal(await main.getByRole("link", { name: "Set up an agent" }).count(), 0);
   assert.deepEqual(errors, []);
   console.log(`Home verified. Evidence: ${evidence}`);
 } finally {

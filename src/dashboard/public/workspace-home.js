@@ -164,7 +164,7 @@ export async function mountHome(root) {
     }
   };
   const overviewStale = () => stale("overview") || !fresh(value("overview")?.checkedAt);
-  const freshFleet = () => !stale("fleet") && value("fleet")?.agents.length === 0 &&
+  const confirmedEmptyFleet = () => !stale("fleet") && value("fleet")?.agents.length === 0 &&
     !stale("readiness") && value("readiness")?.chief === "missing";
   let workingIds = new Set();
   let paused;
@@ -236,16 +236,15 @@ export async function mountHome(root) {
       : readiness?.chief === "missing" ? "Chief not set up" : "Chief status unavailable";
     const mode = readiness?.mode === "fixture" ? "Simulated execution"
       : readiness?.mode === "real" ? "Real execution mode"
-      : readiness?.mode === "off" ? "Provider work off" : "Execution mode unavailable";
+      : readiness?.mode === "off" ? "Dashboard execution off" : "Execution mode unavailable";
     configuration.textContent = `${chief} · ${mode}`;
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");
-    else if (freshFleet()) label = clock("Not set up");
+    else if (confirmedEmptyFleet()) label = clock("Not set up");
     else if (!current || stale("fleet")) label = clock("Operating status unavailable");
     else if (stale("readiness")) label = clock("Provider availability unknown");
     else if (readiness?.chief === "unavailable" || fleet?.agents.length === 0) label = clock("Check configuration", "attention");
-    else if (readiness?.mode === "off") label = clock("Dispatch disabled");
     else if (dispatcher?.state === "available" && fresh(dispatcher.lastObservedAt)) label = status("Automation enabled", "done", "ph ph-check-circle");
     else if (dispatcher?.state === "manual") label = clock("Manual execution only");
     else if (dispatcher?.state === "paused") label = clock("Dispatch blocked", "attention");
@@ -304,7 +303,7 @@ export async function mountHome(root) {
       meta(fleetPartial ? "Some agent records are unavailable." : `${countLabel(other.length, chief ? "worker" : "agent")}${chief ? " · 1 Chief of Staff" : ""}`),
       rowList(ordered.map(agent => businessRow(agent, agent === chief ? overview?.profile : null, stale("fleet"), workingIds.has(agent.id))),
         fleetPartial ? "Couldn’t check business and worker records." : "No agents recorded.")]);
-    if (freshFleet()) {
+    if (confirmedEmptyFleet()) {
       if (!setup.childElementCount) setup.append(setupGuide());
     } else if (setup.childElementCount) {
       if (setup.contains(document.activeElement)) workingLink.focus({ preventScroll: true });
@@ -349,7 +348,7 @@ export async function mountHome(root) {
     const hasRecords = active.length || results.length || attention.length || overview?.summary?.scheduled ||
       fleet?.finances?.grossCents || fleet?.finances?.spentCents || fleet?.finances?.paidCount ||
       growth?.orders?.length || growth?.providerCosts?.length || growth?.cardFeesCents;
-    const onlySetup = freshFleet() && !decisionsPartial && !hasRecords;
+    const onlySetup = confirmedEmptyFleet() && !decisionsPartial && !hasRecords;
     financialOverview.hidden = dashboard.hidden = onlySetup;
     scope.hidden = !["fleet", "overview", "purchases", "growth", "readiness"].some(stale) && !partial && !fleetPartial;
     const notice = "Some workspace activity is unavailable. Checking again automatically.";
