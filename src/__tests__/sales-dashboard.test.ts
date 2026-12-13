@@ -147,6 +147,19 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(offer.text).toContain("sku,unit_price");
     expect(offer.text).toContain("Turnaround:");
     expect(offer.text).toContain("Exclusions:");
+    const initialSales = await (await actualFetch(`${origin}/api/sales`)).json();
+    expect(initialSales.experimentComparison).toMatchObject([
+      { id: "supplier-audit", decision: "selected",
+        buyer: expect.stringContaining("target segment only, no buyer contacted"),
+        evidence: expect.arrayContaining([
+        expect.objectContaining({ url: "https://github.com/judahrumende/Mako/issues/60" }),
+        expect.objectContaining({ url: "https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_N2368077.html" }),
+      ]), rationale: expect.stringContaining("reachable demand and time to settled profit are unknown") },
+      { id: "procurement-automation", decision: "not-selected", buyer: "No specific reachable buyer evidenced.",
+        evidence: expect.any(Array), rationale: expect.any(String) },
+      { id: "repeatable-data-processing", decision: "not-selected", buyer: "No specific buyer or task evidenced.",
+        evidence: expect.any(Array), rationale: expect.any(String) },
+    ]);
     browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     const pageErrors: string[] = [];
@@ -164,6 +177,13 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     });
     await page.goto(`${origin}/work?view=sales`);
     await page.getByText("No prospects yet.", { exact: false }).waitFor();
+    await page.getByText("Compare the three candidate offers", { exact: true }).waitFor();
+    await page.getByText(/Narrowest currently supported deliverable/).waitFor();
+    await page.getByText(/Broader integration and delivery are not supported/).waitFor();
+    await page.getByText(/No broader supported scope, reachable buyer, budget, deadline/).waitFor();
+    await page.getByText(/Buyer: Distributors receiving frequent supplier price changes; target segment only, no buyer contacted\./).waitFor();
+    await page.getByText("Buyer: No specific reachable buyer evidenced.", { exact: true }).waitFor();
+    await page.getByText(/Reachable buyer denominator: unknown\./).waitFor();
     await page.getByText("Existing Brave and Gmail connections", { exact: true }).click();
     await page.getByLabel("Brave Search API key").fill("fixture-search-key");
     await page.getByLabel("I approve one connection-check request, which may be billed by Brave.").check();
@@ -206,10 +226,27 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       timeLimitMinutes: 360,
       businessCeilingMills: 0,
       lossLimitCents: 1000,
+      deadlineAt: expect.any(Number),
+      conversations: 0,
       offers: 0,
+      pending: 0,
+      expired: 0,
       accepted: 0,
+      paidCustomers: 0,
+      minutes: 0,
     });
     expect(experiment.startedAt).toBeGreaterThan(0);
+    expect(experiment.deadlineAt).toBe(experiment.startedAt + 14 * 86_400_000);
+    const atDeadline = vi.spyOn(Date, "now").mockReturnValue(experiment.deadlineAt);
+    try {
+      expect((await sales()).experiments[0].blocker).toBe("The 14-day discovery test ended.");
+    } finally {
+      atDeadline.mockRestore();
+    }
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("Business-tool ceiling: US$0.00 · loss cap: AUD $10.00 · owner time: 0 / 360 minutes", { exact: true }).waitFor();
+    await page.getByText("0 pending quotes · 0 expired", { exact: true }).waitFor();
+    await page.getByText(/Deadline: .* · no automatic renewal/).waitFor();
     expect(experiment.observations).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "research",

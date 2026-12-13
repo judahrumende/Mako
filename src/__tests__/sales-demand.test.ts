@@ -60,12 +60,18 @@ it("stops a ten-quote experiment permanently and keeps a late acceptance in its 
   restartSalesDemandTest({ hypothesis: "Test supplier review", approved: true });
   const buyers = Array.from({ length: 10 }, (_, index) => buyer(index));
   const quotes = buyers.map((person, index) => sendQuote(person.id, index));
-  expect(salesDemandHistory()[0]).toMatchObject({ offers: 10, accepted: 0, blocker: "Ten qualified offers received no acceptance." });
+  expect(salesDemandHistory()[0]).toMatchObject({
+    conversations: 10, offers: 10, accepted: 0, pending: 10, expired: 0, minutes: 0,
+    blocker: "Ten qualified offers received no acceptance.",
+  });
   const first = buyers[0];
   recordSalesReply(first.id, { id: "late-acceptance", from: first.email, text: `I accept quote ${quotes[0]}`, receivedAt: Date.now() }, conversation("thread-0"));
   approvedSalesOrder({ id: first.id, replyId: "late-acceptance", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "fixture-source", inputFingerprint: "fixture-fingerprint", priorFingerprints: new Map() });
-  expect(salesDemandHistory()[0]).toMatchObject({ offers: 10, accepted: 1, blocker: "Ten qualified offers received no acceptance." });
+  expect(salesDemandHistory()[0]).toMatchObject({
+    conversations: 10, offers: 10, accepted: 1, pending: 9, expired: 0,
+    blocker: "Ten qualified offers received no acceptance.",
+  });
   restartSalesDemandTest({ hypothesis: "Test partner introductions", channel: "partners", approved: true });
   expect(salesDemandHistory()).toMatchObject([{ offers: 0, accepted: 0 }, { offers: 10, accepted: 1 }]);
 });
