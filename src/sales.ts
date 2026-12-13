@@ -328,7 +328,8 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
   try { email = salesEmail(message.from); } catch { return; }
   if (email === account) return;
   const target = withSales(db => db.transaction(() => {
-    if (removedMessage(db, message, threadHash(account, message.threadId)) ||
+    const optOut = /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text);
+    if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
         db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
         db.prepare("SELECT 1 FROM sales_replies WHERE id=?").get(message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
@@ -337,7 +338,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     `).get(account, message.threadId, email);
     if (sent && message.receivedAt >= sent.sentAt) return { leadId: sent.leadId, reply: true };
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE email=?").get(email);
-    if (/\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text)) {
+    if (optOut) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(email, message.receivedAt);
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?").run(email, `mailto:${email}`);
       return null;

@@ -49,12 +49,20 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 
 export function removedAddress(db: Database.Database, email: string, content = "") {
   const match = db.prepare(`SELECT 1 FROM sales_removals WHERE addressHash=? OR (addressHash=? AND ${legacyReceipt})`);
-  const addresses = content.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
-  return Boolean(known(email) || addresses.some(address => {
-    const cell = address.slice(address.lastIndexOf("|") + 1);
-    return known(address) || known(cell.replace(/^[*_`~]+/, ""));
-  }));
+  if (known(email)) return true;
+  const addresses = content.replaceAll("\\|", "|")
+    .matchAll(/([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,})([*_`~]*)(\|?)/gi);
+  for (const [, address, closing, delimiter] of addresses) {
+    const opening = [...closing].reverse().join("");
+    const matches = (cell: string) => known(cell) || (opening && cell.startsWith(opening) && known(cell.slice(opening.length)));
+    if (matches(address)) return true;
+    if (!delimiter && !address.startsWith("|")) continue;
+    for (let i = Math.max(0, address.length - 255 - opening.length); i < address.length; i++) {
+      if (address[i] === "|" && matches(address.slice(i + 1))) return true;
+    }
+  }
+  return false;
 }
 
 const chief = "chief-of-staff";
