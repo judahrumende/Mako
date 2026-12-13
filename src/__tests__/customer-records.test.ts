@@ -722,7 +722,10 @@ it("reports a delivery blocker on Home when the paid report no longer matches", 
   expect(workspaceJob(chief, reviews[0].id)).toMatchObject({ state: "failed", attempts: [] });
 });
 
-it.each([null, "sku,price\n1,99.00"])("rechecks completed delivery reviews after approved files change to %s", async damaged => {
+it.each([
+  { damage: "missing", damaged: null, reason: "missing" },
+  { damage: "changed", damaged: "sku,price\n1,99.00", reason: "no longer match" },
+])("rechecks completed delivery reviews after approved files are $damage", async ({ damaged, reason }) => {
   const { key } = await issue("evidence");
   const chief = "chief-of-staff";
   const reports = orderOperations(chief);
@@ -738,6 +741,9 @@ it.each([null, "sku,price\n1,99.00"])("rechecks completed delivery reviews after
     replace.run(damaged, key.orderId);
     expect(chiefWork()?.status).toContain("Delivery blocked");
     recordGrowthReview();
+    const blocked = workspaceJobs("finished", chief).jobs.filter(row => row.title.startsWith("Check delivery") && row.state === "failed");
+    expect(blocked).toHaveLength(1);
+    expect(chiefWork()?.status).toContain(reason);
     const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
       `import { chiefWork } from "./src/commerce/objectives.ts"; console.log(JSON.stringify(chiefWork()));`], { encoding: "utf8" });
     expect(restarted).toContain("Delivery blocked");
