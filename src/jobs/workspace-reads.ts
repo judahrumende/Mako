@@ -293,7 +293,9 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
         files: files.availability, delegatedOutputs: delegatedOutputs.availability, schedules: schedules.availability, chargeReviews: chargeReviews.availability },
       partialEvidence: Object.entries(evidence).flatMap(([name, evidence]) => evidence.availability === "unavailable" ? [name] : []),
       schedules: schedules.value,
-      pendingMessages, chargeReviewCount: chargeReviews.value, pauseReason: fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? (jobs.reviews().length ? "Awaiting job review" : null) };
+      pendingMessages, chargeReviewCount: chargeReviews.value,
+      pauseReason: [fleetPaused() && "Fleet paused", jobs.pauseReason(), jobs.reviews().length && "Awaiting job review"]
+        .filter(Boolean).join(" · ") || null };
   });
 }
 
@@ -472,7 +474,7 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
       undated: (completed?.undated ?? 0) + (failed?.undated ?? 0), review: (byState("needs_review")?.count ?? 0) + usageReviewCount,
     };
     return { expiresAt, value: {
-      agentName, pauseReason, automatic, apiBackup, working, upcoming, active, recent,
+      agentName, pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
       review, scheduled, next, days, usageReviewCount, counts: totals,
     } };
   }));
@@ -509,7 +511,7 @@ export function workspaceActivity(at?: number) {
       const upcoming = state === "paused" ? [] : row.upcoming;
       const dispatcher = { agentId, agentName, state, lastObservedAt: observed?.lastObservedAt ?? null,
         pauseReason: pauseReason ?? (backupNeeded ? "Connect the capped OpenAI API backup in Settings." : null),
-        pauseScope: paused ? "fleet" : pauseReason || backupNeeded ? "agent" : null,
+        pauseScope: paused ? "fleet" : row.businessPaused ? "business" : pauseReason || backupNeeded ? "agent" : null,
         chatAvailable, unconfirmed: row.counts.unconfirmed, nextScheduledAt: upcoming.length ? Math.min(...upcoming) : null };
       const next = row.next.map(job => ({ ...job, agentId, agentName,
         dispatcherState: job.kind === "job" && job.id.startsWith(conversationJobPrefix(agentId))

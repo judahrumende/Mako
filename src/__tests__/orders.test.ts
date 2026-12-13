@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs, type ReportDelivery } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { pauseFleet } from "../state/fleet-state.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const terms = {
@@ -66,6 +67,20 @@ it("pins invoice terms and payment instructions and requires payment before queu
   expect(() => orders.enqueue(terms.id)).toThrow("payment");
   expect(() => orders.settle(terms.id, { ...payment, amountCents: 1200 })).toThrow("match");
   expect(jobRows.size).toBe(0);
+});
+
+it("retains settlement during a pause without issuing or dispatching new work", () => {
+  const invoice = orders.create(terms);
+  pauseFleet(true);
+  expect(orders.create(terms)).toEqual(invoice);
+  expect(() => orders.create({ ...terms, id: "another" })).toThrow(/fleet paused/i);
+  expect(orders.settle(terms.id, payment)).toMatchObject({ state: "paid", blocker: expect.stringMatching(/fleet paused/i) });
+  reopen();
+  expect(orders.enqueue(terms.id).state).toBe("paid");
+  expect(jobRows.size).toBe(0);
+  pauseFleet(false);
+  expect(orders.enqueue(terms.id).state).toBe("queued");
+  expect(jobRows.size).toBe(1);
 });
 
 it("survives a lost enqueue reply and rejects a duplicate bank receipt across agents", () => {

@@ -1,4 +1,4 @@
-import { requireMandate, withUsdReservation } from "../operating-mandate.js";
+import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -276,8 +276,8 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   function checkAuthority() {
     const cost = { usdNanos: mills * 1_000_000 };
-    if (pending.kind === "search") requireMandate("research", "tavily", cost);
-    else requireMandate("agentMail", cost);
+    if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
+    else requireChiefDispatch("agentMail", cost);
   }
   checkAuthority();
   const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => withUsdReservation(businessSalesStatus, check => {
@@ -361,16 +361,19 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null, execut
   throw new Error("The provider charged for an inbox read. Review business tool costs.");
 }
 
-async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
+type MailRead = "AGENT_MAIL_GET_THREAD" | "AGENT_MAIL_LIST_MESSAGES" | "AGENT_MAIL_GET_MESSAGE" | "AGENT_MAIL_LIST_POD_INBOXES";
+
+async function readTool(lease: SalesLease, tool: MailRead, args: Record<string, unknown>, purpose: "work" | "reconcile" = "work") {
   assertSalesLease(lease);
-  requireMandate("agentMail");
+  const authorize = purpose === "reconcile" ? requireMandate : requireChiefDispatch;
+  authorize("agentMail");
   const s = read();
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   requireBillingSpace(s);
   const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => {
-    if (tool === "AGENT_MAIL_LIST_POD_INBOXES") return requireMandate("agentMail");
+    if (tool === "AGENT_MAIL_LIST_POD_INBOXES") return authorize("agentMail");
     withUsdReservation(businessSalesStatus, check => {
-      requireMandate("agentMail");
+      authorize("agentMail");
       check("mailbox-read");
     });
   }, s.mailbox?.id);
@@ -383,13 +386,17 @@ export async function connectBusinessSales(lease: SalesLease, key: string) {
   const s = read();
   const outstanding = mailboxExecution(s);
   if (outstanding) {
-    await recoverBusinessKey(key, outstanding);
+    await recoverBusinessKey(key, outstanding, () => requireChiefDispatch("agentMail"));
     return businessSalesStatus();
   }
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   const expectedInbox = s.mailbox ?? (s.mailboxName ? { name: s.mailboxName } : null);
   if (expectedInbox) requireBillingSpace(s, s.mailbox ? "verify-mailbox" : "ordinary");
-  await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: (charge, execution) => accountReadCharge(lease, charge, execution) } : undefined);
+  await connectBusinessMcp(key, expectedInbox ? {
+    expectedInbox,
+    beforeDispatch: () => requireChiefDispatch("agentMail"),
+    accountRead: (charge, execution) => accountReadCharge(lease, charge, execution),
+  } : undefined);
   return businessSalesStatus();
 }
 
@@ -451,7 +458,7 @@ export async function recoverBusinessInbox(lease: SalesLease) {
     save(lease, { ...s, mailboxName: null });
     return businessSalesStatus();
   }
-  const result = object(await readTool(lease, "AGENT_MAIL_LIST_POD_INBOXES", { limit: 100 }));
+  const result = object(await readTool(lease, "AGENT_MAIL_LIST_POD_INBOXES", { limit: 100 }, "reconcile"));
   if (!Array.isArray(result.inboxes)) throw new Error("Invalid inbox list.");
   for (const value of result.inboxes) {
     const candidate = object(value);
@@ -503,7 +510,7 @@ export async function searchBusiness(lease: SalesLease, query: string) {
 }
 
 export function requireBusinessSendBudget() {
-  requireMandate("agentMail", { usdNanos: costs.send * 1_000_000 });
+  requireChiefDispatch("agentMail", { usdNanos: costs.send * 1_000_000 });
   const s = read();
   activeMailbox();
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
@@ -562,7 +569,7 @@ function inbound(value: unknown): BusinessInbound | null {
 export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
-  requireMandate("agentMail");
+  requireChiefDispatch("agentMail");
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
@@ -601,10 +608,10 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
-  }));
+  }, "reconcile"));
   if (!Array.isArray(result.messages) || result.messages.length !== 1) return null;
   const id = text(object(result.messages[0]).message_id);
-  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
+  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
   const normalize = (value: string) => value.replace(/\r\n/g, "\n").trim();
   if (item.message_id !== id || !Array.isArray(item.labels) || !item.labels.includes("sent") ||
       !item.labels.includes(input.messageId) || fromAddress(item.from) !== mailbox.email ||

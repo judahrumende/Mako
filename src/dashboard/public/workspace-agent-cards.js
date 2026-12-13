@@ -8,7 +8,7 @@ export function dispatchLabel(dispatcher) {
   switch (dispatcher?.state) {
     case "available": return "Automatic dispatch available";
     case "manual": return "Manual dispatch";
-    case "paused": return `${dispatcher.pauseScope === "fleet" ? "Fleet" : "Agent"} dispatch paused`;
+    case "paused": return `${dispatcher.pauseScope === "fleet" ? "Fleet" : dispatcher.pauseScope === "business" ? "Business" : "Agent"} dispatch paused`;
     case "unknown": return "Dispatcher status unknown";
     default: return "Dispatcher status unavailable";
   }

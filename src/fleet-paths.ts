@@ -19,6 +19,13 @@ export function agentDirectory(id: string): string {
   return path.join(fleetDirectory(), "agents", id);
 }
 
+export function stateFile(directory: string): string {
+  const file = path.join(directory, "state.db");
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) throw new Error("Agent database must be a dedicated regular file.");
+  return file;
+}
+
 export function agentIds({ order = "lexical", missing = "empty" }: {
   order?: "lexical" | "locale" | "filesystem";
   missing?: "empty" | "error";
