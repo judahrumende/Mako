@@ -77,7 +77,7 @@ export async function loadGrowth(root) {
       row("Accepted paid work", aud(state.acceptedCents)),
       state.gstCents ? row("GST on accepted work", aud(state.gstCents)) : null,
       state.cardFeesCents ? row("Merchant processing fees", aud(state.cardFeesCents)) : null,
-      row("Contribution", state.reconciled ? aud(state.contributionCents) : "Needs reconciliation"),
+      link("Review Profit and order contribution", "/finance", quiet),
       row("First customers", `${state.customers} / 10`),
       state.customerCorrections ? row("Customer corrections", state.customerCorrections) : null,
       state.dueFollowUps ? row("Requested follow-ups due", state.dueFollowUps) : null,
@@ -114,7 +114,17 @@ export async function loadGrowth(root) {
         ...Object.fromEntries(costs.map(name => [name, Number(values.get(name))])) })));
     const target = el("select");
     target.name = "target";
-    for (const order of state.economics) target.append(new Option(order.reference, order.reference));
+    target.append(new Option("Shared costs", "shared"));
+    for (const reference of state.costReferences) {
+      target.append(new Option(`${reference} · delivery or labour`, reference),
+        new Option(`${reference} · acquisition`, `acquisition:${reference}`));
+    }
+    const assignment = target.cloneNode(true);
+    const existing = el("select");
+    existing.name = "sourceId";
+    for (const cost of state.costSources.filter(cost => !cost.target)) {
+      existing.append(new Option(`${cost.sourceId} · ${aud(cost.amountCents)}`, cost.sourceId));
+    }
     for (const test of state.experimentEconomics) target.append(new Option(test.hypothesis, `test:${test.id}`));
     const category = el("select", "", new Option("Cash expense", "cash"), new Option("Economic labor", "labor"));
     category.name = "category";
@@ -122,27 +132,34 @@ export async function loadGrowth(root) {
       el("p", "ws-meta", "Accepted payments and recorded costs don’t show final profit. Shared and unallocated costs are separate."),
       row("Unallocated cash expenses", aud(state.unallocatedCash)),
       row("Unallocated economic labor", aud(state.unallocatedLabor)),
-      row("Unallocated purchases", aud(state.unallocatedPurchases)),
+      row("Paid purchases", aud(state.unallocatedPurchases)),
+      state.reconciled && existing.options.length ? form("Assign an existing cost", [
+        meta("Link a paid purchase or acquisition test to an order or shared costs without recording another expense."),
+        el("label", "", "Existing cost", existing), el("label", "", "Assign to", assignment),
+        field("Attribution evidence", "evidence"),
+      ], values => ({ action: "assign-cost", ...Object.fromEntries(values) })) : null,
       ...state.agentEconomics.map(agent => el("div", "sales-message ws-stack-small", el("strong", "", agent.agentId),
-        row("Accepted work", aud(agent.acceptedCents)), row("Contribution before shared costs", aud(agent.contributionBeforeSharedCostsCents)))),
+        row("Accepted work", aud(agent.acceptedCents)))),
       ...state.customerEconomics.map(customer => el("div", "sales-message ws-stack-small", el("strong", "", customer.customerId),
-        row("Accepted work", aud(customer.acceptedCents)), row("Contribution before shared costs", aud(customer.contributionBeforeSharedCostsCents)))),
+        row("Accepted work", aud(customer.acceptedCents)))),
       ...state.economics.map(order => el("div", "sales-message ws-stack-small", el("strong", "", order.reference),
         row("Accepted payment", aud(order.acceptedCents)), row("Direct cost", aud(order.directCostCents)),
         row("Attributed labor", aud(order.attributedLaborCents)),
-        row("Recorded owner minutes", order.ownerMinutes),
-        row("Contribution before shared costs", aud(order.contributionBeforeSharedCostsCents)))),
+        row("Recorded owner minutes", order.ownerMinutes))),
       ...state.experimentEconomics.map(test => el("div", "sales-message ws-stack-small", el("strong", "", test.hypothesis),
         row("Accepted customers", test.customers), row("Acquisition costs attributed", aud(test.acquisitionCents)),
         row("Owner acquisition minutes", test.ownerMinutes),
         row("Cost per new paying customer", test.acquisitionCostPerCustomerCents === null ? "Unconfirmed" : aud(test.acquisitionCostPerCustomerCents)))),
       disclosure("Provider charge sources",
         state.providerCosts === null ? el("p", "ws-meta", "Provider costs unavailable.") :
-          el("p", "ws-meta", "USD costs stay separate. Allocate only verified AUD bank conversions."),
+          el("p", "ws-meta", "Verify the bank rate. Round each net model charge and the net tool total up to the next AUD cent. After credits, reconcile again and reallocate corrected amounts."),
+        state.toolCost ? row("PROVIDER:TOOLS", state.toolCost.amountCents === null ? "Unconfirmed" : aud(state.toolCost.amountCents)) : null,
         ...((state.providerCosts ?? []).slice(-100).map(source => el("div", "sales-message ws-stack-small",
           el("p", "", `${source.agentId} · ${source.provider} · ${source.costNanos === null ? "Charge unresolved" : `US$${(source.costNanos / 1e9).toFixed(6)}`}`),
-          el("p", "ws-meta", source.sourceId), source.target ? el("p", "ws-meta", `Attributed job: ${source.target}`) : null)))),
+          el("p", "ws-meta", source.sourceId), source.worker ? meta("Already included in Worker costs.") :
+            row(source.target, source.amountCents === null ? "Unconfirmed" : aud(source.amountCents)))))),
       state.reconciled && target.options.length ? form("Allocate a reconciled cost", [
+        meta("Assign each receipt or time record once. Record acquisition, delivery and Owner labour separately, including verified zero costs. Exclude purchases, Worker costs and processor fees."),
         field("Unique transaction or time record ID", "sourceId"), el("label", "", "Order or acquisition test", target),
         el("label", "", "Cost type", category), field("Actual AUD cents", "amountCents", "number"),
         field("Verified expense or labor evidence", "evidence"),
