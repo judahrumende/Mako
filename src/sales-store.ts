@@ -215,6 +215,8 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         counts TEXT NOT NULL, sourceHash TEXT NOT NULL, addressHash TEXT
       );
       CREATE TABLE IF NOT EXISTS sales_removed_threads (threadHash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sales_removed_messages (messageHash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sales_removed_evidence (fingerprint TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sales_orders (
         orderId TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id),
         replyId TEXT NOT NULL REFERENCES sales_replies(id), offer TEXT NOT NULL CHECK(offer IN ('audit','monitoring')),

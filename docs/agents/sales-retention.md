@@ -10,6 +10,8 @@ message text, credentials or customer addresses in either request.
    reports and corrections. `mail` protects sent or uncertain mail.
    `linked-records` protects shared organizations, attributed Jobs and
    Chief tool history that cannot be removed independently.
+   `ambiguous-source` means a search result or an unlinked observation
+   shares the lead's URL. The URL alone cannot establish ownership.
 3. Only after the Owner confirms an `eligible` preview, submit
    `{"action":"remove-records","id":"<same lead ID>","revision":"<preview revision>","approved":true}`.
    If the records changed, review a new preview. If the Chief is working,
@@ -19,13 +21,21 @@ message text, credentials or customer addresses in either request.
    that receipt without deleting anything else.
 
 Removal covers the declined lead, unsent quote drafts, replies, enquiries,
-linked demand observations, and copies of the same public source in Sales.
+linked demand observations and linked opportunity history when present.
 SQLite secure deletion applies to the current Sales database. The service
 keeps opt-outs and opaque identifiers and hashes to prevent replay and keep
-commercial mail private. Treat the receipt and these identifiers as private.
+commercial mail private. A new message from the same sender or new evidence
+at the same URL can start a separate lead. Removal does not grant permission
+to contact anyone. Treat the receipt and identifiers as private.
 
 Removal does not erase provider mail, independent exports, unlinked notes,
 older backups or filesystem snapshots. Restrict access to those copies.
-Before resuming a restored fleet, reconcile removals against the latest
-receipts. If scope or exposure is uncertain, pause affected work and
-review the source and copies with the Owner before taking further action.
+
+Stop writes on the original fleet. Point `ARCHIPELAGO_HOME` at that fleet
+when running `restore-fleet`. For a Sales backup, the command requires the
+current Sales database. It rejects snapshots missing current removal receipts,
+replay fingerprints or opt-outs before publishing the destination. It cannot
+verify which fleet is authoritative. If the original is unavailable, keep
+the backup offline. Do not substitute another snapshot as the current fleet.
+This check does not transfer dispatch authority or verify a host handover.
+Those recovery checks belong to #132.

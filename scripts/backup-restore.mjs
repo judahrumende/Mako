@@ -89,6 +89,34 @@ async function fleetManifest(root, entries) {
   return { version: 1, entries: files };
 }
 
+function verifySalesRetention(snapshot, root) {
+  const home = process.env.ARCHIPELAGO_HOME;
+  const current = home && path.join(home, "sales.db");
+  const restored = path.join(snapshot, "sales.db");
+  const hasSnapshot = fs.existsSync(restored);
+  const currentInfo = current && fs.lstatSync(current, { throwIfNoEntry: false });
+  if (!hasSnapshot && !currentInfo) return;
+  if (!currentInfo || !currentInfo.isFile() || fs.realpathSync(home) === root) {
+    throw new Error("Set ARCHIPELAGO_HOME to the current fleet to check Sales removals and opt-outs.");
+  }
+  if (!hasSnapshot) throw new Error("Backup lacks current Sales records. Check removals and opt-outs.");
+  const db = openVerified(current);
+  try {
+    db.prepare("ATTACH DATABASE ? AS snapshot").run(restored);
+    const tables = ["sales_removals", "sales_suppressed", "sales_removed_messages", "sales_removed_threads", "sales_removed_evidence"];
+    for (const table of tables) {
+      if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(table)) continue;
+      if (!db.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get()) continue;
+      if (!db.prepare("SELECT 1 FROM snapshot.sqlite_schema WHERE type='table' AND name=?").get(table) ||
+          db.prepare(`SELECT * FROM main.${table} EXCEPT SELECT * FROM snapshot.${table} LIMIT 1`).get()) {
+        throw new Error("Backup lacks current Sales removals or opt-outs. Use a newer backup.");
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
 async function copyFleet(command, source, target) {
   if (!fs.lstatSync(path.resolve(source)).isDirectory()) throw new Error("Fleet source must be a directory.");
   const root = fs.realpathSync(source);
@@ -129,6 +157,7 @@ async function copyFleet(command, source, target) {
       for (const entry of entries) {
         if (entry.kind === "sqlite") openVerified(path.join(temporary, entry.path)).close();
       }
+      verifySalesRetention(temporary, root);
     } else {
       fs.writeFileSync(path.join(temporary, manifestName), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     }

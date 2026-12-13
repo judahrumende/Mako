@@ -9,16 +9,19 @@ import { digest, requireLead, withSales } from "./sales-store.js";
 export function commercialMailAddressKey(email: string) {
   const [local, domain] = email.toLowerCase().split("@");
   if (!local || !domain) return email.toLowerCase();
-  const untagged = local.split("+")[0];
   return domain === "gmail.com" || domain === "googlemail.com"
-    ? `${untagged.replace(/\./g, "")}@gmail.com` : `${untagged}@${domain}`;
+    ? `${local.split("+")[0].replace(/\./g, "")}@gmail.com` : `${local}@${domain}`;
 }
 
 export function threadHash(account: string, thread: string) {
   return digest(JSON.stringify([account.toLowerCase(), thread]));
 }
 
-export function hasRemovedMail(db: Database.Database) {
+export function removedEvidence(db: Database.Database, url: string, evidence: string) {
+  return db.prepare("SELECT 1 FROM sales_removed_evidence WHERE fingerprint=?").get(digest(JSON.stringify([url, evidence])));
+}
+
+export function hasRemovedContactAddresses(db: Database.Database) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_removals'").get() &&
     db.prepare("SELECT 1 FROM sales_removals WHERE addressHash IS NOT NULL LIMIT 1").get());
 }
@@ -26,7 +29,8 @@ export function hasRemovedMail(db: Database.Database) {
 export function removedAddress(db: Database.Database, email: string, content = "") {
   const match = db.prepare("SELECT 1 FROM sales_removals WHERE addressHash=?");
   const addresses = content.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
-  return [email, ...addresses].some(address => match.get(digest(commercialMailAddressKey(address))));
+  const known = (address: string) => match.get(digest(commercialMailAddressKey(address)));
+  return Boolean(known(email) || addresses.some(address => known(address) || known(address.replace(/^[*_`~]+/, ""))));
 }
 
 const chief = "chief-of-staff";
@@ -63,16 +67,26 @@ function inventory(db: Database.Database, id: string) {
       db.prepare("SELECT 1 FROM demand_organizations WHERE leadId=? OR organizationId=?").get(id, id)) {
     return { status: "blocked", reason: "linked-records" } as const;
   }
-  const copies = {
-    messages: db.prepare("SELECT * FROM sales_messages WHERE leadId=? ORDER BY id").all(id),
-    replies: db.prepare("SELECT * FROM sales_replies WHERE leadId=? ORDER BY id").all(id),
-    enquiries: db.prepare("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY id").all(id),
-    observations: db.prepare(`SELECT * FROM demand_observations
-      WHERE leadId=? OR (leadId IS NULL AND sourceUrl=?) ORDER BY id`).all(id, lead.sourceUrl),
-    sources: db.prepare("SELECT * FROM sales_search_sources WHERE url=? ORDER BY day").all(lead.sourceUrl),
-  };
-  const counts = { leads: 1, ...Object.fromEntries(Object.entries(copies).map(([name, rows]) => [name, rows.length])) };
-  return { status: "eligible", revision: digest(JSON.stringify([lead, copies])), counts } as const;
+  if (db.prepare(`SELECT 1 FROM demand_observations WHERE leadId IS NULL AND sourceUrl=?
+    UNION ALL SELECT 1 FROM sales_search_sources WHERE url=? LIMIT 1`).get(lead.sourceUrl, lead.sourceUrl)) {
+    return { status: "blocked", reason: "ambiguous-source" } as const;
+  }
+  const copies = selectors(db).map(([name, selector]) =>
+    [name, db.prepare(`SELECT * FROM ${selector} ORDER BY id`).all(id)] as const);
+  const counts = Object.fromEntries(copies.map(([name, rows]) => [name, rows.length]));
+  return { status: "eligible", revision: digest(JSON.stringify(copies)), counts } as const;
+}
+
+function selectors(db: Database.Database) {
+  const opportunities = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sales_opportunities'").get();
+  return Object.entries({
+    messages: "sales_messages WHERE leadId=?",
+    replies: "sales_replies WHERE leadId=?",
+    enquiries: "sales_inbound WHERE leadId=?",
+    observations: "demand_observations WHERE leadId=?",
+    ...(opportunities ? { opportunities: "sales_opportunities WHERE leadId=?" } : {}),
+    leads: "sales_leads WHERE id=?",
+  });
 }
 
 export function previewRetention(id: string) {
@@ -98,25 +112,29 @@ function removeConfirmed(id: string, revision: unknown) {
       if (plan.status === "blocked" || revision !== plan.revision) throw new Error("Review a current eligible retention preview.");
       if (plan.status === "removed") return plan;
       const lead = requireLead(db, id);
+      const sources = db.prepare<[string], { sourceUrl: string; evidence: string }>(
+        "SELECT sourceUrl,evidence FROM demand_observations WHERE leadId=? AND sourceUrl IS NOT NULL").all(id);
+      const rememberEvidence = db.prepare("INSERT OR IGNORE INTO sales_removed_evidence VALUES (?)");
+      for (const { sourceUrl, evidence } of [lead, ...sources]) {
+        rememberEvidence.run(digest(JSON.stringify([sourceUrl, evidence])));
+      }
       const threads = db.prepare<[string], { account: string; threadId: string; from: string }>(
         `SELECT account, threadId, "from" FROM sales_inbound WHERE leadId=?`).all(id);
       const email = lead.email ?? threads[0]?.from;
       const remember = db.prepare("INSERT OR IGNORE INTO sales_removed_threads VALUES (?)");
       for (const thread of threads) remember.run(threadHash(thread.account, thread.threadId));
-      const removed: Record<string, number> = {
-        messages: db.prepare("DELETE FROM sales_messages WHERE leadId=?").run(id).changes,
-        replies: db.prepare("DELETE FROM sales_replies WHERE leadId=?").run(id).changes,
-        enquiries: db.prepare("DELETE FROM sales_inbound WHERE leadId=?").run(id).changes,
-        observations: db.prepare(`DELETE FROM demand_observations
-          WHERE leadId=? OR (leadId IS NULL AND sourceUrl=?)`).run(id, lead.sourceUrl).changes,
-        sources: db.prepare("DELETE FROM sales_search_sources WHERE url=?").run(lead.sourceUrl).changes,
-        leads: db.prepare("DELETE FROM sales_leads WHERE id=?").run(id).changes,
-      };
-      if (Object.entries(plan.counts).some(([name, count]) => removed[name] !== count)) {
-        throw new Error("Could not verify removal. No records were removed.");
+      const messages = db.prepare<[string, string], { id: string }>(
+        "SELECT id FROM sales_inbound WHERE leadId=? UNION SELECT id FROM sales_replies WHERE leadId=?").all(id, id);
+      const rememberMessage = db.prepare("INSERT OR IGNORE INTO sales_removed_messages VALUES (?)");
+      for (const message of messages) rememberMessage.run(digest(message.id));
+      for (const [name, selector] of selectors(db)) {
+        const removed = db.prepare(`DELETE FROM ${selector}`).run(id).changes;
+        if (removed !== plan.counts[name] || db.prepare(`SELECT 1 FROM ${selector}`).get(id)) {
+          throw new Error("Could not verify removal. No records were removed.");
+        }
       }
       db.prepare(`INSERT INTO sales_removals (leadId, revision, removedAt, counts, sourceHash, addressHash)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(id, plan.revision, Date.now(), JSON.stringify(removed), digest(lead.sourceUrl),
+        VALUES (?, ?, ?, ?, ?, ?)`).run(id, plan.revision, Date.now(), JSON.stringify(plan.counts), digest(lead.sourceUrl),
           email ? digest(commercialMailAddressKey(email)) : null);
       return inventory(db, id);
     }).immediate();
