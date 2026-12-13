@@ -56,10 +56,11 @@ export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
 }
 
 export function salesSummary() {
-  return withSales(db => db.prepare<[], { total: number; qualified: number; drafts: number }>(`
+  return withSales(db => db.prepare<[], { total: number; webRequests: number; qualified: number; drafts: number }>(`
     SELECT COUNT(*) AS total, COUNT(CASE WHEN stage IN ('qualified','invoiced') THEN 1 END) AS qualified,
+      COUNT(CASE WHEN id LIKE 'web-%' THEN 1 END) AS webRequests,
       COUNT(CASE WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=sales_leads.id AND m.state='draft') THEN 1 END) AS drafts
-    FROM sales_leads`).get() ?? { total: 0, qualified: 0, drafts: 0 });
+    FROM sales_leads`).get() ?? { total: 0, webRequests: 0, qualified: 0, drafts: 0 });
 }
 
 export function salesAttention(limit = 20) {
