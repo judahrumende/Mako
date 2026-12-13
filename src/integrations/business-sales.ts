@@ -2,7 +2,7 @@ import { requireMandate, withUsdReservation } from "../operating-mandate.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { billingDigest } from "../state/billing-identity.js";
+import { billingDigest, checkBillingScope } from "../state/billing-identity.js";
 import { publicSource, readSales, withSales } from "../sales-store.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution, type ReadBilling } from "./business-mcp.js";
@@ -378,14 +378,11 @@ export function matchBusinessCost(lease: SalesLease, input: Record<string, unkno
   const legacy = createHash("sha256").update(statementLine.trim()).digest("hex");
   const digest = bill.account ? billingDigest(bill.account, "statement", statementLine.trim()) : legacy;
   withSales(db => db.transaction(() => {
-    const conflict = bill.account
-      ? db.prepare("SELECT 1 FROM sales_billing_statements WHERE digest=?").get(legacy)
-      : db.prepare("SELECT 1 FROM sales_billing_scoped_lines WHERE digest=?").get(legacy);
-    if (conflict || !db.prepare(`INSERT INTO sales_billing_statements (digest, reference, actualMills, creditMills)
-      VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET digest=excluded.digest
+    checkBillingScope(db, "sales_billing_statements", digest, legacy);
+    if (!db.prepare(`INSERT INTO sales_billing_statements (digest, reference, actualMills, creditMills, legacyDigest)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET legacyDigest=excluded.legacyDigest
       WHERE reference=excluded.reference AND actualMills=excluded.actualMills AND creditMills=excluded.creditMills`)
-      .run(digest, bill.reference, actualMills, creditMills).changes) throw new Error("This statement line has already been matched.");
-    if (bill.account) db.prepare("INSERT OR IGNORE INTO sales_billing_scoped_lines VALUES (?)").run(legacy);
+      .run(digest, bill.reference, actualMills, creditMills, legacy).changes) throw new Error("This statement line has already been matched.");
   }).immediate());
   if (!("reservedMills" in bill)) return businessSalesStatus();
   s[bill.category].statementMills += actualMills;

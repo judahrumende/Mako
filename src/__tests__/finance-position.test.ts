@@ -166,33 +166,66 @@ it("keeps aggregate statement totals without inventing historical category amoun
   });
 });
 
+function restoreBillingRecords(sql: string) {
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec(sql); } finally { db.close(); }
+  fs.chmodSync(path.join(home, "sales.db"), 0o600);
+}
+
+it("keeps the legacy hold when a scoped statement from 0346ac9 cannot be excluded", async () => {
+  await stopDashboard();
+  restoreBillingRecords(`CREATE TABLE sales_billing_statements (
+      digest TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, actualMills INTEGER NOT NULL, creditMills INTEGER NOT NULL
+    );
+    INSERT INTO sales_billing_statements VALUES
+      ('d59afd76357ba546bfa7820e059924ed627b08fa52f7ac6c48991879e96f4fd9','591a5739-2a6a-4989-8e38-51f390b73a37',6,1)`);
+  const reference = "376828ed-508b-41c8-b330-6158ff3de53d";
+  const totals = { reservedMills: 16, reportedMills: 0, statementMills: 6, creditMills: 1 };
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, ...totals, research: totals,
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+    unmatchedReservations: [{ reference, category: "research", started: 1777863722123, reservedMills: 8 }],
+  }));
+  await startDashboard();
+  await expect(salesService({ action: "match-business-cost", approved: true, currency: "USD", actualMills: 6,
+    creditMills: 1, reference, statementLine: "original-line", statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow(/already have been used/);
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, tools: {
+    ...totals, research: totals, unmatchedReservations: [{ reference, reservedMills: 8 }],
+  } });
+});
+
 it("matches legacy reservations only to a unique statement time and protects the line after restart", async () => {
   const started = Date.parse("2026-05-04T03:02:01.123Z");
-  const unmatchedReservations = [0, 1000, 1200, 2000, 3000].map((offset, index) => ({
+  const unmatchedReservations = [0, 1000, 1200, 2000, 3000, 4000].map((offset, index) => ({
     reference: crypto.randomUUID(), started: started + offset, category: "research", reservedMills: 8,
-    account: index === 3 ? "a".repeat(64) : undefined,
+    account: index === 3 ? "a".repeat(64) : index === 5 ? "b".repeat(64) : undefined,
   }));
   privateWrite("business-sales.json", JSON.stringify({
-    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 40, reportedMills: 0,
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 48, reportedMills: 0,
     pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
-    research: { reservedMills: 40, reportedMills: 0 }, unmatchedReservations,
+    research: { reservedMills: 48, reportedMills: 0 }, unmatchedReservations,
   }));
-  const [first, ambiguous, , modern, last] = (await position()).providerExpenses.tools.unmatchedReservations;
+  const [first, ambiguous, , modern, last, separate] = (await position()).providerExpenses.tools.unmatchedReservations;
   const match = { action: "match-business-cost", approved: true, currency: "USD", actualMills: 6, creditMills: 1,
     reference: first.reference, statementLine: "original-line" };
   await expect(salesService(match)).rejects.toThrow();
   await expect(salesService({ ...match, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
   await expect(salesService({ ...match, reference: ambiguous.reference, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
-  expect((await position()).providerExpenses.unmatched).toBe(5);
+  expect((await position()).providerExpenses.unmatched).toBe(6);
   await salesService({ ...match, statementTime: "2026-05-04T03:02:01Z" });
   await stopDashboard();
   await startDashboard();
   await expect(salesService({ ...match, reference: modern.reference })).rejects.toThrow();
   await salesService({ ...match, reference: modern.reference, statementLine: "modern-line" });
+  await stopDashboard();
+  await startDashboard();
+  await salesService({ ...match, reference: separate.reference, statementLine: "modern-line" });
   await expect(salesService({ ...match, reference: last.reference, statementLine: "modern-line",
     statementTime: "2026-05-04T03:02:04Z" })).rejects.toThrow();
   expect((await position()).providerExpenses).toMatchObject({ unmatched: 3, tools: {
-    reservedMills: 40, statementMills: 12, creditMills: 2, research: { statementMills: 12, creditMills: 2 },
+    reservedMills: 48, statementMills: 18, creditMills: 3, research: { statementMills: 18, creditMills: 3 },
   } });
 });
 
@@ -684,6 +717,69 @@ it("rejects a replayed model statement or request across agents but separates bi
   const result = await position();
   expect(result.providerExpenses.unmatched).toBe(1);
   expect(JSON.stringify(result)).not.toMatch(/private-|first-api|second-api/);
+});
+
+it("recovers the exact interrupted model match from 0346ac9 without releasing an ambiguous hold", async () => {
+  await stopDashboard();
+  restoreBillingRecords(`CREATE TABLE model_billing_claims (digest TEXT PRIMARY KEY, reference TEXT NOT NULL);
+    INSERT INTO model_billing_claims VALUES
+      ('636002e3c7ba9dce38635f06e09f30a777a12c3d159bc78290a50892c36cde8c',
+       '7ec48cfd65f97258e3813ce1251601e538d527a53733c7c0bee277b0804e97b0'),
+      ('3be8426ac70b1f050414548fa686ccf024794ab442249b489c29dc8cce3dd8d5',
+       'a6422b0b521673ee715512736f318dcba1b295117ab6f32c58a77bb46691c9fc')`);
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  try {
+    db.exec(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos,request_id,billing_account)
+      VALUES ('current','2026-01-01','review','openai','fixture','actual',7500,20000,'private-1','${"a".repeat(64)}'),
+             ('old','2026-01-02','review','openai','fixture','actual',7500,20000,NULL,NULL)`);
+  } finally { db.close(); }
+  await startDashboard();
+  const bill = { statementLine: "private-line", currency: "USD", costNanos: 10000, creditNanos: 1000 };
+  const replay = () => agentOperation("alpha", "reconcile", { ...bill, attemptId: "old" });
+  await expect(replay()).rejects.toThrow(/already have been used/);
+  await expect(agentOperation("alpha", "reconcile", { ...bill, attemptId: "current", creditNanos: 0 })).rejects.toThrow();
+  await agentOperation("alpha", "reconcile", { ...bill, attemptId: "current" });
+  await expect(replay()).rejects.toThrow(/already have been used/);
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { attemptId: "current", actualNanos: 10000, creditNanos: 1000 },
+    { attemptId: "old", actualNanos: null, reservedNanos: 20000 },
+  ] });
+});
+
+it.each(["legacy", "current"])("rejects statement and request reuse after a %s model match", async first => {
+  const legacy = await createConfiguredAgent({ id: "legacy", name: "Legacy", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(legacy));
+  try {
+    db.exec(`ALTER TABLE provider_usage DROP COLUMN billing_account;
+      ALTER TABLE usage_reconciliations DROP COLUMN estimated_nanos;
+      ALTER TABLE usage_reconciliations DROP COLUMN credit_nanos;
+      DELETE FROM schema_version WHERE version>12;
+      INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos,request_id)
+      VALUES ('old','2026-01-01','review','openai','fixture','actual',7500,20000,'private-1'),
+             ('other','2026-01-02','review','openai','fixture','actual',7500,20000,'private-2')`);
+  } finally { db.close(); }
+  expect(upgradeExistingAgents()).toEqual([]);
+  for (const [id, request] of [["alpha", "private-1"], ["beta", "private-2"]] as const) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    await modelCall(id, "first-api", request);
+  }
+  const match = async (id: string, statementLine: string, attemptId?: string) => agentOperation(id, "reconcile", {
+    attemptId: attemptId ?? (await getAgentDetail(id))?.usageReviews[0]?.attemptId,
+    statementLine, currency: "USD", costNanos: 10000, creditNanos: 1000,
+  });
+  const legacyFirst = first === "legacy";
+  const original = (line: string) => legacyFirst ? match("legacy", line, "old") : match("alpha", line);
+  const sameRequest = (line: string) => legacyFirst ? match("alpha", line) : match("legacy", line, "old");
+  const otherRequest = (line: string) => legacyFirst ? match("beta", line) : match("legacy", line, "other");
+  await original("private-line");
+  await stopDashboard();
+  await startDashboard();
+  await expect(otherRequest("private-line")).rejects.toThrow(/already have been used/);
+  await expect(sameRequest("different")).rejects.toThrow(/already have been used/);
+  await otherRequest("different");
+  expect((await position()).providerExpenses.unmatched).toBe(2);
 });
 
 it("upgrades a v12 ledger without inventing an estimate or confirming unbilled work", async () => {
