@@ -543,7 +543,10 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     if (prior?.stage === "declined") return null;
     const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
     if (prior?.id === webId) {
-      if (prior.stage !== "found" || db.prepare("SELECT 1 FROM sales_inbound WHERE leadId=?").get(id)) return null;
+      if (prior.stage !== "found" || db.prepare(`
+        SELECT 1 FROM sales_inbound WHERE leadId=@id OR (account=@account AND threadId=@thread)
+        UNION ALL SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@thread
+        LIMIT 1`).get({ id, account, thread: message.threadId })) return null;
       db.prepare("UPDATE sales_leads SET organization=?, email=?, sourceUrl=? WHERE id=?")
         .run(email, email, `mailto:${email}`, id);
     } else if (!prior) {

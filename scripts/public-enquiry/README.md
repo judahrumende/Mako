@@ -20,3 +20,10 @@ confirm someone’s history. The preview accepts ten attempts per minute
 across the listener and stores no visitor analytics. It does not verify
 email ownership, send a quote, upload files or start work. Do not expose it
 outside loopback.
+
+The private Sales summary reports `webRequests`, the number of retained
+requests that first entered Sales through the preview. It counts neither
+form attempts nor sales. Removing the lead removes it from the count.
+If the same recipient later writes to the business inbox, Sales uses the
+sender and mailbox from that message for review. The form cannot change
+an existing inbox conversation or grant permission to send mail.
