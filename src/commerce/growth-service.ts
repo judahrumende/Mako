@@ -10,10 +10,10 @@ import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sou
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
 import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
-import { bankPayment } from "../order-operations.js";
+import { bankPayment, deliveryReview } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore, jobResolvedByOwner } from "../state/jobs.js";
+import { JobStore } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 
 const chief = "chief-of-staff";
@@ -334,22 +334,6 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
   ].join("\n\n");
 }
 
-function deliveryReview(jobs: JobStore, order: Report): { output: string } | { blocker: string } | undefined {
-  const db = new Database(path.join(agentDirectory(chief), "bank-orders.db"), { readonly: true, fileMustExist: true });
-  try {
-    const saved = db.prepare<[string, string], { jobId: string | null; catalogArtifact: string | null; artifact: string | null }>(
-      "SELECT jobId,catalogArtifact,artifact FROM bank_report_orders WHERE id=? AND invoiceId=? AND deliveryReceipt IS NULL")
-      .get(order.id, order.invoiceId);
-    if (!saved) return;
-    const job = saved.jobId && jobs.get(saved.jobId);
-    const verified = job && job.state === "succeeded" && !jobResolvedByOwner(job) && saved.catalogArtifact &&
-      job.output === saved.catalogArtifact && (saved.artifact === null || saved.artifact === saved.catalogArtifact);
-    return verified
-      ? { output: `Paid report ${order.invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. This review sent no message.` }
-      : { blocker: `Delivery blocked for ${order.invoiceId}. No successful report matching the approved comparison. This review sent no message.` };
-  } finally { db.close(); }
-}
-
 function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"]) {
   if (!items.length) return false;
   requireChiefDispatch();
@@ -359,7 +343,7 @@ function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"])
       const jobs = new JobStore(db.raw, false);
       if (jobs.pauseReason() || jobs.reviews().length) return false;
       for (const item of items) {
-        const result = "order" in item ? deliveryReview(jobs, item.order) : item;
+        const result = "order" in item ? deliveryReview(chief, jobs, item.order.invoiceId) : item;
         if (!result) continue;
         const id = `sales-${digest(item.key + ("blocker" in result ? "-blocked" : ""))}`;
         if (jobs.get(id)) continue;

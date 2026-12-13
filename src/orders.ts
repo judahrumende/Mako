@@ -164,6 +164,18 @@ export function readOrderStore(db: Database.Database, agent: string) {
     return rows.map(order => orderView(order, payment?.(order) ?? { state: "awaiting" }));
   }
   return {
+    reviewCatalog(invoiceId: string, output: Job["output"]) {
+      const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(invoiceId);
+      if (!row || invoiceId !== orderInvoiceId(agent, row.id)) return "blocked";
+      if (row.deliveryReceipt) return "delivered";
+      if (row.jobId !== invoiceId || !output || output !== row.catalogArtifact ||
+          (row.artifact !== null && row.artifact !== output)) return "blocked";
+      requireReportAgreement(agent, row);
+      const audit = auditFor(row, output);
+      if (!audit || (row.deliveryDigest && row.deliveryDigest !== deliveryDigest(row, audit))) return "blocked";
+      const payment = readFinancePayments(finance => paymentProjection(agent, finance)(row));
+      return payment?.state === "paid" ? "verified" : "blocked";
+    },
     deliveredCatalog(input: CatalogExport) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(input.orderId);
       if (!row || row.recipient !== input.recipient || row.catalogFingerprint !== input.inputFingerprint ||
