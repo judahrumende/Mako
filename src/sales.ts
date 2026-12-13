@@ -17,7 +17,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
-import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
   salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
@@ -140,7 +140,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
   if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
   const currency = quote?.currency ?? repeatOffer?.currency ?? "USD";
   const version = quote?.version ?? "standard";
-  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const expiresOn = quoteExpiryDate();
   const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
@@ -219,7 +219,7 @@ export function replaceSalesDraft(leadId: string, draftId: string) {
       throw new Error("Check the draft and current recipient permission.");
     }
     const id = `mail-${digest(draftId)}`;
-    const date = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const date = quoteExpiryDate();
     const body = quoteBody(latest.kind === "repeat" ? repeatIntroduction : introductionFor(lead), id, date, offer.text);
     db.prepare(`UPDATE sales_messages SET id=?,body=?,createdAt=?,quoteCurrency=?,quoteVersion=?,quoteExpiresAt=?
       WHERE id=? AND state='draft'`).run(id, body, Date.now(), offer.currency, offer.version, Date.parse(date) + 86_400_000 - 1, draftId);

@@ -67,7 +67,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       maxOutput = Math.min(maxOutput, budget.maxTokens - used.tokens - inputBytes);
       if (maxOutput < 1) throw new InferenceStop("limit", "Job chain has insufficient tokens for another request.");
     }
-    if (options.boundRequestCost && requestCeilingNanos !== undefined) {
+    if (requestCeilingNanos !== undefined) {
       const inputNanos = Math.ceil(inputBytes * maxPrice.prompt * 1000);
       maxOutput = Math.min(maxOutput, Math.floor((requestCeilingNanos - inputNanos) / (maxPrice.completion * 1000)));
       if (maxOutput < 1) throw new InferenceStop("budget", "OpenRouter request would exceed its configured spending ceiling.");
@@ -89,7 +89,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
         priceNanosPerToken: { input: maxPrice.prompt * 1000, output: maxPrice.completion * 1000 },
         priceBasis: "Pinned OpenRouter maximum input and output prices",
         requestCeilingNanos,
-        remainingAllowanceNanos: Math.max(0, Math.min(dailyLimitNanos - totals.daily, lifetimeLimitNanos - totals.lifetime)),
+        remainingAllowanceNanos: ledger.remainingAllowance(Math.max(0, Math.min(dailyLimitNanos - totals.daily, lifetimeLimitNanos - totals.lifetime))),
         minimumReservationNanos: requestCeilingNanos,
         reservation: "request-ceiling",
       };

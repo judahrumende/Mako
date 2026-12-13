@@ -14,7 +14,7 @@ export class PrimaryUnavailable extends ProviderUnavailable {}
 const inputNanos = 125;
 const outputNanos = 500;
 const minimumPaidOutputTokens = 16;
-const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
+export const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
 
 function workerStopped(worker: AbortSignal | undefined, request: AbortSignal) {
   return worker?.aborted && request.reason === worker.reason;
@@ -114,7 +114,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       priceNanosPerToken: { input: inputNanos, output: outputNanos },
       priceBasis: "Luna Standard, conservative cache-write input rate",
       requestCeilingNanos: paid.maxRequestNanos,
-      remainingAllowanceNanos: remainingMonthlyAllowance(db, paid),
+      remainingAllowanceNanos: ledger.remainingAllowance(remainingMonthlyAllowance(db, paid)),
       minimumReservationNanos,
       reservation: "token-count",
     }) : undefined,
