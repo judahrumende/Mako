@@ -10,10 +10,10 @@ export function quoteExpiryDate() {
 }
 
 const standardAuditDetails = [
-  "Files: UTF-8 CSV, up to 256 KiB each. Use sku,unit_price or agreed two-column mappings. Use unique SKUs and nonnegative prices with up to two decimal places.",
-  "Report: JSON with old and new unit prices in cents. A missing value marks an added or removed SKU.",
-  "Exclusions: No currency or unit conversions, spreadsheets, PDFs, savings estimates or purchasing advice.",
-  `Turnaround: Allow two business days after settlement and file checks. This is an estimate, not a guaranteed deadline. Quotes expire at the end of the stated UTC date, ${quoteDays} days after preparation.`,
+  "UTF-8 CSV, 256 KiB max each: sku,unit_price or agreed mapping. Unique SKUs, nonnegative prices, up to two decimals.",
+  "JSON report: old and new prices in cents, null for absent items.",
+  "Exclusions: No conversions, XLSX, PDFs or savings estimates.",
+  `Turnaround: Estimated two business days after settlement and file checks. Quotes expire after ${quoteDays} days at UTC day end.`,
 ];
 
 export function offeredAgreement(terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
