@@ -46,10 +46,15 @@ function agentEvents(agent: string, workerId: string | null) {
       if (workerId !== null) return { events, partial };
     }
     type Outcome = Pick<Job, "id" | "state" | "output" | "finishedAt" | "resolution" | "failureKind" | "error">;
-    const jobs = db.prepare<[], Outcome>(`
-      SELECT id, state, error, ${jobEvidenceFields(db)}, substr(trim(output),1,180) AS output
-      FROM agent_jobs WHERE state IN ('succeeded','failed')
-      ORDER BY finishedAt DESC, id LIMIT ${limit}`).all();
+    let jobs: Outcome[];
+    try {
+      jobs = db.prepare<[], Outcome>(`
+        SELECT id, state, error, ${jobEvidenceFields(db)}, substr(trim(output),1,180) AS output
+        FROM agent_jobs WHERE state IN ('succeeded','failed')
+        ORDER BY finishedAt DESC, id LIMIT ${limit}`).all();
+    } catch {
+      return { events, partial: true };
+    }
     for (const job of jobs) {
       if (job.finishedAt === null) {
         partial = true;
@@ -69,7 +74,10 @@ function agentEvents(agent: string, workerId: string | null) {
   });
 }
 
-const feedIndex = agentSummaryIndex(id => ({ value: agentEvents(id, null), expiresAt: Infinity }));
+const feedIndex = agentSummaryIndex((id, now) => {
+  const value = agentEvents(id, null);
+  return { value, expiresAt: value.partial ? now : Infinity };
+});
 
 export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
