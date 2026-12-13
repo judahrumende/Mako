@@ -411,19 +411,34 @@ export function requireLead(db: Database.Database, id: string): Lead {
   return lead;
 }
 
+function hasReplyThreads(db: Database.Database) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_reply_threads'").get();
+}
+
 export function replyOnThread(db: Database.Database, replyId: string, message: Message) {
-  return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_reply_threads'").get() &&
+  return hasReplyThreads(db) &&
     db.prepare("SELECT 1 FROM sales_reply_threads WHERE replyId=? AND account=? AND threadId=?")
       .get(replyId, message.account, message.threadId);
 }
 
 export function salesDraftContext(db: Database.Database, id: string) {
   const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
-  const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
+  let reply: Reply | undefined;
+  if (latest?.state === "sent" && hasReplyThreads(db)) {
+    reply = db.prepare<[string, string | null, string | null], Reply>(`
+      SELECT r.* FROM sales_replies r
+      JOIN sales_reply_threads t ON t.replyId=r.id
+      JOIN sales_leads l ON l.id=r.leadId AND l.email=lower(r."from")
+      WHERE r.leadId=? AND t.account=? AND t.threadId=?
+      ORDER BY r.receivedAt DESC, r.rowid DESC LIMIT 1
+    `).get(id, latest.account, latest.threadId);
+  } else if (latest?.state !== "sent" && latest?.repeatOffer && latest.replyId) {
+    reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE leadId=? AND id=?").get(id, latest.replyId);
+  }
   let blocker: "draft" | "reply" | null = null;
   if (latest?.state === "draft") blocker = "draft";
   else if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) ||
-      reply.id === latest.replyId || !replyOnThread(db, reply.id, latest))) {
+      reply.id === latest.replyId)) {
     blocker = "reply";
   }
   return { latest, reply, blocker };
