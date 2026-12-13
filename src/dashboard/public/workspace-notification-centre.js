@@ -289,9 +289,14 @@ export function notificationBell() {
     try {
       const next = await get(endpoint);
       if (current !== revision) return;
-      const brief = await get(`${briefEndpoint}?period=${encodeURIComponent(period.value || "day")}`);
-      if (current !== revision) return;
-      renderBrief(brief);
+      try {
+        const brief = await get(`${briefEndpoint}?period=${encodeURIComponent(period.value || "day")}`);
+        if (current !== revision) return;
+        renderBrief(brief);
+      } catch {
+        if (current !== revision) return;
+        renderBrief(null);
+      }
       error.replaceChildren();
       count.textContent = next.unread ? String(next.unread) : "";
       bell.title = bell.dataset.label = `Notifications, ${next.unread} unread`;

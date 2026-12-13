@@ -160,9 +160,9 @@ function financeRecords(db: Database.Database, sql = (query: string) => query, r
     receipts: (agent: string) => db.prepare<[string], Receipt>(receiptQuery(`SELECT * FROM bank_receipts WHERE agent = ?
       AND reference NOT IN (SELECT reference FROM bank_reversals) ORDER BY receivedAt`)).all(agent),
     receiptTrend: (startDay: number, endDay: number) => db.prepare<[{ startDay: number; endDay: number }], {
-      day: number; cents: number;
+      day: number; cents: number; count: number;
     }>(receiptQuery(`
-      SELECT receivedAt / 86400000 AS day, SUM(amountCents) AS cents
+      SELECT receivedAt / 86400000 AS day, SUM(amountCents) AS cents, COUNT(*) AS count
       FROM bank_receipts
       WHERE receivedAt >= @startDay * 86400000 AND receivedAt < @endDay * 86400000
         AND reference NOT IN (SELECT reference FROM bank_reversals)

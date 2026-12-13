@@ -1,4 +1,5 @@
 import { availableHistory } from "../finance-history.js";
+import { readFinanceRecords } from "../manual-finance.js";
 import { readSales } from "../sales-store.js";
 import { liveFeed, businessEvents } from "./live-feed.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
@@ -23,13 +24,6 @@ export function workspaceBrief(period: BriefPeriod, now = Date.now()) {
   const ledger = availableHistory(now);
   const { events, unavailable: eventUnavailable } = businessEvents(ledger);
   const inPeriod = (at: number) => at >= range.start && at < range.end;
-  const receiptsByReference = new Map<string, number>();
-  for (const posting of ledger?.ordered ?? []) {
-    if (!posting.reference || !inPeriod(posting.at)) continue;
-    if (posting.type !== "payment" && posting.type !== "reversal") continue;
-    receiptsByReference.set(posting.reference,
-      (receiptsByReference.get(posting.reference) ?? 0) + posting.amountCents);
-  }
   const totals = events.reduce((result, event) => {
     if (event.category !== "Money" || !inPeriod(event.at)) return result;
     if (event.kind === "expense") {
@@ -38,10 +32,20 @@ export function workspaceBrief(period: BriefPeriod, now = Date.now()) {
     }
     return result;
   }, { receipts: { count: 0, amountCents: 0 }, costs: { count: 0, amountCents: 0 } });
-  totals.receipts.amountCents = [...receiptsByReference.values()].reduce((sum, amount) => sum + amount, 0);
-  totals.receipts.count = [...receiptsByReference.values()].filter(amount => amount > 0).length;
   const unavailable = new Set<string>(eventUnavailable);
   if (!ledger?.snapshot) unavailable.add("Money");
+  try {
+    const startDay = range.start / dayMs;
+    const endDay = range.end / dayMs;
+    const receiptRows = readFinanceRecords(finance => finance.receiptTrend(startDay, endDay));
+    if (receiptRows) {
+      totals.receipts = receiptRows.reduce((sum, row) => ({
+        count: sum.count + row.count, amountCents: sum.amountCents + row.cents,
+      }), { count: 0, amountCents: 0 });
+    } else unavailable.add("Money");
+  } catch {
+    unavailable.add("Money");
+  }
 
   let sales = { leads: 0, replies: 0, sentDeliveries: 0 };
   try {

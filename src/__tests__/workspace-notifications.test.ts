@@ -267,7 +267,7 @@ it("uses durable confirmed card history for briefing receipts and reports unread
     };
 
     const confirmed = await briefing();
-    expect(confirmed).toMatchObject({ receipts: { count: 1, amountCents: 29900 } });
+    expect(confirmed).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
     expect(confirmed.unavailable).not.toContain("Money");
 
     withFinance(finance => finance.recordCardAdjustment({
@@ -275,7 +275,7 @@ it("uses durable confirmed card history for briefing receipts and reports unread
       refundCents: 25900, feeCents: 0, evidence: "Verified partial refund",
     }));
     const partiallyRefunded = await briefing();
-    expect(partiallyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 4000 } });
+    expect(partiallyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
     expect(partiallyRefunded.unavailable).not.toContain("Money");
 
     withFinance(finance => finance.recordCardAdjustment({
@@ -283,7 +283,7 @@ it("uses durable confirmed card history for briefing receipts and reports unread
       refundCents: 4000, feeCents: 0, evidence: "Verified final refund",
     }));
     const fullyRefunded = await briefing();
-    expect(fullyRefunded).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(fullyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
     expect(fullyRefunded.unavailable).not.toContain("Money");
 
     writeFileSync(join(home, "manual-finance.db"), "unreadable finance history");
@@ -291,6 +291,50 @@ it("uses durable confirmed card history for briefing receipts and reports unread
       receipts: { count: 0, amountCents: 0 },
       unavailable: expect.arrayContaining(["Money"]),
     });
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("dates confirmed receipts by Finance receipt date and keeps linked refunds out of receipt flows", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  withFinance(finance => {
+    finance.confirm({
+      reference: "AP-BRIEF-DELAYED", agent: "chief-of-staff", statementId: "bank-brief-delayed",
+      amountCents: 12000, receivedAt: Date.parse("2026-12-12T23:59:00.000Z"),
+    });
+    const sale = {
+      reference: "CARD-BRIEF-REFUND", merchantReference: "brief-refund", transactionId: "brief-refund-transaction",
+      grossCents: 29900, feeCents: 419, verifiedAt: now,
+    };
+    finance.bindCardRoute({ ...sale, agent: "chief-of-staff", amountCents: sale.grossCents });
+    finance.settleCardBatch({
+      batchId: "brief-refund-batch", statementId: "brief-refund-bank", amountCents: sale.grossCents - sale.feeCents,
+      receivedAt: Date.parse("2026-12-12T23:58:00.000Z"), rows: [sale],
+    });
+  });
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const briefing = async (period: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=${period}`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await briefing("day")).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(await briefing("week")).toMatchObject({ receipts: { count: 2, amountCents: 41481 } });
+
+    withFinance(finance => finance.reverse("AP-BRIEF-DELAYED", "chief-of-staff", "Verified full reversal."));
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund-later", reference: "CARD-BRIEF-REFUND", receivedAt: now,
+      refundCents: 10000, feeCents: 0, evidence: "Verified later partial refund",
+    }));
+    expect(await briefing("day")).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(await briefing("week")).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
   } finally {
     await new Promise<void>(done => server.close(() => done()));
   }
