@@ -369,7 +369,7 @@ it("does not attribute a strategy to an unverified proposal ID in the Worker pro
   });
 });
 
-it("traces the selected strategy to the original Chief's approved proposal without exposing private terms", async () => {
+it("cites the original Chief's proposal only while the strategy has valid confirmation evidence", async () => {
   fundChiefs();
   mandate();
   const jobId = "chief-chat-design";
@@ -391,12 +391,24 @@ it("traces the selected strategy to the original Chief's approved proposal witho
     { jobId, fingerprint: review.fingerprint, method: 1, plan: 2, lessonIds: [] });
   teams.promoteChief(split);
   command("south", (db, scope) => {
-    const result = delegationTools(db, scope, () => {}).get("read_team_handover")!.run('{"workerId":"beta"}');
+    const tool = delegationTools(db, scope, () => {}).get("read_team_handover")!;
+    const read = () => tool.run('{"workerId":"beta"}');
+    const result = read();
     expect(JSON.parse(result)).toMatchObject({ strategy: {
       proposalJobId: "chief-chat-design", revision: "2026-12-05.1", method: 1, plan: 2,
       title: "Deliver one paid design-partner integration",
     } });
     expect(result).not.toMatch(/Private|workerCapUsdCents|fixture-beta/);
+    const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
+    try {
+      for (const timestamp of [null, "invalid", 0, -1, 0.5, Date.now() + 86_400_000, undefined]) {
+        if (timestamp === undefined) ledger.exec("ALTER TABLE worker_approvals DROP COLUMN confirmedAt");
+        else ledger.prepare("UPDATE worker_approvals SET confirmedAt=? WHERE jobId=?").run(timestamp, jobId);
+        const handover = read();
+        expect(JSON.parse(handover)).toMatchObject({ strategy: { method: 1, plan: 2 } });
+        expect.soft(handover, `confirmedAt=${timestamp}`).not.toMatch(/chief-chat-design|proposalJobId|Private|workerCapUsdCents|fixture-beta/);
+      }
+    } finally { ledger.close(); }
   });
 });
 
