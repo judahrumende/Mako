@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { publicSource } from "../sales-store.js";
+import { publicSource, withSales } from "../sales-store.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
@@ -17,8 +17,14 @@ type Pending = { mills: number } & (
   | { kind: "read-charge" }
   | { kind: "inbox-overrun" }
 );
-type InboxBill = Execution & { reserved: number; actual: number | null; recovered: boolean; mailboxId?: string };
+type InboxBill = Execution & { category: "email" | "research"; reserved: number; actual: number | null; recovered: boolean; mailboxId?: string };
+type ToolAmounts = { reservedMills: number; reportedMills: number };
+type UnmatchedReservation = { reference: string; category: "research" | "email"; started: number; reservedMills: number };
 type Settings = {
+  unmatchedReservations: UnmatchedReservation[];
+  creditMills: number;
+  research: ToolAmounts;
+  email: ToolAmounts;
   market: string; enabled: boolean; allowanceMills: number; reservedMills: number;
   reportedMills?: number; unreportedCalls?: number;
   unreportedReadCalls?: number;
@@ -93,6 +99,30 @@ function parsePending(value: unknown, mailbox: Mailbox | null, mailboxName: stri
   throw new Error("Review invalid saved business tool operation before continuing.");
 }
 
+function toolAmounts(value: unknown): ToolAmounts {
+  if (value === undefined) return { reservedMills: 0, reportedMills: 0 };
+  const { reservedMills, reportedMills } = object(value);
+  if (!nonnegative(reservedMills) || !nonnegative(reportedMills)) throw new Error("Invalid business tool amounts.");
+  return { reservedMills, reportedMills };
+}
+
+function unmatchedReservations(value: unknown): UnmatchedReservation[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 32) throw new Error("Invalid unmatched reservations.");
+  const seen = new Set<string>();
+  return value.map(item => {
+    const { reference, category, started, reservedMills } = object(item);
+    if (typeof reference !== "string" || !/^[a-f0-9-]{36}$/.test(reference) || seen.has(reference) ||
+        !nonnegative(started) || !nonnegative(reservedMills) ||
+        !(category === "research" && reservedMills === costs.search ||
+          category === "email" && (reservedMills === costs.send || reservedMills === costs.inbox))) {
+      throw new Error("Invalid unmatched reservation.");
+    }
+    seen.add(reference);
+    return { reference, category, started, reservedMills };
+  });
+}
+
 function inboxBills(value: unknown): InboxBill[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error("Invalid inbox billing records.");
@@ -100,12 +130,14 @@ function inboxBills(value: unknown): InboxBill[] {
   return value.map(item => {
     const bill = object(item);
     const logId = text(bill.logId, 256);
+    const category = bill.category === undefined ? "email" : bill.category;
     if (ids.has(logId) || !nonnegative(bill.started) || !nonnegative(bill.finished) ||
-        (bill.reserved !== 0 && bill.reserved !== costs.inbox) ||
+        !(category === "research" && bill.reserved === costs.search ||
+          category === "email" && (bill.reserved === 0 || bill.reserved === costs.inbox || bill.reserved === costs.send)) ||
         typeof bill.recovered !== "boolean" || (bill.recovered && bill.actual === null) ||
         (bill.actual !== null && !nonnegative(bill.actual))) throw new Error("Invalid inbox billing record.");
     ids.add(logId);
-    return { logId, sessionId: text(bill.sessionId, 256), started: bill.started, finished: bill.finished,
+    return { logId, category, sessionId: text(bill.sessionId, 256), started: bill.started, finished: bill.finished,
       mailboxId: bill.mailboxId === undefined ? undefined : text(bill.mailboxId),
       reserved: bill.reserved, actual: bill.actual, recovered: bill.recovered };
   });
@@ -120,6 +152,7 @@ function read(): Settings {
         typeof s.receivedThrough !== "string" || !Number.isFinite(Date.parse(s.receivedThrough)) ||
         !nonnegative(s.lastPoll) ||
         (s.reportedMills !== undefined && !nonnegative(s.reportedMills)) ||
+        (s.creditMills !== undefined && (!nonnegative(s.creditMills) || s.creditMills > (s.reportedMills ?? 0))) ||
         (s.unreportedCalls !== undefined && !nonnegative(s.unreportedCalls)) ||
         (s.unreportedReadCalls !== undefined && !nonnegative(s.unreportedReadCalls)) ||
         (s.pollError !== undefined && typeof s.pollError !== "boolean")) throw new Error("Invalid saved business tool settings.");
@@ -142,11 +175,15 @@ function read(): Settings {
     const pending = parsePending(s.pending, mailbox, mailboxName);
     if (pending && pending.mills > s.reservedMills) throw new Error("Review the unresolved business tool reservation.");
     return { market: s.market, enabled: s.enabled, allowanceMills: s.allowanceMills, reservedMills: s.reservedMills,
-      reportedMills: s.reportedMills, unreportedCalls: s.unreportedCalls, unreportedReadCalls: s.unreportedReadCalls,
+      research: toolAmounts(s.research), email: toolAmounts(s.email),
+      unmatchedReservations: unmatchedReservations(s.unmatchedReservations), creditMills: s.creditMills ?? 0,
+      reportedMills: s.reportedMills, unreportedReadCalls: s.unreportedReadCalls,
+      unreportedCalls: s.unreportedCalls ?? (s.reservedMills && s.reportedMills === undefined && !s.unmatchedReservations ? 1 : 0),
       inboxBills: inboxBills(s.inboxBills),
       pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
   }
-  return { market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null, inboxBills: [],
+  return { unmatchedReservations: [], creditMills: 0, research: toolAmounts(undefined), email: toolAmounts(undefined),
+    market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null, inboxBills: [],
     mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 1000).toISOString() };
 }
 
@@ -160,9 +197,15 @@ function save(lease: SalesLease, settings: Settings) {
 
 function requireBillingSpace(s: Settings, operation: "ordinary" | "verify-mailbox" = "ordinary") {
   const limit = operation === "verify-mailbox" ? 33 : 32;
-  if (s.inboxBills.filter(bill => bill.actual === null).length >= limit) {
+  if (s.inboxBills.filter(bill => bill.actual === null).length + s.unmatchedReservations.length >= limit) {
     throw new Error("Reconcile outstanding inbox charges before another request.");
   }
+}
+
+function claimExecution(s: Settings, execution: Execution) {
+  if (s.inboxBills.some(bill => bill.logId === execution.logId)) return false;
+  const digest = createHash("sha256").update(execution.logId).digest("hex");
+  return withSales(db => db.prepare("INSERT OR IGNORE INTO sales_billing_logs (digest) VALUES (?)").run(digest).changes === 1);
 }
 
 function inboxChargeReference({ sessionId, logId, started, finished }: Execution) {
@@ -177,11 +220,13 @@ export function businessSalesStatus() {
   const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
   return { connected, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
     reservedMills: s.reservedMills, reportedMills: s.reportedMills ?? 0,
+    research: s.research, emailCosts: s.email, creditMills: s.creditMills, unmatchedReservations: s.unmatchedReservations,
     outstandingInboxCharges: missing.map(bill => ({
+      category: bill.category,
       reference: inboxChargeReference(bill), started: bill.started, reservedMills: bill.reserved,
     })),
     inboxReview: recovered.length ? createHash("sha256").update(JSON.stringify(recovered)).digest("hex") : undefined,
-    unreportedCalls: (s.unreportedCalls ?? 0) + missing.filter(bill => bill.reserved > 0).length,
+    unreportedCalls: (s.unreportedCalls ?? 0) + s.unmatchedReservations.length + missing.filter(bill => bill.reserved > 0).length,
     pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
     unreportedReadCalls: (s.unreportedReadCalls ?? 0) + missing.filter(bill => !bill.reserved).length,
     email: s.mailbox?.email ?? null,
@@ -216,21 +261,24 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   const s = read();
   const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
-  if (pending.kind === "create" || pending.kind === "renew") requireBillingSpace(s);
+  requireBillingSpace(s);
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
+  const category = pending.kind === "search" ? "research" : "email";
+  const reference = randomUUID();
+  s[category].reservedMills += mills;
+  s.unmatchedReservations.push({ reference, category, started: Date.now(), reservedMills: mills });
   save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
     mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
   const { data, chargeMills, execution } = await businessMcpCall(tool, args, s.mailbox?.id);
   const latest = read();
-  if (execution && (pending.kind === "create" || pending.kind === "renew")) {
-    if (latest.inboxBills.some(bill => bill.logId === execution.logId)) {
-      save(lease, { ...latest, unreportedCalls: (latest.unreportedCalls ?? 0) + 1 });
-      throw new Error("Duplicate inbox billing log.");
-    }
-    latest.inboxBills.push({ ...execution, reserved: mills, actual: chargeMills, recovered: false });
-  } else if (chargeMills === null) {
-    latest.unreportedCalls = (latest.unreportedCalls ?? 0) + 1;
+  if (execution) {
+    if (!claimExecution(latest, execution)) throw new Error("Duplicate business tool billing log.");
+    latest.inboxBills.push({ ...execution, category, reserved: mills, actual: chargeMills, recovered: false });
   }
+  if (execution || chargeMills !== null) {
+    latest.unmatchedReservations = latest.unmatchedReservations.filter(entry => entry.reference !== reference);
+  }
+  latest[category].reportedMills += chargeMills ?? 0;
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
     reportedMills: (latest.reportedMills ?? 0) + (chargeMills ?? 0),
@@ -240,6 +288,30 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   const confirmed = read();
   save(lease, { ...confirmed, pending: null, mailbox: mailboxUpdate ? mailboxUpdate(result) : confirmed.mailbox });
   return result;
+}
+
+export function matchBusinessCost(lease: SalesLease, input: Record<string, unknown>) {
+  assertSalesLease(lease);
+  const s = read();
+  const { statementLine, actualMills, creditMills = 0 } = input;
+  const bill = s.unmatchedReservations.find(entry => entry.reference === input.reference);
+  if (!bill || s.pending || input.approved !== true || input.currency !== "USD" ||
+      typeof statementLine !== "string" || !statementLine.trim() || statementLine.length > 256 ||
+      !nonnegative(actualMills) || actualMills > 1_000_000_000 || !nonnegative(creditMills) || creditMills > actualMills) {
+    throw new Error("Confirm an outstanding reservation and its exact USD statement line.");
+  }
+  const digest = createHash("sha256").update(statementLine.trim()).digest("hex");
+  const saved = withSales(db => db.prepare(`INSERT INTO sales_billing_statements (digest, reference, actualMills, creditMills)
+    VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET digest=excluded.digest
+    WHERE reference=excluded.reference AND actualMills=excluded.actualMills AND creditMills=excluded.creditMills`)
+    .run(digest, bill.reference, actualMills, creditMills).changes);
+  if (!saved) throw new Error("This statement line has already been matched.");
+  const overrun = Math.max(0, actualMills - bill.reservedMills);
+  s[bill.category].reportedMills += actualMills;
+  save(lease, { ...s, unmatchedReservations: s.unmatchedReservations.filter(entry => entry !== bill),
+    reportedMills: (s.reportedMills ?? 0) + actualMills, creditMills: s.creditMills + creditMills,
+    reservedMills: s.reservedMills + overrun, enabled: overrun ? false : s.enabled });
+  return businessSalesStatus();
 }
 
 function mailboxExecution(s: Settings) {
@@ -260,6 +332,7 @@ export async function reconcileInboxCost(lease: SalesLease, reference?: string) 
   if (overrun && s.pending) throw new Error("Review the pending business tool operation first.");
   bill.actual = actual;
   bill.recovered = true;
+  s[bill.category].reportedMills += actual;
   save(lease, { ...s, reportedMills: (s.reportedMills ?? 0) + actual, reservedMills: s.reservedMills + overrun,
     enabled: overrun ? false : s.enabled,
     pending: overrun ? { kind: bill.reserved ? "inbox-overrun" : "read-charge", mills: overrun } : s.pending });
@@ -268,17 +341,18 @@ export async function reconcileInboxCost(lease: SalesLease, reference?: string) 
 
 function accountReadCharge(lease: SalesLease, chargeMills: number | null, execution: Execution | null) {
   const s = read();
-  if (execution && s.inboxBills.some(bill => bill.logId === execution.logId)) {
+  if (execution && !claimExecution(s, execution)) {
     save(lease, { ...s, unreportedReadCalls: (s.unreportedReadCalls ?? 0) + 1 });
     throw new Error("Duplicate inbox billing log.");
   }
   if (chargeMills === 0) return;
-  if (execution) s.inboxBills.push({ ...execution, mailboxId: s.mailbox?.id, reserved: 0, actual: chargeMills, recovered: false });
+  if (execution) s.inboxBills.push({ ...execution, category: "email", mailboxId: s.mailbox?.id, reserved: 0, actual: chargeMills, recovered: false });
   if (chargeMills === null) {
     if (!execution) s.unreportedReadCalls = (s.unreportedReadCalls ?? 0) + 1;
     save(lease, s);
     return;
   }
+  s.email.reportedMills += chargeMills;
   save(lease, { ...s, enabled: false, reservedMills: s.reservedMills + chargeMills,
     reportedMills: (s.reportedMills ?? 0) + chargeMills,
     pending: s.pending ?? { kind: "read-charge", mills: chargeMills } });

@@ -402,8 +402,22 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(400);
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
-    expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
+    const reviewCharges = () => growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true });
+    expect((await reviewCharges()).status).toBe(400);
+    const unmatched = (await state()).business.unmatchedReservations;
+    expect(unmatched).toMatchObject([{ category: "email", reservedMills: 2 }, { category: "email", reservedMills: 2 }]);
+    const charge = { action: "match-business-cost", approved: true, reference: unmatched[0].reference,
+      statementLine: "fixture-1", currency: "USD", actualMills: 2, creditMills: 1 };
+    expect((await post({ ...charge, approved: false })).status).toBe(400);
+    expect((await post({ ...charge, currency: "AUD" })).status).toBe(400);
+    expect((await post(charge)).status).toBe(200);
+    expect((await post(charge)).status).toBe(400);
+    expect((await post({ ...charge, reference: unmatched[1].reference })).status).toBe(400);
+    expect((await reviewCharges()).status).toBe(400);
+    expect((await post({ ...charge, reference: unmatched[1].reference, statementLine: "fixture-2" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ unreportedCalls: 0, creditMills: 2 });
+    expect((await reviewCharges()).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);

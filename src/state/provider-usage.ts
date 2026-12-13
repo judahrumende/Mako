@@ -23,7 +23,9 @@ export function initializeUsage(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS usage_reconciliations (
       attempt_id TEXT PRIMARY KEY REFERENCES provider_usage(attempt_id),
       reconciled_at TEXT NOT NULL,
-      cost_nanos INTEGER NOT NULL
+      cost_nanos INTEGER NOT NULL,
+      estimated_nanos INTEGER,
+      credit_nanos INTEGER NOT NULL DEFAULT 0
     );
   `);
   db.transaction(() => {
@@ -168,7 +170,10 @@ export function usageToReview(db: Database.Database, current?: { id: string; sta
   `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
 }
 
-export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
+export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number, creditNanos = 0): void {
+  if (!Number.isSafeInteger(creditNanos) || creditNanos < 0 || creditNanos > costNanos) {
+    throw new Error("The USD credit cannot exceed the confirmed charge.");
+  }
   if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
     throw new Error("Enter the confirmed charge as integer USD nanos.");
   }
@@ -177,11 +182,14 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
       throw new Error("Wait for the agent worker to stop before reconciling usage.");
     }
     const changed = db.prepare(`
-      UPDATE provider_usage SET status = 'actual', cost_nanos = ?
-      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
-    `).run(costNanos, attempt).changes;
+      INSERT INTO usage_reconciliations (attempt_id, reconciled_at, cost_nanos, estimated_nanos, credit_nanos)
+      SELECT attempt_id, ?, ?, CASE WHEN provider='openai' THEN cost_nanos END, ? FROM provider_usage
+      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR
+        (status = 'actual' AND (cost_nanos IS NULL OR provider = 'openai')))
+        AND NOT EXISTS (SELECT 1 FROM usage_reconciliations WHERE attempt_id = ?)
+    `).run(new Date().toISOString(), costNanos, creditNanos, attempt, attempt).changes;
     if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
-    db.prepare("INSERT INTO usage_reconciliations VALUES (?, ?, ?)").run(attempt, new Date().toISOString(), costNanos);
+    db.prepare("UPDATE provider_usage SET status='actual', cost_nanos=? WHERE attempt_id=?").run(costNanos, attempt);
   }).immediate();
 }
 

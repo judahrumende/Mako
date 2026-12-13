@@ -15,7 +15,7 @@ import {
 } from "../sales.js";
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail, sharedMailConnection } from "../sales-mail.js";
 import {
-  acknowledgeBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
+  acknowledgeBusinessCost, matchBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
   provisionBusinessInbox, recoverBusinessInbox, reconcileInboxCost, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
 import { compareOrderExports, supplierFiles } from "../skills/supplier-export.js";
@@ -289,6 +289,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     });
     if (input.action === "provision-business-inbox") return provisionBusinessInbox(lease, input.approved);
     if (input.action === "recover-business-inbox") return recoverBusinessInbox(lease);
+    if (input.action === "match-business-cost") return matchBusinessCost(lease, input);
     if (input.action === "reconcile-inbox-cost") {
       if (!Object.hasOwn(input, "reference")) return reconcileInboxCost(lease);
       if (typeof input.reference !== "string") throw new Error("Select an outstanding inbox charge.");

@@ -29,6 +29,33 @@ function ledgerEntry(label, cents, scale = 0) {
     scale > 0 ? comparisonBar(cents, scale) : null);
 }
 
+function providerExpenses({ models, tools, unmatched, audCents }) {
+  if (!models.length && !tools.reservedMills && !tools.reportedMills && !unmatched && !tools.pending) {
+    return disclosure("Provider expenses", meta("No provider usage recorded."));
+  }
+  const usd = new Intl.NumberFormat("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 9 });
+  const amount = (label, value) => inline(grow(label), el("span", "", `USD ${usd.format(value)}`));
+  const modelTotal = (label, field) => {
+    const values = models.map(model => model[field]).filter(Number.isFinite);
+    return values.length ? amount(label, values.reduce((sum, value) => sum + value, 0) / 1e9) : null;
+  };
+  return disclosure("Provider expenses",
+    unmatched ? state(`${unmatched} unmatched ${unmatched === 1 ? "charge" : "charges"}`, "attention") : null,
+    tools.pending ? state("A tool operation needs review.", "attention") : null,
+    meta("Recorded to date. Reservations and estimates are not additional expenses."),
+    modelTotal("Model reservations", "reservedNanos"),
+    modelTotal("Model estimates", "estimatedNanos"),
+    modelTotal("Confirmed model charges", "actualNanos"),
+    modelTotal("Model credits", "creditNanos"),
+    amount("Tool reservations and overruns", tools.reservedMills / 1000),
+    amount("Recorded tool charges", tools.reportedMills / 1000),
+    tools.research.reservedMills ? amount("Research charges", tools.research.reportedMills / 1000) : null,
+    tools.email.reservedMills || tools.email.reportedMills ? amount("Email and inbox charges", tools.email.reportedMills / 1000) : null,
+    amount("Tool credits", tools.creditMills / 1000),
+    audCents === null ? meta("AUD total unknown. Check unmatched charges and the conversion rate in Growth.")
+      : inline(grow("After credits, included in expenses"), audNumber(audCents)));
+}
+
 function financialPosition(position) {
   const heading = inline(grow(el("h2", "", "Financial position")), meta("AUD"));
   if (!position) return card(heading, state("Couldn’t verify the financial position.", "failed"));
@@ -55,6 +82,7 @@ function financialPosition(position) {
         ready ? ledgerEntry("Tax and other holds", position.liabilitiesCents) : null,
         ready ? ledgerEntry("Receipts held pending acceptance", position.restrictedCents) : null),
       meta("Only accepted sales release cash. Reversed receipts are excluded. USD costs need a verified conversion.")),
+    providerExpenses(position.providerExpenses),
     link("Review costs and commitments", target("growth"), "button button-quiet"));
 }
 

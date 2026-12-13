@@ -165,6 +165,13 @@ function applyMigrations(db: DatabaseType): void {
         initializeAgentDomains(db);
       },
     },
+    {
+      version: 13,
+      apply: () => {
+        addColumn("usage_reconciliations", "estimated_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN estimated_nanos INTEGER");
+        addColumn("usage_reconciliations", "credit_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN credit_nanos INTEGER NOT NULL DEFAULT 0");
+      },
+    },
   ];
 
   for (const m of migrations) {

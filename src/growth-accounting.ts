@@ -39,7 +39,7 @@ function costsCovered(costs: ReturnType<typeof growthCostSources>, review: Growt
   const covered = (usdNanos: bigint, paidCents: number) => usdNanos === 0n ||
     (audCentsPerUsd !== null && audCentsPerUsd > 0 && usdNanos * BigInt(audCentsPerUsd) <= BigInt(paidCents) * 1_000_000_000n);
   const workerCosts = new Map(workers.map(worker => [worker.agentId, worker.actualCents]));
-  let operatingNanos = BigInt(costs.reportedMills) * 1_000_000n;
+  let operatingNanos = BigInt(costs.reportedMills - costs.creditMills) * 1_000_000n;
   for (const { agent, charges } of costs.usage) {
     let nanos = 0n;
     for (const charge of charges) {

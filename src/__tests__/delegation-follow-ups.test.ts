@@ -135,7 +135,7 @@ it("revises a recorded result, routes owner intervention once after restart, and
       workerMessageId,workerJobId,workerConversationId,workerSessionId,resultMessageId,state,error,output,createdAt,updatedAt FROM chief_delegations;
     DROP TABLE chief_delegations;
      ALTER TABLE legacy_delegations RENAME TO chief_delegations;
-     DELETE FROM schema_version WHERE version=12;`);
+     DELETE FROM schema_version WHERE version>=12;`);
     legacy.close();
     releaseInitial();
     server = createDashboardServer();

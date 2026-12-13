@@ -91,7 +91,11 @@ export async function agentOperation(id: string, action: string, payload: unknow
     } else if (action === "review" && typeof data.jobId === "string" && (data.state === "succeeded" || data.state === "failed")) {
       jobs.review(data.jobId, data.state);
     } else if (action === "reconcile" && typeof data.attemptId === "string" && typeof data.costNanos === "number") {
-      reconcileUsage(db.raw, data.attemptId, data.costNanos);
+      if (data.currency !== undefined && data.currency !== "USD" ||
+          data.creditNanos !== undefined && typeof data.creditNanos !== "number") {
+        throw new Error("Confirm model charges and credits in USD nanos.");
+      }
+      reconcileUsage(db.raw, data.attemptId, data.costNanos, data.creditNanos);
     } else if (action === "skill" && typeof data.task === "string" && (data.version === null ||
         typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version > 0)) {
       new LearnedSkills(db.raw, false).select(data.task, data.version);

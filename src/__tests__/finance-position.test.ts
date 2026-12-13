@@ -1,3 +1,5 @@
+import { createOpenAi } from "../inference/chatgpt.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +10,7 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { tools } from "./fixtures/business-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
-import { checkBusinessMail } from "../integrations/business-sales.js";
+import { checkBusinessMail, searchBusiness, sendBusinessMail } from "../integrations/business-sales.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
@@ -492,4 +494,107 @@ it("shows capital separately from settled revenue, paid costs and outstanding ob
   expect(JSON.stringify(result)).not.toContain("private-transfer");
   withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
   expect(await position()).toMatchObject({ receiptsCents: 0, cashCents: 10400, availableCents: 7800 });
+});
+
+it("holds estimated model work until its scoped USD charge and credit are confirmed once", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+  const db = new Database(stateFile(agentDirectory(agent)));
+  try {
+    const transport: typeof fetch = async input => String(input).endsWith("/input_tokens")
+      ? Response.json({ input_tokens: 40 })
+      : new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+        id: "private-request", model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+        output: [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
+      } })}\n\n`);
+    await createOpenAi({ db, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 })
+      .chat([{ role: "user", content: "Draft the local fixture." }]);
+  } finally { db.close(); }
+  const review = { action: "reconcile", approved: true, evidence: "Statement", cashExpensesCents: 120,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 };
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  const held = await position();
+  expect(held.providerExpenses).toMatchObject({ currency: "USD", unmatched: 1, models: [{ agent, provider: "openai",
+    reservedNanos: 20_000, estimatedNanos: 7_500, actualNanos: null, creditNanos: 0 }] });
+  expect(JSON.stringify(held)).not.toContain("private-request");
+  const bill = { attemptId: held.providerExpenses.models[0].attemptId, currency: "USD", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
+  const confirm = (payload: unknown) => agentOperation(agent, "reconcile", payload);
+  await expect(confirm({ ...bill, currency: "AUD" })).rejects.toThrow();
+  await expect(confirm({ ...bill, creditNanos: 1_000_000_001 })).rejects.toThrow();
+  await confirm(bill);
+  await stopDashboard();
+  await startDashboard();
+  await expect(confirm(bill)).rejects.toThrow();
+  growthService({ ...review, usdRateCents: null });
+  expect(await position()).toMatchObject({ availableCents: null, providerExpenses: { audCents: null } });
+  growthService(review);
+  expect(await position()).toMatchObject({ expensesCents: 120, availableCents: 8880,
+    providerExpenses: { unmatched: 0, audCents: 120, models: [{ estimatedNanos: 7_500, reservedNanos: 20_000,
+      actualNanos: 1_000_000_000, creditNanos: 200_000_000 }] } });
+});
+
+it("recovers research and email costs by execution without repeating a search or send", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  const email = "fixture@composio.agentmail.to";
+  const sessionId = "trs_original";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture", sessionId,
+    url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: false, allowanceMills: 2000,
+    reservedMills: 0, pending: null, mailbox: { id: `${email}.fixture`, email, expiresAt: Date.now() + 86400000 },
+    mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+  const requests: string[] = [];
+  const logs = new Map<string, string>();
+  const localFetch = fetch;
+  let currency = "AUD";
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return localFetch(input, init);
+    if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      const id = path.basename(target.pathname);
+      return Response.json({ id, timestamp: logs.get(id), type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: sessionId, currency,
+          instant_charge: id === "log_search" ? "0.006" : "0.001" } });
+    }
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    requests.push(request.params.name);
+    const search = request.params.name === "TAVILY_SEARCH";
+    const id = search ? "log_search" : "log_email";
+    logs.set(id, new Date().toISOString());
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: id,
+      data: search ? { results: [] } : { message_id: "sent", thread_id: "thread" },
+    }) }] });
+  });
+  const search = () => withSalesLock(home, lease => searchBusiness(lease, "fixture"));
+  await search();
+  await withSalesLock(home, lease => sendBusinessMail(lease, { messageId: "fixture", subject: "Reply", body: "Done", to: "buyer@example.net" }));
+  const held = (await position()).providerExpenses;
+  expect(held).toMatchObject({ unmatched: 2, tools: { reservedMills: 10, reportedMills: 0,
+    outstanding: [{ category: "research", reservedMills: 8 }, { category: "email", reservedMills: 2 }] } });
+  expect(JSON.stringify(held)).not.toMatch(/log_search|log_email|trs_original|buyer@/);
+  const check = (reference: string) => salesService({ action: "reconcile-inbox-cost", reference });
+  const [research, mail] = held.tools.outstanding;
+  await expect(check(mail.reference)).rejects.toThrow();
+  currency = "USD";
+  await check(mail.reference);
+  await stopDashboard();
+  await startDashboard();
+  await expect(check(mail.reference)).rejects.toThrow();
+  await check(research.reference);
+  expect(requests).toEqual(["TAVILY_SEARCH", "AGENT_MAIL_SEND_MESSAGE"]);
+  growthService({ action: "reconcile", approved: true, evidence: "Statement", cashExpensesCents: 2,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 });
+  expect(await position()).toMatchObject({ availableCents: 8998, providerExpenses: { unmatched: 0, audCents: 2,
+    tools: { reservedMills: 10, reportedMills: 7, research: { reservedMills: 8, reportedMills: 6 },
+      email: { reservedMills: 2, reportedMills: 1 } } } });
+  await expect(search()).rejects.toThrow();
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  expect(await position()).toMatchObject({ availableCents: null, providerExpenses: { unmatched: 1, tools: { reportedMills: 7 } } });
 });

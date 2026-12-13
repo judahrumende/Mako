@@ -5,10 +5,23 @@ import { growthCostSources } from "./growth-cost-sources.js";
 
 const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: null } as const;
 
+function providerExpenses(source: ReturnType<typeof growthCostSources>, rate: number | null) {
+  const models = source.usage.flatMap(({ agent, charges }) => charges.map(charge => ({ agent, ...charge })));
+  const unmatched = models.filter(model => model.costNanos === null).length + source.unreportedCalls + source.unreportedReadCalls;
+  const nanos = models.reduce((total, model) => total + BigInt(model.costNanos ?? 0), BigInt(source.reportedMills - source.creditMills) * 1_000_000n);
+  const audCents = unmatched || source.pending || !rate ? null : Number((nanos * BigInt(rate) + 999_999_999n) / 1_000_000_000n);
+  const { reservedMills, reportedMills, research, email, outstandingInboxCharges, unreportedCalls, unreportedReadCalls } = source;
+  const tools = { reservedMills, reportedMills, creditMills: source.creditMills, research, email,
+    outstanding: outstandingInboxCharges, unmatchedReservations: source.unmatchedReservations,
+    unreportedCalls, unreportedReadCalls, pending: source.pending !== null };
+  return { currency: "USD", models, tools, unmatched, audCents, audCentsPerUsd: rate };
+}
+
 export function financePosition() {
   return readFinanceDatabase(db => {
     const now = Date.now();
-    const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(growthCostSources(), now);
+    const source = growthCostSources();
+    const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(source, now);
     if (!budget.configured) return unconfigured;
     let depositsCents = 0;
     let withdrawalsCents = 0;
@@ -26,6 +39,7 @@ export function financePosition() {
       throw new Error("Settlement and bank records disagree.");
     }
     const recorded = {
+      providerExpenses: providerExpenses(source, capital.reconciled ? capital.review?.usdRateCents ?? null : null),
       currency: "AUD", openingCents: budget.seedCents - depositsCents + withdrawalsCents,
       depositsCents, withdrawalsCents, capitalCents: budget.seedCents,
       grossReceiptsCents, reversalsCents, feesCents: capital.cardFeesCents, receiptsCents,

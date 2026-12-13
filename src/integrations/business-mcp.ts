@@ -297,6 +297,7 @@ export async function inboxExecutionCharge(execution: Execution) {
   const saved = connection();
   if (!saved) throw new Error("Missing business tool connection.");
   const metadata = await inboxExecutionLog(saved, execution);
+  if (metadata.currency !== undefined && metadata.currency !== "USD") throw new Error("Invalid reported tool charge currency.");
   return usdMills(metadata.instant_charge);
 }
 
