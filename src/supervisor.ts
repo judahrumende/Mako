@@ -78,8 +78,12 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
 }));
 
 export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor", chatEnabled = false) {
-  const { limit, reason, pressure } = executionCapacity(fleetDirectory());
   const automatic = mode === "supervisor" || !process.env.ARCHIPELAGO_FIXTURE_URL;
+  if (fleetPaused()) {
+    observeDispatcher(mode, automatic, chatEnabled, { throttle: "Fleet automation is paused." });
+    return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 15_000, limit: 0 };
+  }
+  const { limit, reason, pressure } = executionCapacity(fleetDirectory());
   if (!limit) {
     observeDispatcher(mode, automatic, chatEnabled, { throttle: reason });
     return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit };

@@ -306,6 +306,111 @@ it("rejects a substituted Worker job on replay, increase and subsequent reductio
     .toEqual([-150, 38, 32]);
 });
 
+it.each([false, true])("recovers a rejected pending Worker attempt after restart with earlier charge %s", async billed => {
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    growthAccounting(db).reserveWorker("job", "worker", "AP1", 200);
+  });
+  const adjust = () => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents: 150, evidence: "Worker statement" });
+  const db = new Database(stateFile(directory));
+  try {
+    const dispatch = (transport: typeof fetch) => createOpenRouter({ db, apiKey: "fixture",
+      dailyLimitNanos: 2_000_000_000, lifetimeLimitNanos: 2_000_000_000, transport })
+      .chat([{ role: "user", content: "Review locally." }]);
+    if (billed) await dispatch(async () => Response.json({ id: "charged", model: OPENROUTER_MODEL,
+      usage: { prompt_tokens: 40, completion_tokens: 5, cost: 1 }, choices: [{ message: { content: "Done." } }] }));
+    await expect(dispatch(async () => {
+      adjust();
+      expect(growthSnapshot().availableCents).toBe(0);
+      return new Response(null, { status: 429 });
+    })).rejects.toThrow(/429/);
+    db.exec("UPDATE provider_usage SET job_id='other' WHERE status='rejected'");
+    expect(growthSnapshot().availableCents).toBe(0);
+    expect(adjust).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET job_id=NULL, cost_nanos=10000 WHERE status='rejected'");
+    expect(growthSnapshot().availableCents).toBe(0);
+    expect(adjust).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET cost_nanos=NULL WHERE status='rejected'");
+  } finally { db.close(); }
+  await stopDashboard();
+  await startDashboard();
+  growthService({ action: "reconcile", approved: true, evidence: "Statement", usdRateCents: 150,
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  expect(await position()).toMatchObject({ status: "ready", expensesCents: 150, commitmentsCents: 50,
+    providerExpenses: { unmatched: 0, audCents: billed ? 150 : 0 } });
+  adjust();
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150]);
+});
+
+it("retains only matched Worker rejections through an increase and a credit", async () => {
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    growthAccounting(db).reserveWorker("job", "worker", "AP1", 200);
+    finance.propose({ id: "tools", agent, merchant: "Tools", checkout: "https://example.com/checkout",
+      reason: "Delivery", amountCents: 700, expectedRevenueCents: 2000 });
+  });
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  const review = (usdRateCents: number) => growthService({ action: "reconcile", approved: true, evidence: "Statement",
+    usdRateCents, cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const approve = () => withFinance(finance => finance.decide("tools", "approved"));
+  const db = new Database(stateFile(directory));
+  try {
+    const insert = db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,billing_account,answered)
+      VALUES (?,?,'agent_turn','fixture',?,?,'fixture-account',0)`);
+    const at = new Date().toISOString();
+    insert.run("charge", at, "actual", 1_000_000_000);
+    insert.run("matched", at, "pending", null);
+    adjust(150);
+    db.exec("UPDATE provider_usage SET status='rejected' WHERE attempt_id='matched'");
+    review(150);
+    expect((await position()).status).toBe("ready");
+    const fingerprint = growthCostFingerprint();
+    insert.run("unrelated", at, "rejected", null);
+    expect(growthCostFingerprint()).toBe(fingerprint);
+    review(200);
+    adjust(200);
+    db.exec("DELETE FROM provider_usage WHERE attempt_id='unrelated'");
+    expect((await position()).status).toBe("ready");
+    await stopDashboard();
+    await startDashboard();
+    db.exec("UPDATE provider_usage SET attempt_id='substitute' WHERE attempt_id='matched'");
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    expect(approve).toThrow(/available budget/);
+    db.exec("UPDATE provider_usage SET attempt_id='matched', provider='chatgpt' WHERE attempt_id='substitute'");
+    review(200);
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET provider='openrouter' WHERE attempt_id='matched'");
+    review(200);
+    db.exec("UPDATE provider_usage SET status='actual', cost_nanos=0 WHERE attempt_id='matched'");
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET status='rejected', cost_nanos=NULL WHERE attempt_id='matched'");
+    await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+      statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+    review(200);
+    adjust(160);
+    await stopDashboard();
+    await startDashboard();
+    db.exec("DELETE FROM provider_usage WHERE attempt_id='matched'");
+    review(200);
+    expect(await position()).toMatchObject({ status: "review", availableCents: null });
+    expect(() => adjust(160)).toThrow(/evidence changed/);
+    expect(approve).toThrow(/available budget/);
+    insert.run("matched", at, "rejected", null);
+    adjust(160);
+    expect(await position()).toMatchObject({ status: "ready", expensesCents: 160, commitmentsCents: 40 });
+    withFinanceDatabase(db => {
+      const ledger = growthAccounting(db);
+      expect(ledger.workerHasAllowance(ledger.allocations()[0])).toBe(false);
+    });
+    expect(approve().status).toBe("approved");
+  } finally { db.close(); }
+});
+
 it("accepts a previously unconfirmed Worker charge after restart only for its original job", async () => {
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   withFinanceDatabase((db, finance) => {
@@ -358,6 +463,34 @@ it("adds a new Worker attempt without replacing earlier credit evidence", async 
   adjust(140);
   expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
     .toEqual([-150, 30, -30, 10]);
+});
+
+it("refreshes same-total Worker evidence before covering a newly credited charge", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "initial-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0);
+  adjust(120);
+
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('another',?,'agent_turn','fixture','actual',200000000,'AP1','fixture-account')`).run(new Date().toISOString());
+    usage.exec(`INSERT INTO usage_reconciliations (attempt_id,reconciled_at,cost_nanos,estimated_nanos,credit_nanos)
+      VALUES ('another',datetime('now'),200000000,200000000,200000000)`);
+  } finally { usage.close(); }
+  review(0);
+  expect((await position()).status).toBe("review");
+  adjust(120);
+  expect((await position()).status).toBe("ready");
+  const latest = withFinanceDatabase(db => db.prepare(
+    "SELECT json_extract(review,'$.workerSources') AS sources FROM worker_cost_adjustments WHERE jobId='job' ORDER BY id DESC LIMIT 1",
+  ).get());
+  expect(JSON.parse(latest?.sources ?? "[]")).toContainEqual(expect.objectContaining({
+    actualNanos: 200_000_000, creditNanos: 200_000_000, status: "actual",
+  }));
 });
 
 it("applies successive credits only to the original Worker charges", async () => {
