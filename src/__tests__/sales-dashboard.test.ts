@@ -9,6 +9,8 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { work } from "../agent/worker.js";
 import { salesTick } from "../dashboard/sales-service.js";
+import { privateWrite } from "../private-storage.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 it("discovers a company, sends only an approved message, tracks a reply, and gates a verified AUD audit on payment", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-"));
@@ -234,11 +236,21 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const invoice = (await (await actualFetch(`${origin}/api/payments/chief-of-staff`)).json()).orders[0];
     expect(invoice).toMatchObject({ amountCents: 29_900, state: "awaiting_payment" });
     expect(record.messages.at(-1).body).toContain(invoice.invoiceId);
+    const mandate = operatingMandate();
+    confirmOperatingMandate({ policyVersion: mandate.policyVersion, expectedRevision: mandate.current?.revision ?? 0, confirm: true, terms: {
+      research: false, openAi: false, customerReplies: true, supplierAudits: true, manageTeams: false,
+      agentMail: false, tavily: false, inboundOnly: false, monthlyAudCents: 0, monthlyUsdCents: 0,
+      reserveAudCents: 1000, growthPercent: 0,
+    } });
+    const capabilities = async () => (await (await actualFetch(`${origin}/api/workspace-readiness`)).json()).capabilities;
+    expect((await capabilities()).invoice.state).toBe("manual");
     withFinance(finance => finance.saveBusinessIdentity({ ...identity, contact: "changed@example.net" }));
+    expect(await capabilities()).toMatchObject({ invoice: { state: "blocked" }, settlement: { state: "manual" } });
     expect((await post("/api/sales", { action: "send", id: record.messages.at(-1).id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
     expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
     withFinance(finance => finance.saveBusinessIdentity(identity));
+    expect((await capabilities()).invoice.state).toBe("manual");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages.at(-1).state).toBe("sent");
@@ -258,6 +270,10 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByRole("button", { name: "Prepare verified report email" }).click();
     await page.getByText(/ABC,10.00,12.50/).waitFor();
+    privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture", url: "https://backend.composio.dev/fixture" }));
+    expect((await capabilities()).delivery).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
+    expect(sends).toBe(2);
+    fs.unlinkSync(path.join(home, "business-mcp.json"));
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
