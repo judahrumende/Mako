@@ -121,6 +121,43 @@ it("ranks inbox evidence once per organisation, never as permission, and drops s
   for (const lead of salesLeads()) expect(lead).toMatchObject({ messages: [], consentAt: null });
 });
 
+it.each([
+  ["b@buyer.example", "alias.example"],
+  ["a@alias.example", "buyer.example"],
+])("keeps linked domains suppressed after %s opts out and the experiment restarts", async (optOut, otherDomain) => {
+  await start("inbound");
+  const receive = (from: string, text = "An enquiry") => recordBusinessInbound("inbox@example.org", {
+    id: from + text, threadId: from, from, text, subject: "Question", receivedAt: Date.now(),
+  });
+  receive("a@alias.example");
+  receive("b@buyer.example");
+  const leads = salesLeads();
+  await salesService({ action: "link-demand-organization", approved: true, evidence: "Same purchasing team",
+    leadId: leads.find(lead => lead.organization === "a@alias.example")!.id,
+    organizationId: leads.find(lead => lead.organization === "b@buyer.example")!.id });
+  receive("c@alias.example", "Compare supplier prices");
+  expect(await salesService()).toMatchObject({
+    opportunities: [{ source: "mailto:c@alias.example", organization: "buyer.example", contactAuthorized: false }],
+  });
+  receive(optOut, "Unsubscribe");
+  receive(`new@${otherDomain}`);
+  receive("one@gmail.com", "Unsubscribe");
+  receive("two@gmail.com");
+  expect(await salesService()).toMatchObject({
+    opportunities: [{ source: "mailto:two@gmail.com", contactAuthorized: false }],
+    summary: { qualified: 0, drafts: 0 },
+  });
+  await salesService({ action: "close-demand-test", approved: true, evidence: "Switch to tenders" });
+  await start("buyer-requests");
+  for (const domain of [otherDomain, "independent.example"]) {
+    await salesService({ action: "record-demand-evidence", kind: "buyer-request", approved: true,
+      sourceUrl: `https://www.${domain}/fresh`, evidence: "Compare lists", responseRoute: "Portal", fit: "supported" });
+  }
+  expect(await salesService()).toMatchObject({
+    opportunities: [{ source: "https://www.independent.example/fresh", contactAuthorized: false }],
+  });
+});
+
 it("lets the Chief review ranked evidence after reopening without exposing it to a Worker", async () => {
   await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review sales.", openRouterKey: "fixture" });
   await start("buyer-requests");
