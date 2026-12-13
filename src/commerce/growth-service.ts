@@ -244,6 +244,7 @@ export function growthProposalAuthority() {
       configured: budget.configured, stage: policy.stage, availableCents: capital.availableCents,
       remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - capital.reserveShortfallCents,
       monthlyAudCents: monthlyAudCommitments(db),
+      growthCommittedCents: capital.growthCommittedCents, growthAllocationCents: capital.growthAllocationCents,
       orders, workers: capital.workers, review: capital.review,
       authority: growthWorkerAuthority({ ...capital, orders, pilots, ...policy }, now),
     };

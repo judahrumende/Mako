@@ -112,6 +112,7 @@ type Permission = { [K in keyof MandateTerms]: MandateTerms[K] extends boolean ?
 type Requirement = Exclude<Permission, "inboundOnly"> | "outboundContact"
   | { auditCents: number }
   | { usdNanos: number }
+  | { growthCommittedCents: number; growthAllocationCents: number }
   | { monthlyAudCents: number; remainingCashCents: number };
 
 function blockedField(terms: MandateTerms, requirement: Requirement): keyof MandateTerms | undefined {
@@ -123,18 +124,25 @@ function blockedField(terms: MandateTerms, requirement: Requirement): keyof Mand
   if ("usdNanos" in requirement) {
     return requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000 ? undefined : "monthlyUsdCents";
   }
+  if ("growthCommittedCents" in requirement) {
+    return requirement.growthCommittedCents > requirement.growthAllocationCents ? "growthPercent" : undefined;
+  }
   if (requirement.monthlyAudCents > terms.monthlyAudCents) return "monthlyAudCents";
   if (requirement.remainingCashCents < terms.reserveAudCents) return "reserveAudCents";
 }
 
-export function requireMandate(...requirements: Requirement[]) {
-  let current;
+export function activeMandate() {
   try {
-    current = operatingMandate().current;
+    const current = operatingMandate().current;
+    return current && current.policyVersion >= 3 ? current : null;
   } catch {
     throw new MandateError("The operating mandate could not be verified. Check the saved policy before dispatch.", 503);
   }
-  if (!current || current.policyVersion < 3) return;
+}
+
+export function requireMandate(...requirements: Requirement[]) {
+  const current = activeMandate();
+  if (!current) return;
   for (const requirement of requirements) {
     const key = blockedField(current.terms, requirement);
     if (key) throw new MandateError(`The operating mandate revision ${current.revision} blocks this action. Review "${current.fields[key].label}".`, 403);
@@ -143,20 +151,22 @@ export function requireMandate(...requirements: Requirement[]) {
 
 function modelCommitments(db: Database.Database, month: string) {
   const usage = db.prepare<[string], { nanos: number; unknown: number }>(`
-    SELECT COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos)), 0) AS nanos,
-      COUNT(*) - COUNT(COALESCE(cost_nanos, reserved_cost_nanos)) AS unknown
-    FROM provider_usage WHERE status <> 'rejected' AND started_at >= ?
+    SELECT COALESCE(SUM(amount), 0) AS nanos, COUNT(*) - COUNT(amount) AS unknown FROM (
+      SELECT CASE WHEN status='actual' THEN cost_nanos
+        ELSE MAX(COALESCE(cost_nanos, 0), reserved_cost_nanos) END AS amount
+      FROM provider_usage WHERE status <> 'rejected' AND started_at >= ?
+    )
   `).get(month);
   if (!usage || usage.unknown || !Number.isSafeInteger(usage.nanos) || usage.nanos < 0) throw new Error("Unverified model cost.");
   return usage.nanos;
 }
 
-type BusinessCosts = { reservedMills: number; unreportedReadCalls?: number };
+type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
 
 function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
   if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
   const month = new Date().toISOString().slice(0, 7);
-  let nanos = business.reservedMills * 1_000_000;
+  let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
   if (current) nanos += modelCommitments(current, month);
   for (const id of agentIds()) {
     const file = path.join(agentDirectory(id), "state.db");
@@ -169,10 +179,9 @@ function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Datab
   return nanos;
 }
 
-export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number) => void) => T,
+export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number | null) => void) => T,
   current?: Database.Database): T {
-  const active = operatingMandate().current;
-  if (!active || active.policyVersion < 3) return reserve(() => {});
+  if (!activeMandate()) return reserve(() => {});
   const db = new Database(file(), { fileMustExist: true });
   try {
     return db.transaction(() => {
@@ -180,6 +189,7 @@ export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (c
       return reserve(nanos => {
         let total;
         try {
+          if (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0) throw new Error("Unverified reservation.");
           total = monthlyUsdCommitments(business(), current) + nanos;
         } catch {
           throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);

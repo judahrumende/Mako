@@ -169,8 +169,8 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       }
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
-      options.beforeDispatch?.();
       const { outputLimit, reserved } = ledger.reserve(() => {
+        options.beforeDispatch?.();
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
         if (jobBudget && latest) {

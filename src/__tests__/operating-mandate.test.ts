@@ -11,6 +11,7 @@ import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
+import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, qualifySalesLead } from "../sales.js";
 
 let home: string;
@@ -157,8 +158,10 @@ it("does not treat a Chief's freeform or conflicting price as the approved AUD 2
   };
   const valid = defaultSalesDraft(customer("approved"));
   const cheaper = draftSalesMail(customer("cheaper"), "Audit", "We can do this audit for AUD $99.");
-  const conflicting = draftSalesMail(customer("conflict"), "Audit", `${valid.body}\nActually AUD $99.`, undefined,
-    { currency: "USD", version: "standard", expiresAt: Date.now() + 86400000 });
+  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const conflicting = draftSalesMail(customer("conflict"), "Supplier price-change audit",
+    `${valid.body.replace("with approved.", "with conflict.")}\nActually AUD $99.`, undefined,
+    { currency: "USD", version: "standard", expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
   for (const draft of [cheaper, conflicting]) {
     expect(() => claimSalesMail(draft.id, "owner@example.org", true)).toThrow(/revision 1.*AUD 299/);
   }
@@ -173,9 +176,11 @@ it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i 
     const growth = growthAccounting(db);
     growth.accept({ reference: "audit", customerId: "buyer", kind: "audit", period: null,
       evidence: "Accepted report", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 0 });
+    const sourceFingerprint = growthCostFingerprint();
+    if (!sourceFingerprint) throw new Error("Expected verified costs.");
     growth.reconcile({ evidence: "Verified statement", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
-      otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint: "reviewed", usdRateCents: 160 });
-    expect(growth.capital(finance.budget(), "reviewed").growthAllocationCents).toBe(expected);
+      otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: 160 });
+    expect(finance.cashCapital().capital).toMatchObject({ growthAllocationCents: expected, growthAvailableCents: expected });
   });
 });
 

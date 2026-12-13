@@ -261,7 +261,7 @@ export class ProviderUsageLedger {
         this.assertResolved();
         const prepared = prepare();
         const { provider, reservedCostNanos } = prepared.reservation;
-        if (provider !== "chatgpt") check(reservedCostNanos ?? Infinity);
+        if (provider !== "chatgpt") check(reservedCostNanos);
         this.insert(prepared.reservation);
         return prepared;
       }).immediate(), this.db);

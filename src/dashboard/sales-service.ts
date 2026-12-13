@@ -1,5 +1,4 @@
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
-import { MandateError } from "../operating-mandate.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
@@ -151,14 +150,19 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   }
   const draft = claimSalesMail(messageId, account.email, input.approved === true, input.qualifiedQuote === true, catalogCurrency(input.currency));
   let receipt;
+  let dispatched = false;
   try {
     const outgoing = {
-      to: draft.to, subject: draft.subject, body: draft.body, beforeSend: draft.beforeSend,
+      to: draft.to, subject: draft.subject, body: draft.body,
+      beforeSend() {
+        draft.beforeSend();
+        dispatched = true;
+      },
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
   } catch (error) {
-    if (error instanceof MandateError) {
+    if (!dispatched) {
       releaseUndispatchedMail(messageId);
       throw error;
     }

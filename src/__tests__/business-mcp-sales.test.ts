@@ -15,6 +15,7 @@ import { readBusinessThread, searchBusiness } from "../integrations/business-sal
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
@@ -403,6 +404,17 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       const denied = await post({ action: "send", id: offerDraft.id, approved: true });
       expect(await denied.text()).toMatch(/mandate revision 5.*AUD 299/);
       expect(sends).toBe(3);
+      const db = new Database(stateFile(agentDirectory("chief-of-staff")));
+      try {
+        const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 10_000_000_000,
+          lifetimeLimitNanos: 10_000_000_000, requestCeilingNanos: 7_980_000_000,
+          transport: async () => Response.json({ id: "fixture", model: OPENROUTER_MODEL,
+            usage: { prompt_tokens: 100, completion_tokens: 20, cost: 7.98 },
+            choices: [{ message: { content: "Done" }, finish_reason: "stop" }] }) });
+        await model.chat([{ role: "user", content: "Prepare local notes" }]);
+      } finally { db.close(); }
+      await expect(withSalesLock(home, lease => searchBusiness(lease, "Australia"))).rejects.toThrow(/revision 5.*USD/);
+      expect(searches).toBe(1);
       return;
     }
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
@@ -542,6 +554,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     revise({ monthlyAudCents: 0 });
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 2.*AUD/);
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({ growthPercent: 0 });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 3.*growth share/i);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     revise({});
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");
     expect(loadAgent(agentDirectory("fixture-worker")).proposalJobId).toBe(proposalJob);
@@ -660,6 +675,14 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect(connections).toBe(beforeBlockedReconnect);
     expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    replacementCharge = "0";
+    expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
+    expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
+    const beforeRenewalRecovery = (await state()).business;
+    expect(beforeRenewalRecovery.pending).toEqual({ operation: "Renew inbox", mills: 2000 });
+    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, pending: null,
+      unreportedReadCalls: beforeRenewalRecovery.unreportedReadCalls, reservedMills: beforeRenewalRecovery.reservedMills });
     replacementCharge = null;
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
     expect(await health()).toMatchObject({
@@ -671,13 +694,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(400);
     expect(await (await growth()).json()).toMatchObject({ reconciled: false, availableCents: 0 });
     expect(inboxes).toBe(1);
-    expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
-    expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
-    const beforeRenewalRecovery = (await state()).business;
-    expect(beforeRenewalRecovery.pending).toEqual({ operation: "Renew inbox", mills: 2000 });
-    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
-    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, pending: null,
-      unreportedReadCalls: beforeRenewalRecovery.unreportedReadCalls + 1, reservedMills: beforeRenewalRecovery.reservedMills });
+    expect((await post({ action: "configure-business", market: "Australia", allowance: "7", enabled: false, approved: true })).status).toBe(200);
+    expect(await (await post({ action: "renew-business-inbox", approved: true })).text()).toMatch(/verified USD headroom/);
+    expect((await state()).business).toMatchObject({ pending: null, reservedMills: beforeRenewalRecovery.reservedMills });
   } finally {
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });

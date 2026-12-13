@@ -212,7 +212,7 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
   return businessSalesStatus();
 }
 
-type PaidAction = Exclude<Pending, { kind: "send" | "read-charge" }>
+type PaidAction = Exclude<Pending, { kind: "send" | "read-charge" | "inbox-overrun" }>
   | (Extract<Pending, { kind: "send" }> & { beforeSend: () => void });
 
 async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: PaidAction,
@@ -225,15 +225,13 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   function checkAuthority() {
     const cost = { usdNanos: mills * 1_000_000 };
     if (pending.kind === "search") requireMandate("research", "tavily", cost);
-    else {
-      requireMandate("agentMail", cost);
-      if (pending.kind === "send") pending.beforeSend();
-    }
+    else requireMandate("agentMail", cost);
   }
   checkAuthority();
   const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => withUsdReservation(businessSalesStatus, check => {
     checkAuthority();
     check(mills * 1_000_000);
+    if (pending.kind === "send") pending.beforeSend();
     save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
       mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
   }), s.mailbox?.id);

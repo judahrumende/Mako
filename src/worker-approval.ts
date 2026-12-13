@@ -264,7 +264,8 @@ function requireCurrentAuthority(creation: WorkerCreation) {
       allocation.closedAt !== null || !growthWorkerActive(request.id)) {
     throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution. Review its funding before resuming.");
   }
-  requireMandate({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents });
+  requireMandate({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents },
+    { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: snapshot.growthAllocationCents });
 }
 
 function canRetireCreation(creation: WorkerCreation, commitments: ReturnType<typeof growthWorkerCommitments>) {
