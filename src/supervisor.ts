@@ -42,7 +42,8 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
     AND (NOT @blocked OR jobState='running') ORDER BY at,createdAt,messageRow LIMIT 1
   `).get({ blocked: Number(paused || jobs.reviews().length > 0) }) : undefined;
   const selected = chat?.modelSelection ? parseChiefModelSelection(JSON.parse(chat.modelSelection)) : undefined;
-  const chatProvider = selected?.provider ?? (chat && fileWorkScope(db, chat.expectedJobId) ? monetary?.provider : preferred);
+  const fallback = chat && jobs.fallbackReason(chat.expectedJobId);
+  const chatProvider = selected?.provider ?? (chat && fileWorkScope(db, chat.expectedJobId) ? monetary?.provider : fallback ? "openai" : preferred);
   let required = 0;
   let available = Infinity;
   const ceiling = monetary?.provider === "openai" ? monetary.budget.maxRequestNanos : 0;

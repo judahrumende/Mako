@@ -333,6 +333,17 @@ export class JobStore {
     return Number(this.db.prepare("SELECT value FROM kv WHERE key=?").pluck().get(`funding-wait:${id}`) ?? 0);
   }
 
+  fallbackReason(id: string) {
+    return this.db.prepare<[string], string>("SELECT value FROM kv WHERE key=?").pluck().get(`openai-fallback:${id}`);
+  }
+
+  recordFallback(job: Job, reason: string) {
+    const result = this.db.prepare(`INSERT INTO kv (key,value)
+      SELECT ?,? FROM agent_jobs WHERE id=? AND state='running' AND claim=? AND effect_started=0`)
+      .run(`openai-fallback:${job.id}`, reason, job.id, job.claim);
+    if (!result.changes) throw new Error("Job claim lost.");
+  }
+
   running(): Job | undefined {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'running'`).get() as Job | undefined;
   }
@@ -578,6 +589,7 @@ export class JobStore {
     `).run(state, output, error, failureKind, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
     if (result.changes !== 1) throw new Error("Job claim lost.");
     this.db.prepare("DELETE FROM kv WHERE key='dispatch-ceiling'").run();
+    if (state !== "queued") this.db.prepare("DELETE FROM kv WHERE key=?").run(`openai-fallback:${job.id}`);
     this.recordTransition(job.id, job.claim, kind, state, now);
   }
 }

@@ -114,7 +114,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       }
       const supervisedId = dispatch.kind !== "queue" ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
       const fileWork = supervisedId && dispatch.kind !== "dashboard" ? fileWorkScope(db.raw, supervisedId) : undefined;
-      const mode = executionMode(dispatch, fileWork);
+      const mode = executionMode(dispatch, fileWork, supervisedId && jobs.fallbackReason(supervisedId));
       const provider = executionProvider(policy, mode);
       const existing = supervisedId && jobs.get(supervisedId);
       if (!offline && (!existing || existing.state === "queued") && provider && cooldownUntil(provider, id) > now) {
@@ -210,6 +210,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
+          recordFallback: reason => jobs.recordFallback(job, reason),
           request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget,
             beforeDispatch: provider => {
               active();
@@ -244,7 +245,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
-        const execute = mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = mode.kind === "queue" ? runLocalAutomaton : runTextDraft;
         await execute({
           ...config,
           instructions: [
