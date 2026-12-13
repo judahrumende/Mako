@@ -46,7 +46,7 @@ afterEach(async () => {
 });
 
 async function position() {
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: { Connection: "close" } });
   expect(response.status).toBe(200);
   return response.json();
 }
