@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { acknowledgeBusinessCost, businessSalesStatus, provisionBusinessInbox, reconcileInboxCost, recoverBusinessInbox } from "../integrations/business-sales.js";
 import { tools } from "./fixtures/business-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
@@ -73,27 +73,22 @@ it("does not treat unreadable or mismatched pending identities as spending autho
   expect(() => businessSalesStatus()).toThrow("saved business inbox identity");
 });
 
-it.each([
-  { operation: "Create inbox", undated: 0, existing: null },
-  { operation: "Renew inbox", undated: 8, existing: { ...mailbox, expiresAt: Date.now() - 1000 } },
-])("holds a legacy $operation charge until the inbox is recovered", async ({ operation, undated, existing }) => {
-  const started = Date.parse("2026-01-31T23:59:00Z");
-  const february = Date.parse("2026-02-01T00:00:00Z");
-  const sessionId = "trs_fixture";
-  const logId = "log_create";
+const started = Date.parse("2026-01-31T23:59:00Z");
+const february = Date.parse("2026-02-01T00:00:00Z");
+const sessionId = "trs_fixture";
+const purchase = { sessionId, logId: "log_create", started, finished: started, reserved: 2000, actual: null, recovered: false };
+const renewal = { ...purchase, logId: "log_renew", started: february, finished: february };
+
+function inboxProvider(logs: typeof purchase[]) {
   privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",
     sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
-  const pending = { operation, mills: 2000 };
-  const reservedMills = 2000 + undated;
-  save({ mailbox: existing, pending, reservedMills, inboxBills: [
-    { sessionId, logId, started, finished: started, reserved: 2000, actual: null, recovered: false },
-  ] });
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const target = new URL(input instanceof Request ? input.url : String(input));
-    if (target.pathname === `/api/v3.1/logs/tool_execution/${logId}`) {
-      return Response.json({ id: logId, timestamp: new Date(started).toISOString(), type: "tool.execution", status: "success",
-        metadata: { credential_source: "instant_account", session_id: sessionId, instant_charge: "2" } });
+    const log = logs.find(entry => target.pathname === `/api/v3.1/logs/tool_execution/${entry.logId}`);
+    if (log) {
+      return Response.json({ id: log.logId, timestamp: new Date(log.started).toISOString(), type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: log.sessionId, instant_charge: "2" } });
     }
     if (init?.method !== "POST") return new Response(null, { status: 405 });
     const request = JSON.parse(String(init.body));
@@ -108,6 +103,17 @@ it.each([
     return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, data: { inboxes: [inbox] },
       instant_charge: { currency: "USD", amount: "0" } }) }] });
   });
+  return requests;
+}
+
+it.each([
+  { operation: "Create inbox", undated: 0, existing: null },
+  { operation: "Renew inbox", undated: 8, existing: { ...mailbox, expiresAt: Date.now() - 1000 } },
+])("holds a legacy $operation charge until the inbox is recovered", async ({ operation, undated, existing }) => {
+  const pending = { operation, mills: 2000 };
+  const reservedMills = 2000 + undated;
+  save({ mailbox: existing, pending, reservedMills, inboxBills: [purchase] });
+  const requests = inboxProvider([purchase]);
   const totals = { reservedMills, reportedMills: 2000 };
   await withSalesLock(home, reconcileInboxCost);
   expect(businessSalesStatus(february)).toMatchObject({ ...totals, pending, monthlyMills: reservedMills, undatedMills: reservedMills });
@@ -116,6 +122,30 @@ it.each([
   await withSalesLock(home, recoverBusinessInbox);
   expect(businessSalesStatus(started)).toMatchObject({ ...totals, email, pending: null, monthlyMills: reservedMills, undatedMills: undated });
   expect(businessSalesStatus(february)).toMatchObject({ ...totals, monthlyMills: undated });
+  expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
+});
+
+it.each([started, february])("keeps the legacy renewal pending when reconciling %i first", async first => {
+  const pending = { operation: "Renew inbox", mills: 2000 };
+  const inboxBills = [renewal, purchase];
+  save({ pending, mailbox: { ...mailbox, expiresAt: february }, reservedMills: 4000, inboxBills });
+  const requests = inboxProvider(inboxBills);
+  const bills = businessSalesStatus().outstandingInboxCharges;
+  for (const time of [first, first === started ? february : started]) {
+    const bill = bills.find(entry => entry.started === time);
+    assert(bill);
+    const reconcile = () => withSalesLock(home, lease => reconcileInboxCost(lease, bill.reference));
+    await reconcile();
+    await expect(reconcile()).rejects.toThrow(/No identifiable/);
+  }
+  const totals = { reservedMills: 4000, reportedMills: 4000, outstandingInboxCharges: [] };
+  const held = businessSalesStatus(february);
+  expect(held.monthlyMills - held.undatedMills).toBe(0);
+  expect(held).toMatchObject({ ...totals, pending, monthlyMills: 2000, undatedMills: 2000 });
+  await withSalesLock(home, recoverBusinessInbox);
+  await expect(withSalesLock(home, recoverBusinessInbox)).rejects.toThrow(/No unresolved/);
+  expect(businessSalesStatus(february)).toMatchObject({ ...totals, pending: null, monthlyMills: 2000, undatedMills: 0 });
+  expect(businessSalesStatus(Date.parse("2026-03-01"))).toMatchObject({ ...totals, monthlyMills: 0 });
   expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
 });
 
