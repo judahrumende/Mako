@@ -5,6 +5,7 @@ import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLeas
 import { createDatabase } from "../state/database.js";
 import { JobStore, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { type ChiefModelSelection } from "../inference/chief-models.js";
@@ -129,6 +130,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
         }
         if (delegatedTask !== undefined) {
+          try { requireMandate("manageTeams"); }
+          catch (error) {
+            if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
+            throw error;
+          }
           const reason = delegatedPaymentBlock(id, delegatedTask);
           if (reason) throw new InferenceStop("limit", reason);
         }

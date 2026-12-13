@@ -355,7 +355,7 @@ export async function createLinkedCheckout(order: LinkedOrder, approved: unknown
   const db = privateDatabase();
   try {
     const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
-      requireMandate("supplierAudits");
+      requireMandate({ auditCents: order.amountCents });
       const prior = withFinance(finance => finance.cardRoute(order.invoiceId));
       if (prior) {
         const failed = db.prepare<[string], Invoice>("SELECT * FROM merchant_invoices WHERE reference=? AND state='failed' AND checkoutId IS NULL").get(prior.merchantReference);

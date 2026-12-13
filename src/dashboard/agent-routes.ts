@@ -7,6 +7,7 @@ import { openAiStatus } from "../inference/openai-session.js";
 import { createLocalAgent, getAgentDetail, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
 import { businessPlaybookCatalog, proposalReview } from "../commerce/business-review.js";
 import { recordedWorkerApproval, retireWorkerApproval, WorkerApprovalConflict } from "../worker-approval.js";
+import { MandateError } from "../operating-mandate.js";
 import { RevenueExpansionPaused } from "../strict-revenue.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
 import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
@@ -230,6 +231,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
       sendJson(response, 201, agent);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Agent creation failed.";
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
       if (error instanceof RevenueExpansionPaused) {
         return sendJson(response, 409, { error: message, issue: "revenue-pause" });
       }

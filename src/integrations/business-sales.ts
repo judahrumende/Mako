@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { requireMandate } from "../operating-mandate.js";
+import { requireMandate, requireSalesContact, type SalesContact } from "../operating-mandate.js";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { publicSource } from "../sales-store.js";
@@ -13,7 +13,7 @@ type Pending = { mills: number } & (
   | { kind: "create"; name: string }
   | { kind: "renew"; inboxId: string }
   | { kind: "search"; query: string | null }
-  | { kind: "send"; messageId: string; inbound?: boolean }
+  | { kind: "send"; messageId: string }
   | { kind: "read-charge" }
 );
 type Settings = {
@@ -165,17 +165,26 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
   return businessSalesStatus();
 }
 
-async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: Pending,
+type PaidAction = Exclude<Pending, { kind: "send" | "read-charge" }>
+  | (Extract<Pending, { kind: "send" }> & { contact: SalesContact });
+
+async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: PaidAction,
   confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
   const s = read();
   const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
-  const { data, chargeMills } = await businessMcpCall(tool, args, () => {
+  function checkAuthority() {
     const cost = { usdNanos: mills * 1_000_000 };
     if (pending.kind === "search") requireMandate("research", "tavily", cost);
-    else if (pending.kind === "send") requireSalesContact(Boolean(pending.inbound), cost);
-    else requireMandate("agentMail", cost);
+    else {
+      requireMandate("agentMail", cost);
+      if (pending.kind === "send") requireSalesContact(pending.contact);
+    }
+  }
+  checkAuthority();
+  const { data, chargeMills } = await businessMcpCall(tool, args, () => {
+    checkAuthority();
     save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
       mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
   }, s.mailbox?.id);
@@ -207,6 +216,7 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null) {
 
 async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
   assertSalesLease(lease);
+  requireMandate("agentMail");
   const s = read();
   if (s.pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
   const { data, chargeMills } = await businessMcpCall(tool, args, () => requireMandate("agentMail"), s.mailbox?.id);
@@ -339,12 +349,7 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-function requireSalesContact(inbound: boolean, cost: { usdNanos: number }) {
-  if (inbound) requireMandate("agentMail", "customerReplies", "supplierAudits", cost);
-  else requireMandate("agentMail", "customerReplies", "supplierAudits", "outboundContact", cost);
-}
-
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { inbound: boolean }) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { contact: SalesContact }) {
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
@@ -353,7 +358,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { in
     ...common, message_id: input.replyId, to: input.to, reply_all: false,
   } : {
     ...common, to: [input.to], subject: input.subject,
-  }, { kind: "send", messageId: input.messageId, inbound: input.inbound, mills: costs.send }, data => {
+  }, { kind: "send", messageId: input.messageId, contact: input.contact, mills: costs.send }, data => {
     const response = object(data);
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
@@ -397,6 +402,7 @@ function inbound(value: unknown): BusinessInbound | null {
 export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
+  requireMandate("agentMail");
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };

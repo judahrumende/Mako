@@ -197,7 +197,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
         if (order.catalogArtifact !== null) {
-          try { requireMandate("supplierAudits"); }
+          try { requireMandate({ auditCents: order.amountCents }); }
           catch (error) {
             if (!(error instanceof MandateError)) throw error;
             return { ...orderView(order, payment), state: "paid" as const, blocker: error.message };
@@ -273,7 +273,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
         maxDirectCostCents = cost;
       }
       if (!find.get(terms.id)) {
-        if (catalog) requireMandate("supplierAudits");
+        if (catalog) requireMandate({ auditCents: terms.amountCents });
         const bank = withFinance(finance => finance.bank());
         if (!bank) throw new Error("Enter your Westpac deposit details before creating invoices.");
         insert.run({ ...terms, bankName: bank.name, bankBsb: bank.bsb, bankAccount: bank.accountNumber,
@@ -311,6 +311,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     enqueue,
     prepareManualDelivery(id: string) {
       const existing = requireOrder(id);
+      if (existing.catalogArtifact !== null && !existing.deliveryReceipt) requireMandate({ auditCents: existing.amountCents });
       const connectorId = existing.catalogArtifact === null ? existing.connectorId ?? manualConnectorId : manualConnectorId;
       const order = prepareWithPayment(id, connectorId);
       if (order.deliveryReceipt !== null) throw new Error("This report was already delivered.");
@@ -333,7 +334,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       if (connector.mode !== "idempotent" || !connector.id.trim() || connector.id === manualConnectorId) {
         throw new Error("Report delivery requires a named connector with durable idempotency.");
       }
-      requireMandate("supplierAudits", "customerReplies", "outboundContact");
+      requireMandate({ auditCents: order.amountCents }, "customerReplies", "outboundContact");
       const prepared = prepareWithPayment(id, connector.id);
       if (prepared.deliveryReceipt !== null) return orderView(prepared, paymentState(prepared));
       if (prepared.artifact === null) throw new Error("No report artifact is ready for delivery.");

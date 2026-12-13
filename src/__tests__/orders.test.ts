@@ -98,7 +98,8 @@ it("retains settlement but stops newly prohibited audit work and delivery after 
   };
   const invoice = orders.create({ ...terms, amountAud: "299.00", catalog });
   revise(false);
-  orders.settle(terms.id, { ...payment, amountCents: invoice.amountCents });
+  expect(orders.settle(terms.id, { ...payment, amountCents: invoice.amountCents }))
+    .toMatchObject({ state: "paid", blocker: expect.stringMatching(/mandate revision 1/) });
   expect(orders.get(terms.id)?.state).toBe("paid");
   expect(jobRows.size).toBe(0);
   revise(true);

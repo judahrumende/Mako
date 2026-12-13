@@ -6,7 +6,9 @@ import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentDirectory } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { work } from "../agent/worker.js";
+import { JobStore } from "../state/jobs.js";
 import { withFinance } from "../manual-finance.js";
 
 let home: string;
@@ -275,4 +277,29 @@ it("keeps an existing Chief's approvals without adopting a mandate on upgrade", 
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ current: null, previous: [] });
   expect(fs.readFileSync(path.join(dir, "agent.json"), "utf8")).toBe(profile);
+});
+
+it("blocks a real queued Job for a newly created agent after the Owner removes the fleet allowance", async () => {
+  const terms = { ...first.terms, manageTeams: true, monthlyUsdCents: 500 };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  const directory = await createConfiguredAgent({ id: "new-team", name: "New Team",
+    instructions: "The original Chief approved this work.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  const jobId = new JobStore(db).enqueue("Continue the approved research.");
+  db.close();
+  expect((await post({ ...first, expectedRevision: 1 })).status).toBe(200);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin);
+  const dispatched: string[] = [];
+  vi.stubGlobal("fetch", async (input: URL | string) => {
+    dispatched.push(String(input));
+    return new Response(null, { status: 403 });
+  });
+  try {
+    expect(await work("new-team")).toMatchObject({ jobId, error: expect.stringMatching(/mandate revision 2.*USD/) });
+    expect(dispatched).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const job = await (await fetch(`${origin}/api/jobs/new-team/${jobId}`)).json();
+  expect(job.attempts).toEqual([]);
 });

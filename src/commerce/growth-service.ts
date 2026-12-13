@@ -245,6 +245,7 @@ export function growthProposalAuthority() {
     const policy = evaluateGrowth(policyInput, now);
     return {
       configured: budget.configured, stage: policy.stage, availableCents: capital.availableCents,
+      remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - capital.reserveShortfallCents,
       orders, workers: capital.workers, review: capital.review,
       authority: growthWorkerAuthority({ ...capital, orders, pilots, ...policy }, now),
     };

@@ -6,7 +6,7 @@ import { loadAgent, canRunUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
 import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, searchBraveForSales } from "./integrations/brave-search.js";
-import { MandateError, requireMandate } from "./operating-mandate.js";
+import { MandateError, requireMandate, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
@@ -197,8 +197,8 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const prior = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? AND state = 'sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
-    requireMandate("customerReplies", "supplierAudits");
-    if (enquiry?.from !== lead.email) requireMandate("outboundContact");
+    const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, message) };
+    requireSalesContact(contact);
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
       const demand = demandStore(db);
@@ -229,9 +229,18 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     }
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
     db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
-    return { ...message, to: lead.email, inbound: enquiry?.from === lead.email, threadId: prior?.threadId ?? enquiry?.threadId,
+    return { ...message, to: lead.email, contact, threadId: prior?.threadId ?? enquiry?.threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
+}
+
+function salesMessagePrice(db: Database.Database, message: Exclude<Message, { kind: "unknown" }>) {
+  if (message.kind === "quote") return auditOfferVersions[message.quoteVersion ?? "standard"].amountCents;
+  if (message.kind === "repeat") {
+    const audit = repeatTermsEqual(message.repeatOffer, { offer: "audit", period: null }, message.quoteCurrency ?? "USD");
+    return audit ? salesOffers.audit.amountCents : salesOffers.monitoring.amountCents;
+  }
+  return orderHistory(db, message.leadId).find(row => row.orderId === message.orderId)?.amountCents ?? 0;
 }
 
 export function salesMailAccount(id: string) {

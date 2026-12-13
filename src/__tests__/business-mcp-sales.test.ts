@@ -37,7 +37,7 @@ const required: Record<string, string[]> = {
   AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
 };
 
-it("connects one fleet MCP session and gates discovery, inbox provisioning and approved mail on the shared allowance", async () => {
+it.each(["legacy", "mandate"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -58,7 +58,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   let threadOffline = false;
   let inboxes = 0;
   let sends = 0;
-  let onToolList: (() => void) | undefined;
+  let revokeOnSend: (() => void) | undefined;
   let email = "";
   let signedId = "";
   let inboxExpiry = 0;
@@ -104,7 +104,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     });
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
     if (request.method === "tools/list") {
-      onToolList?.();
+      revokeOnSend?.();
       return response({ tools });
     }
     expect(request.method).toBe("tools/call");
@@ -276,30 +276,32 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
     const draft = await (await post({ action: "draft", id: lead.id })).json();
-    revise({});
+    if (mode === "mandate") revise({});
     expect((await post({ action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
-    revise({ customerReplies: false });
-    const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
-    expect(await denied.text()).toMatch(/mandate revision 2.*reply to buyers/i);
-    expect(sends).toBe(0);
-    expect((await state()).experiments[0].offers).toBe(0);
-    revise({});
-    const beforeSend = (await state()).business.reservedMills;
-    onToolList = () => {
-      onToolList = () => {
-        onToolList = undefined;
+    if (mode === "mandate") {
+      revise({ customerReplies: false });
+      const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await denied.text()).toMatch(/mandate revision 2.*reply to buyers/i);
+      expect(sends).toBe(0);
+      expect((await state()).experiments[0].offers).toBe(0);
+      revise({});
+      const beforeSend = (await state()).business.reservedMills;
+      let sessions = 0;
+      revokeOnSend = () => {
+        if (++sessions !== 2) return;
+        revokeOnSend = undefined;
         revise({ agentMail: false });
       };
-    };
-    const stopped = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
-    expect(await stopped.text()).toMatch(/mandate revision 4.*AgentMail/);
-    expect(sends).toBe(0);
-    expect((await state()).business).toMatchObject({ reservedMills: beforeSend, pending: null });
-    revise({});
+      const stopped = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await stopped.text()).toMatch(/mandate revision 4.*AgentMail/);
+      expect(sends).toBe(0);
+      expect((await state()).business).toMatchObject({ reservedMills: beforeSend, pending: null });
+      revise({});
+    }
     uncertain = true;
     expect((await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true })).status).toBe(400);
     expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
@@ -395,6 +397,12 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).repeatOffer).toBeTruthy();
     const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).json();
     expect(offerDraft.body).toContain("249.00");
+    if (mode === "mandate") {
+      const denied = await post({ action: "send", id: offerDraft.id, approved: true });
+      expect(await denied.text()).toMatch(/mandate revision 5.*AUD 299/);
+      expect(sends).toBe(3);
+      return;
+    }
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
     await appendReply("<repeat-accept@example.net>", "We accept one prepaid December comparison for AUD 249.");
     const monitoring = { ...initialTerms, offer: "monitoring", period: "2026-12", replyId: "<repeat-accept@example.net>" };
@@ -520,7 +528,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     expect(prepareWorkerCreation(input, approval)).toMatchObject({ reserved: true });
     revise({ manageTeams: false });
-    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 6.*Manage exclusive Teams/);
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 1.*Manage exclusive Teams/);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({ monthlyAudCents: 0 });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 2.*AUD/);
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     revise({});
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");

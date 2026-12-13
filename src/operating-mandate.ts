@@ -110,8 +110,22 @@ export function operatingMandate() {
 
 type Permission = { [K in keyof MandateTerms]: MandateTerms[K] extends boolean ? K : never }[keyof MandateTerms];
 type Requirement = Exclude<Permission, "inboundOnly"> | "outboundContact"
+  | { auditCents: number }
   | { usdNanos: number }
   | { audCents: number; remainingCashCents: number };
+
+function blockedField(terms: MandateTerms, requirement: Requirement): keyof MandateTerms | undefined {
+  if (requirement === "outboundContact") return terms.inboundOnly ? "inboundOnly" : undefined;
+  if (typeof requirement === "string") return terms[requirement] ? undefined : requirement;
+  if ("auditCents" in requirement) {
+    return terms.supplierAudits && requirement.auditCents === 29_900 ? undefined : "supplierAudits";
+  }
+  if ("usdNanos" in requirement) {
+    return requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000 ? undefined : "monthlyUsdCents";
+  }
+  if (requirement.audCents > terms.monthlyAudCents) return "monthlyAudCents";
+  if (requirement.remainingCashCents < terms.reserveAudCents) return "reserveAudCents";
+}
 
 export function requireMandate(...requirements: Requirement[]) {
   let current;
@@ -120,26 +134,18 @@ export function requireMandate(...requirements: Requirement[]) {
   } catch {
     throw new MandateError("The operating mandate could not be verified. Check the saved policy before dispatch.", 503);
   }
-  if (!current || current.policyVersion !== policy.policyVersion) return;
-  const { terms } = current;
+  if (!current || current.policyVersion < 3) return;
   for (const requirement of requirements) {
-    let key: keyof MandateTerms;
-    if (typeof requirement === "object" && "audCents" in requirement) {
-      if (requirement.audCents > terms.monthlyAudCents) key = "monthlyAudCents";
-      else if (requirement.remainingCashCents < terms.reserveAudCents) key = "reserveAudCents";
-      else continue;
-    } else if (typeof requirement === "object") {
-      if (requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000) continue;
-      key = "monthlyUsdCents";
-    } else if (requirement === "outboundContact") {
-      if (!terms.inboundOnly) continue;
-      key = "inboundOnly";
-    } else {
-      if (terms[requirement]) continue;
-      key = requirement;
-    }
-    throw new MandateError(`The operating mandate revision ${current.revision} blocks this action. Review "${current.fields[key].label}".`, 403);
+    const key = blockedField(current.terms, requirement);
+    if (key) throw new MandateError(`The operating mandate revision ${current.revision} blocks this action. Review "${current.fields[key].label}".`, 403);
   }
+}
+
+export type SalesContact = { inbound: boolean; auditCents: number };
+
+export function requireSalesContact(contact: SalesContact) {
+  if (contact.inbound) requireMandate("customerReplies", contact);
+  else requireMandate("customerReplies", contact, "outboundContact");
 }
 
 export function confirmOperatingMandate(input: unknown) {

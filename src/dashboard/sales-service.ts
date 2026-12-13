@@ -1,5 +1,5 @@
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
-import { MandateError, requireMandate } from "../operating-mandate.js";
+import { MandateError } from "../operating-mandate.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
@@ -153,7 +153,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let receipt;
   try {
     const outgoing = {
-      to: draft.to, subject: draft.subject, body: draft.body, inbound: draft.inbound,
+      to: draft.to, subject: draft.subject, body: draft.body, contact: draft.contact,
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
@@ -218,7 +218,6 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
       priorFingerprints.set(prior.orderId, order.catalog.inputFingerprint);
     }
   }
-  requireMandate("supplierAudits");
   const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint, priorFingerprints, currency, contract, version });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({
