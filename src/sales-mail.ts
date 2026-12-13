@@ -558,17 +558,25 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
 }
 
-export function searchOrdinaryMail(query: string) {
+export type ReadPreview = { mailbox: string; historyId: string; from: string; text: string };
+
+export function searchOrdinaryMail(query: string, previews?: ReadonlyMap<string, ReadPreview>) {
   return readOrdinaryMail(async (saved, headers) => {
     const params = new URLSearchParams({ q: query, maxResults: "5" });
     const data = await requestSalesJson(saved, `${gmail}/threads?${params}`, { headers });
     const found = data.threads ?? (data.resultSizeEstimate === 0 ? [] : null);
     if (!Array.isArray(found)) throw new Error("Invalid Gmail search response.");
-    const preview = canPreviewUnidentifiedMail();
+    const allowUnidentified = canPreviewUnidentifiedMail();
     const threads = found.slice(0, 5).map(value => {
       const thread = object(value);
       if (!gmailId(thread.id)) throw new Error("Invalid Gmail thread reference.");
-      return { threadId: thread.id, snippet: preview && typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "" };
+      const snippet = typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "";
+      if (allowUnidentified) return { threadId: thread.id, snippet };
+      const read = previews?.get(thread.id);
+      const allowed = read && read.mailbox === saved.email.toLowerCase() &&
+        read.historyId === thread.historyId && read.text.includes(snippet) &&
+        !requiresCommercialMailReview(saved.email, read.from, thread.id, read.text);
+      return { threadId: thread.id, snippet: allowed ? snippet : "" };
     });
     const commercial = commercialThreads(saved.email, threads.map(item => item.threadId));
     return { threads: threads.filter(item => !commercial?.has(item.threadId)),
@@ -599,7 +607,12 @@ export function readOrdinaryThread(threadId: string) {
         previewOnly: !text || text.length > 1200,
       };
     });
-    return { threadId, messages, omittedMessages: found.length - messages.length };
+    const latest = messages.at(-1);
+    const preview: ReadPreview | undefined = latest?.from && latest.from.toLowerCase() !== saved.email.toLowerCase() &&
+      typeof data.historyId === "string" && /^\d{1,20}$/.test(data.historyId)
+      ? { mailbox: saved.email.toLowerCase(), historyId: data.historyId, from: latest.from, text: latest.text }
+      : undefined;
+    return { threadId, messages, omittedMessages: found.length - messages.length, preview };
   });
 }
 
