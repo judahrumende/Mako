@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
 import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore, type JobState } from "../state/jobs.js";
+import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
 import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
@@ -15,6 +15,7 @@ import { executionMode, admittedInference, type Dispatch } from "./execution-mod
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { connectivity, OnlineWorkPaused } from "../state/connectivity.js";
+import { isChief, transferredQueueRevision, tryTeamClaim, workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
@@ -109,10 +110,28 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       if (offline && (supervised || id !== "chief-of-staff")) {
         return { state: "idle", error: "Online work is paused. Check Home or Live." };
       }
-      const claim = offline ? jobs.claimLocalReview(growthReviewPrompt, now, now + config.maxJobMs)
-        : dispatch.kind === "queue"
-        ? jobs.claimQueued(now, now + config.maxJobMs)
-        : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
+      const workerJobId = dispatch.kind === "worker-chat" && !isChief(id, config)
+        ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
+      const delegatedTask = workerJobId ? delegatedWorkerTask(db.raw, workerJobId) : undefined;
+      const currentAssignment = (jobId: string, firstAttempt: boolean) => {
+        if (delegatedTask?.sender !== "Chief of Staff") return true;
+        const current = workerResponsibility(id);
+        if (delegatedTask.teamRevision === current.revision && (delegatedTask.managerId ?? "chief-of-staff") === current.managerId) return true;
+        return firstAttempt && transferredQueueRevision(id, jobId, delegatedTask.delegationId) === current.revision;
+      };
+      const claimJob = () => {
+        if (offline) return jobs.claimLocalReview(growthReviewPrompt, now, now + config.maxJobMs);
+        return dispatch.kind === "queue"
+          ? jobs.claimQueued(now, now + config.maxJobMs)
+          : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
+      };
+      const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? tryTeamClaim(() => {
+        const queued = jobs.get(workerJobId);
+        if (queued?.state === "queued" && !queued.attempts && !queued.effectStarted && !currentAssignment(workerJobId, true)) return;
+        return claimJob();
+      }) : claimJob();
+      if (claim === "busy") return { state: "busy" };
+      if (!claim) return { state: "idle", error: "Worker responsibility changed. Waiting for the current Chief's handover." };
       if (claim.kind === "blocked") return claim.reason === "owner-review"
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
@@ -129,7 +148,6 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const deadline = job.leaseUntil ?? now;
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       db.setAgentState("running");
-      let delegatedTask: string | undefined;
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (abort.signal.aborted || jobs.pauseReason() || fleetPaused()) {
@@ -147,7 +165,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
         }
         if (delegatedTask !== undefined) {
-          const reason = delegatedPaymentBlock(id, delegatedTask);
+          if (!currentAssignment(job.id, job.attempts === 1)) {
+            throw new InferenceStop("auth", "Worker responsibility changed. The current Chief must review the assignment.");
+          }
+          const reason = delegatedPaymentBlock(id, delegatedTask.text);
           if (reason) throw new InferenceStop("limit", reason);
         }
       };
@@ -174,9 +195,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
-        delegatedTask = dispatch.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
         if (delegatedTask !== undefined) {
-          const reason = delegatedExecutionBlock(id, db.raw, delegatedTask);
+          const reason = delegatedExecutionBlock(id, db.raw, delegatedTask.text);
           if (reason) throw new InferenceStop("budget", reason);
         }
         const mode = executionMode(dispatch, fileWork);
