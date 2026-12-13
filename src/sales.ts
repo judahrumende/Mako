@@ -731,6 +731,7 @@ export function restartSalesDemandTest(input: Record<string, unknown>) {
   }
   const offerVersion = auditVersion(input.offerVersion);
   return withSales(db => db.transaction(() => demandStore(db).start({ hypothesis: next, market, channel, timeLimitMinutes, businessCeilingMills,
+    businessMode: freeOnly ? "free" : "paid",
     offerVersion, lossLimitCents, usdRateCents, fxEvidence })).immediate());
 }
 
@@ -842,12 +843,12 @@ export function salesSearchStatus() {
   if (business.connected) return {
     configured: true, enabled: business.enabled, market: business.market,
     demandTest: test,
-    last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
+    last: withSales(db => db.prepare<[], { day: string }>("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
   };
   return {
     configured: settings.configured, enabled: settings.enabled, market: settings.market,
     demandTest: test,
-    last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
+    last: withSales(db => db.prepare<[], { day: string }>("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
   };
 }
 

@@ -7,7 +7,7 @@ export type AuditVersion = typeof auditVersions[number];
 type Experiment = {
   id: number; hypothesis: string; market: string; channel: DemandChannel;
   startedAt: number; closedAt: number | null; closeReason: string | null; timeLimitMinutes: number;
-  businessCeilingMills: number;
+  businessCeilingMills: number; businessMode: "free" | "paid" | null;
   offerVersion: AuditVersion;
   lossLimitCents: number; usdRateCents: number | null; fxEvidence: string | null;
 };
@@ -23,7 +23,7 @@ export function demandStore(db: Database.Database) {
       id INTEGER PRIMARY KEY, hypothesis TEXT NOT NULL, market TEXT NOT NULL,
       channel TEXT NOT NULL, startedAt INTEGER NOT NULL, closedAt INTEGER,
       closeReason TEXT, timeLimitMinutes INTEGER NOT NULL, businessCeilingMills INTEGER NOT NULL DEFAULT 0,
-      offerVersion TEXT NOT NULL DEFAULT 'standard'
+      offerVersion TEXT NOT NULL DEFAULT 'standard', businessMode TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS demand_one_active ON demand_experiments((1)) WHERE closedAt IS NULL;
     CREATE TABLE IF NOT EXISTS demand_observations (
@@ -59,6 +59,9 @@ export function demandStore(db: Database.Database) {
     db.exec("ALTER TABLE demand_experiments ADD COLUMN offerVersion TEXT NOT NULL DEFAULT 'standard'");
   }
   const experimentColumns = db.prepare<[], { name: string }>("PRAGMA table_info(demand_experiments)").all();
+  if (!experimentColumns.some(column => column.name === "businessMode")) {
+    db.exec("ALTER TABLE demand_experiments ADD COLUMN businessMode TEXT");
+  }
   for (const [name, definition] of [
     ["lossLimitCents", "INTEGER NOT NULL DEFAULT 0"], ["usdRateCents", "INTEGER"], ["fxEvidence", "TEXT"],
   ]) {
@@ -97,7 +100,7 @@ export function demandReads(db: Database.Database) {
     const observationCounts = Object.fromEntries(db.prepare<[number], { kind: Observation["kind"]; count: number }>(
       "SELECT kind, COUNT(*) AS count FROM demand_observations WHERE experimentId=? GROUP BY kind").all(test.id)
       .map(row => [row.kind, row.count]));
-    const funnel = db.prepare<[number, number], {
+    const funnel = db.prepare<[number, number, number, number, number, number], {
       discoveredOrganizations: number; permissionedOrganizations: number; respondedOrganizations: number;
     }>(`
       WITH cohort AS (
@@ -110,10 +113,13 @@ export function demandReads(db: Database.Database) {
         (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN demand_observations d ON d.leadId=c.leadId
           WHERE d.experimentId=? AND d.kind IN ('research','buyer-request')) AS discoveredOrganizations,
         (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_messages m ON m.leadId=c.leadId
-          JOIN sales_response_permissions p ON p.messageId=m.id) AS permissionedOrganizations,
-        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_replies r ON r.leadId=c.leadId)
+          JOIN sales_response_permissions p ON p.messageId=m.id
+          WHERE m.state='sent' AND m.sentAt BETWEEN ? AND ? AND p.requestedAt<=m.sentAt AND p.expiresAt>m.sentAt)
+          AS permissionedOrganizations,
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_replies r ON r.leadId=c.leadId
+          WHERE r.receivedAt BETWEEN ? AND ?)
           AS respondedOrganizations
-    `).get(test.id, test.id);
+    `).get(test.id, test.id, test.startedAt, now, test.startedAt, now);
     const conversations = db.prepare<[number], { count: number }>(`
       SELECT COUNT(DISTINCT COALESCE(a.organizationId,o.leadId)) AS count FROM demand_observations o
       LEFT JOIN demand_organizations a ON a.leadId=o.leadId WHERE o.experimentId=? AND o.kind='conversation'`).get(test.id)?.count ?? 0;
@@ -175,6 +181,7 @@ function demandOperations(db: Database.Database) {
     history: () => db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 20").all()
       .map(test => summary(test, Date.now())),
     start(input: { hypothesis: string; market: string; channel: DemandChannel; timeLimitMinutes: number; businessCeilingMills: number;
+      businessMode: "free" | "paid";
       offerVersion: AuditVersion; lossLimitCents: number; usdRateCents: number | null; fxEvidence: string | null }) {
       const prior = current();
       if (prior && (!prior.blocker || prior.hypothesis === input.hypothesis && prior.channel === input.channel && prior.market === input.market &&
@@ -184,10 +191,10 @@ function demandOperations(db: Database.Database) {
       if (prior && prior.closedAt === null) db.prepare("UPDATE demand_experiments SET closedAt=?,closeReason=? WHERE id=?")
         .run(Date.now(), prior.blocker, prior.id);
       db.prepare(`INSERT INTO demand_experiments
-        (hypothesis,market,channel,startedAt,timeLimitMinutes,businessCeilingMills,offerVersion,lossLimitCents,usdRateCents,fxEvidence)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        (hypothesis,market,channel,startedAt,timeLimitMinutes,businessCeilingMills,businessMode,offerVersion,lossLimitCents,usdRateCents,fxEvidence)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(input.hypothesis, input.market, input.channel, Date.now(), input.timeLimitMinutes, input.businessCeilingMills,
-          input.offerVersion, input.lossLimitCents, input.usdRateCents, input.fxEvidence);
+          input.businessMode, input.offerVersion, input.lossLimitCents, input.usdRateCents, input.fxEvidence);
       return current();
     },
     close(reason: string) {

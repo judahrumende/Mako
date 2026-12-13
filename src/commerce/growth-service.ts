@@ -10,7 +10,7 @@ import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sou
 import { providerAllocations, providerId, separateExpense } from "../provider-allocations.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
-import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
+import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, sharedBraveConnection, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
 import { bankPayment, deliveryReview } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 import { createDatabase } from "../state/database.js";
@@ -42,6 +42,26 @@ function salesOrders() {
 }
 
 type Finance = Parameters<Parameters<typeof withFinanceDatabase>[0]>[1];
+
+type ExperimentToolFunding = "available" | "free" | "exhausted" | "blocked" | "unknown";
+
+function experimentToolFunding(test: { businessCeilingMills: number; businessMode: "free" | "paid" | null },
+  source: ReturnType<typeof readGrowthCostSources>, searchEligible: boolean): ExperimentToolFunding {
+  if (!source) return "unknown";
+  if (test.businessMode === "free") return "free";
+  if (test.businessMode !== "paid") return "unknown";
+  const business = source.businessEligibility;
+  if (business.connected) {
+    if (business.pending || !business.enabled || !searchEligible) return "blocked";
+    return Math.min(test.businessCeilingMills, business.allowanceMills) - source.reservedMills >= business.searchMills
+      ? "available" : "exhausted";
+  }
+  try {
+    return searchEligible && sharedBraveConnection().salesDiscovery.available > 0 ? "available" : "blocked";
+  } catch {
+    return "unknown";
+  }
+}
 
 function currentObligations(db: Database.Database, finance: Finance, now = Date.now()) {
   const payments = finance.orderPayments(chief, now);
@@ -101,6 +121,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs, charges,
     costAllocations, costReferences, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
   const heldCardReferences = finance.orderReversals(chief, now);
+  const bankReversedReferences = finance.reversed(chief);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
   const adjusted = new Map<string, number>();
   for (const debit of finance.cardAdjustmentHistory()) adjusted.set(debit.reference, (adjusted.get(debit.reference) ?? 0) + debit.refundCents);
@@ -139,7 +160,8 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       };
     }),
   ];
-  const demand = salesSearchStatus().demandTest;
+  const salesSearch = salesSearchStatus();
+  const demand = salesSearch.demandTest;
   const experiments = salesDemandHistory();
   const attribution = new Map(salesDemandAttribution().map(link => [link.orderId, link.experimentId]));
   const providerCosts = source && source.usage.flatMap(agent => agent.charges.map(charge => {
@@ -186,8 +208,13 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     }
     const experimentOrders = orders.filter(order => attribution.get(order.id) === test.id);
     const refundOrders = experimentOrders.filter(order => heldCardReferences.has(order.invoiceId));
-    const refundsCents = refundOrders.reduce((sum, order) => sum + (adjusted.get(order.invoiceId) ?? 0), 0);
+    const refundAmounts = refundOrders.map(order => bankReversedReferences.has(order.invoiceId)
+      ? order.amountCents : adjusted.get(order.invoiceId) ?? null);
+    const refundsCents = refundAmounts.some(amount => amount === null) ? null
+      : refundAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
     const costsComplete = policyInput.economicCostsComplete === true;
+    const searchEligible = Boolean(salesSearch.enabled && salesSearch.last?.day !== today);
+    const toolFunding = experimentToolFunding(test, source, searchEligible);
     const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`)
       .reduce((sum, row) => sum + row.amountCents, 0);
     const contributionBeforeSharedCostsCents = records.reduce((sum, row) =>
@@ -197,10 +224,24 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       : !costsComplete
         ? { action: "inconclusive" as const, reason: "Experiment costs are not fully reconciled." }
         : acceptedSales.length === 0
-          ? { action: "continue" as const, reason: "The test remains within its approved limits and has no accepted sale yet." }
+          ? toolFunding === "available" || toolFunding === "free"
+            ? { action: "continue" as const, reason: toolFunding === "free"
+              ? "Continue the free pilot without paid business-tool spend."
+              : "The test has eligible discovery permission and funding within its approved limits." }
+            : toolFunding === "unknown"
+              ? { action: "inconclusive" as const, reason: "Current discovery funding and permission are unavailable." }
+            : { action: "blocked" as const, reason: toolFunding === "exhausted"
+                ? "The approved business-tool ceiling is exhausted."
+                : "Discovery is not currently permitted or funded." }
           : contributionBeforeSharedCostsCents <= 0
             ? { action: "revise" as const, reason: "Verified accepted sales have non-positive contribution before shared costs." }
-            : { action: "continue" as const, reason: "Verified accepted sales have positive contribution before shared costs." };
+            : toolFunding === "available" || toolFunding === "free"
+              ? { action: "continue" as const, reason: "Verified accepted sales have positive contribution before shared costs and current acquisition remains eligible." }
+              : toolFunding === "unknown"
+                ? { action: "inconclusive" as const, reason: "Contribution is positive, but current acquisition funding and permission are unavailable." }
+                : { action: "blocked" as const, reason: toolFunding === "exhausted"
+                  ? "The approved business-tool ceiling is exhausted."
+                  : "Discovery is not currently permitted or funded." };
     return {
       id: test.id, hypothesis: test.hypothesis, market: test.market, channel: test.channel,
       customers: acquiredCustomers.size, ownerMinutes: test.minutes, acquisitionCents,
@@ -222,7 +263,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       acquisitionCostPerCustomerCents: acquiredCustomers.size && costsComplete
         ? Math.ceil(acquisitionCents / acquiredCustomers.size) : null,
       limits: { timeLimitMinutes: test.timeLimitMinutes, minutes: test.minutes, lossLimitCents: test.lossLimitCents,
-        businessCeilingMills: test.businessCeilingMills, blocker: test.blocker },
+        businessCeilingMills: test.businessCeilingMills, businessToolFunding: toolFunding, blocker: test.blocker },
       recommendation,
     };
   });

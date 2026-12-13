@@ -10,7 +10,8 @@ import { work } from "../agent/worker.js";
 import { growthReviewPrompt, growthService, growthSnapshot, recordGrowthReview } from "../commerce/growth-service.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
-import { restartSalesDemandTest } from "../sales.js";
+import { recordDemandEvidence, restartSalesDemandTest } from "../sales.js";
+import * as businessSales from "../integrations/business-sales.js";
 
 it("records growth decisions without spending on inference or invalidating a fresh cost review", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-growth-review-"));
@@ -111,6 +112,43 @@ it("reports an expired experiment as stopped without inventing complete costs or
     });
   } finally {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("keeps a zero-tool pilot distinct from an exhausted paid allowance", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-growth-funding-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    const initialTools = businessSales.businessSalesStatus();
+    const tools = vi.spyOn(businessSales, "businessSalesStatus").mockReturnValue({
+      ...initialTools, connected: true, enabled: true, allowanceMills: 1000, reservedMills: 1000,
+      pending: null, costs: { ...initialTools.costs, search: 8 },
+    });
+    restartSalesDemandTest({ hypothesis: "Use the approved paid search allowance", channel: "introductions", approved: true });
+    growthService({ action: "reconcile", approved: true, evidence: "Verified test expenses", cashExpensesCents: 0,
+      laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+    const paid = growthService().experimentEconomics[0];
+    expect(paid.limits.businessCeilingMills).toBe(1000);
+    expect(paid).toMatchObject({
+      costs: { complete: true },
+      limits: { businessToolFunding: "exhausted" },
+      recommendation: { action: "blocked", reason: "The approved business-tool ceiling is exhausted." },
+    });
+
+    recordDemandEvidence({ action: "close-demand-test", approved: true, evidence: "Owner closes the paid test before starting a distinct pilot." });
+    restartSalesDemandTest({ hypothesis: "Try a free, zero-tool pilot", channel: "introductions", freeOnly: true, approved: true });
+    growthService({ action: "reconcile", approved: true, evidence: "Verified zero-tool pilot costs", cashExpensesCents: 0,
+      laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+    const free = growthService().experimentEconomics[0];
+    expect(free).toMatchObject({
+      costs: { complete: true },
+      limits: { businessCeilingMills: 1000, businessToolFunding: "free" },
+      recommendation: { action: "continue", reason: "Continue the free pilot without paid business-tool spend." },
+    });
+  } finally {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
