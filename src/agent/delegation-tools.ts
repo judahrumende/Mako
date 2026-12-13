@@ -85,7 +85,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     const chiefs = [principal.firstChief, principal.secondChief];
     const recall = principalRecall(db, scope);
     if (recall) register(definition("recall_company",
-      "Find assignments and public requests by managerId (next as before). Use workerId for management and strategy, add an exact invoiceId or delegationId for its history. " +
+      "Start with {} for current and former Chiefs. Use managerId to find assignments, inherited receipts and public requests (next as before). Use workerId for management and strategy, add an exact invoiceId or delegationId for its history. " +
       "Cite sources and corrections. Withhold disputed, stale or unavailable facts. No authority to contact, spend or repeat an action.",
       [], { managerId: { type: "string" }, before: { type: "integer" }, workerId: worker,
         invoiceId: { type: "string" }, delegationId: { type: "string" } }), recall);

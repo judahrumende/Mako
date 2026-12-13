@@ -153,12 +153,23 @@ export function chiefPromotion() {
 }
 
 export function teamTransfers(workerId: string) {
-  return ledger(false, db => db.prepare<[string], { managerId: string; revision: number; transferredAt: number }>(
-    "SELECT managerId,revision,transferredAt FROM transfers WHERE workerId=? ORDER BY revision").all(workerId));
+  return ledger(false, db => db.prepare<[string], {
+    managerId: string; revision: number; transferredAt: number; previousManagerId: string | null;
+  }>(`SELECT t.managerId,t.revision,t.transferredAt,
+        CASE WHEN t.revision>c.revision AND t.previousRevision=c.revision AND p.workerId<>t.workerId
+          THEN c.firstChief ELSE p.managerId END AS previousManagerId
+      FROM transfers t CROSS JOIN chief_promotion c
+      LEFT JOIN transfers p ON p.revision=t.previousRevision WHERE t.workerId=? ORDER BY t.revision`).all(workerId));
 }
 
-export function hasManagedTeam(managerId: string) {
-  return Boolean(ledger(false, db => db.prepare("SELECT 1 FROM transfers WHERE managerId=? LIMIT 1").get(managerId)));
+export function transferredSource(delegationId: string) {
+  return ledger(false, db => db.prepare<[string], { workerId: string; messageId: string }>(
+    "SELECT workerId,messageId FROM handovers WHERE delegationId=? AND notified=1").get(delegationId));
+}
+
+export function historicalChiefs() {
+  return ledger(false, db => db.prepare<[], { managerId: string }>(
+    "SELECT DISTINCT managerId FROM transfers ORDER BY managerId").all().map(row => row.managerId)) ?? [];
 }
 
 function recordTransfer(db: Database.Database, current: Responsibility, managerId: string, now: number) {
