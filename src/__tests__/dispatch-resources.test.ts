@@ -307,6 +307,70 @@ it("keeps the same queued job through a shared API cooldown, restart and an inde
   } finally { db.close(); }
 });
 
+it.each(["cooldown", "funding"])("resumes only the authorized fallback after a %s wait and restart", async reason => {
+  connectFixture();
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft.", provider: "openai" });
+  const confirm = (expectedRevision: number, monthlyUsdCents: number) => confirmOperatingMandate({
+    confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 0, monthlyUsdCents, reserveAudCents: 0, growthPercent: 0 },
+  });
+  if (reason === "cooldown") {
+    recordCooldown("openai", "beta", new Response(null, { headers: { "Retry-After": "60" } }));
+  } else {
+    confirm(0, 500);
+    privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: true, allowanceMills: 5000,
+      reservedMills: 4999, reportedMills: 4999, unreportedReadCalls: 0,
+      mailbox: null, pending: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+  }
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (new Headers(init.headers).get("Authorization") === "Bearer fixture-plan") {
+      requests.push("plan");
+      return new Response(null, { status: 403 });
+    }
+    if (url.endsWith("/input_tokens")) {
+      requests.push("count");
+      return Response.json({ input_tokens: 9000 });
+    }
+    requests.push("api");
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: randomUUID(), model: "gpt-6-luna", usage: { input_tokens: 9000, output_tokens: 5 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Complete." }] }],
+    } })}\n\n`);
+  });
+  const chat = randomUUID();
+  updateAgentConversation("alpha", { id: chat });
+  submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Review" });
+  const tick = async () => {
+    for (const id of (await dispatchQueue(["alpha"], "dashboard", true)).chatIds) await dispatchAgentMessage(id);
+  };
+  for (let i = 0; i < 10; i++) await tick();
+  const waiting = reason === "cooldown" ? ["plan"] : ["plan", "count"];
+  expect(requests).toEqual(waiting);
+  const message = () => agentConversation("alpha", chat).messages[0]!;
+  expect(message().state).toBe("queued");
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { dispatchQueue } from "./src/supervisor.ts";
+    console.log(JSON.stringify((await dispatchQueue(["alpha"], "dashboard", true)).chatIds));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toEqual([]);
+  if (reason === "funding") confirm(1, 1000);
+  else vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+  await tick();
+  await tick();
+  expect(message().state).toBe("succeeded");
+  expect(requests).toEqual([...waiting, "count", "api"]);
+  const db = createDatabase(stateFile(directory));
+  try {
+    expect(jobAttempts(db.raw, message().jobId!)).toMatchObject([
+      { provider: "chatgpt", status: "rejected" },
+      { provider: "openai", status: "actual", fallbackReason: "ChatGPT returned HTTP 403." },
+    ]);
+  } finally { db.close(); }
+}, 15_000);
+
 it("does not fall back to a cooling API after a subscription rejection", async () => {
   connectFixture();
   const request = vi.fn(async () => new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
