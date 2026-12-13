@@ -11,6 +11,7 @@ import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { ProviderUsageLedger } from "../state/provider-usage.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { pauseFleet } from "../state/fleet-state.js";
+import { JobStore } from "../state/jobs.js";
 import { privateWrite } from "../private-storage.js";
 import { saveOpenAiKey } from "../inference/openai-session.js";
 import { withSalesLock } from "../dispatch-lock.js";
@@ -116,7 +117,7 @@ it("rechecks Chief research authority, allowance, runtime and access independent
     refreshToken: "token", idToken: "id", expiresAt: now + day, model: "gpt-6.2-sol",
     scopes: ["chatgpt.tokens.use.direct"], checkedAt: now, refreshedAt: now,
   }));
-  await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Research", provider: "openai" });
+  const chief = await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Research", provider: "openai" });
   const worker = await createConfiguredAgent({ id: "analyst", name: "Analyst", instructions: "Review", openRouterKey: "fixture-secret" });
   provider.mockResolvedValueOnce(Response.json({ id: "gpt-6-luna" }));
   await saveOpenAiKey("fixture-secret");
@@ -136,9 +137,17 @@ it("rechecks Chief research authority, allowance, runtime and access independent
   const chiefAction = (action: string) => localFetch(`${origin}/api/agents/chief-of-staff/${action}`, {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
   });
-  expect((await chiefAction("pause")).status).toBe(200);
-  expect(await capabilities()).toMatchObject({ research: { state: "blocked" }, settlement: { state: "manual" } });
-  expect((await chiefAction("resume")).status).toBe(200);
+  const chiefDb = new Database(stateFile(chief));
+  try {
+    const jobs = new JobStore(chiefDb, false);
+    expect((await chiefAction("pause")).status).toBe(200);
+    expect(await capabilities()).toMatchObject({ research: { state: "blocked" }, settlement: { state: "manual" } });
+    jobs.pause("Previous worker stopped.");
+    expect((await chiefAction("resume")).status).toBe(200);
+    expect((await capabilities()).research.state).toBe("blocked");
+    jobs.resume();
+    expect((await capabilities()).research.state).toBe("ready");
+  } finally { chiefDb.close(); }
   pauseFleet(true);
   expect(await capabilities()).toMatchObject({ research: { state: "blocked" }, settlement: { state: "manual" } });
   pauseFleet(false);
