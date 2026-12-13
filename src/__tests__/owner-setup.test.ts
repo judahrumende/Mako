@@ -79,9 +79,57 @@ it("launches a single real Chief after inline capped API setup and recovers a lo
     await page.getByRole("heading", { name: "Enable business operations" }).waitFor();
     await page.getByRole("button", { name: "Edit mandate" }).click();
     await page.getByLabel("Research public opportunities").check();
+    const mandateReserve = page.getByLabel("Protected reserve (AUD)");
+    await mandateReserve.selectOption({ label: "0.00" });
+    await page.getByRole("button", { name: "Review terms" }).click();
+    await page.reload();
+    await page.getByRole("heading", { name: "Enable business operations" }).waitFor();
+    expect(await page.getByRole("button", { name: "Confirm mandate" }).count()).toBe(0);
+    await page.getByLabel("Research public opportunities").waitFor({ timeout: 3000 });
+    expect(await page.getByLabel("Research public opportunities").isChecked()).toBe(true);
+    expect(await mandateReserve.inputValue()).toBe("0.00");
+    const mandate = () => actualFetch(`${origin}/api/operating-mandate`).then(response => response.json());
+    expect((await mandate()).current).toBeNull();
     await page.getByRole("button", { name: "Review terms" }).click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.reload();
     await page.getByText("No mandate confirmed").waitFor();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    expect(await page.getByLabel("Research public opportunities").isChecked()).toBe(false);
+    await page.getByLabel("Research public opportunities").check();
+    await page.getByRole("button", { name: "Review terms" }).click();
+    await page.getByRole("button", { name: "Confirm mandate" }).click();
+    await page.getByText(/Effective revision 1/).waitFor();
+    await page.reload();
+    await page.getByText(/Effective revision 1/).waitFor();
+    expect(await page.getByText(/draft.*changed/i).count()).toBe(0);
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    await mandateReserve.selectOption({ label: "0.00" });
+    const saved = (await mandate()).current;
+    const newer = await actualFetch(`${origin}/api/operating-mandate`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: true, expectedRevision: 1, policyVersion: saved.policyVersion,
+        terms: { ...saved.terms, reserveAudCents: 2000 } }),
+    });
+    expect(newer.status).toBe(200);
+    await page.reload();
+    await page.getByText(/Effective revision 2/).waitFor();
+    await page.getByText(/draft.*changed/i).waitFor();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    expect(await mandateReserve.inputValue()).toBe("20.00");
+    await mandateReserve.selectOption({ label: "0.00" });
+    await page.evaluate(() => {
+      const key = `archipelago.setup-draft:${location.pathname}`;
+      const draft = JSON.parse(sessionStorage.getItem(key) ?? "{}");
+      draft.mandate.policyVersion = 1;
+      sessionStorage.setItem(key, JSON.stringify(draft));
+    });
+    await page.reload();
+    await page.getByText(/draft.*changed/i).waitFor();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    expect(await mandateReserve.inputValue()).toBe("20.00");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect((await mandate()).current.revision).toBe(2);
     expect(await page.getByRole("link", { name: "set up Westpac OnlinePay" }).getAttribute("href")).toBe("/finance?tab=checkout");
     await page.getByText("Research-only launch", { exact: true }).waitFor();
     const sales = await actualFetch(`${origin}/api/sales`).then(response => response.json());

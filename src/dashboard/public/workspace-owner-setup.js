@@ -75,8 +75,14 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
 
   const layout = $("setup-layout");
   $("agent-form").replaceWith($("owner-setup-template").content.cloneNode(true));
+  let mandateDraft = draft?.mandate;
+  function onDraft(value) {
+    mandateDraft = value;
+    saveDraft();
+  }
+  let mandate = mandatePanel({ draft: mandateDraft, onDraft });
   $("owner-tools").before(el("section", "ws-panel ws-stack-small", el("h3", "", "Operating mandate"),
-    el("p", "", "Confirmation saves separately, even if you exit setup. You can also review these terms in Settings."), mandatePanel()));
+    el("p", "", "Confirmation saves separately, even if you exit setup. You can also review these terms in Settings."), mandate));
   $("setup-stages").classList.add("owner-setup-stages");
   const form = $("owner-setup-form");
   let pointerNavigation = false;
@@ -119,6 +125,7 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({
         version: 2, step: current, values, financeVersion: financeVersion(finance),
+        mandate: mandateDraft,
         uncertainId: pending ? chiefId : undefined,
       }));
     } catch {}
@@ -472,6 +479,10 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
   discard.addEventListener("click", () => {
     if (busy || pending) return;
     clearDraft();
+    mandateDraft = undefined;
+    const replacement = mandatePanel({ onDraft });
+    mandate.replaceWith(replacement);
+    mandate = replacement;
     clearSecrets();
     fillFunds();
     issue.hidden = true;

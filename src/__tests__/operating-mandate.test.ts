@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -77,8 +78,9 @@ it("lets the Owner review, cancel and confirm in Settings, then blocks stale edi
     expect((await post({ ...first, expectedRevision: 1 })).status).toBe(200);
     await confirm.click();
     await panel.getByText(/mandate changed/).waitFor();
-    await panel.getByRole("button", { name: "Reload mandate" }).click();
+    await panel.getByRole("button", { name: "Reload mandate" }).press("Enter");
     await panel.getByText(/Effective revision 2/).waitFor();
+    expect(await edit.evaluate(button => button === document.activeElement)).toBe(true);
     await edit.click();
     expect(await panel.getByLabel("Protected reserve (AUD)").inputValue()).toBe("0.00");
     await panel.getByRole("button", { name: "Cancel" }).click();
@@ -87,6 +89,14 @@ it("lets the Owner review, cancel and confirm in Settings, then blocks stale edi
     await page.reload();
     await panel.getByText(/Could not verify the mandate/).waitFor();
     expect(await edit.count()).toBe(0);
+    await page.unroute("**/api/operating-mandate");
+    await page.route("**/api/operating-mandate", async route => {
+      await page.getByLabel("Dark", { exact: true }).focus();
+      await route.continue();
+    });
+    await panel.getByRole("button", { name: "Reload mandate" }).press("Enter");
+    await edit.waitFor();
+    expect(await page.getByLabel("Dark", { exact: true }).evaluate(input => input === document.activeElement)).toBe(true);
   } finally {
     await browser.close();
   }
@@ -112,13 +122,91 @@ const post = (input: unknown, source = origin) => fetch(`${origin}/api/operating
 });
 
 const first = {
-  confirm: true, expectedRevision: 0, policyVersion: 1,
+  confirm: true, expectedRevision: 0, policyVersion: 2,
   terms: {
     research: true, supplierAudits: false, manageTeams: false, customerReplies: false,
     openAi: true, tavily: false, agentMail: false, inboundOnly: true,
     monthlyAudCents: 1000, monthlyUsdCents: 0, reserveAudCents: 0, growthPercent: 0,
   },
 };
+
+function installLegacyDecision({ version = 1, terms = JSON.stringify(first.terms), time = 1700000000000 } = {}) {
+  const db = new Database(path.join(home, "operating-mandate.db"));
+  try {
+    db.exec(`CREATE TABLE decisions (
+      revision INTEGER PRIMARY KEY, confirmedAt INTEGER NOT NULL, policyVersion INTEGER NOT NULL, terms TEXT NOT NULL
+    )`);
+    db.prepare("INSERT INTO decisions VALUES (1, ?, ?, ?)").run(time, version, terms);
+  } finally {
+    db.close();
+  }
+}
+
+it("keeps the original policy until the Owner confirms the replacement and retains both after restart", async () => {
+  installLegacyDecision();
+  const before = await (await read()).json();
+  expect(before.policyVersion).toBe(2);
+  expect(before.current).toMatchObject({
+    revision: 1, confirmedAt: 1700000000000, policyVersion: 1, terms: first.terms,
+    fields: { manageTeams: { label: "Organise exclusive Teams and manage Businesses" } },
+  });
+  expect(before.current.restrictions).toContain("Honour commitments before closure. Respect Team capacity and require review before retirement.");
+  const replacement = { ...first, expectedRevision: 1 };
+  expect((await post({ ...replacement, policyVersion: 1 })).status).toBe(400);
+  expect((await post(first)).status).toBe(409);
+  expect((await (await read()).json()).current).toEqual(before.current);
+  expect((await post(replacement)).status).toBe(200);
+  await stop();
+  await start();
+  const restored = await (await read()).json();
+  expect(restored.current).toMatchObject({ revision: 2, policyVersion: 2, terms: first.terms });
+  expect(restored.previous).toEqual([before.current]);
+});
+
+it("shows the confirmed labels and restrictions separately from the replacement in Settings", async () => {
+  installLegacyDecision();
+  const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+    await page.goto(`${origin}/settings`);
+    const panel = page.locator("#mandate");
+    await panel.getByText(/Effective revision 1/).waitFor();
+    const original = "Organise exclusive Teams and manage Businesses: No";
+    expect(await panel.innerText()).toContain(original);
+    await panel.getByRole("button", { name: "Edit mandate" }).click();
+    await panel.getByRole("button", { name: "Review terms" }).click();
+    const review = await panel.innerText();
+    expect(review).not.toContain(original);
+    expect(review).toContain("Total refunds must not exceed the original receipt");
+    expect(review).toContain("Prevent duplicates, protect reserves and hold disputed or uncertain cases");
+    expect(review).toContain("present a defence before the Principal adjudicates");
+    await panel.getByRole("button", { name: "Confirm mandate" }).click();
+    await panel.getByText(/Effective revision 2/).waitFor();
+    await page.reload();
+    const history = panel.locator("details").filter({ hasText: "Revision 1" });
+    await history.locator("summary").click();
+    expect(await history.innerText()).toContain(original);
+    expect(await history.innerText()).toContain("Respect Team capacity and require review before retirement.");
+    expect(await history.innerText()).not.toContain("Total refunds");
+  } finally {
+    await browser.close();
+  }
+});
+
+it.each([{ version: 99 }, { terms: "{}" }, { terms: "{" }, { time: -1 }])(
+  "blocks reads and writes on unknown or corrupt history %j", async (corruption) => {
+    installLegacyDecision(corruption);
+    const db = new Database(path.join(home, "operating-mandate.db"));
+    try {
+      db.prepare("INSERT INTO decisions VALUES (2, 1700000001000, 2, ?)").run(JSON.stringify(first.terms));
+    } finally {
+      db.close();
+    }
+    expect((await read()).status).toBe(503);
+    expect((await post({ ...first, expectedRevision: 2 })).status).toBe(503);
+  },
+);
 
 it("rejects unconfirmed, invalid and foreign requests and resolves a lost response only once", async () => {
   for (const input of [
@@ -139,7 +227,7 @@ it("rejects unconfirmed, invalid and foreign requests and resolves a lost respon
 it("returns the exact confirmed terms, including zeros, and prior decisions after restart", async () => {
   expect((await post(first)).status).toBe(200);
   const saved = await (await read()).json();
-  expect(saved.current).toMatchObject({ revision: 1, policyVersion: 1, confirmedAt: expect.any(Number) });
+  expect(saved.current).toMatchObject({ revision: 1, policyVersion: 2, confirmedAt: expect.any(Number) });
   expect(saved.current.terms).toEqual(first.terms);
   const second = { ...first, expectedRevision: 1, terms: { ...first.terms, monthlyAudCents: 0, reserveAudCents: 1000 } };
   expect((await post(second)).status).toBe(200);
