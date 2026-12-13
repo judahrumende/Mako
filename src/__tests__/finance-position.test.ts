@@ -110,12 +110,14 @@ it("traces a card deposit and partial refund without counting the settlement or 
   });
 });
 
-async function chargedOrder(id = agent, nanos = 1_000_000_000, deliveryCostCents = 0) {
+async function chargedOrder(id = agent, nanos = 1_000_000_000, deliveryCostCents = 0, secondNanos = 0) {
   const directory = await createConfiguredAgent({ id, name: "Agent", instructions: "Review.", openRouterKey: "fixture" });
   const usage = new Database(stateFile(directory));
   try {
-    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
-      VALUES ('charge',?,'agent_turn','fixture','actual',?,'AP1','fixture-account')`).run(new Date().toISOString(), nanos);
+    const insert = usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES (?,?,'agent_turn','fixture','actual',?,'AP1','fixture-account')`);
+    insert.run("charge", new Date().toISOString(), nanos);
+    if (secondNanos) insert.run("second", new Date().toISOString(), secondNanos);
   } finally { usage.close(); }
   withFinanceDatabase((db, finance) => {
     finance.saveBudget(policy);
@@ -240,6 +242,29 @@ it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
     expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
       .toEqual([-150, 150 - first, first - net]);
   });
+
+it("applies successive credits only to the original Worker charges", async () => {
+  const { review } = await chargedOrder("worker", 500_000_000, 150, 500_000_000);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Net Worker statement" });
+  const credit = (attemptId: string) => agentOperation("worker", "reconcile", { attemptId, currency: "USD",
+    statementLine: `credit-${attemptId}`, costNanos: 500_000_000, creditNanos: 100_000_000 });
+  await credit("charge");
+  review(0);
+  adjust(135);
+  await credit("second");
+  review(0, 140);
+  adjust(112);
+  expect(await position()).toMatchObject({ results: { profitCents: 4888, orders: [{ contributionCents: 4888 }] } });
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try { usage.exec("UPDATE provider_usage SET job_id='other' WHERE attempt_id='second'"); }
+  finally { usage.close(); }
+  review(0, 112);
+  expect(() => adjust(90)).toThrow();
+  expect((await position()).results.profitCents).toBeNull();
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 15, 23]);
+});
 
 it("revalues the same confirmed Worker credit without replaying earlier adjustments", async () => {
   const { review } = await chargedOrder("worker", 1_000_000_000, 150);
