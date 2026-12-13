@@ -287,9 +287,6 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           throw new Error("The order price must exceed the declared direct-cost ceiling.");
         }
         const { fingerprint, artifact } = compareOrderCatalog(catalog.before, catalog.after, currency, contract);
-        if (Buffer.byteLength(artifact) > 64 * 1024) {
-          throw new Error("The verified catalog report exceeds 64 KiB.");
-        }
         catalogFingerprint = fingerprint;
         catalogArtifact = artifact;
         maxDirectCostCents = cost;
