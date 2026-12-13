@@ -147,7 +147,9 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
       }
       const id = `renew-${digest(JSON.stringify([orderId, terms.revision, previousId]))}`;
       const expiresOn = quoteExpiryDate();
-      const subject = `Updated terms for order ${orderId}`;
+      const prior = db.prepare<[string], Message>(`SELECT * FROM sales_messages WHERE leadId=? AND state='sent'
+        ORDER BY sentAt DESC,rowid DESC LIMIT 1`).get(leadId);
+      const subject = prior ? prior.subject.startsWith("Re: ") ? prior.subject : `Re: ${prior.subject}` : `Updated terms for order ${orderId}`;
       const body = renewalBody(orderId, id, expiresOn, terms.text);
       db.prepare(`INSERT INTO sales_messages (id,leadId,orderId,subject,body,state,createdAt,kind,quoteCurrency,quoteVersion,quoteExpiresAt)
         VALUES (?,?,?,?,?,'draft',?,'quote',?,?,?)`).run(id, leadId, orderId, subject, body, Date.now(), order.currency, order.version, Date.parse(expiresOn) + 86_400_000 - 1);

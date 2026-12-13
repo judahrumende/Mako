@@ -8,6 +8,9 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { addSalesLead, qualifySalesLead, defaultSalesDraft, salesLead } from "../sales.js";
 import { issueDashboardOrder } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 type Call = [name: string, args: object];
 type Draft = { to: string; subject: string; body: string; threadId?: string };
