@@ -6,7 +6,7 @@ import { OPENROUTER_MODEL } from "./inference/openrouter.js";
 import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
-import { fleetPaused, pauseFleet } from "./state/fleet-state.js";
+import { fleetPaused, pauseFleet, requireExecutionHost } from "./state/fleet-state.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
@@ -40,6 +40,11 @@ function inspect(id: string) {
 
 async function main(args: string[]): Promise<void> {
   const [command, id, value, source, file] = args;
+  const inspection = !command || ["--help", "-h", "--version", "-v", "list", "inspect", "jobs", "job", "schedules", "spend", "revenue"].includes(command)
+    || (command === "skills" && !value)
+    || (command === "orders" && (value === "list" || value === "show"))
+    || (command === "pilot" && (["list", "show", "compare", "due"].includes(id) || (id === "prepare" && args.length === 3)));
+  requireExecutionHost({ inspection });
   if (command === "pilot") {
     const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
     console.log(JSON.stringify(runCommercialPilot(args.slice(1)), null, 2));
