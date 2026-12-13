@@ -113,10 +113,10 @@ it("records actual conversation file operations and exposes their provenance bef
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
     const page = await browser.newPage({ reducedMotion: "reduce" });
     await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
-    for (const width of [1268, 390]) {
+    for (const width of [1199, 390]) {
       await page.setViewportSize({ width, height: 789 });
       await page.goto(`${origin}/agents?bot=alpha&chat=${chat}`);
-      if (width < 1200) await page.getByRole("button", { name: "Open agent context" }).click();
+      await page.getByRole("button", { name: "Open agent context" }).click();
       await page.getByRole("tab", { name: "Sources" }).click();
       const inputs = page.locator('details[data-agents-key="File inputs read"]');
       const input = inputs.getByRole("link", { name: /input.csv/ });

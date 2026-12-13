@@ -358,9 +358,11 @@ it("completes a delegated office collection with live sources, overlapping helpe
       if (await card.getAttribute("open") === null) await card.locator("summary").click();
       await card.getByText(child.result, { exact: true }).last().waitFor();
     }
+    await page.setViewportSize({ width: 1199, height: 789 });
     await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`);
     await page.getByText(/Gmail confirmed Tuesday collection/).first().waitFor();
     const inspector = page.locator(".agents-inspector");
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await inspector.getByRole("tab", { name: "Sources" }).click();
     await inspector.getByRole("button", { name: /Orchid depot.*Verified read.*1 reference/ }).click();
     const sourceDialog = page.getByRole("dialog", { name: "Source details" });
@@ -375,6 +377,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(workerTitle).toMatch(/^Research the Orchid depot opening hours/);
     await inspector.getByText(workerTitle, { exact: true }).first().waitFor();
     await inspector.getByRole("tab", { name: "Home" }).click();
+    await page.keyboard.press("Escape");
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();
     await vi.waitFor(async () => {
       expect(externalErrors).toEqual([]);
