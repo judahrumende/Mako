@@ -276,6 +276,18 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Customer accepted the offer", { exact: true }).click();
     const before = { name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,10.00\nXYZ,5") };
     const after = { name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,12.50\nXYZ,5") };
+    const outsideMandate = await post("/api/sales", {
+      action: "invoice", id: lead.id, replyId: (await sales()).leads[0].replies[0].id,
+      offer: "audit", period: null, offerVersion: "small", currency: "USD",
+      approved: true, approvedFiles: true,
+      contract: { version: 2, supplier: "Fixture supplier", unit: "USD each", currency: "USD",
+        before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 100 },
+      beforeName: before.name, before: before.buffer.toString(),
+      afterName: after.name, after: after.buffer.toString(),
+    });
+    expect(outsideMandate.status).toBe(403);
+    expect(await outsideMandate.text()).toMatch(/mandate revision 3.*AUD/);
+    expect((await sales()).leads[0].orderHistory).toHaveLength(0);
     await page.getByLabel("Old price list").setInputFiles({ ...before, name: "old.xlsx" });
     await page.getByLabel("New price list").setInputFiles(after);
     await page.getByLabel("Supplier", { exact: true }).fill("Fixture supplier");
