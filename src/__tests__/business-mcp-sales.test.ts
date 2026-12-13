@@ -43,6 +43,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
   ] };
   let threadOffline = false;
   let backlog = false;
+  let incomplete = false;
   let inboxes = 0;
   let inboxLists = 0;
   let sends = 0;
@@ -137,6 +138,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       threadRead = Boolean(revokeOnSend);
       return result({ messages: receivedMessages().filter(item => item.thread_id === args.thread_id).slice(-args.limit) });
     }
+    if (name === "AGENT_MAIL_GET_MESSAGE" && incomplete) return result({ message_id: args.message_id });
     if (name === "AGENT_MAIL_GET_MESSAGE") return result(args.message_id === inbound().message_id
       ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
@@ -304,6 +306,10 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       const send = () => post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
       expect((await send()).status).toBe(400);
       expect(sends).toBe(0);
+      incomplete = true;
+      expect((await send()).status).toBe(400);
+      expect(sends).toBe(0);
+      incomplete = false;
       expect((await send()).status).toBe(400);
       expect(sends).toBe(0);
       expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)).toMatchObject({ stage: "declined" });

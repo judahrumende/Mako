@@ -503,3 +503,22 @@ it("recovers an expired invoice with permission for that response alone", async 
       messages: [{ permission: quote.permission }, { permission: { ...request, basis: "request" } }] });
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("dates the order response from the buyer's reply and a repeat offer from its own request", async () => {
+  const { key, actor } = await issue("returning");
+  const { leadId } = key;
+  const { messages, replies } = salesLead(leadId);
+  const invoice = messages[1];
+  claimSalesMail(invoice.id, "sales@example.net", true).beforeSend();
+  finishSalesMail(invoice.id, { id: "invoice", threadId: "thread-returning" });
+  expect(salesLead(leadId).messages[1].permission?.requestedAt).toBe(replies[0].receivedAt);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(leadId); }
+  finally { db.close(); }
+  const reply = { id: "next", from: actor.email, text: "Please email a quote for next month.", receivedAt: Date.now() };
+  recordSalesReply(leadId, reply);
+  await salesService({ action: "draft-repeat", id: leadId, offer: "audit", approved: true });
+  const repeat = salesLead(leadId).messages[2];
+  claimSalesMail(repeat.id, "sales@example.net", true).beforeSend();
+  expect(salesLead(leadId).messages[2].permission).toMatchObject({ purpose: "repeat", basis: "reply", proof: reply.id, requestedAt: reply.receivedAt });
+});

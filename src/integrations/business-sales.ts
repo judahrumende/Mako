@@ -2,7 +2,7 @@ import { requireChiefDispatch, requireMandate, withUsdReservation } from "../ope
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { publicSource } from "../sales-store.js";
+import { publicSource, salesEmail } from "../sales-store.js";
 import { withdrawn } from "../sales-permission.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
@@ -560,11 +560,11 @@ function inbound(value: unknown): BusinessInbound | null {
   const item = object(value);
   if (!Array.isArray(item.labels) || !item.labels.includes("received") ||
       item.labels.some(label => ["spam", "blocked", "unauthenticated", "bounced", "complained"].includes(String(label)))) return null;
-  const from = fromAddress(item.from);
+  const from = salesEmail(fromAddress(item.from));
   const subject = typeof item.subject === "string" ? item.subject.slice(0, 150) : "Business enquiry";
   const body = item.extracted_text ?? item.text;
   const content = typeof body === "string" && body.trim() ? body : withdrawn(subject) ? subject : "";
-  if (!content) return null;
+  if (!content) throw new Error("Cannot verify the business message text.");
   return { id: text(item.message_id), threadId: text(item.thread_id), from,
     subject, text: content.slice(0, 7900), receivedAt: date(item.timestamp) };
 }
@@ -597,7 +597,9 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
     const item = object(value);
     const id = text(item.message_id);
     const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
-    if (full.message_id !== id) throw new Error("Invalid business message identity.");
+    if (full.message_id !== id || !Array.isArray(full.labels) || !full.labels.includes("received")) {
+      throw new Error("Cannot verify the received business message.");
+    }
     const message = inbound(full);
     if (message) record(message);
   }

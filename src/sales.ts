@@ -268,23 +268,28 @@ function responsePermission(db: Database.Database, lead: Lead, message: Exclude<
     messageId: message.id, sender, recipient: lead.email, channel: "email",
     expiresAt: lead.consentExpiresAt ?? lead.consentAt + 30 * 86_400_000,
   } as const;
+  if (message.kind === "repeat") {
+    if (request) throw new Error("Use the recorded repeat request.");
+    const reply = db.prepare<[string | null, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?").get(message.replyId, lead.id);
+    if (!reply || reply.from.toLowerCase() !== lead.email) throw new Error("Check the buyer's repeat request.");
+    return { ...scope, ...permissionTiming(reply.receivedAt), purpose: "repeat", basis: "reply", proof: reply.id };
+  }
   if (!request && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
   if (message.orderId) {
     const order = orderHistory(db, lead.id).find(row => row.orderId === message.orderId);
     if (!order) throw new Error("Check the buyer's original order.");
     const purpose = message.kind === "quote" ? "renewal" : message.kind;
-    if (!request) return { ...scope, purpose, basis: "order", proof: order.replyId, requestedAt: order.acceptedAt };
+    if (!request) {
+      const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?").get(order.replyId, lead.id);
+      if (!reply || reply.from.toLowerCase() !== lead.email) throw new Error("Check the buyer's original reply.");
+      return { ...scope, purpose, basis: "order", proof: reply.id, requestedAt: reply.receivedAt };
+    }
     const timing = permissionTiming(request.requestedAt, request.expiry);
     if (timing.requestedAt < order.acceptedAt || request.purpose !== purpose || request.sender !== sender ||
         request.recipient !== lead.email || request.channel !== "email") throw new Error("Confirm permission for this exact order response.");
     return { ...scope, ...timing, purpose, basis: "request", proof: salesText(request.proof, "permission evidence", 600) };
   }
   if (request) throw new Error("Record separate permission for the quote.");
-  if (message.kind === "repeat") {
-    const reply = db.prepare<[string | null, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?").get(message.replyId, lead.id);
-    if (!reply) throw new Error("Check the buyer's repeat request.");
-    return { ...scope, purpose: "repeat", basis: "reply", proof: reply.id, requestedAt: reply.receivedAt };
-  }
   if (!lead.consentBasis || !lead.consentRequestedAt) throw new Error("Record current permission for this offer.");
   return { ...scope, purpose: "quote", basis: lead.consentBasis, proof: lead.consent, requestedAt: lead.consentRequestedAt };
 }

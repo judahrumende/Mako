@@ -204,15 +204,18 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
     await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
     await page.getByText("Gmail · Connected", { exact: true }).waitFor();
-    const requestTime = () => {
+    const requestTime = () => page.evaluate(() => {
+      const input = document.createElement("input");
+      input.type = "datetime-local";
       const now = new Date();
-      return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, -1);
-    };
+      input.valueAsNumber = now.getTime() - now.getTimezoneOffset() * 60_000;
+      return input.value;
+    });
     await prospect.click();
     const requested = page.getByLabel("Buyer request time (local)");
     expect(await requested.count()).toBe(1);
     expect(await requested.inputValue()).toBe("");
-    await requested.fill(requestTime());
+    await requested.fill(await requestTime());
     await page.getByLabel("Approved recipient email").fill(customer);
     await page.getByLabel("Evidence of recipient permission").fill("Buyer requested the offer through an introduction.");
     await page.getByLabel("The recipient agreed to receive this offer.").check();
@@ -244,7 +247,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sends).toBe(1);
     const gmailStatus = async () => (await (await actualFetch(`${origin}/api/connectors`)).json()).gmail;
     await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
-    await requested.fill(requestTime());
+    await requested.fill(await requestTime());
     await page.getByLabel("Evidence of recipient permission").fill("Buyer requested a revised quote.");
     await page.getByLabel("The recipient agreed to receive this offer.").press("Space");
     await page.getByRole("button", { name: "Record revised quote request" }).click();
@@ -331,7 +334,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     try { expired.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(lead.id); }
     finally { expired.close(); }
     await page.getByRole("button", { name: "Refresh" }).click();
-    await page.getByLabel("Invoice request time (local)").fill(requestTime());
+    await page.getByLabel("Invoice request time (local)").fill(await requestTime());
     await page.getByLabel("Evidence for this invoice email").fill("Please resend my invoice.");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
@@ -371,7 +374,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       duringRead = undefined;
       salesDb.close();
     }
-    await page.getByLabel("Delivery request time (local)").fill(requestTime());
+    await page.getByLabel("Delivery request time (local)").fill(await requestTime());
     await page.getByLabel("Evidence for this delivery email").fill("Please email my report.");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
