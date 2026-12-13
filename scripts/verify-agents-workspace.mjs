@@ -270,7 +270,10 @@ try {
   assert.equal(await glm.getAttribute("aria-checked"), "true");
   assert.equal(await glm.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press("Escape");
-  assert.equal(await picker.evaluate(node => node === document.activeElement), true);
+  await page.waitForFunction(() => {
+    const trigger = document.getElementById("chief-model-trigger");
+    return trigger === document.activeElement;
+  }, undefined, { timeout: 2000 });
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
   for (const width of [1440, 1000, 390, 320]) {
     await page.setViewportSize({ width, height: 789 });
