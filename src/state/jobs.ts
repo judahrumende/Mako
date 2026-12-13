@@ -194,7 +194,7 @@ export class JobStore {
     return this.insert("operator", prompt, dueAt);
   }
 
-  enqueueOnce(id: string, prompt: string, verifiedOutput?: string): string {
+  enqueueOnce(id: string, prompt: string, verifiedOutput?: string, trigger: Trigger = "operator"): string {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (existing) {
@@ -204,7 +204,7 @@ export class JobStore {
         }
         return existing.id;
       }
-      this.insert("operator", prompt, Date.now(), undefined, undefined, id);
+      this.insert(trigger, prompt, Date.now(), undefined, undefined, id);
       if (verifiedOutput !== undefined) {
         const now = Date.now();
         this.db.prepare("UPDATE agent_jobs SET state = 'succeeded', output = ?, finished_at = ?, transition_at = ? WHERE id = ?")
@@ -314,12 +314,20 @@ export class JobStore {
     return id;
   }
 
-  next(includeConversations = true): Job | undefined {
+  next(includeConversations = true, now = Date.now()): Job | undefined {
     const filter = includeConversations ? "" : `AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
     const objectives = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'commercial_objectives'").get()
       ? "AND NOT EXISTS (SELECT 1 FROM commercial_objectives WHERE jobId = agent_jobs.id AND status = 'paused')" : "";
+    const priority = objectives ? `CASE
+      WHEN due_at > ? THEN 5
+      WHEN length(id)=16 AND id GLOB 'AP*' AND substr(id,3) NOT GLOB '*[^0-9A-F]*' THEN 0
+      WHEN trigger='message' THEN 1
+      WHEN id GLOB 'sales-*' AND trigger='operator' THEN 4
+      WHEN id GLOB 'objective-*' THEN 3
+      ELSE 2 END,
+      (SELECT deadline FROM commercial_objectives WHERE jobId=agent_jobs.id),` : "";
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ${objectives}
-      ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+      ORDER BY ${priority} due_at, id LIMIT 1`).get(...(objectives ? [now] : [])) as Job | undefined;
   }
 
   running(): Job | undefined {
@@ -419,7 +427,7 @@ export class JobStore {
     return this.db.transaction((): Job | undefined => {
       if (this.pauseReason() || this.running()) return undefined;
       if (!exactId) this.enqueueSchedules(now);
-      const next = exactId ? this.get(exactId) : this.next(false);
+      const next = exactId ? this.get(exactId) : this.next(false, now);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;

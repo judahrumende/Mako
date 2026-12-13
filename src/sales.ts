@@ -903,7 +903,9 @@ export function queueSalesReview(key: string, prompt: string, verifiedOutput?: s
     try {
       const jobId = `sales-${digest(key)}`;
       if (leadId) withSales(sales => demandStore(sales).linkJob(jobId, leadId));
-      new JobStore(db.raw, false).enqueueOnce(jobId, prompt, verifiedOutput);
+      const incoming = key.startsWith("reply-") || key.startsWith("enquiry-");
+      const trigger = incoming ? "message" : key.startsWith("followup-") ? "followup" : "operator";
+      new JobStore(db.raw, false).enqueueOnce(jobId, prompt, verifiedOutput, trigger);
     }
     finally { db.close(); }
   } catch {

@@ -12,7 +12,8 @@ import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
-import { growthService } from "../commerce/growth-service.js";
+import { growthService, recordGrowthReview } from "../commerce/growth-service.js";
+import { workspaceJobs, workspaceJob } from "../jobs/workspace-reads.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
 
 let home: string;
@@ -442,11 +443,20 @@ it("counts two linked contacts and one independent buyer as two customers after 
     followUpRequestedAt: Date.now(), followUpPermission: "Please remind me when my update is due." };
   await salesService(reminder);
   expect(growthService()).toMatchObject({ dueFollowUps: 1 });
+  const reminders = () => workspaceJobs("finished", "chief-of-staff").jobs.filter(row => row.title.startsWith("Buyer update"));
+  recordGrowthReview();
+  recordGrowthReview();
+  expect(reminders()).toHaveLength(1);
+  expect(workspaceJob("chief-of-staff", reminders()[0].id)).toMatchObject({
+    output: expect.stringContaining("No message was sent"), attempts: [],
+  });
   expect(() => customerRecords({ ...first.actor, email: independent.actor.email }).withdrawPermission()).toThrow("Record unavailable");
   expect(growthService()).toMatchObject({ dueFollowUps: 1 });
   customerRecords(first.actor).withdrawPermission();
   customerRecords(first.actor).withdrawPermission();
   expect(growthService()).toMatchObject({ dueFollowUps: 0 });
+  recordGrowthReview();
+  expect(reminders()).toHaveLength(1);
   await expect(salesService({ ...reminder, requestId: "another" })).rejects.toThrow(/follow-up/);
   await expect(salesService()).resolves.toMatchObject({ customers: 2 });
   await expect(salesService({ action: "qualify", requestedAt: Date.now(), id: first.key.leadId, email: first.actor.email,

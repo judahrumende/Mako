@@ -31,6 +31,8 @@ import { customerRecords } from "../customer-records.js";
 import { readFinancePayments, withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { MandateError, requireChiefDispatch } from "../operating-mandate.js";
 import { growthAccounting } from "../growth-accounting.js";
+import { growthSnapshot, recordGrowthReview } from "../commerce/growth-service.js";
+import { hasPriorityWork } from "../commerce/objectives.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
 const chiefId = "chief-of-staff";
@@ -269,11 +271,16 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 }
 
 export async function salesTick() {
-  if (fleetPaused() || connectivity() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  if (fleetPaused()) return;
+  try { requireChiefDispatch(); } catch { return; }
+  const snapshot = growthSnapshot();
+  recordGrowthReview(snapshot);
+  if (connectivity() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
     try { requireChiefDispatch(); } catch { return; }
-    await discoverSalesLeads(lease).catch(() => {});
     await checkReplies(lease).catch(() => {});
+    if (snapshot.followUps.length || hasPriorityWork()) return;
+    await discoverSalesLeads(lease).catch(() => {});
   });
 }
 

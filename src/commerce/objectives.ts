@@ -2,14 +2,14 @@ import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent, stateFile, type LoadedAgentConfig } from "../local-config.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore, jobResolvedByOwner } from "../state/jobs.js";
+import { JobStore, executionStatus, jobResolvedByOwner, type Job } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
 import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { draftReservationNanos } from "../inference/chatgpt.js";
 import { draftMessages, jobInstructions } from "../agent/draft-context.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { ProviderUsageLedger, remainingMonthlyAllowance } from "../state/provider-usage.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { fleetCopyMarker, fleetPaused } from "../state/fleet-state.js";
 import { connectivity } from "../state/connectivity.js";
 import { activeMandate } from "../operating-mandate.js";
 
@@ -92,6 +92,7 @@ export function setObjectiveStatus(id: string, status: Objective["status"]) {
 
 function allowance(db: Database.Database, config: LoadedAgentConfig) {
   const jobs = new JobStore(db, false);
+  if (fleetCopyMarker()) return "backup or restored copy";
   if (fleetPaused() || jobs.pauseReason() || jobs.reviews().length) return "paused";
   if (connectivity()) return "online work paused";
   const { monetary } = approvedModelSpending(config);
@@ -134,6 +135,108 @@ export function commercialObjectives() {
   });
 }
 
+function admit(db: Database.Database, plan: Objective, prompt: string) {
+  const jobId = new JobStore(db, false).enqueueOnce(`objective-${plan.id}`, prompt);
+  db.prepare("UPDATE commercial_objectives SET jobId=? WHERE id=?").run(jobId, plan.id);
+  return jobId;
+}
+
+function nextChiefWork(db: Database.Database, config: LoadedAgentConfig) {
+  const jobs = new JobStore(db, false);
+  const active = jobs.running() ?? jobs.reviews()[0];
+  if (active) return { kind: "job", job: active } as const;
+  const queued = jobs.next(false);
+  const due = queued && queued.dueAt <= Date.now() ? queued : undefined;
+  if (due && !isProspect(due)) return { kind: "job", job: due } as const;
+  const plans = db.prepare<[], Objective>(`SELECT * FROM commercial_objectives
+    WHERE (status='active' AND jobId IS NULL) OR
+      (status='paused' AND (jobId IS NULL OR jobId IN (SELECT id FROM agent_jobs WHERE state='queued')))
+    ORDER BY status, deadline, priority DESC, id`).all();
+  let blocked: { kind: "blocked"; plan: Objective; reason: string } | undefined;
+  if (plans.length) {
+    const available = allowance(db, config);
+    for (const plan of plans) {
+      const result = eligibility(db, plan, available);
+      if (typeof result !== "string") return { kind: "objective", plan, prompt: result.prompt } as const;
+      blocked ??= { kind: "blocked", plan, reason: result };
+    }
+  }
+  return due ? { kind: "job", job: due } as const : blocked;
+}
+
+function objectiveBlocker(block: string, jobs: JobStore) {
+  if (block === "paused") return fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? "Objective paused";
+  if (block === "online work paused") return connectivity()?.state === "awaiting" ? "Waiting for Continue" : "Online work paused";
+  if (block === "unaffordable") return "The remaining allowance or review limit cannot cover this request.";
+  if (block === "mandate") return "The operating mandate does not allow research with OpenAI.";
+  if (block === "expired") return "The objective deadline has passed.";
+  if (block === "provider unavailable") return "Automatic work needs the approved OpenAI connection.";
+  return block;
+}
+
+export function isProspect(job: Job) {
+  return job.id.startsWith("sales-") && job.trigger === "operator";
+}
+
+export function hasPriorityWork() {
+  return readAgentSnapshot(chief, (db, config) => {
+    if (new JobStore(db, false).pauseReason()) return true;
+    const choice = nextChiefWork(db, config);
+    return choice?.kind === "objective" || choice?.kind === "job" &&
+      (choice.job.state !== "queued" || !isProspect(choice.job));
+  });
+}
+
+function describeObjective(plan: Objective) {
+  return { action: plan.nextAction, reason: `Deadline ${new Date(plan.deadline).toISOString()} · ${plan.expectedOutcome}` };
+}
+
+function describeJob(job: Job, plan: Objective | undefined) {
+  if (plan) return describeObjective(plan);
+  if (isProspect(job)) return { action: "Review sales evidence", reason: "A sales record is ready for review." };
+  if (job.id.startsWith("sales-") && job.trigger === "message") return { action: "Review customer reply", reason: "Incoming mail takes priority over prospecting." };
+  if (job.id.startsWith("sales-") && job.trigger === "followup") return { action: job.prompt, reason: "Recorded customer commitment" };
+  if (/^AP[0-9A-F]{14}$/.test(job.id)) return { action: `Review report ${job.id}`, reason: "Existing order. Settlement is checked before execution." };
+  return { action: "Review assigned work", reason: "An existing Job is due." };
+}
+
+export function chiefWork() {
+  return readAgentSnapshot(chief, (db, config) => {
+    const jobs = new JobStore(db, false);
+    const choice = nextChiefWork(db, config);
+    if (choice && choice.kind !== "job") {
+      return { ...describeObjective(choice.plan), jobId: choice.plan.jobId,
+        status: choice.kind === "blocked" ? objectiveBlocker(choice.reason, jobs) : "Ready for review" };
+    }
+    const previous = db.prepare<[], { id: string }>(`SELECT id FROM agent_jobs
+      WHERE state IN ('succeeded','failed') AND ((id GLOB 'sales-*' AND (trigger!='operator' OR attempts>0))
+        OR id GLOB 'objective-*' OR id GLOB 'AP*')
+      ORDER BY finished_at DESC, rowid DESC LIMIT 1`).get();
+    const job = choice?.job ?? (previous && jobs.get(previous.id));
+    if (!job) return null;
+    const plan = db.prepare<[string], Objective>("SELECT * FROM commercial_objectives WHERE jobId=?").get(job.id);
+    const info = { ...describeJob(job, plan), jobId: job.id };
+    if (job.state === "queued") {
+      const available = allowance(db, config);
+      const result = plan ? eligibility(db, plan, available) : available;
+      return { ...info, status: typeof result === "string" ? objectiveBlocker(result, jobs) : "Queued" };
+    }
+    if (job.state === "running") return { ...info, status: executionStatus(job) === "fresh" ? "Working" : "Execution unconfirmed" };
+    if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner" };
+    if (job.state === "needs_review") return { ...info, status: job.error ?? "Outcome unconfirmed. Review this Job before continuing." };
+    return { ...info, status: job.state === "failed" ? job.error ?? "Job failed" : "Completed",
+      outcome: job.output?.slice(0, 400), finished: true };
+  });
+}
+
+export function scheduleChiefReview() {
+  if (readAgentSnapshot(chief, nextChiefWork)?.kind !== "objective") return;
+  return change((db, config) => {
+    const choice = nextChiefWork(db, config);
+    if (choice?.kind === "objective") return admit(db, choice.plan, choice.prompt);
+  });
+}
+
 export function admitObjective(id: string) {
   return change((db, config) => {
     const plan = db.prepare<[string], Objective>("SELECT * FROM commercial_objectives WHERE id=?").get(id);
@@ -141,9 +244,7 @@ export function admitObjective(id: string) {
     if (plan.jobId) return plan.jobId;
     const result = eligibility(db, plan, allowance(db, config));
     if (typeof result === "string") throw new ObjectiveError(`Objective blocked: ${result}.`);
-    const jobId = new JobStore(db, false).enqueueOnce(`objective-${id}`, result.prompt);
-    db.prepare("UPDATE commercial_objectives SET jobId=? WHERE id=?").run(jobId, id);
-    return jobId;
+    return admit(db, plan, result.prompt);
   });
 }
 

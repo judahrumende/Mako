@@ -11,6 +11,7 @@ import { conversationTurnRelation, outstandingTurn } from "./conversations/conve
 import { agentIds } from "./fleet-paths.js";
 import { connectivity } from "./state/connectivity.js";
 import { growthReviewPrompt } from "./commerce/growth-service.js";
+import { isProspect, scheduleChiefReview } from "./commerce/objectives.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
@@ -23,12 +24,15 @@ const queueIndex = agentSummaryIndex(id => readAgentSnapshot(id, (db, config) =>
   const monetary = approvedModelSpending(config).monetary;
   const paused = !!jobs.pauseReason();
   const running = !!jobs.running();
-  const dueAt = running ? recoverFirst : paused ? noDeadline : Math.min(jobs.next(false)?.dueAt ?? noDeadline, jobs.nextSchedule() ?? noDeadline);
+  const queued = !running && !paused ? jobs.next(false) : undefined;
+  const dueAt = running ? recoverFirst : paused ? noDeadline : Math.min(queued?.dueAt ?? noDeadline, jobs.nextSchedule() ?? noDeadline);
   const chatAt = hasConversationMessages(db) ? db.prepare<{ blocked: number }, { at: number | null }>(`
     SELECT MIN(CASE WHEN jobState='running' THEN ${recoverFirst} WHEN @blocked THEN NULL ELSE COALESCE(dueAt,0) END) AS at
     FROM ${conversationTurnRelation(db, conversationJobPrefix(id))} WHERE ${outstandingTurn}
   `).get({ blocked: Number(paused || jobs.reviews().length > 0) })?.at : null;
-  return { expiresAt: Infinity, value: { dueAt, running, chatAt, provider: monetary?.automatic ? monetary.provider : null } };
+  const pendingReview = id === "chief-of-staff" && !paused && !running && ((queued && isProspect(queued)) || dueAt > Date.now()) &&
+    db.prepare("SELECT 1 FROM commercial_objectives WHERE status='active' AND jobId IS NULL LIMIT 1").get() !== undefined;
+  return { expiresAt: Infinity, value: { dueAt, running, chatAt, pendingReview, provider: monetary?.automatic ? monetary.provider : null } };
 }));
 
 export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor") {
@@ -45,7 +49,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
       deadline = performance.now() + 10;
     }
     try {
-      const { dueAt, provider, running, chatAt } = read(id);
+      const { dueAt, provider, running, chatAt, pendingReview } = read(id);
       if (!offline && mode === "dashboard" && chatAt != null) chats.push({ id, at: chatAt });
       if (!provider || (mode === "dashboard" && provider !== "openai")) continue;
       if (offline && !running) {
@@ -56,7 +60,9 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
         continue;
       }
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
-      if (dueAt !== noDeadline) candidates.push({ id, at: dueAt });
+      if (pendingReview && !offline && !fleetPaused() && !process.env.ARCHIPELAGO_FIXTURE_URL &&
+          scheduleChiefReview()) candidates.push({ id, at: Date.now() });
+      else if (dueAt !== noDeadline) candidates.push({ id, at: dueAt });
     } catch {
       unavailable.push(id);
     }

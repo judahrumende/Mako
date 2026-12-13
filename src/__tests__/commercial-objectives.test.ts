@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { work } from "../agent/worker.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
-import { admitObjective, commercialObjectives, recordObjective, setObjectiveStatus } from "../commerce/objectives.js";
+import { admitObjective, chiefWork, commercialObjectives, recordObjective, setObjectiveStatus } from "../commerce/objectives.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { pauseFleet } from "../state/fleet-state.js";
@@ -14,6 +14,11 @@ import { connectivity, continueOnline, observePath } from "../state/connectivity
 import { createDashboardServer } from "../dashboard/server.js";
 import { readFinanceOverview } from "../manual-finance.js";
 import { agentIds } from "../fleet-paths.js";
+import { dispatchQueue } from "../supervisor.js";
+import { queueSalesReview, restartSalesDemandTest, saveSalesSearch } from "../sales.js";
+import { salesTick } from "../dashboard/sales-service.js";
+import { digest } from "../sales-store.js";
+import { chromium, webkit } from "playwright";
 
 const localFetch = globalThis.fetch;
 const chief = "chief-of-staff";
@@ -58,6 +63,133 @@ afterEach(() => {
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+it("chooses one affordable deadline across dispatchers, then continues without repeating work", async () => {
+  recordObjective({ ...plan, id: "blocked", maxCostUsdNanos: 0, priority: 100 });
+  recordObjective({ ...plan, id: "later", priority: 20, deadline: plan.deadline + 86_400_000 });
+  recordObjective(plan);
+  const tick = () => dispatchQueue([chief], "dashboard");
+  expect(await Promise.all([tick(), dispatchQueue([chief], "supervisor")])).toMatchObject([
+    { ids: [chief] }, { ids: [chief] },
+  ]);
+  expect(commercialObjectives().filter(row => row.jobId).map(row => row.id)).toEqual([plan.id]);
+  expect(await work(chief, true)).toMatchObject({ jobId: "objective-buyer-test", state: "succeeded" });
+  const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { dispatchQueue } from "./src/supervisor.ts";
+     process.stdout.write(JSON.stringify(await dispatchQueue(["chief-of-staff"], "dashboard")))`], { encoding: "utf8" });
+  expect(JSON.parse(restarted).ids).toEqual([chief]);
+  expect(await work(chief, true)).toMatchObject({ jobId: "objective-later", state: "succeeded" });
+  expect((await tick()).ids).toEqual([]);
+  expect(requests).toHaveLength(2);
+  expect(commercialObjectives()[0]).toMatchObject({ jobId: null, blocker: "unaffordable" });
+});
+
+it("handles a customer reply and deadline before an older prospect, even after repeated ticks", async () => {
+  queueSalesReview("qualified-prospect", "Prepare a prospect draft.");
+  queueSalesReview("reply-customer", "Review the reply.");
+  queueSalesReview("reply-customer", "Review the reply.");
+  recordObjective(plan);
+  const tick = () => dispatchQueue([chief], "dashboard");
+  for (const jobId of [`sales-${digest("reply-customer")}`, "objective-buyer-test", `sales-${digest("qualified-prospect")}`]) {
+    expect((await tick()).ids).toEqual([chief]);
+    expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  }
+  expect((await tick()).ids).toEqual([]);
+  expect(requests).toHaveLength(3);
+});
+
+it("defers daily discovery until the deadline review finishes, then searches once", async () => {
+  saveSalesSearch({ key: "fixture-secret", market: "Australia", enabled: true });
+  restartSalesDemandTest({ hypothesis: "Check supplier audit demand", approved: true });
+  recordObjective(plan);
+  const model = globalThis.fetch;
+  let searches = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (new URL(url).hostname !== "api.search.brave.com") return model(url, init);
+    searches++;
+    return Response.json({ web: { results: [] } });
+  });
+  await salesTick();
+  expect(searches).toBe(0);
+  await dispatchQueue([chief], "dashboard");
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded" });
+  await salesTick();
+  await salesTick();
+  expect(searches).toBe(1);
+  expect(requests).toHaveLength(1);
+});
+
+it("keeps paused and stopped reviews out of competing ticks and never retries an uncertain outcome", async () => {
+  const tick = () => dispatchQueue([chief], "dashboard");
+  recordObjective(plan);
+  setObjectiveStatus(plan.id, "paused");
+  expect((await tick()).ids).toEqual([]);
+  expect(chiefWork()).toMatchObject({ action: plan.nextAction, status: "Objective paused" });
+  recordObjective({ ...plan, id: "cancelled" });
+  setObjectiveStatus("cancelled", "stopped");
+  setObjectiveStatus(plan.id, "active");
+  observePath(false);
+  observePath(true);
+  expect((await tick()).ids).toEqual([]);
+  expect(chiefWork()).toMatchObject({ status: "Waiting for Continue" });
+  const outage = connectivity();
+  if (outage?.state !== "awaiting") throw new Error("Missing outage");
+  pauseFleet(true);
+  continueOnline(outage.outage, () => ({}), () => true);
+  expect((await tick()).ids).toEqual([]);
+  pauseFleet(false);
+  expect((await tick()).ids).toEqual([chief]);
+  const provider = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ input_tokens: 40 }))
+    .mockRejectedValueOnce(new Error("Response lost"));
+  const workers = await Promise.all([work(chief, true), work(chief, true)]);
+  expect(workers.filter(result => result.state === "needs_review")).toHaveLength(1);
+  recordObjective({ ...plan, id: "other" });
+  await tick();
+  expect(chiefWork()).toMatchObject({ jobId: "objective-buyer-test", status: expect.stringMatching(/reconcil/) });
+  expect(commercialObjectives().filter(row => row.jobId)).toHaveLength(1);
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
+it("shows the deadline decision, blocker and committed outcome on Home without another model call", async () => {
+  recordObjective(plan);
+  pauseFleet(true);
+  const server = createDashboardServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No dashboard address.");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const page = await browser.newPage({ viewport: { width: 320, height: 760 }, reducedMotion: "reduce" });
+    await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+    await page.goto(origin);
+    const choice = page.locator("#chief-work");
+    await page.getByText("Chief’s next action", { exact: true }).waitFor();
+    expect(await choice.innerText()).toContain(plan.nextAction);
+    expect(await choice.innerText()).toContain("Fleet paused");
+    expect(requests).toHaveLength(0);
+    pauseFleet(false);
+    await expect.poll(() => requests.length, { timeout: 15000 }).toBe(1);
+    await expect.poll(() => commercialObjectives()[0].jobId && workspaceJob(chief, "objective-buyer-test")?.state).toBe("succeeded");
+    await page.reload();
+    await choice.getByText("Demand remains unverified.", { exact: true }).waitFor();
+    expect(await choice.innerText()).toContain("Deadline");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const link = choice.getByRole("link", { name: "View Job" });
+    await link.focus();
+    await page.route("**/api/chief-work", route => route.fulfill({ status: 503 }));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await choice.getByText(/last confirmed action/).waitFor();
+    expect(await link.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.reload();
+    await choice.getByText(/work unavailable/).waitFor();
+    expect(requests).toHaveLength(1);
+  } finally {
+    await browser.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, 120000);
 
 it("restores the Chief's evidence, target and next eligible action without running it", () => {
   recordObjective(plan);

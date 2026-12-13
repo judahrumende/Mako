@@ -12,6 +12,9 @@ import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js"
 import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
+import { readAgentSnapshot } from "../state/agent-snapshot.js";
+import { JobStore } from "../state/jobs.js";
+import { digest } from "../sales-store.js";
 
 const chief = "chief-of-staff";
 
@@ -106,6 +109,26 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       outcome.nextUpdateOn && outcome.nextUpdateOn <= today && latestOrder.get(order.leadId) === order.id;
   });
   const corrections = orders.filter(order => order.paid && latestCorrection.get(order.id)?.kind === "correction");
+  const followUps = [
+    ...corrections.map(order => ({
+      key: `followup-correction-${latestCorrection.get(order.id)?.id}`,
+      action: `Review correction for ${order.invoiceId}`,
+      reason: "The buyer reported a problem with a paid order. Check the approved files before preparing a correction.",
+    })),
+    ...orders.filter(order => order.paid && !order.deliveryReceipt).map(order => ({
+      key: `followup-delivery-${order.invoiceId}`,
+      action: `Check delivery for ${order.invoiceId}`,
+      reason: "Payment is recorded but delivery is not confirmed. Verify the report and settlement before delivery.",
+    })),
+    ...dueFollowUps.map(order => {
+      const date = latestOutcomes.get(order.id)?.nextUpdateOn;
+      return {
+        key: `followup-update-${order.invoiceId}-${date}`,
+        action: `Buyer update for ${order.invoiceId}`,
+        reason: `The buyer requested an update for ${date}. Check permission and the latest supplier files before preparing a new offer.`,
+      };
+    }),
+  ];
   const demand = salesSearchStatus().demandTest;
   const experiments = salesDemandHistory();
   const attribution = new Map(salesDemandAttribution().map(link => [link.orderId, link.experimentId]));
@@ -194,7 +217,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
     growthAvailableCents: capital.growthAvailableCents, reconciled,
     orders, pilots, workers: growthAccounting(db).workerCommitmentHistory(), review: capital.review, catalog: growthPilotCatalog,
-    demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
+    demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length, followUps,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
     providerCosts,
@@ -309,6 +332,15 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
 }
 
 export function recordGrowthReview(snapshot = growthSnapshot()) {
+  if (snapshot.followUps.length) {
+    requireChiefDispatch();
+    const next = readAgentSnapshot(chief, db => {
+      const jobs = new JobStore(db, false);
+      if (jobs.pauseReason() || jobs.reviews().length) return;
+      return snapshot.followUps.find(item => !jobs.get(`sales-${digest(item.key)}`));
+    });
+    if (next) queueSalesReview(next.key, next.action, `${next.reason} No message was sent.`);
+  }
   if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({

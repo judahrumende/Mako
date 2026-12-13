@@ -8,7 +8,6 @@ import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { reconcileDelegations } from "../conversations/delegation-service.js";
 import { salesTick } from "./sales-service.js";
-import { recordGrowthReview } from "../commerce/growth-service.js";
 import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 
@@ -74,7 +73,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;
     checkingSales = true;
-    try { await salesTick(); recordGrowthReview(); }
+    try { await salesTick(); }
     catch { /* Check connection status in Sales. */ }
     finally { checkingSales = false; }
   }, 30_000);
