@@ -7,7 +7,7 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { readFinanceRecords, withFinance } from "../manual-finance.js";
 import { previewEnquiries } from "../public-enquiry.js";
 import { withdrawPermission } from "../sales-permission.js";
-import { draftSalesMail, recordBusinessInbound, salesLeads } from "../sales.js";
+import { draftSalesMail, qualifySalesLead, recordBusinessInbound, salesLeads } from "../sales.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { JobStore } from "../state/jobs.js";
 
@@ -109,6 +109,25 @@ it("does not let a web alias append to or duplicate private mail history", async
   await submit(fields);
   recordBusinessInbound(mailbox, message);
   expect(salesLeads()).toEqual([]);
+});
+
+it("does not assign another recipient's private thread to a web request", async () => {
+  const fields = await form();
+  recordBusinessInbound(mailbox, enquiry("another@example.org"));
+  await submit(fields);
+  const original = salesLeads();
+  recordBusinessInbound(mailbox, { ...enquiry(fields.email), id: "unrelated" });
+  expect(salesLeads()).toEqual(original);
+});
+
+it("does not transfer an approved recipient's permission to a different inbox address", async () => {
+  const fields = { ...await form(), email: "person@gmail.com" };
+  await submit(fields);
+  const [lead] = salesLeads();
+  qualifySalesLead(lead.id, fields.email, "Separate fixture confirmation", { requestedAt: Date.now() }, mailbox);
+  const original = salesLeads();
+  recordBusinessInbound("other@example.org", enquiry("per.son+tag@googlemail.com"));
+  expect(salesLeads()).toEqual(original);
 });
 
 it("keeps distinct addresses outside Gmail separate", async () => {
