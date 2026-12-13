@@ -243,6 +243,36 @@ it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
       .toEqual([-150, 150 - first, first - net]);
   });
 
+it("rejects a substituted Worker job on replay, increase and subsequent reduction", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0, 140);
+  adjust(112);
+  const changeJob = (job: string) => {
+    const usage = new Database(stateFile(agentDirectory("worker")));
+    try { usage.prepare("UPDATE provider_usage SET job_id=? WHERE attempt_id='charge'").run(job); }
+    finally { usage.close(); }
+  };
+  changeJob("other");
+  review(0, 140);
+  expect.soft(() => adjust(112)).toThrow();
+  review(0, 150);
+  expect.soft(() => adjust(120)).toThrow();
+  await stopDashboard();
+  await startDashboard();
+  review(0, 100);
+  expect.soft(() => adjust(80)).toThrow();
+  expect.soft((await position()).results).toMatchObject({ profitCents: null, workerCents: 112 });
+  changeJob("AP1");
+  review(0, 100);
+  adjust(80);
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 38, 32]);
+});
+
 it("applies successive credits only to the original Worker charges", async () => {
   const { review } = await chargedOrder("worker", 500_000_000, 150, 500_000_000);
   const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
