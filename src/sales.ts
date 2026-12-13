@@ -16,7 +16,7 @@ import { demandChannels, demandReads, demandStore, type AuditVersion, type Deman
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
-import { requireInvoiceIdentity } from "./sales-orders.js";
+import { reportDigest, requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
@@ -259,6 +259,10 @@ function requireMailAgreement(db: Database.Database, message: Message) {
     const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId && row.issuedAt !== null);
     if (!order) throw new Error("Review the original report order.");
     requireCurrentAgreement(db, order);
+    const { email } = requireLead(db, message.leadId);
+    if (!email || message.reportDigest !== reportDigest(order.orderId, email, message.subject, message.body)) {
+      throw new Error("Review the verified report and recipient before sending.");
+    }
   }
 }
 
