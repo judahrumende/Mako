@@ -13,7 +13,8 @@ import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.
 import { pauseFleet } from "../state/fleet-state.js";
 import { connectivity, continueOnline, observePath } from "../state/connectivity.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { readFinanceOverview } from "../manual-finance.js";
+import { readFinanceOverview, withFinance } from "../manual-finance.js";
+import { orderOperations } from "../order-operations.js";
 import { agentIds } from "../fleet-paths.js";
 
 const localFetch = globalThis.fetch;
@@ -135,6 +136,88 @@ it("resumes the same capped review after repeated token-count cooldowns", async 
   expect(requests).toMatchObject([{ max_output_tokens: 1990 }]);
   expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 1_000_000 }]);
   expect(await work(chief, true)).toMatchObject({ state: "idle" });
+});
+
+it("keeps an admitted review queued below its draft minimum until funding returns", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  const provider = vi.spyOn(globalThis, "fetch");
+  setUnattended(agentDirectory(chief), { monthlyLimitNanos: 1_037_125, maxRequestNanos: 1_000_000 });
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "queued" });
+  expect(workspaceJob(chief, jobId)).toMatchObject({ state: "queued", attempts: [] });
+  expect(commercialObjectives()[0]).toMatchObject({ jobId, blocker: "unaffordable" });
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  expect(provider).not.toHaveBeenCalled();
+
+  setUnattended(agentDirectory(chief), { monthlyLimitNanos: 2_029_000, maxRequestNanos: 1_000_000 });
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 1_000_000 }]);
+  expect(requests).toMatchObject([{ max_output_tokens: 1990 }]);
+});
+
+it.each(["stopped", "expired"])("ends the review when %s even while waiting for funding", async reason => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  const provider = vi.spyOn(globalThis, "fetch");
+  setUnattended(agentDirectory(chief), { monthlyLimitNanos: 1_037_125, maxRequestNanos: 1_000_000 });
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "queued" });
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  if (reason === "stopped") setObjectiveStatus(plan.id, "stopped");
+  else vi.spyOn(Date, "now").mockReturnValue(plan.deadline);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "failed" });
+  expect(commercialObjectives()[0]).toMatchObject({ jobId, blocker: reason });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("recounts a review after a higher priority report leaves less than its first reservation", async () => {
+  vi.spyOn(os, "freemem").mockReturnValue(2 ** 31);
+  vi.spyOn(os, "loadavg").mockReturnValue([0, 0, 0]);
+  vi.spyOn(fs, "statfsSync").mockReturnValue({ ...fs.statfsSync(home), bavail: 4096, bsize: 2 ** 20 });
+  const { policyVersion, fields } = operatingMandate();
+  const defaults = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.options[0]]));
+  confirmOperatingMandate({ confirm: true, expectedRevision: 0, policyVersion,
+    terms: { ...defaults, openAi: true, research: true, supplierAudits: true,
+      manageTeams: true, customerReplies: true, monthlyUsdCents: 500 } });
+  privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: true, allowanceMills: 5000,
+    reservedMills: 4997, reportedMills: 4997, unreportedReadCalls: 0,
+    mailbox: null, pending: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  await createConfiguredAgent({ id: "supplier", name: "Supplier", instructions: "Compare.", provider: "openai" });
+  withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "032001", accountNumber: "123456" }));
+  const orders = orderOperations("supplier");
+  const invoice = await orders.issue({ id: "priority-report", recipient: "buyer@example.net", optedIn: true,
+    amountAud: "12.50", prompt: "Compare exports." });
+  await orders.settle(invoice.id, { statementId: "test-bank", amountCents: 1250, receivedAt: Date.now() - 1000 });
+  const queue = () => dispatchQueue([chief, "supplier"], "dashboard");
+  expect((await queue()).ids).toEqual(["supplier"]);
+  const count = Promise.withResolvers<Response>();
+  const provider = vi.spyOn(globalThis, "fetch").mockReturnValueOnce(count.promise);
+  const report = work("supplier", true);
+  try {
+    await vi.waitFor(() => expect(provider).toHaveBeenCalledOnce());
+    expect(await work(chief, true)).toMatchObject({ jobId, state: "queued" });
+    expect(workspaceJob(chief, jobId)?.attempts).toEqual([]);
+    for (let tick = 0; tick < 3; tick++) expect((await queue()).ids).not.toContain(chief);
+    expect(provider).toHaveBeenCalledTimes(2);
+  } finally {
+    count.resolve(Response.json({ input_tokens: 40 }));
+    await report;
+  }
+  expect(workspaceJob("supplier", invoice.invoiceId)?.state).toBe("succeeded");
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { dispatchQueue } from "./src/supervisor.ts";
+    console.log(JSON.stringify((await dispatchQueue(["chief-of-staff", "supplier"], "dashboard")).ids));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toContain(chief);
+  expect((await queue()).ids).toContain(chief);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 942_000 }]);
+  expect(requests).toMatchObject([{ max_output_tokens: 2048 }, { max_output_tokens: 1874 }]);
+  expect((await queue()).ids).not.toContain(chief);
+  expect(provider).toHaveBeenCalledTimes(5);
 });
 
 it("recounts a deferred review under the smaller remaining allowance", async () => {

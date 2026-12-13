@@ -11,6 +11,7 @@ import { conversationTurnRelation, outstandingTurn } from "./conversations/conve
 import { agentIds } from "./fleet-paths.js";
 import { connectivity } from "./state/connectivity.js";
 import { growthReviewPrompt } from "./commerce/growth-service.js";
+import { queuedReviewFunding } from "./commerce/objectives.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
@@ -31,8 +32,14 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   const { monetary, preferred } = approvedModelSpending(config);
   const paused = !!jobs.pauseReason();
   const running = !!jobs.running();
+  let expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
   const deadlines = running ? [{ priority: 0, at: recoverFirst, wait: 0 }] : paused ? [] :
-    jobs.dispatchDeadlines().map(entry => ({ priority: entry.priority, at: entry.at, wait: jobs.fundingWait(entry.id) }));
+    jobs.dispatchDeadlines().map(({ id, priority, at }) => {
+      if (!id.startsWith("objective-")) return { priority, at, wait: jobs.fundingWait(id) };
+      const { minimum, deadline } = queuedReviewFunding(db, config, id, now);
+      expiresAt = Math.min(expiresAt, deadline);
+      return { priority, at, wait: minimum };
+    });
   const schedule = !running && !paused ? jobs.nextSchedule() : undefined;
   if (schedule !== undefined) deadlines.push({ priority: 3, at: schedule, wait: 0 });
   const chat = hasConversationMessages(db) ? db.prepare<{ blocked: number },
@@ -60,7 +67,6 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   }
   let committed: number | null;
   try { committed = monthlyCommitments(db, now); } catch { committed = null; }
-  const expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
   return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
     chatWait: chat ? jobs.fundingWait(chat.expectedJobId) : 0,
     provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
