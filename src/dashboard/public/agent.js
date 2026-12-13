@@ -394,30 +394,7 @@ function renderReviews(agent) {
   for (const usage of agent.usageReviews) {
     const row = element("div", undefined, "agent-action");
     const provider = providerLabels[usage.provider] ?? usage.provider;
-    row.append(element("strong", provider), button("Check charge", () => openQuickInput({
-      title: "Check charge",
-      hint: usage.provider === "chatgpt"
-        ? "Check ChatGPT usage settings. Enter 0 only if this request used your included allowance without extra credit charges."
-        : `Check the actual charge in ${provider}, then enter it in US dollars. Enter 0 only if the provider confirms there was no charge.`,
-      label: "Confirmed charge (USD)",
-      submit: "Save confirmed charge",
-      type: "text",
-      inputMode: "decimal",
-      maxLength: 15,
-      required: true,
-      action: async input => {
-        const value = input.value.trim();
-        if (!/^\d{1,4}(?:\.\d{1,9})?$/u.test(value)) throw new Error("Enter a USD amount with up to 9 decimal places.");
-        const [whole, fraction = ""] = value.split(".");
-        const costNanos = Number(whole) * 1_000_000_000 + Number(fraction.padEnd(9, "0"));
-        await operation("reconcile", { attemptId: usage.attemptId, costNanos });
-        quickDialog.close();
-        $("#review-status").textContent = "Charge saved";
-        await loadAgent();
-        $("#agent-pause").focus({ preventScroll: true });
-        return "";
-      },
-    })));
+    row.append(element("strong", provider), button("Check charge", () => location.assign(`/finance?charge=${encodeURIComponent(usage.attemptId)}#provider-expenses`)));
     list.append(row);
   }
   if (!list.childNodes.length) list.append(element("p", "No reviews pending", "agent-empty"));

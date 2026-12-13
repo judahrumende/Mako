@@ -1,3 +1,7 @@
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
+import { getAgentDetail } from "../dashboard/agent-service.js";
+import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { createOpenAi } from "../inference/chatgpt.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
 import fs from "node:fs";
@@ -15,7 +19,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
-import { reconcileUsage } from "../state/provider-usage.js";
+import { reconcileUsage, remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 
 let home: string;
@@ -499,18 +503,7 @@ it("shows capital separately from settled revenue, paid costs and outstanding ob
 it("holds estimated model work until its scoped USD charge and credit are confirmed once", async () => {
   withFinance(finance => finance.saveBudget(policy));
   await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
-  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
-  const db = new Database(stateFile(agentDirectory(agent)));
-  try {
-    const transport: typeof fetch = async input => String(input).endsWith("/input_tokens")
-      ? Response.json({ input_tokens: 40 })
-      : new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
-        id: "private-request", model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
-        output: [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
-      } })}\n\n`);
-    await createOpenAi({ db, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 })
-      .chat([{ role: "user", content: "Draft the local fixture." }]);
-  } finally { db.close(); }
+  await modelCall(agent, "fixture-api", "private-request");
   const review = { action: "reconcile", approved: true, evidence: "Statement", cashExpensesCents: 120,
     laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 };
   expect(() => growthService(review)).toThrow(/unavailable provider cost/);
@@ -518,11 +511,13 @@ it("holds estimated model work until its scoped USD charge and credit are confir
   expect(held.providerExpenses).toMatchObject({ currency: "USD", unmatched: 1, models: [{ agent, provider: "openai",
     reservedNanos: 20_000, estimatedNanos: 7_500, actualNanos: null, creditNanos: 0 }] });
   expect(JSON.stringify(held)).not.toContain("private-request");
-  const bill = { attemptId: held.providerExpenses.models[0].attemptId, currency: "USD", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
+  const bill = { statementLine: "private-line", attemptId: held.providerExpenses.models[0].attemptId, currency: "USD", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
   const confirm = (payload: unknown) => agentOperation(agent, "reconcile", payload);
   await expect(confirm({ ...bill, currency: "AUD" })).rejects.toThrow();
   await expect(confirm({ ...bill, creditNanos: 1_000_000_001 })).rejects.toThrow();
+  expect((await getAgentDetail(agent))?.usageReviews).toMatchObject([{ attemptId: bill.attemptId }]);
   await confirm(bill);
+  expect((await getAgentDetail(agent))?.usageReviews).toEqual([]);
   await stopDashboard();
   await startDashboard();
   await expect(confirm(bill)).rejects.toThrow();
@@ -594,7 +589,127 @@ it("recovers research and email costs by execution without repeating a search or
   expect(await position()).toMatchObject({ availableCents: 8998, providerExpenses: { unmatched: 0, audCents: 2,
     tools: { reservedMills: 10, reportedMills: 7, research: { reservedMills: 8, reportedMills: 6 },
       email: { reservedMills: 2, reportedMills: 1 } } } });
+  const reported = (await position()).providerExpenses.tools.reportedCharges;
+  expect(reported).toMatchObject([{ category: "email", actualMills: 1 }, { category: "research", actualMills: 6 }]);
+  const credit = { action: "match-business-cost", approved: true, currency: "USD", reference: reported[1].reference,
+    statementLine: "private-refund", actualMills: 6, creditMills: 3 };
+  await salesService(credit);
+  await expect(salesService(credit)).rejects.toThrow();
+  growthService({ action: "reconcile", approved: true, evidence: "Net expense", cashExpensesCents: 1,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 });
+  expect(await position()).toMatchObject({ availableCents: 8999, providerExpenses: { audCents: 1,
+    tools: { reportedMills: 7, statementMills: 0, creditMills: 3, research: { reportedMills: 6, statementMills: 0, creditMills: 3 } } } });
   await expect(search()).rejects.toThrow();
   await salesService({ action: "acknowledge-business-cost", approved: true });
   expect(await position()).toMatchObject({ availableCents: null, providerExpenses: { unmatched: 1, tools: { reportedMills: 7 } } });
+});
+
+async function modelCall(id: string, key: string, request: string) {
+  privateWrite("openai-connection.json", JSON.stringify({ key, checkedAt: Date.now() }));
+  const db = new Database(stateFile(agentDirectory(id)));
+  try {
+    const transport: typeof fetch = async input => String(input).endsWith("/input_tokens")
+      ? Response.json({ input_tokens: 40 })
+      : new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+        id: request, model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+        output: [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
+      } })}\n\n`);
+    await createOpenAi({ db, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 })
+      .chat([{ role: "user", content: "Draft the local fixture." }]);
+    expect(remainingMonthlyAllowance(db, { monthlyLimitNanos: 20_000, maxRequestNanos: 20_000 })).toBe(0);
+  } finally { db.close(); }
+}
+
+it("rejects a replayed model statement or request across agents but separates billing accounts", async () => {
+  for (const [id, key, request] of [
+    ["alpha", "first-api", "private-1"], ["beta", "first-api", "private-2"],
+    ["gamma", "first-api", "private-1"], ["delta", "second-api", "private-2"],
+  ] as const) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    await modelCall(id, key, request);
+  }
+  const match = async (id: string, statementLine: string) => {
+    const attemptId = (await getAgentDetail(id))?.usageReviews[0]?.attemptId;
+    return agentOperation(id, "reconcile", { attemptId, statementLine, currency: "USD", costNanos: 10000 });
+  };
+  await match("alpha", "private-line");
+  await stopDashboard();
+  await startDashboard();
+  await expect(match("beta", "private-line")).rejects.toThrow();
+  await expect(match("gamma", "other-line")).rejects.toThrow();
+  await match("beta", "other-line");
+  await match("delta", "private-line");
+  const result = await position();
+  expect(result.providerExpenses.unmatched).toBe(1);
+  expect(JSON.stringify(result)).not.toMatch(/private-|first-api|second-api/);
+});
+
+it("upgrades a v12 ledger without inventing an estimate or confirming unbilled work", async () => {
+  const directory = await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  try {
+    db.exec(`ALTER TABLE provider_usage DROP COLUMN billing_account;
+      ALTER TABLE usage_reconciliations DROP COLUMN estimated_nanos;
+      ALTER TABLE usage_reconciliations DROP COLUMN credit_nanos;
+      DELETE FROM schema_version WHERE version>12;
+      INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos) VALUES
+        ('a','2026-01-01','review','openai','fixture','actual',4000,20000),
+        ('b','2026-01-01','review','openai','fixture','actual',7500,20000);
+      INSERT INTO usage_reconciliations VALUES ('a','2026-01-02',4000)`);
+  } finally { db.close(); }
+  expect(upgradeExistingAgents()).toEqual([]);
+  expect(upgradeExistingAgents()).toEqual([]);
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { attemptId: "a", estimatedNanos: null, actualNanos: 4000, creditNanos: 0 },
+    { attemptId: "b", estimatedNanos: 7500, actualNanos: null },
+  ] });
+  expect((await getAgentDetail(agent))?.usageReviews).toMatchObject([{ attemptId: "b" }]);
+});
+
+it("holds the higher OpenAI reservation against a second agent until the Owner matches the bill", async () => {
+  confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 } });
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  await modelCall(agent, "fixture-api", "fixture-request");
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  let requests = 0;
+  try {
+    const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 5_000_000_000,
+      lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 4_999_990_000, boundRequestCost: true,
+      transport: async () => { requests++; return new Response(null, { status: 429 }); } });
+    const dispatch = () => model.chat([{ role: "user", content: "Review locally." }]);
+    await expect(dispatch()).rejects.toThrow(/mandate/);
+    expect(requests).toBe(0);
+    const attemptId = (await getAgentDetail(agent))?.usageReviews[0]?.attemptId;
+    await agentOperation(agent, "reconcile", { attemptId, statementLine: "line", currency: "USD", costNanos: 7500 });
+    await expect(dispatch()).rejects.toThrow(/429/);
+    expect(requests).toBe(1);
+  } finally { db.close(); }
+});
+
+it("credits a reported model charge once and keeps a duplicate callback unconfirmed", async () => {
+  for (const id of ["alpha", "beta"]) {
+    const directory = await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    const db = new Database(stateFile(directory));
+    try {
+      const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 2_000_000_000, lifetimeLimitNanos: 2_000_000_000,
+        transport: async () => Response.json({ id: "shared-charge", model: OPENROUTER_MODEL,
+          usage: { prompt_tokens: 40, completion_tokens: 5, cost: 1 }, choices: [{ message: { content: "Done." } }] }) });
+      const result = model.chat([{ role: "user", content: "Review locally." }]);
+      if (id === "alpha") await result;
+      else await expect(result).rejects.toMatchObject({ kind: "usage" });
+    } finally { db.close(); }
+  }
+  const [first, replay] = (await position()).providerExpenses.models;
+  const bill = { attemptId: first.attemptId, currency: "USD", statementLine: "refund", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
+  await expect(agentOperation("alpha", "reconcile", { ...bill, costNanos: 900_000_000 })).rejects.toThrow();
+  await agentOperation("alpha", "reconcile", bill);
+  await expect(agentOperation("alpha", "reconcile", bill)).rejects.toThrow();
+  await expect(agentOperation("beta", "reconcile", { ...bill, attemptId: replay.attemptId, statementLine: "other" })).rejects.toThrow();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { actualNanos: 1_000_000_000, creditNanos: 200_000_000, costNanos: 800_000_000 }, { actualNanos: null },
+  ] });
 });

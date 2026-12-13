@@ -1,3 +1,4 @@
+import { unconfirmedEstimate } from "../state/provider-commitments.js";
 import Database from "better-sqlite3";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -53,7 +54,7 @@ export function officeSaveStatus(agentId: string, action: string, target: string
     const saved = db.prepare("SELECT cost_nanos FROM usage_reconciliations WHERE attempt_id = ?").pluck().get(target);
     if (saved !== undefined) return saved === Number(expected) ? "saved" : "unknown";
     return db.prepare(`SELECT 1 FROM provider_usage WHERE attempt_id = ?
-      AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))`).get(target)
+      AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND (cost_nanos IS NULL OR (${unconfirmedEstimate}))))`).get(target)
       ? "pending" : "unknown";
   } finally {
     db.close();
@@ -95,7 +96,7 @@ export async function agentOperation(id: string, action: string, payload: unknow
           data.creditNanos !== undefined && typeof data.creditNanos !== "number") {
         throw new Error("Confirm model charges and credits in USD nanos.");
       }
-      reconcileUsage(db.raw, data.attemptId, data.costNanos, data.creditNanos);
+      reconcileUsage(db.raw, data.attemptId, data.costNanos, data.creditNanos, data.statementLine);
     } else if (action === "skill" && typeof data.task === "string" && (data.version === null ||
         typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version > 0)) {
       new LearnedSkills(db.raw, false).select(data.task, data.version);

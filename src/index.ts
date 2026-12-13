@@ -168,8 +168,8 @@ async function main(args: string[]): Promise<void> {
           jobs.review(value, source);
           break;
         case "reconcile-usage":
-          if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS.");
-          reconcileUsage(db.raw, value, Number(source));
+          if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS STATEMENT_LINE.");
+          reconcileUsage(db.raw, value, Number(source), 0, file);
           break;
       }
     } finally {
@@ -205,7 +205,7 @@ async function main(args: string[]): Promise<void> {
   archipelago pause ID
   archipelago resume ID
   archipelago review ID JOB succeeded|failed
-  archipelago reconcile-usage ID ATTEMPT COST_NANOS
+  archipelago reconcile-usage ID ATTEMPT COST_NANOS STATEMENT_LINE
   archipelago work ID
   archipelago supervise [--once]
   archipelago revenue [--agent ID] --help

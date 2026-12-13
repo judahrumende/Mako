@@ -172,6 +172,10 @@ function applyMigrations(db: DatabaseType): void {
         addColumn("usage_reconciliations", "credit_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN credit_nanos INTEGER NOT NULL DEFAULT 0");
       },
     },
+    {
+      version: 14,
+      apply: () => addColumn("provider_usage", "billing_account", "ALTER TABLE provider_usage ADD COLUMN billing_account TEXT"),
+    },
   ];
 
   for (const m of migrations) {

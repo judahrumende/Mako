@@ -187,12 +187,12 @@ it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and revie
       }
       const reviews = usageToReview(db.raw);
       expect(reviews.some(row => row.attemptId === attempt.id))
-        .toBe(result === "partial" || provider === "chatgpt" && result !== "rejected");
+        .toBe(result === "partial" || provider !== "openrouter" && result !== "rejected");
       expect(attempt.failureReason !== null).toBe(result !== "answered");
       if (result === "partial") {
         await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "usage" });
         expect(jobAttempts(db.raw, jobId)).toHaveLength(4);
-        reconcileUsage(db.raw, attempt.id, 7_500);
+        reconcileUsage(db.raw, attempt.id, 7_500, 0, "fixture-statement");
         expect(jobAttempts(db.raw, jobId).at(-1)).toMatchObject({ status: "actual", answered: 0, costNanos: 7_500 });
       }
     }

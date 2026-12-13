@@ -1,19 +1,19 @@
 import { financeOverview, readFinanceDatabase } from "./manual-finance.js";
 import { growthAccountingReads } from "./growth-accounting.js";
 import { checkedFinancePostings } from "./finance-history.js";
-import { growthCostSources } from "./growth-cost-sources.js";
+import { growthCostSources, netToolNanos } from "./growth-cost-sources.js";
 
 const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: null } as const;
 
 function providerExpenses(source: ReturnType<typeof growthCostSources>, rate: number | null) {
   const models = source.usage.flatMap(({ agent, charges }) => charges.map(charge => ({ agent, ...charge })));
   const unmatched = models.filter(model => model.costNanos === null).length + source.unreportedCalls + source.unreportedReadCalls;
-  const toolNanos = BigInt(source.reportedMills + source.statementMills - source.creditMills) * 1_000_000n;
+  const toolNanos = netToolNanos(source);
   const nanos = models.reduce((total, model) => total + BigInt(model.costNanos ?? 0), toolNanos);
   const audCents = unmatched || source.pending || !rate ? null : Number((nanos * BigInt(rate) + 999_999_999n) / 1_000_000_000n);
   const { reservedMills, reportedMills, research, email, outstandingInboxCharges, unreportedCalls, unreportedReadCalls } = source;
   const tools = { reservedMills, reportedMills, statementMills: source.statementMills, creditMills: source.creditMills, research, email,
-    outstanding: outstandingInboxCharges, unmatchedReservations: source.unmatchedReservations,
+    reportedCharges: source.reportedCharges, outstanding: outstandingInboxCharges, unmatchedReservations: source.unmatchedReservations,
     unreportedCalls, unreportedReadCalls, pending: source.pending !== null };
   return { currency: "USD", models, tools, unmatched, audCents, audCentsPerUsd: rate };
 }

@@ -1,3 +1,4 @@
+import { billingDigest } from "../state/billing-identity.js";
 import { randomUUID } from "node:crypto";
 import { MandateError } from "../operating-mandate.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
@@ -24,9 +25,14 @@ interface Connection {
   url: string;
   userId: string;
   sessionId?: string;
+  billingAccount?: string;
 }
 
-export type Execution = { logId: string; sessionId: string; started: number; finished: number };
+function project(saved: Connection) {
+  return saved.billingAccount ?? billingDigest("composio", saved.key, saved.userId);
+}
+
+export type Execution = { account?: string; logId: string; sessionId: string; started: number; finished: number };
 
 function identifier(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(value) ? value : undefined;
@@ -70,7 +76,9 @@ function connection(): Connection | undefined {
   if (!record(value) || !validKey(value.key) || typeof value.userId !== "string" || !value.userId) {
     throw new Error("Invalid business MCP connection.");
   }
-  return { key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
+  const billingAccount = value.billingAccount;
+  if (billingAccount !== undefined && (typeof billingAccount !== "string" || !/^[a-f0-9]{64}$/.test(billingAccount))) throw new Error("Invalid business account.");
+  return { billingAccount, key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
 }
 
 export function businessMcpConnected(): boolean {
@@ -214,7 +222,8 @@ export async function connectBusinessMcp(key: string, verification?: {
     }
     const result: unknown = await response.json();
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
-    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id) };
+    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id),
+      billingAccount: previous && (previous.key === key || verification) ? project(previous) : undefined };
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
         const started = Date.now();
@@ -264,7 +273,7 @@ function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Co
   const charge = envelope.instant_charge ?? (record(body) ? body.instant_charge : undefined);
   if (charge != null && (!record(charge) || charge.currency !== "USD")) throw new Error("Invalid reported tool charge.");
   const logId = identifier(envelope.log_id);
-  const execution = logId && saved.sessionId ? { logId, sessionId: saved.sessionId, started, finished: Date.now() } : null;
+  const execution = logId && saved.sessionId ? { account: project(saved), logId, sessionId: saved.sessionId, started, finished: Date.now() } : null;
   return { data, chargeMills: charge == null ? null : usdMills(charge.amount), execution };
 }
 
@@ -297,6 +306,7 @@ async function inboxExecutionLog(saved: Connection, execution: Execution) {
 export async function inboxExecutionCharge(execution: Execution) {
   const saved = connection();
   if (!saved) throw new Error("Missing business tool connection.");
+  if (execution.account && execution.account !== project(saved)) throw new Error("Reconnect the original business account.");
   const metadata = await inboxExecutionLog(saved, execution);
   if (metadata.currency !== undefined && metadata.currency !== "USD") throw new Error("Invalid reported tool charge currency.");
   return usdMills(metadata.instant_charge);
@@ -310,7 +320,7 @@ export function currentBusinessExecution<T extends Execution>(outstanding: T[]) 
 export async function recoverBusinessKey(key: string, execution: Execution) {
   const saved = connection();
   if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
-  const replacement = { ...saved, key };
+  const replacement = { ...saved, key, billingAccount: project(saved) };
   try {
     await inboxExecutionLog(replacement, execution);
   } catch {
@@ -319,7 +329,7 @@ export async function recoverBusinessKey(key: string, execution: Execution) {
   privateWrite(storage, JSON.stringify(replacement));
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: () => void, inboxId?: string) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: (account: string) => void, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   let saved: Connection | undefined;
   let rejected = false;
@@ -334,7 +344,7 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
           (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
         throw new Error("Invalid business MCP arguments.");
       }
-      beforeDispatch();
+      beforeDispatch(project(current));
       const started = Date.now();
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
       return providerData(result, current, started);

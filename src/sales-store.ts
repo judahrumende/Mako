@@ -183,8 +183,12 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
   try {
     db.pragma("foreign_keys = ON");
     db.exec(`
+      CREATE TABLE IF NOT EXISTS model_billing_claims (digest TEXT PRIMARY KEY, reference TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sales_billing_statements (
         digest TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, actualMills INTEGER NOT NULL, creditMills INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sales_billing_reports (
+        reference TEXT PRIMARY KEY, account TEXT NOT NULL, category TEXT NOT NULL, started INTEGER NOT NULL, actualMills INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sales_billing_logs (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sales_leads (

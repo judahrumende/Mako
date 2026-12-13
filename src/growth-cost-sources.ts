@@ -5,9 +5,9 @@ import { agentDirectory, agentIds } from "./fleet-paths.js";
 import { businessSalesStatus } from "./integrations/business-sales.js";
 
 type ProviderCost = {
-  attemptId: string; jobId: string | null; provider: string; status: string;
+  attemptId: string; startedAt: string; jobId: string | null; provider: string; status: string;
   reservedNanos: number | null; estimatedNanos: number | null;
-  actualNanos: number | null; creditNanos: number; costNanos: number | null;
+  creditable: number; actualNanos: number | null; creditNanos: number; costNanos: number | null;
 };
 
 export function growthCostSources() {
@@ -17,10 +17,12 @@ export function growthCostSources() {
     try {
       const charges = db.prepare<[], ProviderCost>(`
         SELECT *, actualNanos - creditNanos AS costNanos FROM (
-          SELECT u.attempt_id AS attemptId, job_id AS jobId, provider, status, reserved_cost_nanos AS reservedNanos,
+          SELECT u.attempt_id AS attemptId, started_at AS startedAt, job_id AS jobId, provider, status, reserved_cost_nanos AS reservedNanos,
             CASE WHEN provider='openai' AND r.attempt_id IS NULL THEN u.cost_nanos ELSE estimated_nanos END AS estimatedNanos,
             CASE WHEN status='actual' AND (r.cost_nanos=u.cost_nanos OR (provider='openrouter' AND r.attempt_id IS NULL))
               THEN u.cost_nanos END AS actualNanos,
+            CASE WHEN provider='openrouter' AND status='actual' AND billing_account IS NOT NULL
+              AND u.cost_nanos>0 AND r.attempt_id IS NULL THEN 1 ELSE 0 END AS creditable,
             COALESCE(credit_nanos, 0) AS creditNanos
           FROM provider_usage u LEFT JOIN usage_reconciliations r USING(attempt_id)
           WHERE status <> 'rejected'
@@ -29,11 +31,15 @@ export function growthCostSources() {
     } finally {
       db.close();
     }
-    });
+  });
   const { reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
-    statementMills, creditMills, unmatchedReservations, research, emailCosts: email, outstandingInboxCharges } = businessSalesStatus();
+    statementMills, creditMills, reportedCharges, unmatchedReservations, research, emailCosts: email, outstandingInboxCharges } = businessSalesStatus();
   return { usage, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
-    statementMills, creditMills, unmatchedReservations, research, email, outstandingInboxCharges };
+    statementMills, creditMills, reportedCharges, unmatchedReservations, research, email, outstandingInboxCharges };
+}
+
+export function netToolNanos({ reportedMills, statementMills, creditMills }: ReturnType<typeof growthCostSources>) {
+  return (BigInt(reportedMills) + BigInt(statementMills) - BigInt(creditMills)) * 1_000_000n;
 }
 
 export function readGrowthCostSources() {
