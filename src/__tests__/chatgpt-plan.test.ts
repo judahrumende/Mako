@@ -6,6 +6,7 @@ import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer, dashboardLaunchUrl } from "../dashboard/server.js";
 import { createDatabase } from "../state/database.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import { work } from "../agent/worker.js";
 import { setUnattended } from "../local-config.js";
 
@@ -245,6 +246,12 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     } finally {
       ledger.close();
     }
+    expect(await work("chief-of-staff", false, { requestId: "carried-hold", prompt: "Check the hold." }))
+      .toMatchObject({ state: "failed", error: "OpenAI API monthly spending limit reached." });
+    for (const attempt of [initial.attempts[0], fallback.attempts[1]]) {
+      await agentOperation("chief-of-staff", "reconcile", { attemptId: attempt.id, currency: "USD", costNanos: 7500,
+        statementLine: `fixture-${attempt.id}` });
+    }
     await page.goto(`${origin}/chief?new=1`);
     await page.locator("#chief-model-trigger").click();
     await page.getByRole("radio", { name: "GPT-6 Luna · OpenAI API · None" }).click();
@@ -296,6 +303,7 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await picker.click();
     await alternate.click();
     await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Sources", exact: true }).click();
     await page.getByRole("tab", { name: "Home", exact: true }).click();
     expect(await composer.inputValue()).toBe("Review the model selection.");

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
@@ -79,6 +80,7 @@ export function recordConnectionCheck(directory: string, provider: ProviderId, c
 }
 
 export async function checkCredential(key: string, transport = fetch) {
+  requireOnline();
   if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Invalid OpenRouter key.");
   const response = await transport("https://openrouter.ai/api/v1/key", {
     headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000), redirect: "error",
