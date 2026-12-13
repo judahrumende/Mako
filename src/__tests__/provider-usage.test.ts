@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
-import { jobAttempts, readUsage, reconcileUsage, usageToReview } from "../state/provider-usage.js";
+import { jobAttempts, ProviderUsageLedger, readUsage, reconcileUsage, usageToReview } from "../state/provider-usage.js";
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -28,6 +28,137 @@ afterEach(() => {
 });
 
 const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
+
+const confirm = (expectedRevision: number, monthlyUsdCents: number) => confirmOperatingMandate({
+  confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision,
+  terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+    openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+    monthlyAudCents: 0, monthlyUsdCents, reserveAudCents: 0, growthPercent: 0 },
+});
+
+it("shares the last request between Jobs and their helpers after reopening the fleet", async () => {
+  confirm(0, 500);
+  const calls: string[] = [];
+  function open(id: string) {
+    const directory = path.join(home, "agents", id);
+    mkdirSync(directory, { recursive: true });
+    const db = createDatabase(path.join(directory, "state.db"));
+    const jobId = new JobStore(db.raw).enqueue("Review the local fixture.");
+    const inference = createOpenRouter({ db: db.raw, jobId, apiKey: "fixture", dailyLimitNanos: 9_000_000_000,
+      lifetimeLimitNanos: 10_000_000_000, requestCeilingNanos: 5_000_000_000, boundRequestCost: true,
+      transport: async () => {
+        calls.push(id);
+        return Response.json({ id, model: OPENROUTER_MODEL, usage: { prompt_tokens: 40, completion_tokens: 5, cost: 4 },
+          choices: [{ message: { content: "Done." }, finish_reason: "stop" }] });
+      } });
+    return { db, inference, jobId };
+  }
+  const chief = open("chief-of-staff");
+  const worker = open("analyst");
+  try {
+    const race = await Promise.allSettled([chief.inference.chat(messages),
+      worker.inference.chat(messages, { purpose: "subagent:review" })]);
+    expect(race.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(jobAttempts(worker.db.raw, worker.jobId)).toEqual([]);
+    expect(calls).toEqual(["chief-of-staff"]);
+  } finally {
+    chief.db.close();
+    worker.db.close();
+  }
+  const next = open("analyst");
+  try {
+    expect(next.inference.boundedModel?.().remainingAllowanceNanos).toBe(1_000_000_000);
+    confirm(1, 0);
+    expect(next.inference.boundedModel?.().remainingAllowanceNanos).toBe(0);
+    await expect(next.inference.chat(messages)).rejects.toMatchObject({ kind: "auth" });
+    expect(calls).toEqual(["chief-of-staff"]);
+  } finally { next.db.close(); }
+});
+
+it("does not refresh the narrower agent allowance while a prior period request is still pending", () => {
+  confirm(0, 500);
+  const db = createDatabase(":memory:");
+  try {
+    const ledger = new ProviderUsageLedger(db.raw);
+    ledger.reserve(() => ({ reservation: {
+      id: "prior", startedAt: "2020-01-01T00:00:00Z", purpose: "subagent:review",
+      provider: "openai", model: "gpt-6-luna", reservedCostNanos: 1_000_000, reservedTokens: 100,
+    }, value: null }), true);
+    const model = createOpenAi({ db: db.raw }, { monthlyLimitNanos: 1_000_000, maxRequestNanos: 1_000_000 });
+    expect(model.boundedModel?.().remainingAllowanceNanos).toBe(0);
+    ledger.reject("prior");
+    expect(model.boundedModel?.().remainingAllowanceNanos).toBe(1_000_000);
+  } finally { db.close(); }
+});
+
+it("holds a pending Job through restart and replaces its reservation once after reconciliation", async () => {
+  confirm(0, 500);
+  const directory = path.join(home, "agents", "analyst");
+  mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, "state.db");
+  const first = createDatabase(file);
+  try {
+    const jobId = new JobStore(first.raw).enqueue("Review.");
+    new ProviderUsageLedger(first.raw).reserve(() => ({ reservation: {
+      id: "interrupted", jobId, startedAt: new Date().toISOString(), purpose: "subagent:review",
+      provider: "openai", model: "gpt-6-luna", reservedCostNanos: 5_000_000_000, reservedTokens: 100,
+    }, value: null }), true);
+  } finally { first.close(); }
+  const resumed = createDatabase(file);
+  const chief = createDatabase(":memory:");
+  try {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 429 }));
+    const inference = createOpenRouter({ db: chief.raw, apiKey: "fixture", dailyLimitNanos: 5_000_000_000,
+      lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 1_000_000_000, boundRequestCost: true, transport });
+    await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "auth" });
+    expect(transport).not.toHaveBeenCalled();
+    reconcileUsage(resumed.raw, "interrupted", 4_000_000_000);
+    expect(() => reconcileUsage(resumed.raw, "interrupted", 0)).toThrow();
+    expect(inference.boundedModel?.().remainingAllowanceNanos).toBe(1_000_000_000);
+    await expect(inference.chat(messages)).rejects.toMatchObject({ reason: "definitive-throttle" });
+    expect(transport).toHaveBeenCalledOnce();
+  } finally {
+    resumed.close();
+    chief.close();
+  }
+});
+
+it("does not free a paid helper reservation on a smaller OpenAI estimate", async () => {
+  confirm(0, 500);
+  const db = createDatabase(":memory:");
+  const generations: string[] = [];
+  try {
+    const transport: typeof fetch = async url => {
+      if (String(url).endsWith("/input_tokens")) return Response.json({ input_tokens: 40 });
+      generations.push(String(url));
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+        id: "helper", model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+        output: [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
+      } })}\n\n`);
+    };
+    const context = { db: db.raw, jobId: new JobStore(db.raw).enqueue("Review."), transport };
+    const limits = { monthlyLimitNanos: 10_000_000_000, maxRequestNanos: 1_029_000 };
+    const inference = createOpenAi(context, limits);
+    await inference.chat(messages, { purpose: "subagent:review" });
+    expect(jobAttempts(db.raw, context.jobId)).toMatchObject([{ costNanos: 7500, reservedCostNanos: 1_029_000 }]);
+    expect(inference.boundedModel?.().remainingAllowanceNanos).toBe(4_998_971_000);
+    const worker = createOpenAi(context, { ...limits, approvedPlanLimitNanos: 1_029_000 });
+    expect(worker.boundedModel?.().remainingAllowanceNanos).toBe(0);
+    await expect(worker.chat(messages, { maxTokens: 16 })).rejects.toMatchObject({ kind: "budget" });
+    expect(generations).toHaveLength(1);
+  } finally { db.close(); }
+});
+
+it("bounds an ordinary Job by the reserved request even without workspace tools", async () => {
+  const db = createDatabase(":memory:");
+  try {
+    const transport = vi.fn<typeof fetch>();
+    const inference = createOpenRouter({ db: db.raw, apiKey: "fixture", dailyLimitNanos: 10_000_000,
+      lifetimeLimitNanos: 10_000_000, requestCeilingNanos: 1000, transport });
+    await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "budget" });
+    expect(transport).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
 
 it("shares pending USD reservations across agents and releases a definitive rejection", async () => {
   confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,

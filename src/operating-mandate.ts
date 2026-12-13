@@ -152,9 +152,8 @@ export function requireMandate(...requirements: Requirement[]) {
 
 type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
 
-function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
+export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database) {
   if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  const now = Date.now();
   let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
   if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
@@ -165,7 +164,8 @@ function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Datab
     const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
     try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
   }
-  return nanos;
+  if (!Number.isSafeInteger(nanos) || nanos < 0) throw new Error("Unverified USD commitments.");
+  return Math.max(0, terms.monthlyUsdCents * 10_000_000 - nanos);
 }
 
 export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number | null) => void) => T,
@@ -176,14 +176,14 @@ export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (c
     return db.transaction(() => {
       const [decision] = decisions(db);
       return reserve(nanos => {
-        let total;
+        let remaining;
         try {
           if (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0) throw new Error("Unverified reservation.");
-          total = monthlyUsdCommitments(business(), current) + nanos;
+          remaining = remainingFleetUsdNanos(decision.terms, business(), Date.now(), current);
         } catch {
           throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
         }
-        if (!Number.isSafeInteger(total) || total > decision.terms.monthlyUsdCents * 10_000_000) {
+        if (nanos > remaining) {
           throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
         }
       });

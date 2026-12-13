@@ -9,6 +9,10 @@ const readInterval = 10_000;
 const financeInterval = 30_000;
 const countLabel = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const money = cents => Number.isFinite(cents) ? aud(cents) : "Unavailable";
+const usdFormat = new Intl.NumberFormat(undefined, {
+  style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 9,
+});
+const usd = nanos => Number.isFinite(nanos) ? usdFormat.format(nanos / 1_000_000_000) : "Unavailable";
 const status = (label, state, mark) => {
   const node = el("span", "ac-status", el("span", `ac-mark ${mark}`, ""), label);
   node.dataset.state = state;
@@ -49,11 +53,21 @@ function commercialPanel() {
     return { id, title, body, node, heading: node.querySelector("summary") };
   });
   const notice = meta("Checking commercial readiness…");
-  const node = disclosure("Commercial readiness", notice, ...sections.map(section => section.node));
+  const limits = stack();
+  const node = disclosure("Commercial readiness", notice, limits, ...sections.map(section => section.node));
   function render(capabilities) {
     notice.textContent = capabilities
       ? "Manual steps require the Owner. These checks do not authorise spending, contact or delivery."
       : "Commercial readiness unavailable. Home will check again automatically.";
+    const spending = capabilities?.research?.spending;
+    limits.hidden = !spending;
+    if (spending) {
+      limits.replaceChildren(
+        label(`Fleet remaining this UTC month · ${money(spending.remainingAudCents)} · ${usd(spending.remainingUsdNanos)}`),
+        meta(`Available for purchases · ${money(spending.availableAudCents)} · Protected reserve · ${money(spending.protectedAudCents)}`),
+        meta(`Chief API remaining · ${usd(spending.chiefRemainingNanos)} · Per request · ${usd(spending.chiefRequestNanos)}`),
+      );
+    }
     for (const section of sections) {
       const stage = capabilities?.[section.id];
       if (!stage && section.node.contains(document.activeElement)) node.querySelector("summary").focus();

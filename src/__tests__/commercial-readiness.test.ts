@@ -108,6 +108,53 @@ it("distinguishes supervised bank settlement from unattended operation without r
   expect(provider).not.toHaveBeenCalled();
 });
 
+it("shows the mandate before funding without treating an unreadable ledger as empty", async () => {
+  mandate();
+  expect((await capabilities()).research.spending).toMatchObject({
+    remainingAudCents: 2000, availableAudCents: 0, protectedAudCents: 1000, remainingUsdNanos: 5_000_000_000,
+  });
+  const file = path.join(home, "manual-finance.db");
+  expect(fs.existsSync(file)).toBe(false);
+  fs.writeFileSync(file, "unavailable");
+  expect((await capabilities()).research.spending).toMatchObject({
+    remainingAudCents: null, availableAudCents: null, protectedAudCents: null, remainingUsdNanos: 5_000_000_000,
+  });
+});
+
+it("shows separate UTC allowances, the tighter reserve and the smallest affordable Chief request", async () => {
+  const now = Date.now();
+  privateWrite("chatgpt-session.json", JSON.stringify({
+    clientId: "local", subject: "owner", email: "owner@example.org", accessToken: "fixture-secret",
+    refreshToken: "token", idToken: "id", expiresAt: now + day, model: "gpt-6.2-sol",
+    scopes: ["chatgpt.tokens.use.direct"], checkedAt: now, refreshedAt: now,
+  }));
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Research", provider: "openai" });
+  const worker = await createConfiguredAgent({ id: "analyst", name: "Analyst", instructions: "Review", openRouterKey: "fixture-secret" });
+  await manualPayments(null, { ...budget, seedCents: 3000, reserveCents: 1500 });
+  mandate();
+  withFinance(finance => {
+    finance.propose({ id: "data", agent: "analyst", merchant: "Data shop", checkout: "https://example.com/checkout",
+      reason: "Data for an audit", amountCents: 800, expectedRevenueCents: 2000 });
+    finance.decide("data", "approved");
+  });
+  expect((await capabilities()).research.spending).toMatchObject({
+    remainingUsdNanos: 5_000_000_000, chiefRequestNanos: 20_000_000,
+    remainingAudCents: 1200, availableAudCents: 700, protectedAudCents: 1500,
+  });
+  const db = new Database(stateFile(worker));
+  try {
+    new ProviderUsageLedger(db).reserve(() => ({ reservation: { id: "held", startedAt: new Date(now).toISOString(),
+      purpose: "subagent:review", provider: "openrouter", model: "fixture", reservedCostNanos: 4_999_992_000,
+      reservedTokens: null }, value: null }), true);
+  } finally { db.close(); }
+  const { research } = await capabilities();
+  expect(research.spending).toMatchObject({ remainingUsdNanos: 8000, chiefRequestNanos: 8000, remainingAudCents: 1200 });
+  expect(research.checks).toContainEqual(expect.objectContaining({
+    source: "Fleet USD allowance", reason: expect.stringContaining("cannot cover"),
+  }));
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it("rechecks Chief research authority, allowance, runtime and access independently of banking", async () => {
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
