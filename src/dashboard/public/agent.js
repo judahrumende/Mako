@@ -1,4 +1,5 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
+import { action, meta, stack } from "./workspace-library.js";
 import { jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
 import { executionPresentation } from "./workspace-run-activity.js";
 import { copyJob, downloadJob, renderJobDraft, workerProposal } from "./job-export.js";
@@ -367,15 +368,59 @@ async function changeAgent(action, payload) {
   }
 }
 
+const pauseStatus = meta("");
+pauseStatus.setAttribute("role", "status");
+const pauseFeedback = meta("");
+pauseFeedback.setAttribute("role", "alert");
+const agentPause = $("#agent-pause");
+const businessPause = action("", () => changePause("business"));
+const recovery = action("Resume after review", () => changePause("recovery"));
+const controls = element("div", undefined, "ws-actions");
+controls.append(agentPause, businessPause, recovery);
+$(".agent-page-heading").append(stack(pauseStatus,
+  meta("Pausing stops new commitments. Work already underway may finish or incur charges."), controls, pauseFeedback));
+let pauses;
+let savingPause = false;
+
+function renderPauses(agent) {
+  pauses = agent.pauses;
+  const reasons = [pauses.fleet && "fleet", pauses.agent && "agent", pauses.business && "Business", pauses.recovery].filter(Boolean);
+  pauseStatus.textContent = reasons.length ? `Paused: ${reasons.join(", ")}` : "No active pauses";
+  agentPause.textContent = pauses.agent ? "Resume jobs" : "Pause future jobs";
+  businessPause.hidden = agent.id === "chief-of-staff";
+  businessPause.textContent = pauses.business ? "Resume Business" : "Pause Business";
+  recovery.hidden = !pauses.recovery || agent.reviews.length > 0 || agent.unresolvedUsage;
+  controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", String(savingPause)));
+}
+
+agentPause.onclick = () => {
+  if (!savingPause && (pauses.agent || confirm("Pause future jobs? A job already working may finish and incur a charge."))) {
+    void changePause("agent");
+  }
+};
+
+async function changePause(scope) {
+  if (!pauses || savingPause) return;
+  const target = !pauses[scope];
+  savingPause = true;
+  pauseFeedback.textContent = "";
+  controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", "true"));
+  try {
+    await operation(target ? "pause" : "resume", { scope });
+    if (!await loadAgent() || Boolean(pauses[scope]) !== target) throw new Error();
+    if (scope === "recovery") agentPause.focus({ preventScroll: true });
+  } catch {
+    pauseFeedback.textContent = "Pause change unconfirmed. Reload to check the saved state.";
+  } finally {
+    savingPause = false;
+    controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", "false"));
+  }
+}
+
 function renderReviews(agent) {
   const list = $("#review-items");
   list.replaceChildren();
-  $("#agent-pause").textContent = agent.state === "paused" ? "Resume jobs" : "Pause future jobs";
-  $("#agent-pause").onclick = () => {
-    if (agent.state === "paused" || confirm("Pause future jobs? A job already working may finish and incur a charge.")) {
-      void changeAgent(agent.state === "paused" ? "resume" : "pause", {});
-    }
-  };
+  renderPauses(agent);
   for (const job of agent.reviews) {
     const row = element("div");
     row.append(element("strong", job.prompt));

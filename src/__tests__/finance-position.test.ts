@@ -20,6 +20,7 @@ import { agentDirectory, createConfiguredAgent, stateFile } from "../local-confi
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { reconcileUsage, remainingMonthlyAllowance } from "../state/provider-usage.js";
+import { pauseFleet } from "../state/fleet-state.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 
 let home: string;
@@ -227,6 +228,58 @@ it("matches legacy reservations only to a unique statement time and protects the
   expect((await position()).providerExpenses).toMatchObject({ unmatched: 3, tools: {
     reservedMills: 48, statementMills: 18, creditMills: 3, research: { statementMills: 18, creditMills: 3 },
   } });
+});
+
+it.each(["fleet", "Chief"])("respects a %s pause when recovering a project key from an outstanding read", async scope => {
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  const actualFetch = fetch;
+  const { origin } = new URL(url);
+  async function pause(paused: boolean) {
+    if (scope === "fleet") return pauseFleet(paused);
+    const response = await actualFetch(`${origin}/api/agents/${agent}/${paused ? "pause" : "resume"}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+    });
+    expect(response.status).toBe(200);
+  }
+  const now = Date.now();
+  const sessionId = "trs_original";
+  const email = "fixture@composio.agentmail.to";
+  const mailbox = { id: `${email}.fixture`, email, expiresAt: now + 86400000 };
+  privateWrite("business-mcp.json", JSON.stringify({ key: "original", userId: "archipelago_fixture",
+    sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
+    mailbox, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(now).toISOString(),
+    inboxBills: [{ sessionId, logId: "log_read", mailboxId: mailbox.id, started: now, finished: now,
+      reserved: 0, actual: null, recovered: false }],
+  }));
+  const keys: (string | null)[] = [];
+  let pauseDuringLookup = false;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    keys.push(new Headers(init?.headers).get("x-api-key"));
+    expect(String(input)).toBe("https://backend.composio.dev/api/v3.1/logs/tool_execution/log_read");
+    if (pauseDuringLookup) await pause(true);
+    return Response.json({ id: "log_read", timestamp: new Date(now).toISOString(), type: "tool.execution",
+      status: "success", metadata: { credential_source: "instant_account", session_id: sessionId, instant_charge: "0" } });
+  });
+  const recover = () => salesService({ action: "connect-business", key: "replacement" });
+  const savedKey = () => JSON.parse(fs.readFileSync(path.join(home, "business-mcp.json"), "utf8")).key;
+  await pause(true);
+  await expect(recover()).rejects.toMatchObject({ status: 403 });
+  expect(keys).toEqual([]);
+  expect(savedKey()).toBe("original");
+  await pause(false);
+  pauseDuringLookup = true;
+  await expect(recover()).rejects.toMatchObject({ status: 403 });
+  expect(keys).toEqual(["replacement"]);
+  expect(savedKey()).toBe("original");
+  pauseDuringLookup = false;
+  await pause(false);
+  await expect(recover()).resolves.toMatchObject({ allowanceMills: 0, reservedMills: 0, unreportedReadCalls: 1 });
+  expect(savedKey()).toBe("replacement");
+  await pause(true);
+  await expect(salesService({ action: "reconcile-inbox-cost" })).resolves.toMatchObject({ unreportedReadCalls: 0 });
+  expect(keys).toEqual(["replacement", "replacement", "replacement"]);
 });
 
 it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {

@@ -1,12 +1,13 @@
 import type Database from "better-sqlite3";
+import { agreementForReply, requireCurrentAgreement } from "./sales-agreement.js";
 import type { ReportOrder } from "./orders.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
-import { requireMandate } from "./operating-mandate.js";
+import { requireChiefDispatch } from "./operating-mandate.js";
 import { withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
-  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
+  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
 } from "./sales-store.js";
 
@@ -42,9 +43,10 @@ export function approvedSalesOrder(input: {
           (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId)) !== inputFingerprint) {
         throw new Error("This reply already accepted an order with different terms or files.");
       }
+      requireCurrentAgreement(db, existing);
       return { lead, acceptance: existing };
     }
-    requireMandate({ auditCents: offer.amountCents });
+    requireChiefDispatch({ auditCents: offer.amountCents });
     if (terms.period !== null && terms.period !== new Date().toISOString().slice(0, 7)) {
       throw new Error("Issue the monitoring comparison in its agreed UTC calendar month.");
     }
@@ -73,12 +75,13 @@ export function approvedSalesOrder(input: {
     }
     if (terms.period && history.some(order => order.period === terms.period)) throw new Error("This monitoring month already has an accepted offer.");
     const key = previous ? JSON.stringify([id, replyId]) : id;
-    const orderId = `sale-${digest(key).slice(0, 24)}`;
-    const acceptance = { ...terms, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
+    const orderId = salesOrderId(key);
+    const agreement = agreementForReply(db, reply, terms, input.currency ?? "USD", version);
+    const acceptance = { ...terms, ...agreement, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
       contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest };
-    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest)
-      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest)`).run(acceptance);
+    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest,quoteId,agreementText)
+      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest,@quoteId,@agreementText)`).run(acceptance);
     const demand = demandStore(db);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
     const activeTest = demand.current();
@@ -124,6 +127,7 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
       db.prepare("UPDATE sales_orders SET inputFingerprint=? WHERE orderId=? AND inputFingerprint IS NULL").run(order.catalog.inputFingerprint, order.id);
       return lead;
     }
+    const agreement = requireCurrentAgreement(db, acceptance);
     const identity = invoiceIdentity(currentBilling(), order.amountCents, order.recipient, acceptance.acceptedAt);
     db.prepare("UPDATE sales_orders SET issuedAt=?,invoiceIdentity=?,gstCents=? WHERE orderId=?").run(Date.now(), identity.text, identity.gstCents, order.id);
     db.prepare("UPDATE sales_leads SET stage='invoiced',acceptedReplyId=?,orderId=? WHERE id=? AND stage IN ('qualified','invoiced')")
@@ -133,7 +137,7 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
     const description = acceptance.offer === "audit" ? "supplier price-change audit" : `prepaid monitoring month (${acceptance.period}, UTC) for one comparison`;
     const body = `${identity.text}Thank you for confirming the agreed ${description}.\n\nInvoice ${order.invoiceId}\nAmount due: AUD $${(order.amountCents / 100).toFixed(2)}\nBank: Westpac\nAccount name: ${order.bank.name}\nBSB: ${order.bank.bsb}\nAccount number: ${order.bank.accountNumber}\nPayment reference: ${order.invoiceId}\n\nWe will prepare the verified report after the matching bank deposit is confirmed.`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,orderId,kind,paymentRoute) VALUES (?,?,?,?,'draft',?,?,?,'invoice','bank')")
-      .run(orderMessageId(db, acceptance, "invoice"), id, subject, body, Date.now(), replyId, order.id);
+      .run(orderMessageId(db, acceptance, "invoice"), id, subject, `${body}\n\n${agreement}`, Date.now(), replyId, order.id);
     return requireLead(db, id);
   }).immediate());
 }
@@ -165,7 +169,9 @@ export function invoiceDraftsMatch(billing: BusinessIdentity) {
 export function requireInvoiceIdentity(db: Database.Database, message: Message) {
   const order = matchingInvoiceOrder(db, message, currentBilling());
   if (!order) throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
-  return order;
+  const terms = requireCurrentAgreement(db, order);
+  if (!message.body.endsWith(`\n\n${terms}`)) throw new Error("Review the invoice terms before sending.");
+  return { ...order, agreementText: terms };
 }
 
 export function salesInvoiceDraft(id: string) {
@@ -210,7 +216,7 @@ export function setSalesCardInvoice(id: string, checkout: { reference: string; u
     if (!message || message.kind !== "invoice") throw new Error("Choose the unsent invoice draft.");
     const order = requireInvoiceIdentity(db, message);
     if (order.amountCents !== checkout.amountCents) throw new Error("Checkout must match the unsent invoice.");
-    const body = `${order.invoiceIdentity}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.`;
+    const body = `${order.invoiceIdentity}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.\n\n${order.agreementText}`;
     db.prepare("UPDATE sales_messages SET body=?,paymentRoute='card',cardReference=?,checkoutUrl=? WHERE id=? AND state='draft'")
       .run(body, checkout.reference, checkout.url, id);
     return { ...message, body, paymentRoute: "card", cardReference: checkout.reference, checkoutUrl: checkout.url };
@@ -254,6 +260,7 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
     if (!order || lead.stage !== "invoiced" || !lead.email) throw new Error("Choose the original paid customer order.");
+    requireCurrentAgreement(db, order);
     const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
       ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
     if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");

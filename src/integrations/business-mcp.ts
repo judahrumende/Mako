@@ -184,6 +184,7 @@ async function withSession<T>(
 
 export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: { id: string } | { name: string };
+  beforeDispatch: () => void;
   accountRead: (billing: ReadBilling) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
@@ -228,6 +229,7 @@ export async function connectBusinessMcp(key: string, verification?: {
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
         const started = Date.now(), reference = randomUUID();
+        verification.beforeDispatch();
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;
@@ -243,7 +245,8 @@ export async function connectBusinessMcp(key: string, verification?: {
       }
     }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));
-  } catch {
+  } catch (error) {
+    if (error instanceof MandateError) throw error;
     const expected = verification?.expectedInbox;
     if (previous?.key === key) projectFailure(previous, expected && ("id" in expected ? expected.id : expected.name), rejected);
     throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");
@@ -319,15 +322,17 @@ export function currentBusinessExecution<T extends Execution>(outstanding: T[]) 
   return outstanding.find(entry => entry.sessionId === sessionId);
 }
 
-export async function recoverBusinessKey(key: string, execution: Execution) {
+export async function recoverBusinessKey(key: string, execution: Execution, authorize: () => void) {
   const saved = connection();
   if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
   const replacement = { ...saved, key, billingAccount: project(saved) };
+  authorize();
   try {
     await inboxExecutionLog(replacement, execution);
   } catch {
     throw new Error("Could not verify the original inbox log. Check the Composio project key.");
   }
+  authorize();
   privateWrite(storage, JSON.stringify(replacement));
 }
 

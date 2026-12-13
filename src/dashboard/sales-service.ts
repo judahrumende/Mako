@@ -2,13 +2,15 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
+import { readSales } from "../sales-store.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, releaseUndispatchedMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
-  salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, recordDemandEvidence,
+  salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, replaceSalesDraft, staleOffer, recordDemandEvidence,
   salesDemandHistory, salesDemandAttribution, salesOutcomes,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
@@ -24,7 +26,7 @@ import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
 import { customerRecords } from "../customer-records.js";
 import { readFinancePayments, withFinance, withFinanceDatabase } from "../manual-finance.js";
-import { MandateError } from "../operating-mandate.js";
+import { MandateError, requireChiefDispatch } from "../operating-mandate.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
@@ -91,7 +93,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const id = salesText(input.id, "message ID", 80);
   const account = chooseMailbox(salesMailAccount(id));
   const draft = unconfirmedSalesMail(id, account.email);
-  if (draft.orderId) await records.order({ leadId: draft.leadId, orderId: draft.orderId });
+  if (draft.orderId && draft.kind !== "quote") await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
   const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
@@ -155,7 +157,11 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     const outgoing = {
       to: draft.to, subject: draft.subject, body: draft.body,
       beforeSend() {
-        draft.beforeSend();
+        try { draft.beforeSend(); }
+        catch (error) {
+          if (error instanceof AgreementReview) throw new MandateError(error.message);
+          throw error;
+        }
         if (payment && !readFinancePayments(finance => finance.exactPayment(payment))) {
           throw new MandateError("Check the report payment and any card verification before sending.");
         }
@@ -210,7 +216,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     throw new Error("Confirm the smaller audit's exact supplier, unit and row limit.");
   }
   if (contract && contract.currency !== currency) throw new Error("The approved contract and invoice currency must match.");
-  if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope and price.");
+  if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope, price and terms.");
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   const files = supplierFiles(input);
@@ -242,6 +248,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 export async function salesTick() {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
+    try { requireChiefDispatch(); } catch { return; }
     await discoverSalesLeads(lease).catch(() => {});
     await checkReplies(lease).catch(() => {});
   });
@@ -252,7 +259,17 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (query?.has("history")) return records.history(salesText(query.get("history"), "lead ID", 80));
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
-    const leads = salesLeads(offset, query?.get("lead") ?? undefined);
+    const page = salesLeads(offset, query?.get("lead") ?? undefined);
+    const leads = readSales(db => page.map(lead => ({
+      ...lead, messages: lead.messages.map(message => message.state === "draft" && staleOffer(message)
+        ? { ...message, staleOffer: true } : message),
+      orderHistory: lead.orderHistory.map(order => {
+        const history = agreementHistory(db, order);
+        const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
+        return { ...order, ...history, agreementStatus: acceptedAgreement(order).status,
+          renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
+      }),
+    }))) ?? [];
     const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
     const orders = history.size ? (await reports.list()).flatMap(order => {
       const leadId = history.get(order.id);
@@ -263,7 +280,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     try {
       const config = loadAgent(agentDirectory(chiefId));
       chiefConfigured = true;
-      automatic = canRunUnattended(config) && !fleetPaused();
+      requireChiefDispatch();
+      automatic = canRunUnattended(config);
     } catch {}
     const business = businessSalesStatus();
     const gmail = mailStatus();
@@ -343,6 +361,13 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
+    if (input.action === "replace-draft") return replaceSalesDraft(id, salesText(input.draftId, "draft ID", 80));
+    if (input.action === "draft-renewal" || input.action === "renew-agreement") {
+      const orderId = salesText(input.orderId, "order ID", 64);
+      if (input.action === "draft-renewal") return renewAgreement(id, orderId);
+      if (input.approved !== true) throw new Error("Confirm the buyer agreed to the updated terms.");
+      return renewAgreement(id, orderId, salesText(input.replyId, "buyer reply ID", 200));
+    }
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");
       return repeatSalesDraft(id, salesOfferTerms(input.offer, input.period), catalogCurrency(input.currency));

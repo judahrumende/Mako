@@ -12,7 +12,8 @@ import { JobStore } from "../state/jobs.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
-import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, qualifySalesLead } from "../sales.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, salesLead } from "../sales.js";
+import { salesService } from "../dashboard/sales-service.js";
 
 let home: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -148,6 +149,42 @@ function installLegacyDecision({ version = 1, terms = JSON.stringify(first.terms
   }
 }
 
+it("replaces only undispatched legacy offers and requires approval of the new quote", async () => {
+  const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  for (const sent of [false, true]) {
+    const name = sent ? "uncertain" : "unsent";
+    const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    const draft = defaultSalesDraft(lead.id, "AUD");
+    const account = "owner@example.org";
+    if (sent) {
+      claimSalesMail(draft.id, account, true);
+      finishSalesMail(draft.id);
+    }
+    const db = new Database(path.join(home, "sales.db"));
+    try { db.prepare("UPDATE sales_messages SET body=? WHERE id=?").run("We offer a fixed-scope supplier price-change audit for AUD $299.00.", draft.id); }
+    finally { db.close(); }
+    const original = salesLead(lead.id).messages;
+    expect(() => claimSalesMail(draft.id, account, true)).toThrow();
+    const request = { action: "replace-draft", id: lead.id, draftId: draft.id };
+    if (sent) {
+      await expect(salesService(request)).rejects.toThrow();
+      expect(salesLead(lead.id).messages).toEqual(original);
+      continue;
+    }
+    await salesService(request);
+    const [replacement] = salesLead(lead.id).messages;
+    expect(replacement.id).not.toBe(draft.id);
+    expect(replacement.state).toBe("draft");
+    expect(replacement.body).toContain("AUD currency");
+    expect(replacement.body).toContain(`I accept quote ${replacement.id}`);
+    expect(() => claimSalesMail(draft.id, account, true)).toThrow();
+    expect(() => claimSalesMail(replacement.id, account, false)).toThrow();
+    expect(claimSalesMail(replacement.id, account, true).body).toBe(replacement.body);
+  }
+});
+
 it("does not treat a Chief's freeform or conflicting price as the approved AUD 299 offer", async () => {
   const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
   expect((await post({ ...first, terms })).status).toBe(200);
@@ -158,10 +195,9 @@ it("does not treat a Chief's freeform or conflicting price as the approved AUD 2
   };
   const valid = defaultSalesDraft(customer("approved"));
   const cheaper = draftSalesMail(customer("cheaper"), "Audit", "We can do this audit for AUD $99.");
-  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
   const conflicting = draftSalesMail(customer("conflict"), "Supplier price-change audit",
     `${valid.body.replace("with approved.", "with conflict.")}\nActually AUD $99.`, undefined,
-    { currency: "USD", version: "standard", expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
+    { currency: "USD", version: "standard" });
   for (const draft of [cheaper, conflicting]) {
     expect(() => claimSalesMail(draft.id, "owner@example.org", true)).toThrow(/revision 1.*AUD 299/);
   }
@@ -182,6 +218,38 @@ it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i 
       otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: 160 });
     expect(finance.cashCapital().capital).toMatchObject({ growthAllocationCents: expected, growthAvailableCents: expected });
   });
+});
+
+it("rechecks Owner pauses at mail dispatch and purchase approval, not when recording an existing payment", async () => {
+  for (const id of ["alpha", "beta", "chief-of-staff"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review work.", openRouterKey: "fixture" });
+  }
+  const change = async (path: string, body: object) => {
+    const response = await fetch(`${origin}/api/${path}`, { method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect(response.status).toBe(200);
+  };
+  const { lead } = addSalesLead({ organization: "Approved", sourceUrl: "https://approved.example.org", evidence: "Requested audit" });
+  qualifySalesLead(lead.id, "buyer@example.org", "Buyer requested an offer");
+  const mail = claimSalesMail(defaultSalesDraft(lead.id).id, "owner@example.org", true);
+  withFinance(finance => {
+    finance.saveBudget({ seedCents: 5000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    for (const agent of ["alpha", "beta"]) finance.propose({ id: agent, agent, merchant: "Data shop",
+      checkout: "https://example.com/checkout", reason: "Data for an audit", amountCents: 800, expectedRevenueCents: 2000 });
+  });
+  await change("agents/alpha/pause", { scope: "business" });
+  const approve = (id: string) => withFinance(finance => finance.decide(id, "approved"));
+  expect(() => approve("alpha")).toThrow(/Business paused/i);
+  expect(approve("beta").status).toBe("approved");
+  await change("agents/chief-of-staff/pause", {});
+  expect(mail.beforeSend).toThrow(/Agent paused/i);
+  await change("fleet/pause", { paused: true });
+  await change("agents/chief-of-staff/resume", {});
+  expect(mail.beforeSend).toThrow(/Fleet paused/i);
+  expect(withFinance(finance => finance.decide("beta", "paid", 800)).status).toBe("paid");
+  await change("fleet/pause", { paused: false });
+  expect(mail.beforeSend).not.toThrow();
+  expect(() => approve("alpha")).toThrow(/Business paused/i);
 });
 
 it("counts prior approvals and payments across agents and mandate revisions", async () => {
