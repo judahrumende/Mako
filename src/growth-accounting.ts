@@ -92,15 +92,34 @@ function workerChargeFingerprint(charges: ModelCharges) {
     ({ attemptId, provider, startedAt, jobId, actualNanos }) => [attemptId, provider, startedAt, jobId, actualNanos])));
 }
 
+function workerSource({ attemptId, provider, startedAt, jobId }: ModelCharges[number]) {
+  return sourceHash(JSON.stringify([attemptId, provider, startedAt, jobId]));
+}
+
 function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation | undefined) {
   const prior = db.prepare<[string], {
-    totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null;
+    totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null; sources: string | null;
   }>(`
     SELECT totalCents, json_extract(review,'$.usdRateCents') AS rate, json_extract(review,'$.sourceFingerprint') AS fleet,
-      json_extract(review,'$.workerFingerprint') AS fingerprint, json_extract(review,'$.credits') AS credits
+      json_extract(review,'$.workerFingerprint') AS fingerprint, json_extract(review,'$.credits') AS credits,
+      json_extract(review,'$.workerSources') AS sources
     FROM worker_cost_adjustments WHERE jobId=? ORDER BY id DESC LIMIT 1
   `).get(worker.jobId);
   if (!prior || prior.totalCents !== worker.actualCents) return null;
+  if (prior.sources) {
+    const sources: unknown = JSON.parse(prior.sources);
+    if (!Array.isArray(sources)) throw new Error("Worker charge evidence changed.");
+    const current = new Map(charges.map(charge => [workerSource(charge), charge]));
+    const previous = sources.map(({ source, actualNanos, creditNanos }) => {
+      const charge = current.get(source);
+      if (!charge || (actualNanos !== null && actualNanos !== charge.actualNanos) ||
+          (creditNanos !== 0 && creditNanos !== charge.creditNanos)) {
+        throw new Error("Worker charge evidence changed.");
+      }
+      return { ...charge, costNanos: creditNanos === 0 ? charge.actualNanos : charge.costNanos };
+    });
+    return modelTotals(previous, prior.rate)?.net;
+  }
   if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint ? modelTotals(charges, prior.rate)?.net : null;
   const credits: unknown = prior.credits && JSON.parse(prior.credits);
   if (prior.fingerprint !== workerChargeFingerprint(charges) || !Array.isArray(credits) || credits.length !== charges.length ||
@@ -448,8 +467,9 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
         }
       }
       if (actualCents !== worker.actualCents) {
-        const audit = charges ? { ...review, workerFingerprint: workerChargeFingerprint(charges),
-          credits: charges.map(charge => charge.creditNanos) } : review;
+        const audit = charges ? { ...review, workerSources: charges.map(charge => ({
+          source: workerSource(charge), actualNanos: charge.actualNanos, creditNanos: charge.creditNanos,
+        })) } : review;
         db.prepare(`INSERT INTO worker_cost_adjustments (jobId,totalCents,deltaCents,priorEvidence,evidence,review,at)
           VALUES (?,?,?,?,?,?,?)`).run(worker.jobId, actualCents, actualCents - worker.actualCents,
           worker.evidence, evidence, audit ? JSON.stringify(audit) : null, Date.now());

@@ -426,7 +426,9 @@ async function paidReport(billed: string) {
   const reports = orderOperations(agent);
   const { invoiceId } = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
   if (billed === "worker") {
-    await createConfiguredAgent({ id: billed, name: "Worker", instructions: "Check.", openRouterKey: "fixture" });
+    await createConfiguredAgent({ id: billed, name: "Worker", instructions: "Check.", openRouterKey: "fixture",
+      businessAssignment: { method: 1, plan: 3, revision: "2026-12-05.1", procedure: "Check the paid report.",
+        lessons: [], workerCapUsdCents: 100 } });
     withFinanceDatabase(db => growthAccounting(db).reserveWorker("job", billed, invoiceId, 150));
   }
   const db = new Database(stateFile(agentDirectory(billed)));
@@ -437,7 +439,7 @@ async function paidReport(billed: string) {
   return { reports, key, invoiceId, agent };
 }
 
-it("keeps an exhausted Worker inactive when FX reduces the cost before acceptance", async () => {
+it("denies an exhausted Worker execution after FX and credit corrections before acceptance", async () => {
   await paidReport("worker");
   const cost = (actualCents: number) => growthService({ action: "worker-cost", approved: true, jobId: "job",
     agentId: "worker", actualCents, evidence: "Worker statement" });
@@ -449,8 +451,18 @@ it("keeps an exhausted Worker inactive when FX reduces the cost before acceptanc
   expect(growthWorkerActive("worker")).toBe(false);
   review(140);
   cost(140);
-  expect(financePosition().expensesCents).toBe(140);
+  expect(financePosition()).toMatchObject({ expensesCents: 140, commitmentsCents: 10 });
   expect(growthWorkerActive("worker")).toBe(false);
+  const denied = (requestId: string) => expect(work("worker", false, { requestId, prompt: "Check the report." }))
+    .resolves.toMatchObject({ state: "failed", error: expect.stringMatching(/assigned funded work/) });
+  await denied("after-fx");
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(140);
+  cost(112);
+  await denied("after-credit");
+  expect(financePosition()).toMatchObject({ expensesCents: 112, commitmentsCents: 38,
+    providerExpenses: { models: [{ agent: "worker", attemptId: "charge" }] } });
 });
 
 it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receives a credit on an accepted report", async billed => {
