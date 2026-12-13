@@ -4,6 +4,7 @@ import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
+import { withdrawn } from "../sales-permission.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
@@ -155,7 +156,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let dispatched = false;
   try {
     const outgoing = {
-      to: draft.to, subject: draft.subject, body: draft.body,
+      to: draft.to, sender: account.email, subject: draft.subject, body: draft.body,
       beforeSend() {
         try { draft.beforeSend(); }
         catch (error) {
@@ -169,7 +170,13 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       },
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
-    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
+    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) :
+      sendSalesMail({ ...outgoing, beforeSend(replies) {
+        for (const reply of replies) {
+          if (withdrawn(reply.text) || withdrawn(reply.subject)) recordSalesReply(draft.leadId, reply);
+        }
+        outgoing.beforeSend();
+      } }));
   } catch (error) {
     if (!dispatched) {
       releaseUndispatchedMail(messageId);
@@ -351,7 +358,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "remove-records") return removeSalesRecords(lease, id, input);
     if (input.action === "qualify") {
       if (input.approved !== true) throw new Error("Confirm the recipient gave permission to receive this offer.");
-      const lead = qualifySalesLead(id, input.email, input.consent, input.expiry);
+      const business = businessSalesStatus();
+      const mailbox = business.connected ? business.email : mailStatus().email;
+      const lead = qualifySalesLead(id, input.email, input.consent, input.expiry, input, mailbox);
       queueSalesReview(`qualified-${lead.id}`, "A qualified sales contact is ready. Prepare a specific draft for owner review using the approved supplier audit offer and recorded evidence.", undefined, lead.id);
       return lead;
     }

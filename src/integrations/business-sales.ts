@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { publicSource } from "../sales-store.js";
+import { withdrawn } from "../sales-permission.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
@@ -441,8 +442,9 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { beforeSend: () => void }) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void }) {
   const mailbox = activeMailbox();
+  if (mailbox.email !== input.sender) throw new Error("Use the approved sender mailbox.");
   const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
@@ -484,11 +486,12 @@ function inbound(value: unknown): BusinessInbound | null {
   if (!Array.isArray(item.labels) || !item.labels.includes("received") ||
       item.labels.some(label => ["spam", "blocked", "unauthenticated", "bounced", "complained"].includes(String(label)))) return null;
   const from = fromAddress(item.from);
+  const subject = typeof item.subject === "string" ? item.subject.slice(0, 150) : "Business enquiry";
   const body = item.extracted_text ?? item.text;
-  if (typeof body !== "string" || !body.trim()) return null;
+  const content = typeof body === "string" && body.trim() ? body : withdrawn(subject) ? subject : "";
+  if (!content) return null;
   return { id: text(item.message_id), threadId: text(item.thread_id), from,
-    subject: typeof item.subject === "string" ? item.subject.slice(0, 150) : "Business enquiry",
-    text: body.slice(0, 7900), receivedAt: date(item.timestamp) };
+    subject, text: content.slice(0, 7900), receivedAt: date(item.timestamp) };
 }
 
 export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {

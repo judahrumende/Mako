@@ -40,6 +40,7 @@ it("does not count a superseded experiment quote as acceptance of a different re
   const { id, email } = buyer(1);
   sendQuote(id, 1);
   recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() });
+  qualifySalesLead(id, email, "Buyer requested a revised quote for AUD files.");
   const draft = defaultSalesDraft(id, "AUD");
   claimSalesMail(draft.id, "fixture-mail@example.net", true);
   finishSalesMail(draft.id, { id: "sent-revised", threadId: "thread-1" });

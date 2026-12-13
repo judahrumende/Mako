@@ -299,11 +299,12 @@ export function salesOutcomes() {
 export function salesCustomerReview() {
   return withSales(db => {
     const demand = demandStore(db);
-    return db.prepare<[], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
+    return db.prepare<[number], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
     SELECT o.*, s.leadId, CASE WHEN l.stage <> 'declined' AND l.email IS NOT NULL AND
+      COALESCE(l.consentExpiresAt,l.consentAt+30*86400000)>? AND
       NOT EXISTS(SELECT 1 FROM sales_suppressed p WHERE p.email=l.email) THEN 1 ELSE 0 END AS followUpAllowed
     FROM sales_customer_outcomes o JOIN sales_orders s ON s.orderId=o.orderId
-    JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all()
+    JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all(Date.now())
       .map(row => ({ ...row, followUpAllowed: demand.organizationSuppressed(row.leadId) ? 0 : row.followUpAllowed }));
   });
 }
@@ -327,7 +328,7 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
     if (!order) throw new Error("Choose an issued sales order.");
     const lead = requireLead(db, order.leadId);
     if (followUpPermission && (lead.stage === "declined" || !lead.email ||
-        db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email))) throw new Error("The buyer is no longer approved for follow-up.");
+        demandStore(db).organizationSuppressed(lead.id))) throw new Error("The buyer is no longer approved for follow-up.");
     const id = salesText(input.requestId, "outcome record ID", 100);
     const entry = { id, orderId, kind, evidence, minutes, nextUpdateOn, followUpPermission, recordedAt: Date.now() };
     db.prepare("INSERT OR IGNORE INTO sales_customer_outcomes VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt)").run(entry);

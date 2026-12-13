@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { closeSalesLead, salesOrderHistory } from "../sales.js";
+import { closeSalesLead, recordBusinessInbound, salesOrderHistory } from "../sales.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
@@ -22,7 +22,7 @@ import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "..
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { tools } from "./fixtures/business-tools.js";
 
-it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
+it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -273,17 +273,25 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
-    if (mode === "withdrawal") {
+    if (mode === "withdrawal" || mode === "opt-out") {
       let sessions = 0;
       revokeOnSend = () => {
-        if (++sessions === 2) closeSalesLead(lead.id);
+        if (++sessions !== 2) return;
+        if (mode === "withdrawal") closeSalesLead(lead.id);
+        else recordBusinessInbound("second-team@example.org", {
+          id: "withdrawn", threadId: "another-thread", from: customer,
+          subject: "Permission", text: "STOP", receivedAt: Date.now(),
+        });
       };
       const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
       expect(await denied.text()).toMatch(/permission/i);
       expect(sends).toBe(0);
       const after = await state();
       expect(after.business.pending).toBeNull();
-      expect(after.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("draft");
+      const contact = after.leads.find((item: { id: string }) => item.id === lead.id);
+      expect(contact).toMatchObject({ stage: "declined", messages: [{ state: "draft", permission: null }] });
+      expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
+      expect(sends).toBe(0);
       return;
     }
     if (mode === "mandate") {

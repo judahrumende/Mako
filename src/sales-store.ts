@@ -13,6 +13,8 @@ export type Lead = {
   id: string; organization: string; sourceUrl: string; evidence: string; discoveredAt: number;
   stage: LeadStage; email: string | null; consent: string | null; consentAt: number | null;
   consentExpiresAt: number | null;
+  consentSender: string | null; consentBasis: "request" | "referral" | null;
+  consentRequestedAt: number | null; consentAfter: string | null;
   orderId: string | null; acceptedReplyId: string | null;
 };
 type MessageFields = {
@@ -32,7 +34,13 @@ export type Message = MessageFields & MessagePurpose;
 type LegacyMessage = MessageFields & { kind: Message["kind"] | null; orderId: string | null; repeatOffer: string | null };
 export type Reply = { id: string; leadId: string; from: string; text: string; receivedAt: number };
 export type Inbound = BusinessInbound & { account: string };
-export type SalesLead = Lead & { messages: Message[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
+export type ResponsePermission = {
+  messageId: string; recipient: string; sender: string; channel: "email";
+  purpose: Exclude<Message["kind"], "unknown"> | "renewal";
+  basis: "request" | "referral" | "order" | "reply"; proof: string;
+  requestedAt: number; expiresAt: number;
+};
+export type SalesLead = Lead & { messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
 export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
   evidence: string; minutes: number; nextUpdateOn: string | null; followUpPermission: string | null; recordedAt: number;
@@ -242,6 +250,12 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       CREATE TABLE IF NOT EXISTS sales_suppressed (
         email TEXT PRIMARY KEY, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_response_permissions (
+        messageId TEXT PRIMARY KEY REFERENCES sales_messages(id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL CHECK(channel='email'),
+        purpose TEXT NOT NULL, basis TEXT NOT NULL, proof TEXT NOT NULL,
+        requestedAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_removals (
         leadId TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, removedAt INTEGER NOT NULL,
         counts TEXT NOT NULL, sourceHash TEXT NOT NULL, addressHash TEXT
@@ -294,6 +308,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!columns.some(column => column.name === "quoteExpiresAt")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteExpiresAt INTEGER");
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
+      if (!leadColumns.some(column => column.name === "consentSender")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentSender TEXT");
+      if (!leadColumns.some(column => column.name === "consentBasis")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentBasis TEXT");
+      if (!leadColumns.some(column => column.name === "consentRequestedAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentRequestedAt INTEGER");
+      if (!leadColumns.some(column => column.name === "consentAfter")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentAfter TEXT");
       const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all();
       if (!orderColumns.some(column => column.name === "quoteId")) db.exec("ALTER TABLE sales_orders ADD COLUMN quoteId TEXT");
       if (!orderColumns.some(column => column.name === "agreementText")) db.exec("ALTER TABLE sales_orders ADD COLUMN agreementText TEXT");
@@ -357,9 +375,13 @@ export function salesDraftContext(db: Database.Database, id: string) {
 }
 
 export function leadView(db: Database.Database, lead: Lead): SalesLead {
+  const permissions = db.prepare<[string], ResponsePermission>(`SELECT p.* FROM sales_response_permissions p
+    JOIN sales_messages m ON m.id=p.messageId WHERE m.leadId=?`).all(lead.id);
+  const byMessage = new Map(permissions.map(permission => [permission.messageId, permission]));
   return {
     ...lead,
-    messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id),
+    messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id)
+      .map(message => ({ ...message, permission: byMessage.get(message.id) ?? null })),
     replies: db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt, rowid").all(lead.id),
     enquiry: db.prepare<[string], Inbound>("SELECT id,account,threadId,\"from\",subject,text,receivedAt FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id) ?? null,
     orderHistory: orderHistory(db, lead.id),

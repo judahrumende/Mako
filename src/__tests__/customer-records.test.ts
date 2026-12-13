@@ -93,6 +93,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   await expect(salesService({ ...invoice, replyId: "late" })).rejects.toThrow(/quote/);
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
+  qualifySalesLead(lead.id, email, "Buyer requested an updated AUD quote.");
   const revised = defaultSalesDraft(lead.id, "AUD");
   claimSalesMail(revised.id, "sales@example.net", true);
   finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
@@ -264,7 +265,17 @@ it("counts two linked contacts and one independent buyer as two customers after 
     accept(buyer === independent ? "independent" : "shared");
     await expect(salesService()).resolves.toMatchObject({ customers: buyer === independent ? 2 : 1 });
   }
-  recordSalesReply(first.key.leadId, { id: "opt-out", from: first.actor.email, text: "Unsubscribe", receivedAt: Date.now() });
+  const reminder = { action: "record-outcome", id: linked.key.leadId, orderId: linked.key.orderId, approved: true,
+    requestId: "requested", kind: "feedback", evidence: "Accepted", minutes: 0, nextUpdateOn: new Date().toISOString().slice(0, 10),
+    followUpPermission: "Please remind me when my update is due." };
+  await salesService(reminder);
+  expect(growthService()).toMatchObject({ dueFollowUps: 1 });
+  expect(() => customerRecords({ ...first.actor, email: independent.actor.email }).withdrawPermission()).toThrow("Record unavailable");
+  expect(growthService()).toMatchObject({ dueFollowUps: 1 });
+  customerRecords(first.actor).withdrawPermission();
+  customerRecords(first.actor).withdrawPermission();
+  expect(growthService()).toMatchObject({ dueFollowUps: 0 });
+  await expect(salesService({ ...reminder, requestId: "another" })).rejects.toThrow(/follow-up/);
   await expect(salesService()).resolves.toMatchObject({ customers: 2 });
   await expect(salesService({ action: "qualify", id: first.key.leadId, email: first.actor.email,
     consent: "Original referral", approved: true })).rejects.toThrow(/opted out/);
