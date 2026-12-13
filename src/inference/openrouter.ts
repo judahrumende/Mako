@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requireOnline } from "../state/connectivity.js";
 import type { InferenceToolCall } from "../types.js";
 import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkSpendingReservation, readUsage, spendingTotals } from "../state/provider-usage.js";
@@ -47,6 +48,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
   const budget = options.jobBudget;
   const ledger = new ProviderUsageLedger(db);
   const reserve = (id: string, purpose: string, requestedOutput: number, inputBytes: number) => ledger.reserve(() => {
+    requireOnline();
     options.beforeDispatch?.();
     requireModelAuthority("openrouter", requestCeilingNanos ?? lifetimeLimitNanos);
     const total = readUsage(db);
@@ -93,6 +95,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       };
     } : undefined,
     async chat(messages, { maxTokens = 2048, temperature, tools, purpose = "agent_turn", toolChoice, responseFormat } = {}) {
+      requireOnline();
       if (!apiKey) throw new InferenceStop("auth", "No OpenRouter key configured for this agent.");
       if (options.verifyCap && !checkedKey) {
         const timeout = AbortSignal.timeout(10_000);
