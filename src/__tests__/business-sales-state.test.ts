@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { acknowledgeBusinessCost, businessSalesStatus, recoverBusinessInbox } from "../integrations/business-sales.js";
+import { acknowledgeBusinessCost, businessSalesStatus, provisionBusinessInbox, reconcileInboxCost, recoverBusinessInbox } from "../integrations/business-sales.js";
+import { tools } from "./fixtures/business-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 
@@ -16,6 +17,7 @@ beforeEach(() => {
   vi.stubEnv("ARCHIPELAGO_HOME", home);
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
 });
@@ -69,6 +71,52 @@ it("does not treat unreadable or mismatched pending identities as spending autho
   expect(() => businessSalesStatus()).toThrow("unresolved business tool reservation");
   save({ mailbox: { ...mailbox, email: "bad@example.org" } });
   expect(() => businessSalesStatus()).toThrow("saved business inbox identity");
+});
+
+it.each([
+  { operation: "Create inbox", undated: 0, existing: null },
+  { operation: "Renew inbox", undated: 8, existing: { ...mailbox, expiresAt: Date.now() - 1000 } },
+])("holds a legacy $operation charge until the inbox is recovered", async ({ operation, undated, existing }) => {
+  const started = Date.parse("2026-01-31T23:59:00Z");
+  const february = Date.parse("2026-02-01T00:00:00Z");
+  const sessionId = "trs_fixture";
+  const logId = "log_create";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",
+    sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
+  const pending = { operation, mills: 2000 };
+  const reservedMills = 2000 + undated;
+  save({ mailbox: existing, pending, reservedMills, inboxBills: [
+    { sessionId, logId, started, finished: started, reserved: 2000, actual: null, recovered: false },
+  ] });
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.pathname === `/api/v3.1/logs/tool_execution/${logId}`) {
+      return Response.json({ id: logId, timestamp: new Date(started).toISOString(), type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: sessionId, instant_charge: "2" } });
+    }
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    requests.push(request.params.name);
+    const inbox = { inbox_id: mailbox.id, email, deactivate_at: new Date(mailbox.expiresAt).toISOString() };
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, data: { inboxes: [inbox] },
+      instant_charge: { currency: "USD", amount: "0" } }) }] });
+  });
+  const totals = { reservedMills, reportedMills: 2000 };
+  await withSalesLock(home, reconcileInboxCost);
+  expect(businessSalesStatus(february)).toMatchObject({ ...totals, pending, monthlyMills: reservedMills, undatedMills: reservedMills });
+  await expect(withSalesLock(home, reconcileInboxCost)).rejects.toThrow(/No identifiable/);
+  await expect(withSalesLock(home, lease => provisionBusinessInbox(lease, true))).rejects.toThrow();
+  await withSalesLock(home, recoverBusinessInbox);
+  expect(businessSalesStatus(started)).toMatchObject({ ...totals, email, pending: null, monthlyMills: reservedMills, undatedMills: undated });
+  expect(businessSalesStatus(february)).toMatchObject({ ...totals, monthlyMills: undated });
+  expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
 });
 
 it("does not let dated costs consume a pending hold", () => {

@@ -321,8 +321,10 @@ export async function reconcileInboxCost(lease: SalesLease, reference?: string) 
   if (overrun && s.pending) throw new Error("Review the pending business tool operation first.");
   bill.actual = actual;
   bill.recovered = true;
-  if (overrun) s.pendingCost = { started: bill.started, confirmedMills: bill.reserved + overrun };
-  else if (bill.reserved && s.pendingCost?.logId === bill.logId) s.pendingCost.confirmedMills = bill.reserved;
+  const legacyPurchase = !s.pendingCost && (s.pending?.kind === "create" || s.pending?.kind === "renew");
+  if (overrun || (bill.reserved && legacyPurchase)) {
+    s.pendingCost = { started: bill.started, confirmedMills: bill.reserved + overrun, logId: bill.logId };
+  } else if (bill.reserved && s.pendingCost?.logId === bill.logId) s.pendingCost.confirmedMills = bill.reserved;
   else if (bill.reserved) confirmCost(s, bill.started, bill.reserved);
   save(lease, { ...s, reportedMills: (s.reportedMills ?? 0) + actual, reservedMills: s.reservedMills + overrun,
     enabled: overrun ? false : s.enabled,
