@@ -756,7 +756,8 @@ it("recovers research and email costs by execution without repeating a search or
     const id = search ? "log_search" : "log_email";
     logs.set(id, new Date().toISOString());
     return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: id,
-      data: search ? { results: [] } : { message_id: "sent", thread_id: "thread" },
+      data: search ? { results: [] } : { message_id: "sent", thread_id: "thread", labels: ["sent", "fixture"],
+        from: email, to: ["buyer@example.net"], subject: "Reply", text: "Done" },
     }) }] });
   });
   const search = () => withSalesLock(home, lease => searchBusiness(lease, "fixture"));

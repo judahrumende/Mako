@@ -625,7 +625,7 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & 
     const optOut = withdrawn(reply.text) || withdrawn(reply.subject ?? "");
     const from = salesEmail(reply.from);
     if (gmail && reply.notice && !(optOut && commercialMailAddressKey(from) === commercialMailAddressKey(lead.email))) {
-      recordNotice(db, { ...reply, ...gmail, from, kind: reply.notice });
+      recordNotice(db, { ...reply, ...gmail, gmailLeadId: leadId, from, kind: reply.notice });
       return false;
     }
     if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;

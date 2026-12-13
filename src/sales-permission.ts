@@ -8,7 +8,7 @@ export function mailNotice(from: string, subject: string, automatic: boolean): M
       /^(?:automatic reply|auto[- ]?reply|out of (?:the )?office|delivery status notification)\b/i.test(subject)) return "service";
 }
 
-export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string }) {
+export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string; gmailLeadId?: string }) {
   const owners = db.prepare<[MailNotice], { leadId: string; email: string }>(`
     SELECT leadId,"from" AS email FROM sales_inbound WHERE account=@account AND threadId=@threadId
     UNION SELECT m.leadId,l.email FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
@@ -19,8 +19,8 @@ export function recordNotice(db: Database.Database, notice: MailNotice & { from:
     if (notice.from !== notice.account || notice.failedRecipient !== owner.email ||
         !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
           AND providerId=@id AND leadId=@leadId AND state='sent'`).get({ ...notice, leadId: owner.leadId })) return;
-  } else if (notice.from !== owner.email) {
-    const localDaemon = /^(mailer-daemon|postmaster)@/.test(notice.from) &&
+  } else if (commercialMailAddressKey(notice.from) !== commercialMailAddressKey(owner.email)) {
+    const localDaemon = notice.gmailLeadId === owner.leadId && /^(mailer-daemon|postmaster)@/.test(notice.from) &&
       notice.from.split("@")[1] === notice.account.split("@")[1];
     if (notice.kind !== "bounce" || !localDaemon ||
         !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId

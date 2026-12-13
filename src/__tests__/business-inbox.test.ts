@@ -86,7 +86,7 @@ afterEach(() => {
 it("keeps a dedicated enquiry on its first thread and excludes other participants", async () => {
   await check();
   received.push({ ...enquiry, message_id: "other", thread_id: "another", timestamp: new Date().toISOString() },
-    { ...enquiry, message_id: "third", from: "stranger@example.net" });
+    { ...enquiry, message_id: "third", from: "stranger@example.net", timestamp: new Date().toISOString() });
   await check();
   await check();
   expect(salesLeads()).toMatchObject([{ stage: "found", enquiry: { id: "question", threadId: "original" }, replies: [] }]);
@@ -117,7 +117,7 @@ it("accepts quoted commas in a single mailbox but not a second sender", async ()
 
 it("does not attribute a stranger's complaint, bounce or forged failure subject to the thread owner", async () => {
   const { id } = await draft();
-  const stranger = { ...enquiry, from: "another@example.net" };
+  const stranger = { ...enquiry, from: "another@example.net", timestamp: new Date().toISOString() };
   received.push({ ...stranger, message_id: "complaint", labels: ["received", "complained"] },
     { ...stranger, message_id: "bounce", labels: ["received", "bounced"] },
     { ...stranger, message_id: "spoof", subject: "Undeliverable: Supplier audit" });
@@ -126,7 +126,11 @@ it("does not attribute a stranger's complaint, bounce or forged failure subject 
   expect(salesLeads()).toMatchObject([{ stage: "qualified", notices: [], replies: [] }]);
   receipt = {};
   await expect(salesService({ action: "send", id, approved: true })).resolves.toMatchObject({ id: "receipt" });
-  received.splice(1, 3, { ...enquiry, message_id: "real", labels: ["received", "complained"], timestamp: new Date().toISOString() });
+  received.splice(1, 3, { ...enquiry, message_id: "daemon", from: "mailer-daemon@composio.agentmail.to",
+    subject: "Undeliverable: Another message", timestamp: new Date().toISOString() });
+  await check();
+  expect(salesLeads()[0].notices).toEqual([]);
+  received[1] = { ...enquiry, message_id: "real", labels: ["received", "complained"], timestamp: new Date().toISOString() };
   await check();
   await check();
   expect(salesLeads()).toMatchObject([{ stage: "declined", notices: [{ id: "real", kind: "complaint" }] }]);
@@ -134,9 +138,10 @@ it("does not attribute a stranger's complaint, bounce or forged failure subject 
 
 it("records service mail and bounces once without turning either into a buyer reply", async () => {
   const { id } = await draft();
-  received.push({ ...enquiry, message_id: "vacation", subject: "Automatic reply: Supplier audit", extracted_text: "Out of office" },
-    { ...enquiry, message_id: "failure", labels: ["received", "bounced"] },
-    { ...enquiry, message_id: "unknown", thread_id: "unknown", from: "no-reply@example.org" });
+  const message = { ...enquiry, timestamp: new Date().toISOString() };
+  received.push({ ...message, message_id: "vacation", subject: "Automatic reply: Supplier audit", extracted_text: "Out of office" },
+    { ...message, message_id: "failure", labels: ["received", "bounced"] },
+    { ...message, message_id: "unknown", thread_id: "unknown", from: "no-reply@example.org" });
   await check();
   await check();
   expect(await salesService()).toMatchObject({ leads: [{
@@ -175,6 +180,13 @@ it("shows the original mailbox instead of offering approval for a blocked draft"
         expect(await panel.innerText()).toContain(`Check the original mailbox at ${email}`);
         expect(await panel.getByText(/I approve this exact message/).count()).toBe(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await page.context().setOffline(true);
+        await page.locator("#sales-reload").press("Enter");
+        await page.waitForFunction(() => {
+          const status = document.querySelector("#sales-status")?.textContent;
+          return status && status !== "Working…" && status !== "Saved.";
+        });
+        expect(await panel.innerText()).toContain("Sending blocked");
         await page.close();
       }
     } finally { await browser.close(); }
@@ -235,7 +247,8 @@ it("blocks an approved reply when the provider no longer verifies the original b
 
 it("honours a buyer withdrawal beyond the stored preview even on another thread", async () => {
   const { id } = await draft();
-  received.push({ ...enquiry, message_id: "withdrawal", thread_id: "other", extracted_text: `${"a".repeat(8100)}\nSTOP` });
+  received.push({ ...enquiry, message_id: "withdrawal", thread_id: "other", timestamp: new Date().toISOString(),
+    extracted_text: `${"a".repeat(8100)}\nSTOP` });
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
   expect(sent).toEqual([]);
   expect(salesLeads()[0].stage).toBe("declined");
@@ -245,6 +258,8 @@ it("retains an unexpected lifecycle read charge without dispatching another send
   const { id } = await draft();
   receipt = {};
   await salesService({ action: "send", id, approved: true });
+  vi.setSystemTime(Date.now() + 60_000);
+  await check();
   receiptReadCharge = "0.005";
   await expect(check()).rejects.toThrow();
   await expect(check()).rejects.toThrow();
@@ -275,7 +290,7 @@ it("matches a provider complaint to the actual sent receipt, not another thread 
   const { id } = await draft();
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
   await salesService({ action: "check-sent", id });
-  const complaint = { ...enquiry, from: email, to: [buyer], labels: ["sent", "complained"], message_id: "wrong" };
+  const complaint = { ...enquiry, from: email, to: [buyer], labels: ["sent", "complained"], message_id: "wrong", timestamp: new Date().toISOString() };
   received.push(complaint);
   await check();
   expect(salesLeads()[0].stage).toBe("qualified");
@@ -288,7 +303,7 @@ it("matches a provider complaint to the actual sent receipt, not another thread 
 
 it.each([{ from: undefined }, { to: undefined }, { text: undefined }, { subject: undefined },
   { labels: ["received"] }, { labels: ["sent", "another@archipelago.local"] }])(
-  "holds an incomplete or conflicting send receipt until exact recovery: %j", async change => {
+  "holds an incomplete or conflicting send receipt until exact recovery: %#", async change => {
     const { id } = await draft();
     receipt = change;
     const send = () => salesService({ action: "send", id, approved: true });
