@@ -14,6 +14,12 @@ import { work } from "../agent/worker.js";
 import { LearnedSkills } from "../agent/learned-skills.js";
 import { pauseFleet } from "../state/fleet-state.js";
 
+const reportLimits = {
+  maxRequestNanos: 400_000,
+  dailyLimitNanos: 6_000_000,
+  lifetimeLimitNanos: 6_000_000,
+};
+
 it("runs coalesced recurring jobs and uses a workflow learned from two verified reports", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-runtime-test-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
@@ -44,7 +50,7 @@ it("runs coalesced recurring jobs and uses a workflow learned from two verified 
   try {
     const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare a report.",
       openRouterKey: "test-key" });
-    setUnattended(directory, { dailyLimitNanos: 10000, lifetimeLimitNanos: 20000, maxRequestNanos: 1000 });
+    setUnattended(directory, reportLimits);
     const start = Date.now();
     const db = createDatabase(stateFile(directory));
     try {
@@ -155,7 +161,7 @@ it("loads only approved role skills and stages a workflow after two distinct ver
   try {
     const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare a supplier report.",
       openRouterKey: "test-key" });
-    setUnattended(directory, { dailyLimitNanos: 10_000, lifetimeLimitNanos: 20_000, maxRequestNanos: 1_000 });
+    setUnattended(directory, reportLimits);
     const start = Date.now();
     const db = createDatabase(stateFile(directory));
     try {

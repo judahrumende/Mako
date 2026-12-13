@@ -4,6 +4,7 @@ import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
+import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
@@ -272,6 +273,10 @@ export async function salesTick() {
 
 export async function salesService(payload?: unknown, origin?: string, query?: URLSearchParams) {
   if (payload === undefined) {
+    if (query?.has("offer")) {
+      if (query.get("offer") !== "audit") throw new Error("Choose the Supplier audit offer.");
+      return supplierAuditOffer(catalogCurrency(query.get("currency") ?? undefined));
+    }
     if (query?.has("history")) return records.history(salesText(query.get("history"), "lead ID", 80));
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
