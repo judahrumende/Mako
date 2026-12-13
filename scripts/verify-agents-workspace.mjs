@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
@@ -32,6 +33,21 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const capture = async name => { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: join(evidence, `${name}.png`) }); };
+  const readCanvasRoles = () => page.evaluate(() => {
+    const roleFill = role => {
+      const probe = document.createElement("span");
+      probe.style.cssText = `position:fixed;visibility:hidden;background:var(${role})`;
+      document.documentElement.append(probe);
+      const fill = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return fill;
+    };
+    return {
+      theme: document.documentElement.dataset.theme,
+      canvas: roleFill("--ac-canvas"),
+      alias: roleFill("--canvas"),
+    };
+  });
   await page.goto(origin + "/agents");
   await page.locator("main").getByText("You don’t have any agents yet.", { exact: true }).waitFor();
   assert.equal(await page.locator("main").getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
@@ -93,6 +109,33 @@ try {
   await page.setViewportSize({ width: 1268, height: 789 });
   await page.getByRole("button", { name: "Expand sidebar" }).click();
   await page.getByRole("button", { name: "Open agent context" }).click();
+  const readCloudRoles = () => page.evaluate(() => {
+    const roleFill = (selector, role) => {
+      const owner = document.querySelector(selector);
+      const probe = document.createElement("span");
+      probe.style.cssText = `position:fixed;visibility:hidden;background:var(${role})`;
+      owner.append(probe);
+      const fill = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return fill;
+    };
+    const fill = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
+    return {
+      canvasRole: roleFill(".agents-center", "--ac-canvas"),
+      canvasFill: fill(".agents-center"),
+      panelRole: roleFill(".agents-inspector", "--cloud-panel"),
+      inspectorFill: fill(".agents-inspector"),
+      inkRole: roleFill(".agents-inspector", "--ac-ink"),
+      inspectorInk: getComputedStyle(document.querySelector(".agents-inspector")).color,
+      series4: roleFill(":root", "--ac-series-4"),
+      workingRole: roleFill(".agents-inspector", "--ac-working"),
+      attentionRole: roleFill(".agents-inspector", "--ac-attention"),
+      composerFill: fill("#chief-composer .mp-composer"),
+      sendFill: fill("#chief-send"),
+      activeTabAccentRole: roleFill('.agents-work-tab[aria-selected="true"]', "--ac-accent"),
+      activeTabAccent: getComputedStyle(document.querySelector('.agents-work-tab[aria-selected="true"]'), "::after").backgroundColor,
+    };
+  });
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const bounds = selector => {
@@ -135,8 +178,6 @@ try {
       overflow: { horizontal: document.documentElement.scrollWidth > innerWidth + 1, vertical: document.documentElement.scrollHeight > innerHeight + 1 },
       canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"),
       composer: color("#chief-composer .mp-composer"), send: color("#chief-send"),
-      selection: color(".agents-bot-row[aria-current]"),
-      working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(),
       font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist'),
     };
   });
@@ -152,12 +193,22 @@ try {
   assert.ok(geometry.inspectorBounds.right <= geometry.viewport.width + 1, "inspector stays inside the viewport");
   assert.ok(geometry.composerBounds.visible && geometry.composerBounds.bottom <= geometry.viewport.height + 1, "composer is visible inside the viewport");
   assert.deepEqual(geometry.overflow, { horizontal: false, vertical: false }, "the opened desktop layout does not overflow the viewport");
+  const cloudRoles = await readCloudRoles();
+  assert.equal(cloudRoles.canvasFill, cloudRoles.canvasRole, "Agents canvas uses the shared Cloud canvas role");
+  assert.equal(cloudRoles.inspectorFill, cloudRoles.panelRole, "Agents inspector uses the shared Cloud panel role");
+  assert.equal(cloudRoles.inspectorInk, cloudRoles.inkRole, "Agents inspector text uses the shared Cloud ink role");
+  assert.equal(cloudRoles.workingRole, cloudRoles.series4, "working status on a Cloud surface uses the shared Files color role");
+  assert.equal(cloudRoles.attentionRole, cloudRoles.series4, "attention status on a Cloud surface uses the shared Files color role");
+  assert.equal(cloudRoles.activeTabAccent, cloudRoles.activeTabAccentRole, "active work tab uses the shared Cloud accent role");
   const reference = await context.newPage();
-  await reference.setContent(await readFile("design-reference/library/index.html", "utf8"));
-  const fills = await reference.locator(".mp-composer").evaluate(node =>
-    [node, node.querySelector(".mp-tactile")].map(control => getComputedStyle(control).backgroundColor));
+  const cloudReference = pathToFileURL(resolve("design-reference/cloud-library/index.html")).href;
+  const referenceRoot = pathToFileURL(resolve("design-reference")).href;
+  await reference.route(`${referenceRoot}/**`, route => route.continue());
+  await reference.goto(cloudReference);
+  await reference.locator(".composer .send").waitFor();
+  const fills = await reference.locator(".composer").evaluate(node =>
+    [node, node.querySelector(".send")].map(control => getComputedStyle(control).backgroundColor));
   await reference.close();
-  const scene = await page.locator("#workspace-background canvas").count();
   const surface = await page.evaluate(() => {
     const card = document.createElement("section");
     card.className = "ar-card";
@@ -166,10 +217,9 @@ try {
     card.remove();
     return color;
   });
-  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], [scene ? "rgba(0, 0, 0, 0)" : "rgb(13, 15, 19)", surface, "rgb(25, 28, 33)", ...fills]);
-  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(57, 67, 82)", "#f6cb73", "#ff9863"]);
+  assert.equal(surface, cloudRoles.panelRole, "workspace cards use the shared Cloud panel role");
+  assert.deepEqual([geometry.composer, geometry.send], fills, "composer and send match the approved Cloud reference");
   assert.ok(geometry.font.includes("Geist") && geometry.geistLoaded);
-  assert.equal(await page.locator('.agents-work-tab[aria-selected="true"]').evaluate(node => getComputedStyle(node, "::after").backgroundColor), "rgb(240, 240, 240)");
   assert.match(await page.locator(".agents-statusbar").textContent(), /Local workspace/);
   await capture("agents-receipt-1268");
   await receipt.locator("summary").click();
@@ -297,16 +347,27 @@ try {
   for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/work", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/work?view=sample", "/classic"]) {
     await page.goto(origin + route);
     await page.evaluate(() => document.fonts.ready);
-    const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));
-    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#0d0f13"], route);
-    assert.match(theme.font, /Geist/, route);
+    const theme = await readCanvasRoles();
+    assert.equal(theme.theme, "dark", route);
+    assert.equal(theme.alias, theme.canvas, `${route} shared canvas alias follows the Cloud canvas role`);
+    assert.match(await page.evaluate(() => getComputedStyle(document.body).fontFamily), /Geist/, route);
     console.log("Theme verified", route);
   }
   await page.goto(origin + "/settings");
   await page.getByRole("radio", { name: "Light", exact: true }).check();
-  await page.goto(origin + "/agents");
+  await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");
   await page.locator(".agents-inspector").waitFor();
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim()), "#fafafa");
+  const lightTheme = await readCanvasRoles();
+  assert.equal(lightTheme.theme, "light");
+  assert.equal(lightTheme.alias, lightTheme.canvas, "light shared canvas alias follows the Cloud canvas role");
+  const lightCloudRoles = await readCloudRoles();
+  assert.equal(lightCloudRoles.canvasFill, lightCloudRoles.canvasRole, "light Agents canvas uses the shared Cloud canvas role");
+  assert.equal(lightCloudRoles.inspectorFill, lightCloudRoles.panelRole, "light Agents inspector uses the shared Cloud panel role");
+  assert.equal(lightCloudRoles.inspectorInk, lightCloudRoles.inkRole, "light Agents inspector text uses the shared Cloud ink role");
+  assert.equal(lightCloudRoles.workingRole, lightCloudRoles.series4, "light working status uses the shared Files color role");
+  assert.equal(lightCloudRoles.attentionRole, lightCloudRoles.series4, "light attention status uses the shared Files color role");
+  assert.equal(lightCloudRoles.activeTabAccent, lightCloudRoles.activeTabAccentRole, "light active work tab uses the shared Cloud accent role");
+  assert.deepEqual([lightCloudRoles.composerFill, lightCloudRoles.sendFill], fills, "light composer and send match the approved Cloud reference");
   await capture("agents-light");
   await page.goto(origin + "/settings");
   await page.getByRole("radio", { name: "System", exact: true }).check();
