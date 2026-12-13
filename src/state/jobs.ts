@@ -78,6 +78,13 @@ export function executionFreshUntil(job: Pick<Job, "lastObservedAt" | "leaseUnti
     : Math.min(job.lastObservedAt + executionFreshMs, job.leaseUntil);
 }
 
+export function nextExecutionChange(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now: number) {
+  if (job.state !== "running" || job.lastObservedAt === null) return Infinity;
+  const expiry = executionFreshUntil(job);
+  if (expiry <= now) return Infinity;
+  return job.lastObservedAt > now ? job.lastObservedAt : expiry;
+}
+
 export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now = Date.now()) {
   if (job.state !== "running") return "inactive" as const;
   return job.lastObservedAt !== null && job.lastObservedAt <= now && executionFreshUntil(job) > now

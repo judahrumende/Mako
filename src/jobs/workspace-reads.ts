@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { agentIds } from "../fleet-paths.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
-import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { jobExecutionEvidence, readEvidence, preserveEvidenceCoverage, type ExecutionJob } from "./job-execution-evidence.js";
@@ -461,11 +461,7 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     const runningCount = running.filter(row => row.fresh).length;
     const unconfirmed = (byState("running")?.count ?? 0) - runningCount;
     let expiresAt = Math.min(recentSince + 7 * utcDayMs, ...upcoming, completed?.future ?? Infinity, failed?.future ?? Infinity);
-    for (const row of claims) {
-      if (row.state !== "running" || row.lastObservedAt === null) continue;
-      const expiry = executionFreshUntil(row);
-      if (expiry > checkedAt) expiresAt = Math.min(expiresAt, row.lastObservedAt > checkedAt ? row.lastObservedAt : expiry);
-    }
+    for (const row of claims) expiresAt = Math.min(expiresAt, nextExecutionChange(row, checkedAt));
     // After clock rollback an earlier pending attempt can become current before the latest event.
     if (running.some(row => row.lastEventAt !== null && row.lastEventAt > checkedAt)) expiresAt = checkedAt;
     const totals = {
