@@ -203,6 +203,7 @@ async function copyFleet(command, source, target, evidence) {
         if (entry.kind === "sqlite") openVerified(path.join(temporary, entry.path)).close();
       }
       await verifySalesRetention(path.join(temporary, "sales.db"), path.join(root, "sales.db"), evidence);
+      fs.writeFileSync(path.join(temporary, "restored-host.pending"), "", { mode: 0o600, flag: "wx" });
     } else {
       fs.writeFileSync(path.join(temporary, manifestName), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     }

@@ -25,6 +25,7 @@ type ConnectivityStatus = { state: "online"; review?: unknown } | { state: "inac
   { state: "awaiting"; outage: string };
 
 export function connectivityStatus(): ConnectivityStatus {
+  if (fs.lstatSync(path.join(fleetDirectory(), "restored-host.pending"), { throwIfNoEntry: false })) return { state: "inactive" };
   if (!fs.lstatSync(file(), { throwIfNoEntry: false })) return { state: "online" };
   const db = new Database(file(), { readonly: true, fileMustExist: true });
   try {
@@ -87,7 +88,7 @@ export function observePath(online: boolean) {
 }
 
 export function continueOnline<T extends object>(outage: string, review: () => T, online: () => boolean) {
-  if (!connectivity()) return false;
+  if (connectivity()?.state !== "awaiting") return false;
   const db = new Database(file(), { fileMustExist: true });
   try {
     return db.transaction(() => {

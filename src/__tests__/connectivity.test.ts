@@ -291,12 +291,16 @@ it("isolates an unreadable agent but keeps the fleet spending hold", async () =>
   await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/503/);
 });
 
-it.each([true, false])("fences a restored host even when the backed-up outage was cleared: %s", async cleared => {
+it.each(["none", "cleared", "awaiting"])("fences a restored host with outage history: %s", async history => {
   const network = fixture();
+  if (history === "none") {
+    network.change(true);
+    approveTools();
+  }
   const app = await network.start();
   network.change(true);
   const { outage } = await app.status();
-  if (cleared) expect((await app.resume(outage)).status).toBe(200);
+  if (history === "cleared") expect((await app.resume(outage)).status).toBe(200);
   await close();
   const restored = path.join(home, "copy");
   const backup = path.join(home, "backup");
@@ -304,6 +308,8 @@ it.each([true, false])("fences a restored host even when the backed-up outage wa
   execFileSync(process.execPath, ["scripts/backup-restore.mjs", "restore-fleet", backup, restored]);
   vi.stubEnv("ARCHIPELAGO_HOME", restored);
   const copy = await network.start();
+  network.change(false);
+  network.change(true);
   expect((await copy.status()).state).toBe("inactive");
   expect((await copy.resume(outage)).status).toBe(409);
   await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
