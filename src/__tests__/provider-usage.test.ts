@@ -8,6 +8,7 @@ import { jobAttempts, readUsage, reconcileUsage, usageToReview } from "../state/
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 let home: string;
 beforeEach(() => {
@@ -26,6 +27,33 @@ afterEach(() => {
 });
 
 const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
+
+it("rechecks the fleet mandate after token counting and before a new agent spends", async () => {
+  const terms = { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+    openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+    monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 };
+  const confirm = (expectedRevision: number, changes = {}) => confirmOperatingMandate({
+    confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision, terms: { ...terms, ...changes },
+  });
+  confirm(0);
+  const requests: string[] = [];
+  const transport: typeof fetch = async url => {
+    requests.push(String(url));
+    if (requests.length === 1) confirm(1, { openAi: false });
+    return Response.json({ input_tokens: 40 });
+  };
+  for (const revision of [2, 3]) {
+    const db = createDatabase(":memory:");
+    try {
+      const jobId = new JobStore(db.raw).enqueue("Continue the previous Chief's approved work.");
+      const inference = createOpenAi({ db: db.raw, jobId, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 });
+      if (revision === 3) confirm(2, { monthlyUsdCents: 0 });
+      await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining(`mandate revision ${revision}`) });
+      expect(jobAttempts(db.raw, jobId)).toEqual([]);
+    } finally { db.close(); }
+  }
+  expect(requests).toEqual(["https://api.openai.com/v1/responses/input_tokens"]);
+});
 
 it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and review evidence on %s across all completion states", async provider => {
   const db = createDatabase(":memory:");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requireMandate } from "../operating-mandate.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
@@ -10,7 +11,7 @@ type Pending = { mills: number } & (
   | { kind: "create"; name: string }
   | { kind: "renew"; inboxId: string }
   | { kind: "search"; query: string | null }
-  | { kind: "send"; messageId: string }
+  | { kind: "send"; messageId: string; inbound?: boolean }
   | { kind: "read-charge" }
 );
 type Settings = {
@@ -161,9 +162,14 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
-  save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
-    mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
-  const { data, chargeMills } = await businessMcpCall(tool, args);
+  const { data, chargeMills } = await businessMcpCall(tool, args, () => {
+    const cost = { usdNanos: mills * 1_000_000 };
+    if (pending.kind === "search") requireMandate("research", "tavily", cost);
+    else if (pending.kind === "send") requireSalesContact(Boolean(pending.inbound), cost);
+    else requireMandate("agentMail", cost);
+    save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
+      mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
+  });
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
@@ -193,7 +199,7 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null) {
 async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
   assertSalesLease(lease);
   if (read().pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
-  const { data, chargeMills } = await businessMcpCall(tool, args);
+  const { data, chargeMills } = await businessMcpCall(tool, args, () => requireMandate("agentMail"));
   accountReadCharge(lease, chargeMills);
   return data;
 }
@@ -305,12 +311,18 @@ export async function searchBusiness(lease: SalesLease, query: string) {
 }
 
 export function requireBusinessSendBudget() {
+  requireMandate("agentMail", { usdNanos: costs.send * 1_000_000 });
   const s = read();
   activeMailbox();
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
+function requireSalesContact(inbound: boolean, cost: { usdNanos: number }) {
+  if (inbound) requireMandate("agentMail", "customerReplies", "supplierAudits", cost);
+  else requireMandate("agentMail", "customerReplies", "supplierAudits", "outboundContact", cost);
+}
+
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { inbound: boolean }) {
   const mailbox = activeMailbox();
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
@@ -318,7 +330,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
     ...common, message_id: input.replyId, to: input.to, reply_all: false,
   } : {
     ...common, to: [input.to], subject: input.subject,
-  }, { kind: "send", messageId: input.messageId, mills: costs.send }, data => {
+  }, { kind: "send", messageId: input.messageId, inbound: input.inbound, mills: costs.send }, data => {
     const response = object(data);
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");

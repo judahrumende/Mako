@@ -1,10 +1,11 @@
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
-  finishSalesMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
+  finishSalesMail, releaseUndispatchedMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
   salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, recordDemandEvidence,
@@ -148,11 +149,15 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let receipt;
   try {
     const outgoing = {
-      to: draft.to, subject: draft.subject, body: draft.body,
+      to: draft.to, subject: draft.subject, body: draft.body, inbound: draft.inbound,
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
-  } catch {
+  } catch (error) {
+    if (error instanceof MandateError) {
+      releaseUndispatchedMail(messageId);
+      throw error;
+    }
     finishSalesMail(messageId);
     throw new Error("Message delivery is unconfirmed. Check the original mailbox before trying another message. Archipelago will not resend it.");
   }
@@ -211,6 +216,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
       priorFingerprints.set(prior.orderId, order.catalog.inputFingerprint);
     }
   }
+  requireMandate("supplierAudits");
   const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint, priorFingerprints, currency, contract, version });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({

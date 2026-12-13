@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MandateError } from "../operating-mandate.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -237,7 +238,7 @@ function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Co
   return { data, chargeMills };
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: () => void) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   try {
     const saved = connection();
@@ -249,10 +250,12 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
           (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
         throw new Error("Invalid business MCP arguments.");
       }
+      beforeDispatch();
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
       return providerData(result, saved);
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof MandateError) throw error;
     throw new Error("Business tool result could not be confirmed. Reconcile the previous action before trying again.");
   }
 }

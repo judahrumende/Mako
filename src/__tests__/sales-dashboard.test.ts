@@ -157,6 +157,19 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Business discovery · Enabled", { exact: true }).waitFor();
     expect((await post("/api/sales", { action: "restart-demand-test", hypothesis: "Australia: supplier price audit",
       channel: "introductions", approved: true })).status).toBe(200);
+    const { policyVersion } = await (await actualFetch(`${origin}/api/operating-mandate`)).json();
+    const revise = async (expectedRevision: number, research: boolean, inboundOnly: boolean) => {
+      const result = await post("/api/operating-mandate", { confirm: true, expectedRevision, policyVersion,
+        terms: { research, inboundOnly, supplierAudits: true, manageTeams: false, customerReplies: true,
+          openAi: false, tavily: false, agentMail: false, monthlyAudCents: 1000, monthlyUsdCents: 500,
+          reserveAudCents: 1000, growthPercent: 0 } });
+      expect(result.status).toBe(200);
+    };
+    await revise(0, false, true);
+    await salesTick();
+    expect(searches).toBe(0);
+    expect(await (await post("/api/sales", { action: "discover" })).text()).toMatch(/mandate revision 1.*Research/);
+    await revise(1, true, true);
     await salesTick();
     await page.getByRole("button", { name: "Refresh" }).click();
     const prospect = page.locator("#sales-leads").getByText("Example distributor", { exact: true });
@@ -186,6 +199,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
     await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
     await page.getByText("Gmail · Connected", { exact: true }).waitFor();
+    expect(await (await post("/api/sales", { action: "send", id: draft.id, approved: true })).text()).toMatch(/mandate revision 2.*inbound/);
+    expect(sends).toBe(0);
+    await revise(2, true, false);
     await prospect.click();
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import { salesOrderHistory } from "../sales.js";
+import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
 import os from "node:os";
 import path from "node:path";
@@ -47,6 +48,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   let searches = 0;
   let inboxes = 0;
   let sends = 0;
+  let onToolList: (() => void) | undefined;
   let email = "";
   let signedId = "";
   let inboxExpiry = 0;
@@ -90,7 +92,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
     });
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (request.method === "tools/list") return response({ tools });
+    if (request.method === "tools/list") {
+      onToolList?.();
+      return response({ tools });
+    }
     expect(request.method).toBe("tools/call");
     const { name, arguments: args } = request.params;
     const result = (data: unknown, charge: string | null = "0") => response({ content: [{ type: "text", text: JSON.stringify({
@@ -165,6 +170,13 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const state = async () => (await actualFetch(`${origin}/api/sales`)).json();
+    const revise = (changes: Partial<MandateTerms>) => {
+      const { current, policyVersion } = operatingMandate();
+      confirmOperatingMandate({ policyVersion, expectedRevision: current?.revision ?? 0, confirm: true,
+        terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+          openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+          monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30, ...changes } });
+    };
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(5000);
@@ -245,11 +257,30 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
     const draft = await (await post({ action: "draft", id: lead.id })).json();
+    revise({});
     expect((await post({ action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
+    revise({ customerReplies: false });
+    const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+    expect(await denied.text()).toMatch(/mandate revision 2.*reply to buyers/i);
+    expect(sends).toBe(0);
+    expect((await state()).experiments[0].offers).toBe(0);
+    revise({});
+    const beforeSend = (await state()).business.reservedMills;
+    onToolList = () => {
+      onToolList = () => {
+        onToolList = undefined;
+        revise({ agentMail: false });
+      };
+    };
+    const stopped = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+    expect(await stopped.text()).toMatch(/mandate revision 4.*AgentMail/);
+    expect(sends).toBe(0);
+    expect((await state()).business).toMatchObject({ reservedMills: beforeSend, pending: null });
+    revise({});
     uncertain = true;
     expect((await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true })).status).toBe(400);
     expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
@@ -438,6 +469,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(workerCreation(proposalJob)).toMatchObject({ confirmedAt: null, reserved: true });
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     expect(prepareWorkerCreation(input, approval)).toMatchObject({ reserved: true });
+    revise({ manageTeams: false });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 6.*Manage exclusive Teams/);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({});
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");
     expect(loadAgent(agentDirectory("fixture-worker")).proposalJobId).toBe(proposalJob);
     expect(growthWorkerActive("fixture-worker")).toBe(true);

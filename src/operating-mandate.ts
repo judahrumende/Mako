@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
-import { fleetDirectory } from "./local-config.js";
+import { fleetDirectory } from "./fleet-paths.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -31,7 +31,7 @@ const originalPolicy = {
   ],
 };
 
-const policy = {
+const recordedPolicy = {
   policyVersion: 2,
   fields: {
     ...originalPolicy.fields,
@@ -55,6 +55,15 @@ const policy = {
   ],
 };
 
+const policy = {
+  ...recordedPolicy,
+  policyVersion: 3,
+  restrictions: [
+    "These choices restrict queued and future actions across the fleet. Existing approvals and tighter limits still apply. Confirmation does not enable tools, start work or move money.",
+    ...recordedPolicy.restrictions.slice(1),
+  ],
+};
+
 type Fields = typeof policy.fields;
 export type MandateTerms = { [K in keyof Fields]: Fields[K]["options"][number] };
 type Decision = { revision: number; confirmedAt: number; policyVersion: number; terms: MandateTerms };
@@ -74,7 +83,7 @@ function decisions(db: Database.Database) {
   return db.prepare<[], Omit<Decision, "terms"> & { terms: string }>(
     "SELECT revision, confirmedAt, policyVersion, terms FROM decisions ORDER BY revision DESC",
   ).all().map((row, index, rows) => {
-    const definition = [originalPolicy, policy].find(candidate => candidate.policyVersion === row.policyVersion);
+    const definition = [originalPolicy, recordedPolicy, policy].find(candidate => candidate.policyVersion === row.policyVersion);
     if (!definition) throw new Error("Unknown mandate policy.");
     if (row.revision !== rows.length - index || !Number.isSafeInteger(row.confirmedAt) ||
         row.confirmedAt <= 0 || !Number.isFinite(new Date(row.confirmedAt).getTime())) {
@@ -96,6 +105,40 @@ export function operatingMandate() {
     return { ...policy, current: current ?? null, previous };
   } finally {
     db.close();
+  }
+}
+
+type Permission = { [K in keyof MandateTerms]: MandateTerms[K] extends boolean ? K : never }[keyof MandateTerms];
+type Requirement = Exclude<Permission, "inboundOnly"> | "outboundContact"
+  | { usdNanos: number }
+  | { audCents: number; remainingCashCents: number };
+
+export function requireMandate(...requirements: Requirement[]) {
+  let current;
+  try {
+    current = operatingMandate().current;
+  } catch {
+    throw new MandateError("The operating mandate could not be verified. Check the saved policy before dispatch.", 503);
+  }
+  if (!current || current.policyVersion !== policy.policyVersion) return;
+  const { terms } = current;
+  for (const requirement of requirements) {
+    let key: keyof MandateTerms;
+    if (typeof requirement === "object" && "audCents" in requirement) {
+      if (requirement.audCents > terms.monthlyAudCents) key = "monthlyAudCents";
+      else if (requirement.remainingCashCents < terms.reserveAudCents) key = "reserveAudCents";
+      else continue;
+    } else if (typeof requirement === "object") {
+      if (requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000) continue;
+      key = "monthlyUsdCents";
+    } else if (requirement === "outboundContact") {
+      if (!terms.inboundOnly) continue;
+      key = "inboundOnly";
+    } else {
+      if (terms[requirement]) continue;
+      key = requirement;
+    }
+    throw new MandateError(`The operating mandate revision ${current.revision} blocks this action. Review "${current.fields[key].label}".`, 403);
   }
 }
 

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import type { ChatMessage, InferenceClient, InferenceOptions, InferenceResponse } from "../types.js";
 
 export class InferenceStop extends Error {
@@ -12,6 +13,16 @@ export class InferenceStop extends Error {
 }
 
 export class ProviderUnavailable extends InferenceStop {}
+
+export function requireModelAuthority(provider: "openai" | "openrouter", usdNanos: number) {
+  try {
+    if (provider === "openai") requireMandate("openAi", { usdNanos });
+    else requireMandate({ usdNanos });
+  } catch (error) {
+    if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
+    throw error;
+  }
+}
 
 export interface ProviderRequestContext {
   db: Database.Database;

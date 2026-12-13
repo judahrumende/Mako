@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { InferenceToolCall } from "../types.js";
-import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkSpendingReservation, readUsage, spendingTotals } from "../state/provider-usage.js";
 
 export const OPENROUTER_MODEL = "z-ai/glm-5.3-flash";
@@ -129,6 +129,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       if (inputBytes > 80_000) throw new InferenceStop("limit", "Model input exceeds job limit.");
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
+      requireModelAuthority("openrouter", requestCeilingNanos ?? lifetimeLimitNanos);
       const maxOutput = reserve(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
       try {
         const timeout = AbortSignal.timeout(45_000);

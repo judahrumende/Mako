@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
@@ -132,6 +132,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
       let estimatedInput = inputBytes;
       if (paid) {
+        requireModelAuthority("openai", 1);
         // The token-count endpoint measures the same input and tools before
         // generation. It does not run a model completion.
         const timeout = AbortSignal.timeout(15_000);
@@ -165,6 +166,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         }
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
+          requireModelAuthority("openai", reserved);
           try {
             checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {

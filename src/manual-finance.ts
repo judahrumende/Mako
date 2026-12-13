@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
+import { requireMandate } from "./operating-mandate.js";
 import { growthAccounting, growthAccountingReads } from "./growth-accounting.js";
 import { growthCostFingerprint } from "./growth-cost-sources.js";
 import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
@@ -412,7 +413,10 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       }
       if (status === "approved") {
         beforeApproval?.();
-        const policy = budget();
+        const cash = cashFirst ? cashCapital() : undefined;
+        const policy = cash?.budget ?? baseBudget();
+        const available = cash?.capital.unrestrictedCashCents ?? policy.availableCents;
+        requireMandate({ audCents: row.amountCents, remainingCashCents: policy.reserveCents + available - row.amountCents });
         if (row.amountCents > policy.availableCents) throw new Error("This purchase would exceed the available budget.");
         if (row.expectedRevenueCents * 100 < row.amountCents * policy.minimumReturnPercent) {
           throw new Error("The estimated return is below the budget minimum.");

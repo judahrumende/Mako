@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { requireMandate } from "./operating-mandate.js";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 
 const storage = "sales-mail-session.json";
@@ -426,7 +427,7 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   return { id: data.id, threadId: data.threadId };
 }
 
-export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; threadId: string }> {
+export async function sendSalesMail(input: OutgoingMail & { inbound: boolean }): Promise<{ id: string; threadId: string }> {
   const id = validateOutgoingMail(input);
   const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId, "metadata");
   const saved = await access();
@@ -440,6 +441,8 @@ export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; 
     const reference = messageId(prior);
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
+  requireMandate("customerReplies", "supplierAudits");
+  if (!input.inbound) requireMandate("outboundContact");
   try {
     return await postMail(saved, input, headers);
   } catch {

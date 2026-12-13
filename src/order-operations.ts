@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import { MandateError } from "./operating-mandate.js";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
@@ -280,7 +281,8 @@ async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext)
       const delivered = await orders.deliver(order.id, delivery);
       revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(order.id);
       return delivered;
-    } catch {
+    } catch (error) {
+      if (error instanceof MandateError) throw error;
       const checks = (retry?.checks ?? 0) + 1;
       revenue.prepare(`INSERT INTO report_delivery_retries VALUES (?, ?, ?)
         ON CONFLICT(order_id) DO UPDATE SET checks = excluded.checks, next_check = excluded.next_check`)
