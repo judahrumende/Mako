@@ -130,8 +130,10 @@ function deliverIntent(db: Database.Database, id: string) {
   if (progress.kind === "blocked" && progress.needsMirror) mirrorBlockedRevision(db, progress.row);
 }
 
+type ReviewTerms = { role: string; workload: string; allowanceMs: number };
+
 type ChiefIntent =
-  | { kind: "assignment"; workerId: string; task: string }
+  | { kind: "assignment"; workerId: string; task: string; review?: ReviewTerms }
   | { kind: "revision"; parent: DelegationResult; task: string };
 
 function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: ChiefIntent, beforeEffect: () => void) {
@@ -177,6 +179,11 @@ function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: 
       id, parent?.id ?? null, parent?.originConversationId ?? scope.conversationId, scope.jobId, originSessionId,
       workerId, workerName, intent.task, workIdentity, id, `${workerChatJobPrefix}${id}`, stableDelegationId([id, "result"]),
       error ? "blocked" : "pending", error, now, now);
+    if (intent.kind === "assignment" && intent.review) {
+      const { role, workload, allowanceMs } = intent.review;
+      db.prepare("INSERT INTO delegation_observations(delegationId,role,workload,allowanceMs) VALUES (?,?,?,?)")
+        .run(id, role, workload, allowanceMs);
+    }
     if (error) recordChiefActivity(db, scope.jobId, "error");
   }).immediate();
   // Commit the Chief's intent before opening a separate Worker write transaction.
@@ -189,11 +196,11 @@ function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: 
   return findDelegation(db, id)!;
 }
 
-export function delegateWork(db: Database.Database, scope: FileWorkScope, workerId: string, task: string, beforeEffect: () => void) {
+export function delegateWork(db: Database.Database, scope: FileWorkScope, workerId: string, task: string, beforeEffect: () => void, review?: ReviewTerms) {
   if (delegationContext(db, scope).kind !== "assignment" || new JobStore(db, false).get(scope.jobId)?.state !== "running") {
     throw new Error("Only the active Chief of Staff conversation may delegate work.");
   }
-  return submitChiefIntent(db, scope, { kind: "assignment", workerId, task }, beforeEffect);
+  return submitChiefIntent(db, scope, { kind: "assignment", workerId, task, review }, beforeEffect);
 }
 
 export function reviseDelegatedWork(db: Database.Database, scope: FileWorkScope, delegationId: string, task: string, beforeEffect: () => void) {
@@ -205,7 +212,7 @@ export function reviseDelegatedWork(db: Database.Database, scope: FileWorkScope,
 }
 
 type Observation = { state: DelegationState; error: string | null; output: string | null; fresh?: boolean;
-  resolution?: Job["resolution"]; failureKind?: Job["failureKind"] };
+  resolution?: Job["resolution"]; failureKind?: Job["failureKind"]; workerEventAt?: number | null; workerAttempts?: number };
 
 function observe(progress: DelegationProgress): Observation {
   const { row } = progress;
@@ -219,9 +226,10 @@ function observe(progress: DelegationProgress): Observation {
         : jobs.reviews().length ? "Worker needs an owner decision." : null;
       return { state: reason ? "waiting" : "queued", error: reason, output: null };
     }
-    if (job.state === "needs_review") return { state: "waiting", error: job.error ?? "Worker needs owner review.", output: null };
-    return { state: job.state, error: job.error, output: job.output, fresh: executionStatus(job) === "fresh",
-      resolution: job.resolution, failureKind: job.failureKind };
+    const event = { failureKind: job.failureKind, workerEventAt: job.lastEventAt, workerAttempts: job.attempts };
+    if (job.state === "needs_review") return { ...event, state: "waiting", error: job.error ?? "Worker needs owner review.", output: null };
+    return { ...event, state: job.state, error: job.error, output: job.output, fresh: executionStatus(job) === "fresh",
+      resolution: job.resolution };
   });
 }
 
@@ -231,6 +239,13 @@ function recordObservation(db: Database.Database, row: Delegation, observation: 
       row.resolution === resolution && row.failureKind === failureKind) return;
   db.prepare("UPDATE chief_delegations SET state=?,error=?,output=?,resolution=?,failureKind=?,updatedAt=? WHERE id=?")
     .run(state, error, output, resolution, failureKind, Date.now(), row.id);
+  if (state === "succeeded" || state === "failed" || failureKind === "definitive-throttle") {
+    const at = observation.workerEventAt ?? null;
+    db.prepare(`INSERT INTO delegation_observations(delegationId,workerEventAt,workerAttempts,workerThrottleAt) VALUES (?,?,?,?)
+      ON CONFLICT(delegationId) DO UPDATE SET workerEventAt=excluded.workerEventAt,workerAttempts=excluded.workerAttempts,
+        workerThrottleAt=COALESCE(workerThrottleAt,excluded.workerThrottleAt)`)
+      .run(row.id, at, observation.workerAttempts ?? null, failureKind === "definitive-throttle" ? at : null);
+  }
 }
 
 export function delegationsForJob(db: Database.Database, originJobId: string, managerId = chief) {
