@@ -113,6 +113,28 @@ function applyMigrations(db: DatabaseType): void {
     addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
   }
 
+  function reconciliationColumns() {
+    addColumn("usage_reconciliations", "estimated_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN estimated_nanos INTEGER");
+    addColumn("usage_reconciliations", "credit_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN credit_nanos INTEGER NOT NULL DEFAULT 0");
+  }
+
+  function installObjectives() {
+    // Earlier v14 layouts without billing could skip the reconciliation migration.
+    if (currentVersion >= 14) reconciliationColumns();
+    db.exec(`CREATE TABLE IF NOT EXISTS commercial_objectives (
+      id TEXT PRIMARY KEY,
+      evidenceJobId TEXT NOT NULL REFERENCES agent_jobs(id),
+      expectedOutcome TEXT NOT NULL,
+      priority INTEGER NOT NULL,
+      deadline INTEGER NOT NULL,
+      maxCostUsdNanos INTEGER NOT NULL CHECK(maxCostUsdNanos >= 0),
+      nextAction TEXT NOT NULL,
+      stopCondition TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','stopped')),
+      jobId TEXT UNIQUE REFERENCES agent_jobs(id)
+    ) STRICT`);
+  }
+
   const migrations: { version: number; apply: () => void }[] = [
     {
       version: 2,
@@ -177,10 +199,7 @@ function applyMigrations(db: DatabaseType): void {
     },
     {
       version: 14,
-      apply: () => {
-        addColumn("usage_reconciliations", "estimated_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN estimated_nanos INTEGER");
-        addColumn("usage_reconciliations", "credit_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN credit_nanos INTEGER NOT NULL DEFAULT 0");
-      },
+      apply: reconciliationColumns,
     },
     {
       version: 15,
@@ -192,11 +211,19 @@ function applyMigrations(db: DatabaseType): void {
     },
     {
       version: 16,
-      apply: () => db.exec(`CREATE TABLE IF NOT EXISTS delegation_observations (
-        delegationId TEXT PRIMARY KEY REFERENCES chief_delegations(id),
-        role TEXT, workload TEXT, allowanceMs INTEGER,
-        workerEventAt INTEGER, workerAttempts INTEGER, workerThrottleAt INTEGER
-      )`),
+      apply: installObjectives,
+    },
+    {
+      version: 17,
+      apply: () => {
+        // The supervision branch also published v16 without objectives.
+        if (currentVersion === 16) installObjectives();
+        db.exec(`CREATE TABLE IF NOT EXISTS delegation_observations (
+          delegationId TEXT PRIMARY KEY REFERENCES chief_delegations(id),
+          role TEXT, workload TEXT, allowanceMs INTEGER,
+          workerEventAt INTEGER, workerAttempts INTEGER, workerThrottleAt INTEGER
+        )`);
+      },
     },
   ];
 
