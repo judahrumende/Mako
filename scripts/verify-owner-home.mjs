@@ -46,6 +46,10 @@ try {
   await visit("/workspace");
   await text("You don’t have any agents yet.").waitFor();
   await text("Chief not set up · Dashboard execution off").waitFor();
+  const commercial = main.locator("summary").filter({ hasText: "Commercial readiness" });
+  await commercial.press("Enter");
+  await text("Settlement · Blocked").waitFor();
+  await commercial.press("Space");
   const connectionSummary = main.locator("summary").filter({ hasText: "Connection health" });
   assert.equal(await connectionSummary.count(), 1);
   await connectionSummary.press("Enter");
@@ -82,6 +86,57 @@ try {
   assert.deepEqual(await readiness(), { mode: "real", chief: "configured" });
   await visit();
   await text("Chief configured · Real execution mode").waitFor();
+  await commercial.press("Enter");
+  const settlement = main.locator("summary").filter({ hasText: "Settlement ·" });
+  await settlement.press("Enter");
+  const bankDetails = settlement.locator("..");
+  await bankDetails.getByText("Receiving bank needs confirmation.").waitFor();
+  const deposit = bankDetails.getByRole("link", { name: "Review deposit details" });
+  await deposit.press("Enter");
+  await page.waitForURL("**/finance?tab=invoices&agent=chief-of-staff");
+  const { manualPayments } = await import("../src/dashboard/manual-payments.ts");
+  const bank = { action: "bank", name: "Fixture", bsb: "123456", accountNumber: "123456789" };
+  const originalNow = Date.now;
+  try {
+    Date.now = () => originalNow() - 90 * 86_400_000;
+    await manualPayments(null, bank);
+  } finally { Date.now = originalNow; }
+  await visit();
+  await commercial.press("Enter");
+  await settlement.press("Enter");
+  await bankDetails.getByText("Receiving bank needs review after 90 days.").waitFor();
+  await deposit.focus();
+  await manualPayments(null, bank);
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("Settlement · Manual").waitFor();
+  await bankDetails.getByText(/Receiving bank · manual check · current/).waitFor();
+  assert.equal(await settlement.evaluate(item => item === document.activeElement), true);
+  const unattended = main.locator("summary").filter({ hasText: "Unattended operation · Blocked" });
+  await unattended.press("Enter");
+  const { confirmOperatingMandate, operatingMandate } = await import("../src/operating-mandate.ts");
+  confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true, terms: {
+    research: false, openAi: false, customerReplies: false, supplierAudits: false, manageTeams: false,
+    agentMail: false, tavily: false, inboundOnly: true, monthlyAudCents: 0, monthlyUsdCents: 0,
+    reserveAudCents: 1000, growthPercent: 0,
+  } });
+  const blockers = unattended.locator("..");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const audit = blockers.getByText("Supplier audits are not authorised.").locator("..").getByRole("link");
+  await audit.focus();
+  await manualPayments(null, { action: "budget", seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await blockers.getByText("No operating funds are configured.").waitFor({ state: "hidden" });
+  assert.equal(await audit.evaluate(item => item === document.activeElement), true);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
+    for (const width of [320, 1268]) {
+      await page.setViewportSize({ width, height: 789 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    }
+  }
+  await unattended.press("Space");
+  await commercial.press("Space");
   await connectionSummary.press("Enter");
   await text("OpenAI API · Unverified").waitFor();
   const apiRemedy = main.getByRole("link", { name: "Check the API key" });
@@ -105,9 +160,13 @@ try {
   assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
   await main.getByText("Only default replies", { exact: false }).waitFor();
   await main.getByText("never use the subscription", { exact: false }).waitFor();
+  await commercial.press("Enter");
+  await unattended.focus();
   await page.route("**/api/workspace-readiness", route => route.abort());
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("Connection health unavailable. Home will check again automatically.").waitFor();
+  await text("Commercial readiness unavailable. Home will check again automatically.").waitFor();
+  assert.equal(await commercial.evaluate(item => item === document.activeElement), true);
   await page.unroute("**/api/workspace-readiness");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("OpenAI API · Stale").waitFor();

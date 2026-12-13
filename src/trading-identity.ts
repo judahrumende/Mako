@@ -45,6 +45,23 @@ export function tradingIdentityStore(db: Database.Database, legacy: () => Busine
     id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES trading_identities(revision),
     reference TEXT UNIQUE NOT NULL, checkedAt INTEGER NOT NULL, status TEXT NOT NULL, evidence TEXT NOT NULL
   )`);
+  return identityOperations(db, legacy);
+}
+
+export function readTradingIdentity(db: Database.Database) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trading_identities'").get()) return null;
+  const snapshot = identityOperations(db, () => undefined).tradingIdentity();
+  return { ...snapshot.tradingIdentity, billing: invoiceBusiness(snapshot) };
+}
+
+function invoiceBusiness({ businessIdentity, tradingIdentity }: {
+  businessIdentity: Declaration | null; tradingIdentity: { invoiceBlocked: boolean };
+}): BusinessIdentity | undefined {
+  if (tradingIdentity.invoiceBlocked || !businessIdentity?.abn) return;
+  return { ...businessIdentity, abn: businessIdentity.abn };
+}
+
+function identityOperations(db: Database.Database, legacy: () => BusinessIdentity | undefined) {
   const current = db.prepare<[], Revision>("SELECT * FROM trading_identities ORDER BY revision DESC LIMIT 1");
   function declaration(input: Record<string, unknown>): Declaration {
     const name = text(input.name, "legal business name", 120);
@@ -134,11 +151,7 @@ export function tradingIdentityStore(db: Database.Database, legacy: () => Busine
   }
   return {
     tradingIdentity: db.transaction(tradingIdentity).deferred,
-    businessIdentity: db.transaction((): BusinessIdentity | undefined => {
-      const { businessIdentity, tradingIdentity: checks } = tradingIdentity();
-      if (checks.invoiceBlocked || !businessIdentity?.abn) return;
-      return { ...businessIdentity, abn: businessIdentity.abn };
-    }).deferred,
+    businessIdentity: db.transaction(() => invoiceBusiness(tradingIdentity())).deferred,
     importTradingEvidence: db.transaction(importEvidence).immediate,
     saveBusinessIdentity: db.transaction((input: Record<string, unknown>) => {
       if (input.approved !== true) throw new Error("Confirm the business identity and invoice tax treatment.");

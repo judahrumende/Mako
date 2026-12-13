@@ -77,6 +77,10 @@ export function demandStore(db: Database.Database) {
     VALUES (0,?,'Unknown','introductions',?,?,?,360)`)
     .run(legacy.hypothesis, legacy.startedAt, Date.now(), "Legacy test: quote attribution unavailable. Approve a new test.");
 
+  return demandOperations(db);
+}
+
+export function demandReads(db: Database.Database) {
   const organization = (leadId: string) => db.prepare<[string], { organizationId: string }>(
     "SELECT organizationId FROM demand_organizations WHERE leadId=?").get(leadId)?.organizationId ?? leadId;
   const summary = (test: Experiment, now: number) => {
@@ -105,6 +109,19 @@ export function demandStore(db: Database.Database) {
     const test = db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 1").get();
     return test ? summary(test, now) : null;
   };
+  function organizationSuppressed(leadId: string) {
+    return Boolean(db.prepare<[string]>(`SELECT 1 FROM sales_leads l
+      LEFT JOIN demand_organizations a ON a.leadId=l.id JOIN sales_suppressed s ON s.email=l.email
+      WHERE COALESCE(a.organizationId,l.id)=? LIMIT 1`).get(organization(leadId)));
+  }
+  function hasConversation(experimentId: number, leadId: string) {
+    return Boolean(db.prepare("SELECT 1 FROM demand_observations WHERE experimentId=? AND leadId=? AND kind='conversation'").get(experimentId, leadId));
+  }
+  return { current, organization, organizationSuppressed, summary, hasConversation };
+}
+
+function demandOperations(db: Database.Database) {
+  const { current, organization, organizationSuppressed, summary, hasConversation } = demandReads(db);
   function requireActive() {
     const test = current();
     if (!test || test.blocker) throw new Error(test?.blocker ?? "Approve a demand test before starting acquisition.");
@@ -171,14 +188,10 @@ export function demandStore(db: Database.Database) {
         .run(leadId, organizationId, evidence);
       if (prior !== leadId) db.prepare("INSERT OR IGNORE INTO demand_organizations VALUES (?,?,?)").run(prior, organizationId, evidence);
     },
-    organizationSuppressed(leadId: string) {
-      return Boolean(db.prepare<[string]>(`SELECT 1 FROM sales_leads l
-        LEFT JOIN demand_organizations a ON a.leadId=l.id JOIN sales_suppressed s ON s.email=l.email
-        WHERE COALESCE(a.organizationId,l.id)=? LIMIT 1`).get(organization(leadId)));
-    },
+    organizationSuppressed,
     quote(messageId: string, leadId: string, amountCents: number, scope: string, expiresAt: number) {
       const test = requireActive();
-      if (!db.prepare("SELECT 1 FROM demand_observations WHERE experimentId=? AND leadId=? AND kind='conversation'").get(test.id, leadId)) {
+      if (!hasConversation(test.id, leadId)) {
         throw new Error("Record the buyer's recent problem and purchase context before counting a qualified quote.");
       }
       const identity = organization(leadId);

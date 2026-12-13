@@ -302,6 +302,17 @@ export function requireLead(db: Database.Database, id: string): Lead {
   return lead;
 }
 
+export function salesDraftContext(db: Database.Database, id: string) {
+  const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
+  const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
+  let blocker: "draft" | "reply" | null = null;
+  if (latest?.state === "draft") blocker = "draft";
+  else if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
+    blocker = "reply";
+  }
+  return { latest, reply, blocker };
+}
+
 export function leadView(db: Database.Database, lead: Lead): SalesLead {
   return {
     ...lead,

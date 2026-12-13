@@ -4,7 +4,7 @@ import type { ReportOrder } from "./orders.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
-import { withFinance } from "./manual-finance.js";
+import { withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
   withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
@@ -95,9 +95,13 @@ function orderMessageId(db: Database.Database, order: SalesAcceptance, kind: "in
   return `${kind}-${digest(first?.orderId === order.orderId ? order.leadId : order.orderId)}`;
 }
 
-function invoiceIdentity(amountCents: number, recipient: string, issuedAt: number) {
+function currentBilling() {
   const identity = withFinance(finance => finance.businessIdentity());
   if (!identity) throw new Error("Resolve the trading identity checks in Billing before invoicing.");
+  return identity;
+}
+
+function invoiceIdentity(identity: BusinessIdentity, amountCents: number, recipient: string, issuedAt: number) {
   const tax = identity.gst === "registered-taxable";
   const gstCents = tax ? Math.round(amountCents / 11) : 0;
   const names = identity.tradingName ? `${identity.name}\nTrading as: ${identity.tradingName}` : identity.name;
@@ -122,7 +126,7 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
       return lead;
     }
     const agreement = requireCurrentAgreement(db, acceptance);
-    const identity = invoiceIdentity(order.amountCents, order.recipient, acceptance.acceptedAt);
+    const identity = invoiceIdentity(currentBilling(), order.amountCents, order.recipient, acceptance.acceptedAt);
     db.prepare("UPDATE sales_orders SET issuedAt=?,invoiceIdentity=?,gstCents=? WHERE orderId=?").run(Date.now(), identity.text, identity.gstCents, order.id);
     db.prepare("UPDATE sales_leads SET stage='invoiced',acceptedReplyId=?,orderId=? WHERE id=? AND stage IN ('qualified','invoiced')")
       .run(replyId, order.id, id);
@@ -143,17 +147,28 @@ export function salesMessageOrder(id: string) {
     WHERE m.id=? AND l.stage='invoiced' AND o.issuedAt IS NOT NULL`).get(id));
 }
 
-export function requireInvoiceIdentity(db: Database.Database, message: Message) {
+function matchingInvoiceOrder(db: Database.Database, message: Message, billing: BusinessIdentity) {
   const order = message.orderId && db.prepare<[string, string], SalesAcceptance>(
     "SELECT * FROM sales_orders WHERE orderId=? AND leadId=? AND issuedAt IS NOT NULL").get(message.orderId, message.leadId);
   const { email } = requireLead(db, message.leadId);
-  if (!order || !email) throw new Error("Review the invoice order and recipient.");
+  if (!order || !email) return;
+  const identity = invoiceIdentity(billing, order.amountCents, email, order.acceptedAt);
+  if (order.invoiceIdentity === identity.text && order.gstCents === identity.gstCents && message.body.startsWith(identity.text)) return order;
+}
+
+export function invoiceDraftsMatch(billing: BusinessIdentity) {
+  return readSales(db => {
+    const drafts = db.prepare<[], Message>("SELECT * FROM sales_messages WHERE state='draft' AND kind='invoice'");
+    for (const draft of drafts.iterate()) if (!matchingInvoiceOrder(db, draft, billing)) return false;
+    return true;
+  }) ?? true;
+}
+
+export function requireInvoiceIdentity(db: Database.Database, message: Message) {
+  const order = matchingInvoiceOrder(db, message, currentBilling());
+  if (!order) throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
   const terms = requireCurrentAgreement(db, order);
   if (!message.body.endsWith(`\n\n${terms}`)) throw new Error("Review the invoice terms before sending.");
-  const identity = invoiceIdentity(order.amountCents, email, order.acceptedAt);
-  if (order.invoiceIdentity !== identity.text || order.gstCents !== identity.gstCents || !message.body.startsWith(identity.text)) {
-    throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
-  }
   return order;
 }
 

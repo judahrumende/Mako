@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
 import { growthAccounting, growthAccountingReads } from "./growth-accounting.js";
-import { growthCostFingerprint } from "./growth-cost-sources.js";
+import { growthCostFingerprint, readGrowthCostSources } from "./growth-cost-sources.js";
 import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
 import { activePayments, exactPayment } from "./payment-evidence.js";
 import { financeReadSchema } from "./finance-read-schema.js";
@@ -171,12 +171,12 @@ export function readFinanceRecords<T>(action: (records: ReturnType<typeof financ
   });
 }
 
-function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
+export function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
   return {
     baseBudget: () => baseBudget(db, sql),
-    cashCapital(sourceFingerprint = growthCostFingerprint(), now = Date.now()) {
+    cashCapital(source = readGrowthCostSources(), now = Date.now()) {
       const base = baseBudget(db, sql);
-      const capital = growth.capital(base, sourceFingerprint, now);
+      const capital = growth.capital(base, growthCostFingerprint(source), now, source);
       return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
     },
     bank: () => db.prepare<[], BankDetails>(sql("SELECT name, bsb, accountNumber FROM bank_details")).get(),
@@ -226,6 +226,9 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
   db.exec(`
     CREATE TABLE IF NOT EXISTS bank_details (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL,
       bsb TEXT NOT NULL, accountNumber TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS bank_confirmation (id INTEGER PRIMARY KEY CHECK (id = 1), confirmedAt INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS bank_changed AFTER UPDATE ON bank_details BEGIN DELETE FROM bank_confirmation; END;
+    CREATE TRIGGER IF NOT EXISTS bank_replaced AFTER INSERT ON bank_details BEGIN DELETE FROM bank_confirmation; END;
     CREATE TABLE IF NOT EXISTS business_identity (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL,
       abn TEXT NOT NULL, contact TEXT NOT NULL, gst TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS purchase_budget (id INTEGER PRIMARY KEY CHECK (id = 1), seedCents INTEGER NOT NULL,
@@ -259,7 +262,10 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       const bsb = text(input.bsb, "BSB", 7).replace(/-/g, "");
       const accountNumber = text(input.accountNumber, "account number", 10);
       if (!/^\d{6}$/.test(bsb) || !/^\d{5,10}$/.test(accountNumber)) throw new Error("Enter a six-digit BSB and a valid account number.");
-      db.prepare("INSERT OR REPLACE INTO bank_details VALUES (1, ?, ?, ?)").run(name, bsb, accountNumber);
+      db.transaction(() => {
+        db.prepare("INSERT OR REPLACE INTO bank_details VALUES (1, ?, ?, ?)").run(name, bsb, accountNumber);
+        db.prepare("INSERT INTO bank_confirmation VALUES (1, ?)").run(Date.now());
+      })();
     },
     budget, cashCapital,
     ...financePaymentReads(db),
