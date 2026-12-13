@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
+import { requiresCommercialMailReview } from "./sales.js";
+import { readSales } from "./sales-store.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -557,6 +559,13 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
 }
 
+function commercialThreads(mailbox: string, ids: string[]) {
+  return readSales(db => new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
+    SELECT threadId FROM sales_messages WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
+    UNION SELECT threadId FROM sales_inbound WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
+  `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId)));
+}
+
 export function searchOrdinaryMail(query: string) {
   return readOrdinaryMail(async (saved, headers) => {
     const params = new URLSearchParams({ q: query, maxResults: "5" });
@@ -566,15 +575,19 @@ export function searchOrdinaryMail(query: string) {
     const threads = found.slice(0, 5).map(value => {
       const thread = object(value);
       if (!gmailId(thread.id)) throw new Error("Invalid Gmail thread reference.");
-      return { threadId: thread.id, snippet: typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "" };
+      return { threadId: thread.id };
     });
-    return { threads, hasMore: typeof data.nextPageToken === "string" || found.length > threads.length };
+    const commercial = commercialThreads(saved.email, threads.map(item => item.threadId));
+    return { threads: threads.filter(item => !commercial?.has(item.threadId)),
+      hasMore: typeof data.nextPageToken === "string" || found.length > threads.length };
   });
 }
 
 export function readOrdinaryThread(threadId: string) {
   const url = threadUrl(threadId, "full");
   return readOrdinaryMail(async (saved, headers) => {
+    const restricted = "Use Sales for commercial correspondence.";
+    if (commercialThreads(saved.email, [threadId])?.has(threadId)) throw new OrdinaryMailAccessError(restricted);
     const data = await requestSalesJson(saved, url, { headers }, 1_000_000);
     const found = threadMessages(data, threadId);
     const messages = found.slice(-5).map(message => {
@@ -582,6 +595,10 @@ export function readOrdinaryThread(threadId: string) {
       const payload = object(message.payload);
       const text = plainText(payload, 1201);
       const preview = typeof message.snippet === "string" ? message.snippet.slice(0, 300) : "";
+      const content = ["to", "cc", "bcc", "subject"].map(name => header(payload, name)).concat(text, preview).join("\n");
+      if (requiresCommercialMailReview(saved.email, fromAddress(payload), threadId, content)) {
+        throw new OrdinaryMailAccessError(restricted);
+      }
       return {
         messageId: message.id, from: fromAddress(payload), subject: header(payload, "subject").slice(0, 300),
         receivedAt: typeof message.internalDate === "string" && /^\d{1,15}$/.test(message.internalDate) ? Number(message.internalDate) : null,

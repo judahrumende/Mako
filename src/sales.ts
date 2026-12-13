@@ -106,7 +106,10 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
-    if (db.prepare("SELECT 1 FROM sales_messages WHERE leadId = ?").get(id) && lead.email !== address) {
+    if (lead.email !== address && db.prepare(`
+      SELECT 1 FROM sales_messages WHERE leadId=?
+      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=? LIMIT 1
+    `).get(id, id)) {
       throw new Error("Keep the original recipient for this conversation.");
     }
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {

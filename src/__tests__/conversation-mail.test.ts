@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { addSalesLead, qualifySalesLead, defaultSalesDraft, claimSalesMail, salesLead } from "../sales.js";
+import { addSalesLead, qualifySalesLead, defaultSalesDraft, claimSalesMail, finishSalesMail, salesLead } from "../sales.js";
 
 it("reads a shared Gmail mailbox and saves only agent-scoped local drafts through conversation work", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "conversation-mail-"));
@@ -65,7 +65,8 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     let body = "";
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body);
-    const owner = input.messages.find((message: { role: string }) => message.role === "user").content.split("Current owner message:").at(-1).trim();
+    const owner = input.messages.find((message: { role: string }) => message.role === "user").content
+      .split(/Current (?:owner message|task assigned by Chief of Staff):/).at(-1).trim();
     const last = input.messages.at(-1);
     const seen = results.get(owner) ?? [];
     if (last.role === "tool") seen.push(last.content);
@@ -83,7 +84,10 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     const draft = { to: owner === "commercial" ? "customer@example.com" : "vendor@example.com",
       subject: "Delivery confirmation", body: owner === "alpha" ? "alpha-only draft" : "Confirm Tuesday.",
       ...(owner === "commercial" ? {} : { threadId: "shared-thread" }) };
-    const steps = owner === "commercial" || owner === "unread-thread" ? [["gmail_prepare_draft", draft]]
+    const steps = owner.includes("Recorded outcome:") ? []
+      : owner === "Delegate mailbox review" ? [["delegate_work", { workerId: "beta", task: "Review office delivery" }]]
+      : owner === "Review office delivery" ? [["gmail_search", { query: "office delivery" }], ["gmail_read_thread", { threadId: "shared-thread" }]]
+      : owner === "commercial" || owner === "unread-thread" ? [["gmail_prepare_draft", draft]]
       : owner === "disconnected" || owner === "rejected" ? [["gmail_search", { query: "office delivery" }]]
       : [["gmail_search", { query: "office delivery" }], ["gmail_read_thread", { threadId: "shared-thread" }],
         ["gmail_prepare_draft", draft], ["gmail_send", draft]];
@@ -195,6 +199,19 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect((await read(commercial.context)).mail).toMatchObject([{ operation: "gmail_prepare_draft", status: "blocked", detail: expect.stringContaining("commercial") }]);
     expect(salesLead(lead.id).messages).toMatchObject([{ id: salesDraft.id, state: "draft", sentAt: null }]);
     expect(requests).toHaveLength(8);
+    claimSalesMail(salesDraft.id, mailbox, true);
+    finishSalesMail(salesDraft.id, { id: "commercial-message", threadId: "shared-thread" });
+    const guessed = await submit("chief-of-staff", "Delegate mailbox review");
+    await waitFinished(guessed);
+    const [assignment] = (await read(guessed.messages)).messages[0].delegations;
+    expect(assignment.workerId).toBe("beta");
+    await vi.waitFor(() => expect(results.get("Review office delivery")).toHaveLength(2), { timeout: 8000 });
+    const previews = results.get("Review office delivery") ?? [];
+    expect(JSON.parse(previews[0]).threads).toEqual([]);
+    expect(previews[1]).not.toContain("Delivery Tuesday");
+    expect((await read(`/api/agents/beta/context?conversation=${assignment.workerConversationId}`)).mail).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operation: "gmail_read_thread", status: "blocked" }),
+    ]));
     rejectRead = true;
     const rejected = await submit("beta", "rejected");
     await waitFinished(rejected);
@@ -206,6 +223,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await page.goto(`${origin}/agents?bot=alpha&chat=${alpha.chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Connectors" }).click();
     const panel = page.getByRole("tabpanel", { name: "Connectors" });
     await panel.getByText("Prepared local email draft", { exact: true }).waitFor();
