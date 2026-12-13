@@ -102,6 +102,7 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
     await page.getByRole("button", { name: "Create Chief of Staff" }).click();
     await page.getByRole("heading", { name: "What can I help with?", exact: true, level: 1 }).waitFor();
     await page.goto(`${origin}/agents?bot=chief-of-staff`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Connectors" }).click();
     await panel.getByText(setup === "skip" ? "Disconnected" : "Connected", { exact: true }).waitFor();
     if (setup === "skip") {
