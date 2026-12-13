@@ -944,7 +944,9 @@ describe("local agent dashboard server", () => {
       expect((await fetch(base + "/save-check/review", { method: "POST", headers,
         body: JSON.stringify({ jobId: id, state: "succeeded" }) })).status).toBe(200);
       expect((await fetch(base + "/save-check/reconcile", { method: "POST", headers,
-        body: JSON.stringify({ attemptId: "fixture-charge", costNanos: 120 }) })).status).toBe(200);
+        body: JSON.stringify({
+          attemptId: "fixture-charge", statementLine: "fixture-statement-line", costNanos: 120,
+        }) })).status).toBe(200);
       expect(await check("review", id, "succeeded")).toEqual({ status: "saved" });
       expect(await check("review", id, "failed")).toEqual({ status: "unknown" });
       expect(await check("reconcile", "fixture-charge", "120")).toEqual({ status: "saved" });

@@ -1446,6 +1446,43 @@ it("holds the higher OpenAI reservation against a second agent until the Owner m
   } finally { db.close(); }
 });
 
+it("pauses an agent after a provider overrun until the exact charge is matched once", async () => {
+  const directory = await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  let generations = 0;
+  async function dispatch() {
+    const db = new Database(stateFile(directory));
+    try {
+      const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 100_000_000,
+        requestCeilingNanos: 8_000_000, boundRequestCost: true,
+        transport: async () => Response.json({ id: `charge-${++generations}`, model: OPENROUTER_MODEL,
+          usage: { prompt_tokens: 40, completion_tokens: 5, cost: generations === 1 ? 0.01 : 0.008 },
+          choices: [{ message: { content: "Done." }, finish_reason: "stop" }] }) });
+      return await model.chat([{ role: "user", content: "Review." }]);
+    } finally { db.close(); }
+  }
+  await expect(dispatch()).rejects.toMatchObject({ kind: "budget" });
+  await stopDashboard();
+  await startDashboard();
+  await expect(dispatch()).rejects.toMatchObject({ kind: "usage", message: expect.stringMatching(/reservation.*statement/i) });
+  expect(generations).toBe(1);
+  const [attempt] = (await position()).providerExpenses.models;
+  expect(attempt).toMatchObject({ reservedNanos: 8_000_000, reportedNanos: 10_000_000, actualNanos: null, costNanos: null });
+  expect(await getAgentDetail(agent)).toMatchObject({ unresolvedUsage: 1, usageReviews: [
+    { attemptId: attempt.attemptId, reason: "overrun", heldNanos: 10_000_000 },
+  ] });
+  const bill = { attemptId: attempt.attemptId, currency: "USD", statementLine: "charge-line", costNanos: 10_000_000 };
+  await expect(agentOperation(agent, "reconcile", { ...bill, costNanos: 0 })).rejects.toThrow();
+  await expect(dispatch()).rejects.toMatchObject({ kind: "usage" });
+  await agentOperation(agent, "reconcile", bill);
+  await expect(agentOperation(agent, "reconcile", bill)).rejects.toThrow();
+  expect(await getAgentDetail(agent)).toMatchObject({ unresolvedUsage: 0, usageReviews: [] });
+  await expect(dispatch()).resolves.toMatchObject({ message: { content: "Done." } });
+  expect(generations).toBe(2);
+  const expenses = (await position()).providerExpenses;
+  expect(expenses.unmatched).toBe(0);
+  expect(expenses.models).toContainEqual(expect.objectContaining({ attemptId: attempt.attemptId, actualNanos: 10_000_000 }));
+});
+
 it("credits a reported model charge once and keeps a duplicate callback unconfirmed", async () => {
   for (const id of ["alpha", "beta"]) {
     const directory = await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
