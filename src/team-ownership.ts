@@ -1,14 +1,17 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { agentIds } from "./fleet-paths.js";
 import { redactTeamRequests } from "../scripts/team-request-privacy.mjs";
-import { requireMandate } from "./operating-mandate.js";
+import { requireChiefDispatch, requireDispatch, requireMandate } from "./operating-mandate.js";
 import { conversationMessageId } from "./state/jobs.js";
 
 const original = "chief-of-staff";
 type Responsibility = { workerId: string; managerId: string; revision: number };
+type Team = { managerId: string; workers: readonly string[] };
+type Promotion = { firstChief: string; secondChief: string; revision: number; promotedAt: number };
 
 export function isChief(id: string, config?: Pick<ReturnType<typeof loadAgent>, "teamChief">) {
   return id === original || (config ?? loadAgent(agentDirectory(id))).teamChief === true;
@@ -25,7 +28,7 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
   if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid Team ledger.");
   const db = new Database(file, { readonly: !write, fileMustExist: true });
   try {
-    if (!write) return action(db);
+    if (!write) return db.transaction(() => action(db))();
     if (stat.size === 0) db.pragma("user_version=1");
     db.exec(`CREATE TABLE IF NOT EXISTS transfers (
       revision INTEGER PRIMARY KEY, workerId TEXT NOT NULL, managerId TEXT NOT NULL,
@@ -33,6 +36,10 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
       UNIQUE(workerId, previousRevision)
     );
     CREATE INDEX IF NOT EXISTS team_history ON transfers(workerId,revision);
+    CREATE TABLE IF NOT EXISTS chief_promotion (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), requestHash TEXT NOT NULL,
+      firstChief TEXT NOT NULL, secondChief TEXT NOT NULL, revision INTEGER NOT NULL, promotedAt INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS handovers (
       delegationId TEXT PRIMARY KEY, workerId TEXT NOT NULL, messageId TEXT NOT NULL,
       revision INTEGER NOT NULL, queuedRevision INTEGER, notified INTEGER NOT NULL DEFAULT 0
@@ -59,17 +66,82 @@ function latest(db: Database.Database, workerId: string) {
     WHERE workerId=? ORDER BY revision DESC LIMIT 1`).get(workerId);
 }
 
-function legacy(workerId: string): Responsibility {
+function initialResponsibility(workerId: string, db?: Database.Database): Responsibility {
   if (isChief(workerId)) throw new Error("Select a Worker, not a Chief.");
-  return { workerId, managerId: original, revision: 0 };
+  const split = db && promotion(db);
+  return { workerId, managerId: split?.firstChief ?? original, revision: split?.revision ?? 0 };
+}
+
+function responsibility(db: Database.Database, workerId: string) {
+  return latest(db, workerId) ?? initialResponsibility(workerId, db);
 }
 
 export function workerResponsibility(workerId: string) {
-  return ledger(false, db => latest(db, workerId)) ?? legacy(workerId);
+  return ledger(false, db => responsibility(db, workerId)) ?? initialResponsibility(workerId);
+}
+
+function latestRevision(db: Database.Database) {
+  return db.prepare<[], { revision: number | null }>("SELECT MAX(revision) AS revision FROM transfers").get()?.revision ?? 0;
 }
 
 export function teamRevision() {
-  return ledger(false, db => db.prepare<[], { revision: number | null }>("SELECT MAX(revision) AS revision FROM transfers").get()?.revision) ?? 0;
+  return ledger(false, latestRevision) ?? 0;
+}
+
+function promotion(db: Database.Database) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='chief_promotion'").get()) return;
+  return db.prepare<[], Promotion & { requestHash: string }>(
+    "SELECT firstChief,secondChief,revision,promotedAt,requestHash FROM chief_promotion").get();
+}
+
+function receipt({ firstChief, secondChief, revision, promotedAt }: Promotion) {
+  return { principalId: original, firstChief, secondChief, revision, promotedAt };
+}
+
+export function chiefPromotion() {
+  const saved = ledger(false, promotion);
+  return saved && receipt(saved);
+}
+
+function recordTransfer(db: Database.Database, current: Responsibility, managerId: string, now: number) {
+  return db.prepare<[string, string, number, number], Responsibility>(`INSERT INTO transfers
+    (workerId,managerId,previousRevision,transferredAt) VALUES (?,?,?,?) RETURNING workerId,managerId,revision`)
+    .get(current.workerId, managerId, current.revision, now)!;
+}
+
+export function promoteChief({ expectedRevision, first, second }: { expectedRevision: number; first: Team; second: Team }) {
+  const teams = [first, second].map(({ managerId, workers }) => ({ managerId, workers: [...workers].sort() }));
+  const requestHash = createHash("sha256").update(JSON.stringify([expectedRevision, teams])).digest("hex");
+  return ledger(true, db => {
+    const prior = promotion(db);
+    if (prior) {
+      if (prior.requestHash !== requestHash) throw new Error("The original Chief has already been promoted.");
+      return receipt(prior);
+    }
+    requireChiefDispatch("manageTeams");
+    loadAgent(agentDirectory(original));
+    if (latestRevision(db) !== expectedRevision) throw new Error("Worker responsibility changed. Reload the Team.");
+    if (first.managerId === second.managerId || teams.some(team => team.managerId === original || !isChief(team.managerId))) {
+      throw new Error("Select two distinct Team Chiefs.");
+    }
+    const remaining = new Set(agentIds().filter(id => !isChief(id)));
+    const promotedAt = Date.now();
+    for (const { managerId, workers } of teams) {
+      requireDispatch(managerId, "manageTeams");
+      if (!workers.length) throw new Error("Each Team needs a Worker.");
+      for (const workerId of workers) {
+        if (!remaining.delete(workerId)) throw new Error("Assign each current Worker exactly once.");
+        const current = responsibility(db, workerId);
+        if (current.managerId !== original) throw new Error("Only the original Chief's Team can be split.");
+        recordTransfer(db, current, managerId, promotedAt);
+      }
+    }
+    if (remaining.size) throw new Error("Assign each current Worker exactly once.");
+    const revision = latestRevision(db);
+    db.prepare("INSERT INTO chief_promotion VALUES (1,?,?,?,?,?)")
+      .run(requestHash, first.managerId, second.managerId, revision, promotedAt);
+    return receipt({ firstChief: first.managerId, secondChief: second.managerId, revision, promotedAt });
+  });
 }
 
 export function manages(managerId: string, workerId: string) {
@@ -144,7 +216,7 @@ export function requestTeamHelp(request: HelpRequest, beforeEffect: () => void) 
     if (!teamTopics.includes(topic) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) {
       throw new Error("Choose a public Team topic.");
     }
-    const { managerId, revision } = latest(db, workerId) ?? legacy(workerId);
+    const { managerId, revision } = responsibility(db, workerId);
     if (!isChief(requester) || requester === managerId) throw new Error("Choose a Worker from another Team.");
     const prior = db.prepare<[string], Responsibility & HelpRequest>("SELECT * FROM team_topics WHERE id=?").get(id);
     if (prior && (prior.revision !== revision || prior.workerId !== workerId || prior.requester !== requester || prior.topic !== topic)) {
@@ -173,7 +245,8 @@ export function recentTeamRequests(managerId: string) {
 export function transferWorker({ expected, managerId }: { expected: Responsibility; managerId: string }) {
   const { workerId } = expected;
   return ledger(true, db => {
-    const current = latest(db, workerId) ?? legacy(workerId);
+    const current = responsibility(db, workerId);
+    if (managerId === original && promotion(db)) throw new Error("The Principal directs Chiefs, not Workers.");
     if (current.revision !== expected.revision || current.managerId !== expected.managerId) {
       if (current.managerId === managerId && db.prepare("SELECT 1 FROM transfers WHERE revision=? AND previousRevision=?")
         .get(current.revision, expected.revision)) return current;
@@ -183,8 +256,6 @@ export function transferWorker({ expected, managerId }: { expected: Responsibili
     loadAgent(agentDirectory(managerId));
     if (current.managerId === managerId) return current;
     requireMandate("manageTeams");
-    return db.prepare<[string, string, number, number], Responsibility>(`INSERT INTO transfers
-      (workerId,managerId,previousRevision,transferredAt) VALUES (?,?,?,?) RETURNING workerId,managerId,revision`)
-      .get(workerId, managerId, current.revision, Date.now())!;
+    return recordTransfer(db, current, managerId, Date.now());
   });
 }

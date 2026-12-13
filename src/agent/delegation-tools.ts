@@ -3,7 +3,7 @@ import { agentConversations, agentConversation } from "../conversations/history.
 import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { delegationContext, stableDelegationId } from "../conversations/delegation-records.js";
 import { agentIds } from "../fleet-paths.js";
-import { requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
+import { chiefPromotion, requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
@@ -39,7 +39,9 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     } });
   }
   const context = delegationContext(db, scope);
+  const principal = scope.agentId === "chief-of-staff" && chiefPromotion();
   if (context.kind === "review") {
+    if (principal) return entries;
     const review = context.outcome;
     register(definition("revise_delegated_work",
       "Request one bounded improvement to this actual recorded Worker outcome, in the same Work and Business. " +
@@ -69,6 +71,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, topic]);
     return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, topic }, beforeEffect));
   });
+  if (principal) return entries;
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +

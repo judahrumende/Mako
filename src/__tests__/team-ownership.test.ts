@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { agentDirectory, createConfiguredAgent, loadAgent, setUnattended } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, loadAgent, readProviderCredential, setUnattended } from "../local-config.js";
+import { orderOperations } from "../order-operations.js";
+import { withFinance } from "../manual-finance.js";
 import { submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
 import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
@@ -18,10 +20,17 @@ import { work } from "../agent/worker.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { delegationTools } from "../agent/delegation-tools.js";
 import { liveFeed } from "../dashboard/live-feed.js";
+import { chiefConversation, chiefConversations } from "../dashboard/chief-service.js";
 import Database from "better-sqlite3";
 import * as teams from "../team-ownership.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const chief = "chief-of-staff";
+const split = {
+  expectedRevision: 0,
+  first: { managerId: "north", workers: ["alpha"] },
+  second: { managerId: "south", workers: ["beta"] },
+};
 let home: string;
 
 beforeEach(async () => {
@@ -30,7 +39,7 @@ beforeEach(async () => {
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const id of [chief, "alpha", "beta", "north", "south"]) {
-    await createConfiguredAgent({ id, name: id, instructions: `Private ${id} instructions`, openRouterKey: "fixture",
+    await createConfiguredAgent({ id, name: id, instructions: `Private ${id} instructions`, openRouterKey: `fixture-${id}`,
       teamChief: id === "north" || id === "south" });
   }
   setUnattended(agentDirectory("alpha"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
@@ -59,6 +68,96 @@ function finishWorker(id: string, output: string) {
     jobs.complete(claim.job, output);
   });
 }
+
+it("promotes the original Chief during work and delivers the same commitment to only its Team", async () => {
+  const identities = [chief, "north", "south", "alpha", "beta"];
+  const profiles = () => identities.map(id => loadAgent(agentDirectory(id)));
+  const before = profiles();
+  withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "032001", accountNumber: "123456" }));
+  const order = await orderOperations(chief).issue({
+    id: "open-order", recipient: "buyer@example.test", optedIn: true, amountAud: "299", prompt: "Compare exports.",
+  });
+  let assignment!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    assignment = delegateWork(db, scope, "alpha", "Draft a checklist.", () => {});
+  });
+  const pinned = chiefConversation(assignment.originConversationId);
+  const promotion = teams.promoteChief(split);
+  expect(promotion).toMatchObject({ principalId: chief, firstChief: "north", secondChief: "south" });
+  expect(chiefConversations()).toMatchObject({ promotion, conversations: [{ id: assignment.originConversationId }] });
+  expect(chiefConversation(assignment.originConversationId).messages).toMatchObject([{
+    id: pinned.messages[0].id, text: "Draft a checklist.", jobId: assignment.originJobId,
+    delegations: [{ id: assignment.id, workerJobId: assignment.workerJobId }],
+  }]);
+  expect(agentConversations("alpha").responsibility?.managerId).toBe("north");
+  expect(agentConversations("beta").responsibility?.managerId).toBe("south");
+  finishWorker(assignment.workerMessageId, "Completed stocktake.");
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  expect(teams.promoteChief(split)).toEqual(promotion);
+  reconcileDelegations();
+  const reviews = agentConversations("north").conversations;
+  expect(reviews).toHaveLength(1);
+  expect(agentConversation("north", reviews[0].id).messages).toMatchObject([{
+    id: assignment.resultMessageId, text: expect.stringContaining("Completed stocktake."),
+    delegation: { id: assignment.id, originJobId: assignment.originJobId },
+  }]);
+  expect(agentConversations("south").conversations).toHaveLength(0);
+  expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([{ jobId: assignment.workerJobId }]);
+  expect(profiles()).toEqual(before);
+  for (const id of identities) expect(readProviderCredential(agentDirectory(id), "openrouter")).toBe(`fixture-${id}`);
+  expect(await orderOperations(chief).list()).toMatchObject([{
+    id: "open-order", invoiceId: order.invoiceId, state: "awaiting_payment",
+  }]);
+  for (const id of ["north", "south"]) expect(await orderOperations(id).list()).toEqual([]);
+  expect(withFinance(finance => finance.budget()).revenueCents).toBe(0);
+}, 20_000);
+
+it("keeps the Principal above both Teams even after recruitment, transfers and promotion replay", async () => {
+  const promotion = teams.promoteChief(split);
+  await createConfiguredAgent({ id: "gamma", name: "Gamma", instructions: "New Worker", openRouterKey: "fixture" });
+  const expected = teams.workerResponsibility("gamma");
+  expect(expected.managerId).toBe("north");
+  expect(() => teams.transferWorker({ expected, managerId: chief })).toThrow(/Principal/);
+  const moved = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+  expect(teams.promoteChief(split)).toEqual(promotion);
+  expect(teams.workerResponsibility("alpha")).toEqual(moved);
+  command(chief, (db, scope) => {
+    const tools = delegationTools(db, scope, () => {});
+    expect(tools.has("delegate_work")).toBe(false);
+    expect(tools.has("request_team_help")).toBe(true);
+    expect(new JobStore(db).get(scope.jobId)?.prompt).toContain("Principal Chief of Staff");
+    expect(() => delegateWork(db, scope, "gamma", "Do the check.", () => {})).toThrow(/responsible Chief/);
+  });
+});
+
+it("keeps the whole Team with the Chief if the second successor is paused, then recovers once after restart", async () => {
+  withConversationAgent("south", db => new JobStore(db).changePause("south", "pause"));
+  expect(() => teams.promoteChief(split)).toThrow(/paused/);
+  expect(teams.chiefPromotion()).toBeUndefined();
+  expect(teams.teamRevision()).toBe(0);
+  for (const id of ["alpha", "beta"]) expect(teams.workerResponsibility(id).managerId).toBe(chief);
+  withConversationAgent("south", db => new JobStore(db).changePause("south", "resume"));
+  const run = () => promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {promoteChief} from './src/team-ownership.ts'; promoteChief(${JSON.stringify(split)});`]);
+  await Promise.all([run(), run()]);
+  expect(teams.teamRevision()).toBe(2);
+  expect(teams.chiefPromotion()).toMatchObject({ firstChief: "north", secondChief: "south" });
+  expect(() => teams.promoteChief({ ...split, first: split.second, second: split.first })).toThrow(/already/);
+}, 20_000);
+
+it("refuses overlap, incomplete membership, stale splits and a withheld mandate without changing responsibility", () => {
+  expect(() => teams.promoteChief({ ...split, second: { ...split.second, workers: ["alpha"] } })).toThrow(/exactly once/);
+  expect(() => teams.promoteChief({ ...split, second: { ...split.second, workers: [] } })).toThrow(/needs a Worker/);
+  expect(() => teams.promoteChief({ ...split, first: split.second })).toThrow(/distinct/);
+  expect(() => teams.promoteChief({ ...split, expectedRevision: 1 })).toThrow(/responsibility changed/);
+  const { fields, policyVersion } = operatingMandate();
+  const terms = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.options[0]]));
+  confirmOperatingMandate({ policyVersion, expectedRevision: 0, confirm: true, terms: { ...terms, manageTeams: false } });
+  expect(() => teams.promoteChief(split)).toThrow(/mandate/);
+  expect(teams.teamRevision()).toBe(0);
+  expect(teams.chiefPromotion()).toBeUndefined();
+});
 
 it("hands the unreviewed outcome to the successor once without repeating the assignment", async () => {
   let assignment!: ReturnType<typeof delegateWork>;
