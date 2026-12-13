@@ -128,6 +128,24 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
     ["alpha@example.org2", false],
     ["alpha@example.org-buyer", false],
   ];
+  for (const newline of ["\n", "\r\n"]) {
+    for (const marker of ["**", "_", "~~", "`"]) {
+      examples.push(
+        [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
+        [`Copy (${marker}alpha@example.org,${newline}please reply${marker}) today.`, true],
+        [`${marker}alpha@example.org and${newline}Bob${marker}s`, true],
+        [`${marker}alpha@example.org${newline}${marker}Bob${marker}`, false],
+        [`${marker}other|alpha@example.org and${newline}Bob${marker}`, false],
+        [`${marker}alpha@example.org.au and${newline}Bob${marker}`, false],
+        [`${marker}alpha@example.org2 and${newline}Bob${marker}`, false],
+      );
+    }
+    examples.push(
+      [`Other contact${newline}alpha@example.org`, true],
+      [`Other contact${newline}beta@example.org`, false],
+      [`**alpha@example.org and${newline}Bob**${newline}|buyer|beta@example.org|`, true],
+    );
+  }
   for (const [copy, expected] of examples) {
     expect.soft(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(expected);
   }
