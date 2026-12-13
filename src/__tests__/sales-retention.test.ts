@@ -100,6 +100,24 @@ it("keeps commercial mail isolated and prevents a mailbox replay from restoring 
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null)).toBe(false);
 });
 
+it("recognizes removed addresses with local punctuation inside Markdown and compact tables", async () => {
+  const inbox = "sales@example.org";
+  const reviewCopy = (content: string) => requiresCommercialMailReview(inbox, "other@example.org", null, content);
+  for (const from of ["a|b@example.org", "_tag+buyer@example.org"]) {
+    recordBusinessInbound(inbox, { id: from, threadId: from, from, subject: "Rates", text: "Private", receivedAt: Date.now() });
+    const [{ id }] = salesLeads();
+    await salesService({ action: "decline", id });
+    await remove(id, await review(id));
+    for (const copy of [`**${from}**`, `|buyer|${from}|`, `|buyer|__${from}__|`, `\`${from}\``]) {
+      expect(reviewCopy(copy), copy).toBe(true);
+    }
+    for (const copy of [`**other${from}**`, `other|${from}`, `|buyer|${from}.au|`]) {
+      expect(reviewCopy(copy), copy).toBe(false);
+    }
+  }
+  expect(reviewCopy("|buyer|**a\\|b@example.org**|")).toBe(true);
+});
+
 it("honors pre-fingerprint receipts after upgrade without blocking other contacts", async () => {
   const inbox = "sales@example.org";
   const from = "alpha+buyer@example.org";
@@ -121,6 +139,7 @@ it("honors pre-fingerprint receipts after upgrade without blocking other contact
   }
   const message = { id: "old", threadId: "old", from, subject: "Rates", text: "Private", receivedAt: 99 };
   recordBusinessInbound(inbox, message);
+  recordBusinessInbound(inbox, { ...message, id: "old-stop", text: "Unsubscribe" });
   recordBusinessInbound(inbox, { ...message, receivedAt: 101 });
   expect(salesLeads()).toEqual([]);
   expect(() => prospect("alpha")).toThrow(/removed/);
@@ -132,6 +151,11 @@ it("honors pre-fingerprint receipts after upgrade without blocking other contact
   recordBusinessInbound(inbox, { ...message, threadId: "distinct", id: "distinct", from: "alpha+other@example.org" });
   expect(salesLeads()).toHaveLength(3);
   expect(prospect("gamma").organization).toBe("gamma");
+  const stop = { ...message, id: "stop", text: "Unsubscribe", receivedAt: 102 };
+  recordBusinessInbound(inbox, stop);
+  recordBusinessInbound(inbox, stop);
+  expect(salesLeads().find(lead => lead.organization === from)).toMatchObject({ stage: "declined", enquiry: { id: "fresh" } });
+  expect(() => qualifySalesLead(prospect("delta").id, from, "Permission")).toThrow(/opted out/);
   expect(await preview(id)).toMatchObject({ status: "removed", revision: "one" });
 });
 
