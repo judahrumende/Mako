@@ -2,7 +2,8 @@ import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
-import { dispatchDashboardWork } from "../supervisor.js";
+import { dispatchDashboardWork, dispatchQueue } from "../supervisor.js";
+import { fleetPaused } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { reconcileDelegations } from "../conversations/delegation-service.js";
@@ -42,7 +43,10 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
       if (pendingUpgrades.length) pendingUpgrades = upgradeExistingAgents(pendingUpgrades);
       try { await reconcileWorkerCreations(); } catch {}
       try { reconcileDelegations(); } catch { /* Retry from the recorded assignment on the next dispatcher check. */ }
-      if (chatDispatchEnabled) for (const id of agentIds()) {
+      if (fleetPaused() || active.size >= maxConcurrentWorkers) return;
+      const queue = await dispatchQueue(agentIds(), "dashboard");
+      if (!server.listening) return;
+      if (chatDispatchEnabled) for (const id of queue.chatIds) {
         if (active.size >= maxConcurrentWorkers) break;
         if (active.has(id)) continue;
         try {
@@ -57,7 +61,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
           }).catch(() => {});
         } catch { /* An unavailable agent must not prevent other agents from dispatching. */ }
       }
-      await dispatchDashboardWork(active);
+      await dispatchDashboardWork(active, queue.ids);
     } catch {
       // Job state and review records expose failures.
     } finally {
