@@ -49,10 +49,10 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 
 const maxLocal = 64;
 
-function* mailAddresses(line: string) {
-  const markers = [...line.matchAll(/[*_`~]+/g)];
+function* mailAddresses(content: string) {
+  const markers = [...content.matchAll(/[*_`~]+/g)];
   const closing = new Map<string, number>();
-  const addresses = line.matchAll(/(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])((?:\\\||[a-z0-9.!#$%&'*+/=?^_`{|}~-])+)(@[a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi);
+  const addresses = content.matchAll(/(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])((?:\\\||[a-z0-9.!#$%&'*+/=?^_`{|}~-])+)(@[a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi);
   let marker = markers.pop();
   for (const token of [...addresses].reverse()) {
     const [address, local, domain] = token;
@@ -60,11 +60,11 @@ function* mailAddresses(line: string) {
     // Reading backwards keeps only the nearest matching run. A new opening cancels a later close.
     while (marker && marker.index >= end) {
       const opening = [...marker[0]].reverse().join("");
-      if (/\s/.test(line[marker.index - 1])) closing.delete(opening);
+      if (/\s/.test(content[marker.index - 1])) closing.delete(opening);
       else closing.set(opening, marker.index);
       marker = markers.pop();
     }
-    const table = local.startsWith("|") || /^[*_`~]*\|/.test(line.slice(end));
+    const table = local.startsWith("|") || /^[*_`~]*\|/.test(content.slice(end));
     const cells = table ? local.split(/(?<!\\)\|/) : [local];
     let candidate = "";
     for (let i = cells.length - 1; i >= 0; i--) {
@@ -91,10 +91,8 @@ export function removedAddress(db: Database.Database, email: string, content = "
   const match = db.prepare(`SELECT 1 FROM sales_removals WHERE addressHash=? OR (addressHash=? AND ${legacyReceipt})`);
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
   if (known(email)) return true;
-  for (const line of content.split(/\r?\n/)) {
-    if (!line.includes("@")) continue;
-    for (const address of mailAddresses(line)) if (known(address)) return true;
-  }
+  if (!content.includes("@")) return false;
+  for (const address of mailAddresses(content)) if (known(address)) return true;
   return false;
 }
 
