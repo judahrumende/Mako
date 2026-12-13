@@ -2,7 +2,8 @@ import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
-import { dispatchDashboardWork, dispatchQueue } from "../supervisor.js";
+import { dispatchQueue } from "../supervisor.js";
+import { work } from "../agent/worker.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
@@ -44,24 +45,21 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
       try { await reconcileWorkerCreations(); } catch {}
       try { reconcileDelegations(); } catch { /* Retry from the recorded assignment on the next dispatcher check. */ }
       if (fleetPaused() || active.size >= maxConcurrentWorkers) return;
-      const queue = await dispatchQueue(agentIds(), "dashboard");
+      const queue = await dispatchQueue(agentIds(), "dashboard", chatDispatchEnabled);
       if (!server.listening) return;
-      if (chatDispatchEnabled) for (const id of queue.chatIds) {
-        if (active.size >= maxConcurrentWorkers) break;
+      for (const { id, kind } of queue.due) {
+        if (active.size >= queue.limit || fleetPaused()) break;
+        if (kind === "chat" ? !chatDispatchEnabled : process.env.ARCHIPELAGO_FIXTURE_URL) continue;
         if (active.has(id)) continue;
         try {
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
-          if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
-          const chat = dispatchAgentMessage(id);
-          if (!chat) continue;
+          if (!server.listening || fleetPaused()) break;
+          const run = kind === "chat" ? dispatchAgentMessage(id) : work(id, true);
+          if (!run) continue;
           active.add(id);
-          void chat.catch(() => true).then(async dispatched => {
-            active.delete(id);
-            if (!dispatched && server.listening) await dispatchDashboardWork(active);
-          }).catch(() => {});
+          void run.catch(() => {}).finally(() => active.delete(id));
         } catch { /* An unavailable agent must not prevent other agents from dispatching. */ }
       }
-      await dispatchDashboardWork(active, queue.ids);
     } catch {
       // Job state and review records expose failures.
     } finally {

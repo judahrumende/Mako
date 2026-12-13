@@ -9,6 +9,9 @@ import { submitAgentMessage, updateAgentConversation } from "../conversations/co
 import { agentDirectory, createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { JobStore } from "../state/jobs.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 const tasks = ["Prepare the invoice note.", "Prepare the supplier note.", "Review a third note."];
 const model = "z-ai/glm-5.3-flash-20260826";
@@ -283,7 +286,7 @@ it("clears a premature Luna streaming draft and hands off actual helper results 
     writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")),
       providerChain: ["openai", "chatgpt"], maxTurns: 5,
     }));
-    setUnattended(directory, { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000 });
+    setUnattended(directory, { monthlyLimitNanos: 5 * 1_029_000, maxRequestNanos: 1_029_000 });
     const chat = randomUUID();
     updateAgentConversation("alpha", { id: chat });
     submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Prepare independent notes.", workMode: "files" });
