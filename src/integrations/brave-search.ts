@@ -1,5 +1,5 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { MandateError, requireMandate } from "../operating-mandate.js";
+import { MandateError, requireChiefDispatch, requireMandate } from "../operating-mandate.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
@@ -139,6 +139,7 @@ export async function connectBraveSearch(lease: SalesLease, candidate: unknown, 
   try { prior = braveSearchSettings(); } catch {}
   const key = replacementKey(candidate, prior);
   const settings: SearchSettings = { key, market: prior?.market ?? defaultMarket, enabled: prior?.enabled ?? false };
+  requireChiefDispatch();
   let checked: SearchEvidence;
   try {
     await requestSearch(key, "Public search connection check", 1);
@@ -160,7 +161,7 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   assertSalesLease(lease);
   const settings = braveSearchSettings();
   if (!settings?.enabled) throw new Error("Brave sales discovery is not enabled.");
-  requireMandate("research");
+  requireChiefDispatch("research");
   let results: unknown[];
   try {
     results = await observedSearch(settings.key, query, 8);

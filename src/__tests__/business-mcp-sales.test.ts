@@ -16,6 +16,7 @@ import { readBusinessThread, searchBusiness } from "../integrations/business-sal
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
+import { pauseFleet } from "../state/fleet-state.js";
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
@@ -42,6 +43,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
   ] };
   let threadOffline = false;
   let inboxes = 0;
+  let inboxLists = 0;
   let sends = 0;
   let revokeOnSend: (() => void) | undefined;
   let email = "";
@@ -108,6 +110,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
       return result({ inbox_id: signedId, email }, "2");
     }
     if (name === "AGENT_MAIL_LIST_POD_INBOXES") {
+      inboxLists++;
       expect(args.limit).toBe(100);
       return result({ inboxes: [{ inbox_id: signedId, email, deactivate_at: new Date(inboxExpiry).toISOString() }] }, replacementCharge);
     }
@@ -152,6 +155,9 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected local listener.");
     const origin = `http://127.0.0.1:${address.port}`;
+    const chiefAction = (action: "pause" | "resume") => actualFetch(`${origin}/api/agents/chief-of-staff/${action}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+    });
     const post = (body: unknown) => actualFetch(`${origin}/api/sales`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
@@ -241,10 +247,18 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     await page.getByRole("button", { name: "Create inbox for US$2" }).click();
     await expect.poll(async () => (await state()).business.mailboxPending).toBe(true);
     const beforeRecovery = (await state()).business;
+    pauseFleet(true);
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    pauseFleet(false);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
       unreportedReadCalls: beforeRecovery.unreportedReadCalls + Number(replacementCharge === null), reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
+    const previousLists = inboxLists;
+    revokeOnSend = () => pauseFleet(true);
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(403);
+    expect(inboxLists).toBe(previousLists);
+    revokeOnSend = undefined;
+    pauseFleet(false);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
     firstAt = new Date().toISOString();
@@ -321,7 +335,14 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     const interrupted = (await health()).mailbox;
     expect(interrupted.state).toBe("unavailable");
     expect(interrupted.lastSuccessAt).toBeGreaterThanOrEqual(mailbox.lastSuccessAt);
+    expect((await chiefAction("pause")).status).toBe(200);
     expect((await post({ action: "check-sent", id: draft.id })).status).toBe(200);
+    expect((await post({ action: "check-sent", id: draft.id })).status).toBe(400);
+    expect(sends).toBe(1);
+    expect((await post({ action: "check-replies" })).status).toBe(403);
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(403);
+    expect(inboxLists).toBe(previousLists);
+    expect((await chiefAction("resume")).status).toBe(200);
     expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail request" });
     const final = await state();
     expect(final.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("sent");

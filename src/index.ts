@@ -6,7 +6,7 @@ import { OPENROUTER_MODEL } from "./inference/openrouter.js";
 import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
-import { pauseFleet } from "./state/fleet-state.js";
+import { fleetPaused, pauseFleet } from "./state/fleet-state.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
@@ -19,7 +19,7 @@ function inspect(id: string) {
   const db = createDatabase(stateFile(directory));
   try {
     const jobs = new JobStore(db.raw, false);
-    const paused = jobs.pauseReason();
+    const paused = [fleetPaused() && "Fleet paused", jobs.pauseReason()].filter(Boolean).join(" · ") || undefined;
     const running = jobs.running();
     const next = jobs.next();
     return {
@@ -160,8 +160,8 @@ async function main(args: string[]): Promise<void> {
           console.log(jobs.enqueue(value, file ? Date.parse(file) : undefined));
           break;
         case "message": console.log(jobs.message(id, value ?? "")); break;
-        case "pause": jobs.pause("Paused by operator."); break;
-        case "resume": jobs.resume(); break;
+        case "pause":
+        case "resume": jobs.changePause(id, command, value); break;
         case "spend": console.log(JSON.stringify({ ...readUsage(db.raw), review: usageToReview(db.raw) }, null, 2)); break;
         case "review":
           if (!value || (source !== "succeeded" && source !== "failed")) throw new Error("Use review ID JOB succeeded|failed.");
@@ -202,8 +202,8 @@ async function main(args: string[]): Promise<void> {
   archipelago list
   archipelago inspect ID
   archipelago spend ID
-  archipelago pause ID
-  archipelago resume ID
+  archipelago pause ID [agent|business]
+  archipelago resume ID [agent|business|recovery]
   archipelago review ID JOB succeeded|failed
   archipelago reconcile-usage ID ATTEMPT COST_NANOS
   archipelago work ID

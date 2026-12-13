@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
-import { agentDirectory, agentIds, fleetDirectory } from "./fleet-paths.js";
+import { agentDirectory, agentIds, fleetDirectory, stateFile } from "./fleet-paths.js";
 import { monthlyCommitments } from "./state/provider-commitments.js";
+import { agentPauses, fleetPaused } from "./state/fleet-state.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -141,6 +142,31 @@ export function activeMandate() {
   }
 }
 
+function currentPauses(agentId: string) {
+  try {
+    const directory = agentDirectory(agentId);
+    const entry = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (!entry) return;
+    if (!entry.isDirectory()) throw new Error("Agent directory unavailable.");
+    const db = new Database(stateFile(directory), { readonly: true, fileMustExist: true, timeout: 100 });
+    try { return agentPauses(db); } finally { db.close(); }
+  } catch {
+    throw new MandateError("The agent’s pause status could not be verified.", 503);
+  }
+}
+
+export function requireDispatch(agentId: string, ...requirements: Requirement[]) {
+  if (fleetPaused()) throw new MandateError("Fleet paused. Resume operations on Home.", 403);
+  const pauses = currentPauses(agentId);
+  if (pauses?.agent) throw new MandateError("Agent paused. Check the agent’s details.", 403);
+  if (pauses?.business) throw new MandateError("Business paused. Check the agent’s details.", 403);
+  if (requirements.length) requireMandate(...requirements);
+}
+
+export function requireChiefDispatch(...requirements: Requirement[]) {
+  requireDispatch("chief-of-staff", ...requirements);
+}
+
 export function requireMandate(...requirements: Requirement[]) {
   const current = activeMandate();
   if (!current) return;
@@ -150,25 +176,23 @@ export function requireMandate(...requirements: Requirement[]) {
   }
 }
 
-type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
+type BusinessCosts = { monthlyMills: number; unreportedReadCalls: number };
 
-function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
+export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database) {
   if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  const now = Date.now();
-  let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
+  let nanos = business.monthlyMills * 1_000_000;
   if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
-    const file = path.join(agentDirectory(id), "state.db");
+    const file = stateFile(agentDirectory(id));
     if (current?.name === file) continue;
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid agent ledger.");
     const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
     try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
   }
-  return nanos;
+  if (!Number.isSafeInteger(nanos) || nanos < 0) throw new Error("Unverified USD commitments.");
+  return Math.max(0, terms.monthlyUsdCents * 10_000_000 - nanos);
 }
 
-export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number | null) => void) => T,
+export function withUsdReservation<T>(business: (now: number) => BusinessCosts, reserve: (check: (nanos: number | null | "mailbox-read") => void) => T,
   current?: Database.Database): T {
   if (!activeMandate()) return reserve(() => {});
   const db = new Database(file(), { fileMustExist: true });
@@ -176,14 +200,15 @@ export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (c
     return db.transaction(() => {
       const [decision] = decisions(db);
       return reserve(nanos => {
-        let total;
+        let remaining;
         try {
-          if (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0) throw new Error("Unverified reservation.");
-          total = monthlyUsdCommitments(business(), current) + nanos;
+          if (nanos !== "mailbox-read" && (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0)) throw new Error("Unverified reservation.");
+          const now = Date.now();
+          remaining = remainingFleetUsdNanos(decision.terms, business(now), now, current);
         } catch {
           throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
         }
-        if (!Number.isSafeInteger(total) || total > decision.terms.monthlyUsdCents * 10_000_000) {
+        if (nanos === "mailbox-read" ? !remaining : nanos > remaining) {
           throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
         }
       });
@@ -194,8 +219,8 @@ export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (c
 type SalesContact = { inbound: boolean; auditCents: number };
 
 export function requireSalesContact(contact: SalesContact) {
-  if (contact.inbound) requireMandate("customerReplies", contact);
-  else requireMandate("customerReplies", contact, "outboundContact");
+  if (contact.inbound) requireChiefDispatch("customerReplies", contact);
+  else requireChiefDispatch("customerReplies", contact, "outboundContact");
 }
 
 export function confirmOperatingMandate(input: unknown) {
