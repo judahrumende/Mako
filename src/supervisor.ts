@@ -9,7 +9,7 @@ import { agentSummaryIndex } from "./state/agent-summary.js";
 import { hasConversationMessages } from "./conversations/conversation-records.js";
 import { conversationTurnRelation, outstandingTurn } from "./conversations/conversation-turns.js";
 import { agentIds } from "./fleet-paths.js";
-import { fleetPaused } from "./state/fleet-state.js";
+import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
@@ -98,6 +98,7 @@ function startWorker(id: string, signal: AbortSignal): Promise<void> {
 }
 
 export async function supervise(once: boolean): Promise<void> {
+  requireExecutionHost();
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
