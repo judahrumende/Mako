@@ -77,11 +77,11 @@ export function parseJobGroup(value: string | null): JobGroup {
 }
 
 function readJobPage<T extends { id: string; agentId: string; dueAt: number }>(
-  group: JobGroup, selected: string | null, pageSize: number,
+  group: JobGroup, selected: string | ReadonlySet<string> | null, pageSize: number,
   project: (records: WorkRow[], db: Database.Database, agentId: string, agentName: string, now: number) => T[],
   cursor?: JobCursor, title = "",
 ) {
-  const ids = selected === null ? agentIds({ order: "filesystem" }) : [selected];
+  const ids = selected === null ? agentIds({ order: "filesystem" }) : typeof selected === "string" ? [selected] : [...selected];
   const partial: string[] = [];
   const now = Date.now();
   const query = title.normalize("NFKC").toLocaleLowerCase();
@@ -130,8 +130,8 @@ export function workspaceJobs(group: JobGroup, selected: string | null, cursor?:
   }, cursor, title);
 }
 
-export function supportingJobs(group: "active" | "review" | "finished") {
-  const { jobs, partial } = readJobPage(group, null, 30, (records, _db, agentId, agentName, now) =>
+export function supportingJobs(group: "active" | "review" | "finished", visible?: ReadonlySet<string>) {
+  const { jobs, partial } = readJobPage(group, visible ?? null, 30, (records, _db, agentId, agentName, now) =>
     records.map(row => ({ id: row.id, dueAt: row.dueAt, agentId, agentName, title: row.title,
       state: row.state, execution: executionStatus(row, now) })));
   return {

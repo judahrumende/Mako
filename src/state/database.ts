@@ -165,6 +165,14 @@ function applyMigrations(db: DatabaseType): void {
         initializeAgentDomains(db);
       },
     },
+    {
+      version: 13,
+      apply: () => {
+        addColumn("chief_messages", "teamRevision",
+          "ALTER TABLE chief_messages ADD COLUMN teamRevision INTEGER NOT NULL DEFAULT 0");
+        addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
+      },
+    },
   ];
 
   for (const m of migrations) {
