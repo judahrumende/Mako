@@ -35,10 +35,23 @@ export function requireExecutionHost({ inspection = false } = {}): void {
   }
 }
 
+export function fleetRun() {
+  if (fleetPaused()) return null;
+  try {
+    const resumed = fs.lstatSync(path.join(fleetDirectory(), "automation.resumed"), { bigint: true, throwIfNoEntry: false });
+    return resumed ? `${resumed.ino}:${resumed.ctimeNs}` : "initial";
+  } catch { return null; }
+}
+
 export function pauseFleet(paused: boolean): void {
   const directory = fleetDirectory();
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const marker = path.join(directory, "automation.paused");
   if (paused) fs.closeSync(fs.openSync(marker, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600));
-  else fs.rmSync(marker, { force: true });
+  else {
+    try { fs.renameSync(marker, path.join(directory, "automation.resumed")); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+  }
 }
