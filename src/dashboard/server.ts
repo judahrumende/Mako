@@ -16,8 +16,10 @@ import { startDashboardRuntime } from "./dashboard-runtime.js";
 import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
+import { requireExecutionHost } from "../state/fleet-state.js";
 
 export function createDashboardServer() {
+  requireExecutionHost();
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
