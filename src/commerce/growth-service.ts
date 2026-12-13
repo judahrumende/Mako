@@ -176,12 +176,55 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   });
   const experimentEconomics = experiments.map(test => {
     const records = economics.filter(order => order.experimentId === test.id);
-    const customers = new Set(records.flatMap(order => order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : [])).size;
-    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`).reduce((sum, row) => sum + row.amountCents, 0);
-    return { id: test.id, hypothesis: test.hypothesis, customers, acquisitionCents, ownerMinutes: test.minutes,
-      acquisitionCostPerCustomerCents: customers && reconciled && unallocatedCash === 0 && unallocatedLabor === 0 && budget.spentCents === 0
-        ? Math.ceil(acquisitionCents / customers) : null,
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) - acquisitionCents };
+    const funnel = test.funnel ?? { discoveredOrganizations: 0, permissionedOrganizations: 0, respondedOrganizations: 0 };
+    const acquiredCustomers = new Set(records.flatMap(order =>
+      order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : []));
+    const acceptedSales = records.filter(order => order.customerId !== null);
+    const repeatCounts = new Map<string, number>();
+    for (const order of acceptedSales) {
+      if (order.customerId) repeatCounts.set(order.customerId, (repeatCounts.get(order.customerId) ?? 0) + 1);
+    }
+    const experimentOrders = orders.filter(order => attribution.get(order.id) === test.id);
+    const refundOrders = experimentOrders.filter(order => heldCardReferences.has(order.invoiceId));
+    const refundsCents = refundOrders.reduce((sum, order) => sum + (adjusted.get(order.invoiceId) ?? 0), 0);
+    const costsComplete = policyInput.economicCostsComplete === true;
+    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`)
+      .reduce((sum, row) => sum + row.amountCents, 0);
+    const contributionBeforeSharedCostsCents = records.reduce((sum, row) =>
+      sum + row.contributionBeforeSharedCostsCents, 0) - acquisitionCents;
+    const recommendation = test.blocker
+      ? { action: "stop" as const, reason: test.blocker }
+      : !costsComplete
+        ? { action: "inconclusive" as const, reason: "Experiment costs are not fully reconciled." }
+        : acceptedSales.length === 0
+          ? { action: "continue" as const, reason: "The test remains within its approved limits and has no accepted sale yet." }
+          : contributionBeforeSharedCostsCents <= 0
+            ? { action: "revise" as const, reason: "Verified accepted sales have non-positive contribution before shared costs." }
+            : { action: "continue" as const, reason: "Verified accepted sales have positive contribution before shared costs." };
+    return {
+      id: test.id, hypothesis: test.hypothesis, market: test.market, channel: test.channel,
+      customers: acquiredCustomers.size, ownerMinutes: test.minutes, acquisitionCents,
+      metrics: {
+        research: test.observationCounts.research ?? 0,
+        buyerRequests: test.observationCounts["buyer-request"] ?? 0,
+        discoveredOrganizations: funnel.discoveredOrganizations,
+        permissionedOrganizations: funnel.permissionedOrganizations,
+        respondedOrganizations: funnel.respondedOrganizations,
+        conversations: test.conversations, offers: test.offers, acceptedQuotes: test.accepted,
+        acceptedSales: acceptedSales.length, refundedOrders: refundOrders.length, refundsCents,
+        repeatBuyers: [...repeatCounts.values()].filter(count => count > 1).length,
+      },
+      costs: {
+        complete: costsComplete, acquisitionCents: costsComplete ? acquisitionCents : null,
+        contributionBeforeSharedCostsCents: costsComplete ? contributionBeforeSharedCostsCents : null,
+      },
+      contributionBeforeSharedCostsCents: costsComplete ? contributionBeforeSharedCostsCents : null,
+      acquisitionCostPerCustomerCents: acquiredCustomers.size && costsComplete
+        ? Math.ceil(acquisitionCents / acquiredCustomers.size) : null,
+      limits: { timeLimitMinutes: test.timeLimitMinutes, minutes: test.minutes, lossLimitCents: test.lossLimitCents,
+        businessCeilingMills: test.businessCeilingMills, blocker: test.blocker },
+      recommendation,
+    };
   });
   const agentEconomics = [...new Set(economics.map(row => row.agentId))].map(agentId => {
     const records = economics.filter(row => row.agentId === agentId);

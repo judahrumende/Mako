@@ -10,6 +10,7 @@ import { work } from "../agent/worker.js";
 import { growthReviewPrompt, growthService, growthSnapshot, recordGrowthReview } from "../commerce/growth-service.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
+import { restartSalesDemandTest } from "../sales.js";
 
 it("records growth decisions without spending on inference or invalidating a fresh cost review", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-growth-review-"));
@@ -71,6 +72,45 @@ it("records growth decisions without spending on inference or invalidating a fre
     }
     expect(growthSnapshot()).toMatchObject({ reconciled: false, growthAvailableCents: 0, availableCents: 0 });
   } finally {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("reports an expired experiment as stopped without inventing complete costs or contribution", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-growth-experiment-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+  try {
+    withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+    restartSalesDemandTest({ hypothesis: "Try a bounded distributor audit", channel: "buyer-requests", approved: true });
+    vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+
+    const snapshot = growthService();
+    expect(snapshot.experimentEconomics[0]).toMatchObject({
+      id: 1,
+      hypothesis: "Try a bounded distributor audit",
+      channel: "buyer-requests",
+      metrics: {
+        research: 0,
+        buyerRequests: 0,
+        discoveredOrganizations: 0,
+        permissionedOrganizations: 0,
+        respondedOrganizations: 0,
+        conversations: 0,
+        offers: 0,
+        acceptedQuotes: 0,
+        acceptedSales: 0,
+        refundedOrders: 0,
+        refundsCents: 0,
+        repeatBuyers: 0,
+      },
+      costs: { complete: false, acquisitionCents: null, contributionBeforeSharedCostsCents: null },
+      recommendation: { action: "stop", reason: "The 14-day discovery test ended." },
+    });
+  } finally {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }

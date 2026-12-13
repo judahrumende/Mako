@@ -94,6 +94,26 @@ export function demandReads(db: Database.Database) {
       LEFT JOIN sales_orders o ON o.orderId=l.orderId WHERE q.experimentId=?`).get(now, now, test.id);
     const observations = db.prepare<[number], Observation>(
       "SELECT * FROM demand_observations WHERE experimentId=? ORDER BY recordedAt DESC, rowid DESC LIMIT 100").all(test.id);
+    const observationCounts = Object.fromEntries(db.prepare<[number], { kind: Observation["kind"]; count: number }>(
+      "SELECT kind, COUNT(*) AS count FROM demand_observations WHERE experimentId=? GROUP BY kind").all(test.id)
+      .map(row => [row.kind, row.count]));
+    const funnel = db.prepare<[number, number], {
+      discoveredOrganizations: number; permissionedOrganizations: number; respondedOrganizations: number;
+    }>(`
+      WITH cohort AS (
+        SELECT DISTINCT d.leadId, COALESCE(a.organizationId,d.leadId) AS organizationId
+        FROM demand_observations d
+        LEFT JOIN demand_organizations a ON a.leadId=d.leadId
+        WHERE d.experimentId=? AND d.leadId IS NOT NULL
+      )
+      SELECT
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN demand_observations d ON d.leadId=c.leadId
+          WHERE d.experimentId=? AND d.kind IN ('research','buyer-request')) AS discoveredOrganizations,
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_messages m ON m.leadId=c.leadId
+          JOIN sales_response_permissions p ON p.messageId=m.id) AS permissionedOrganizations,
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_replies r ON r.leadId=c.leadId)
+          AS respondedOrganizations
+    `).get(test.id, test.id);
     const conversations = db.prepare<[number], { count: number }>(`
       SELECT COUNT(DISTINCT COALESCE(a.organizationId,o.leadId)) AS count FROM demand_observations o
       LEFT JOIN demand_organizations a ON a.leadId=o.leadId WHERE o.experimentId=? AND o.kind='conversation'`).get(test.id)?.count ?? 0;
@@ -103,7 +123,8 @@ export function demandReads(db: Database.Database) {
     const blocker = test.closeReason ?? (offers >= 10 && accepted === 0 ? "Ten qualified offers received no acceptance."
       : now >= test.startedAt + 14 * 86_400_000 ? "The 14-day discovery test ended."
       : minutes >= test.timeLimitMinutes ? "The approved acquisition time limit was reached." : null);
-    return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes, observations, blocker, conversations };
+    return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes,
+      observations, observationCounts, funnel, blocker, conversations };
   };
   const current = (now = Date.now()) => {
     const test = db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 1").get();
