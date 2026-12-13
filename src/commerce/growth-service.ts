@@ -9,7 +9,7 @@ import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
-import { queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
+import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 
@@ -72,7 +72,8 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
       (fees.get(order.invoiceId) ?? 0);
     return [order.invoiceId, { directCost, labor, worker }] as const;
   }));
-  const economicSales = capital.sales.map(sale => {
+  const sales = groupServiceBuyers(capital.sales, orders);
+  const economicSales = sales.map(sale => {
     const cost = costs.get(sale.reference);
     return { ...sale, deliveryCostCents: (cost?.directCost ?? sale.deliveryCostCents) + (cost?.labor ?? 0) + (sale.gstCents ?? 0) };
   });
@@ -81,13 +82,13 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
     fundedOrders: orders.filter(order => order.paid && !order.deliveryReceipt).length,
     economicCostsComplete: capital.reconciled && unallocatedCash === 0 && unallocatedLabor === 0,
   };
-  return { budget, capital, orders, pilots, paidPreorders, policyInput, source, costs,
+  return { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs,
     costAllocations, unallocatedCash, unallocatedLabor };
 }
 
 function inspectGrowth(db: Database.Database, finance: Finance) {
   const now = Date.now();
-  const { budget, capital, orders, pilots, paidPreorders, policyInput, source, costs,
+  const { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs,
     costAllocations, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
   const heldCardReferences = finance.orderReversals(chief, now);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
@@ -119,9 +120,9 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
         : charge.jobId && jobAttribution.has(charge.jobId) ? `test:${jobAttribution.get(charge.jobId)}` : null,
     })));
   }
-  const acceptedByReference = new Map(capital.sales.map(sale => [sale.reference, sale]));
+  const acceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
   const firstAccepted = new Map<string, string>();
-  for (const sale of [...capital.sales].sort((a, b) => a.acceptedAt - b.acceptedAt || a.reference.localeCompare(b.reference))) {
+  for (const sale of [...sales].sort((a, b) => a.acceptedAt - b.acceptedAt || a.reference.localeCompare(b.reference))) {
     if (!firstAccepted.has(sale.customerId)) firstAccepted.set(sale.customerId, sale.reference);
   }
   const ownerMinutes = new Map<string, number>();
@@ -345,7 +346,9 @@ export function growthService(payload?: unknown) {
       const organizations = new Map(salesOrganizationIds().map(row => [row.leadId, row.organizationId]));
       const priorReferences = new Set(orders.filter(row =>
         row.leadId === order.leadId || organizations.get(row.leadId) === organizations.get(order.leadId)).map(row => row.invoiceId));
-      if (accounting.acceptanceHistory().some(row => priorReferences.has(row.reference) && row.customerId !== customerId)) {
+      const priorIds = new Set(accounting.acceptanceHistory()
+        .filter(row => priorReferences.has(row.reference)).map(row => row.customerId));
+      if (priorIds.size && !priorIds.has(customerId)) {
         throw new Error("Use the same organization identifier for this customer's repeat purchases.");
       }
       const gstCents = order.gstCents ?? cents(input.legacyGstCents, 0);
