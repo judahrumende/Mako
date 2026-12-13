@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -285,6 +285,18 @@ it("backs up the original Team ledger before migration without deleted requests 
 
   const root = mkdtempSync(path.join(tmpdir(), "original-team-ledger-"));
   try {
+    const renamed = path.join(root, "teams-old.db");
+    copyFileSync(source, renamed);
+    for (const operation of ["backup", "restore"]) {
+      const target = path.join(root, `${operation}.sqlite`);
+      await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", operation, renamed, target]);
+      expect.soft(readFileSync(target).includes(secret), operation).toBe(false);
+      const snapshot = new Database(target, { readonly: true });
+      try {
+        expect(snapshot.prepare("SELECT managerId FROM transfers ORDER BY revision").pluck().all()).toEqual(["north", "south"]);
+      } finally { snapshot.close(); }
+    }
+    expect(readFileSync(renamed).includes(secret)).toBe(true);
     const backup = path.join(root, "backup");
     await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
     expect.soft(readFileSync(path.join(backup, "teams.db")).includes(secret)).toBe(false);
