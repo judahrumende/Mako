@@ -16,7 +16,8 @@ export function connectivityNotice(changed = () => {}) {
 
   function render(data) {
     changed(data.state);
-    if (data.state === "online" && (outage || data.review?.unavailableAgents?.length || notice.contains(document.activeElement))) {
+    if (data.state === "online" && (outage || data.review?.pendingCheckouts ||
+      data.review?.unavailableAgents?.length || notice.contains(document.activeElement))) {
       const review = data.review;
       cleared = ["Connectivity pause cleared.", [
         review?.paused ? "The fleet was paused at Continue." : "Only eligible work can continue.",

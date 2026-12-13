@@ -1,14 +1,16 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { chromium, webkit } from "playwright";
 import { checkCredential } from "../inference/credentials.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, salesLead } from "../sales.js";
 import { withFinance } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, fleetDirectory, stateFile } from "../local-config.js";
+import { withFleetLock } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { growthReviewPrompt } from "../commerce/growth-service.js";
@@ -18,6 +20,30 @@ import { privateWrite } from "../private-storage.js";
 import { confirmOperatingMandate, operatingMandate, withUsdReservation } from "../operating-mandate.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { salesService } from "../dashboard/sales-service.js";
+
+function checkCliExit(args: string[], status: number) {
+  const preload = `
+    import { spawn } from "node:child_process";
+    import { systemNetwork } from "${pathToFileURL(path.resolve("src/network-path.ts"))}";
+    systemNetwork.online = () => true;
+    systemNetwork.watch = change => {
+      change(false);
+      change(true);
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+      child.once("exit", (_, signal) => console.error("watcher exit", signal));
+      return () => child.kill();
+    };
+  `;
+  const fixtureUrl = `data:text/javascript,${encodeURIComponent(preload)}`;
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--import", fixtureUrl, "src/index.ts", ...args], {
+    env: { ARCHIPELAGO_HOME: process.env.ARCHIPELAGO_HOME, HOME: home, PATH: process.env.PATH },
+    timeout: 10_000,
+    encoding: "utf8",
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(status);
+  expect(result.stderr).toContain("watcher exit SIGTERM");
+}
 
 const servers = new Set<ReturnType<typeof createDashboardServer>>();
 let home: string;
@@ -92,6 +118,37 @@ function fixture(notifications = true) {
     }
   } };
 }
+
+it("requires Continue after a CLI path loss even when the next probe is online", async () => {
+  const network = fixture();
+  network.change(true);
+  checkCliExit(["supervise", "--once"], 0);
+  const app = await network.start();
+  const saved = await app.status();
+  expect(saved.state).toBe("awaiting");
+  expect((await app.resume(saved.outage)).status).toBe(200);
+  expect((await app.status()).state).toBe("online");
+}, 15_000);
+
+it("stops the watcher when another supervisor already owns the fleet", async () => {
+  fixture();
+  const acquired = await withFleetLock(fleetDirectory(), "supervisor", async () => {
+    checkCliExit(["supervise", "--once"], 1);
+    return true;
+  });
+  expect(acquired).toBe(true);
+}, 15_000);
+
+it.each([
+  { args: ["work", "alpha"], status: 0 },
+  { args: ["work", "missing"], status: 1 },
+  { args: ["orders", "alpha", "tick"], status: 0 },
+  { args: ["orders", "alpha", "invalid"], status: 1 },
+])("stops the network watcher when $args exits", async ({ args, status }) => {
+  fixture();
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft", openRouterKey: "fixture" });
+  checkCliExit(args, status);
+}, 15_000);
 
 it("fences probes when a brief path loss was already over at event delivery", async () => {
   const network = fixture();
