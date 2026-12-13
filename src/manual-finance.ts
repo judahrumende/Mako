@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
-import { requireDispatch } from "./operating-mandate.js";
+import { requireDispatch, type MandateTerms } from "./operating-mandate.js";
 import { growthAccounting, growthAccountingReads } from "./growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "./growth-cost-sources.js";
 import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
@@ -46,8 +46,8 @@ export type BusinessIdentity = { name: string; tradingName: string | null; abn: 
 type Budget = { seedCents: number; reserveCents: number; reinvestPercent: number; minimumReturnPercent: number };
 type Receipt = { reference: string; agent: string; statementId: string; amountCents: number; receivedAt: number; confirmedAt: number };
 
-export function monthlyAudCommitments(db: Database.Database) {
-  const month = new Date();
+export function monthlyAudCommitments(db: Database.Database, now = Date.now()) {
+  const month = new Date(now);
   month.setUTCDate(1);
   month.setUTCHours(0, 0, 0, 0);
   const total = db.prepare<{ start: number }, { cents: number }>(`
@@ -200,6 +200,23 @@ export function financeOverview(db: Database.Database, growth: Pick<ReturnType<t
     },
     bank: () => db.prepare<[], BankDetails>(sql("SELECT name, bsb, accountNumber FROM bank_details")).get(),
     legacyIdentity: () => db.prepare<[], BusinessIdentity>(sql("SELECT name,NULL AS tradingName,abn,contact,gst FROM business_identity")).get(),
+  };
+}
+
+export function readOperatingFunds(terms: MandateTerms | undefined, now: number) {
+  return readFinanceDatabase(db => {
+    const schema = financeReadSchema(db);
+    if (!schema.paymentEvidenceAvailable) throw new Error("Incomplete finance records.");
+    const growth = growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable);
+    const { budget, capital } = financeOverview(db, growth, schema.sql).cashCapital(undefined, now);
+    const protectedAudCents = Math.max(terms?.reserveAudCents ?? 0, budget.reserveCents);
+    const remainingAudCents = terms ? Math.max(0, terms.monthlyAudCents - monthlyAudCommitments(db, now)) : null;
+    const cash = Math.max(0, capital.unrestrictedCashCents + budget.reserveCents - protectedAudCents);
+    const availableAudCents = Math.min(budget.availableCents, cash, remainingAudCents ?? Infinity);
+    return { configured: budget.configured, protectedAudCents, remainingAudCents, availableAudCents };
+  }) ?? {
+    configured: false, availableAudCents: 0, remainingAudCents: terms?.monthlyAudCents ?? null,
+    protectedAudCents: Math.max(terms?.reserveAudCents ?? 0, baseBudget().reserveCents),
   };
 }
 
