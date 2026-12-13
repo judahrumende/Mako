@@ -42,7 +42,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = null;
+  let replacementCharge: string | null = "0";
   let connections = 0;
   let searches = 0;
   let inboxes = 0;
@@ -230,7 +230,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     const beforeRecovery = (await state()).business;
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
-      unreportedReadCalls: beforeRecovery.unreportedReadCalls + 1, reservedMills: beforeRecovery.reservedMills });
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls, reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
@@ -357,7 +357,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
@@ -379,7 +379,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     const expense = { action: "allocate-cost", sourceId: "fixture-bank-charge", target: invoice.invoiceId,
       category: "cash", amountCents: 1000, evidence: "Verified direct cost", approved: true };
     const allocated = await growth(expense);
@@ -528,6 +528,9 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     replacementCharge = null;
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
+    expect((await growth({ action: "reconcile", evidence: "Fixture statement without read charges", cashExpensesCents: 2200,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(400);
+    expect(await (await growth()).json()).toMatchObject({ reconciled: false, availableCents: 0 });
     expect(inboxes).toBe(1);
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
     expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
