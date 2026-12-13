@@ -153,6 +153,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected local listener.");
     const origin = `http://127.0.0.1:${address.port}`;
+    const chiefAction = (action: "pause" | "resume") => actualFetch(`${origin}/api/agents/chief-of-staff/${action}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+    });
     const post = (body: unknown) => actualFetch(`${origin}/api/sales`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
@@ -322,7 +325,14 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     const interrupted = (await health()).mailbox;
     expect(interrupted.state).toBe("unavailable");
     expect(interrupted.lastSuccessAt).toBeGreaterThanOrEqual(mailbox.lastSuccessAt);
+    expect((await chiefAction("pause")).status).toBe(200);
     expect((await post({ action: "check-sent", id: draft.id })).status).toBe(200);
+    expect((await post({ action: "check-sent", id: draft.id })).status).toBe(400);
+    expect(sends).toBe(1);
+    expect((await post({ action: "check-replies" })).status).toBe(403);
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(403);
+    expect(inboxLists).toBe(previousLists);
+    expect((await chiefAction("resume")).status).toBe(200);
     expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail request" });
     const final = await state();
     expect(final.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("sent");
