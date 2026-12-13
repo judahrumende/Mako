@@ -577,7 +577,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     el("p", "", lead.evidence),
     lead.enquiry ? el("div", "sales-message ws-stack-small",
       el("strong", "", lead.enquiry.subject), el("p", "ws-meta", `From ${lead.enquiry.from}`),
-      el("p", "sales-message-text", lead.enquiry.text)) : el("p", "ws-meta", "Public source: ", external(lead.sourceUrl, lead.sourceUrl)),
+      el("p", "sales-message-text", lead.enquiry.text)) : lead.sourceUrl.startsWith("mailto:")
+        ? el("p", "ws-meta", "Requested address: ", lead.sourceUrl.slice(7))
+        : el("p", "ws-meta", "Public source: ", external(lead.sourceUrl, lead.sourceUrl)),
     el("p", "ws-meta", `Found ${localTime(lead.discoveredAt)}`),
     organizationHistory(lead));
   const expiredPermission = permissionExpired(lead);
@@ -593,7 +595,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       field("The recipient agreed to receive this offer.", "approved", { type: "checkbox" }),
     ], values => post({ action: "qualify", id: lead.id, sender, requestedAt: requestedAt(values), email: values.get("email"), consent: values.get("consent"), expiry: values.get("expiry"), approved: values.has("approved") })));
   }
-  if (lead.email) body.append(el("p", "ws-meta", `Approved recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
+  if (lead.email && lead.consentAt) body.append(el("p", "ws-meta", `Approved recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
   if (demand && !demand.blocker) body.append(disclosure("Record buyer evidence",
     form("Record conversation", [field("Recent problem, current solution, budget and deadline", "evidence", { multiline: true, max: 1200 })],
       values => post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id, evidence: values.get("evidence"), approved: true })),
