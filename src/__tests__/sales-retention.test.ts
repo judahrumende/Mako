@@ -104,7 +104,12 @@ it("keeps commercial mail isolated and prevents a mailbox replay from restoring 
   ]) {
     expect.soft(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(true);
   }
-  for (const copy of ["**alpha+alias@example.org,**", "**otheralpha@example.org and Bob**", "_alpha@example.org"]) {
+  for (const copy of [
+    "**alpha+alias@example.org,**",
+    "**otheralpha@example.org and Bob**",
+    "_alpha@example.org",
+    "_alpha@example.org and _Bob_",
+  ]) {
     expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(false);
   }
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|alpha@example.org|")).toBe(true);
