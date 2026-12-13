@@ -119,7 +119,20 @@ export function demandReads(db: Database.Database) {
   function hasConversation(experimentId: number, leadId: string) {
     return Boolean(db.prepare("SELECT 1 FROM demand_observations WHERE experimentId=? AND leadId=? AND kind='conversation'").get(experimentId, leadId));
   }
-  return { current, organization, organizationSuppressed, summary, hasConversation };
+  function reviewAllowed(leadId: string | null) {
+    return leadId === null || Boolean(db.prepare("SELECT 1 FROM sales_leads WHERE id=? AND stage!='declined'").get(leadId)) &&
+      !organizationSuppressed(leadId);
+  }
+  function reviewEvidence(jobId: string, experimentId: number, observationId: string) {
+    const link = db.prepare<[string, number], { leadId: string | null }>(
+      "SELECT leadId FROM demand_job_links WHERE jobId=? AND experimentId=?").get(jobId, experimentId);
+    if (!link || !reviewAllowed(link.leadId)) return;
+    if (observationId === "acceptance" && link.leadId === null) return { kind: "acceptance", evidence: "" };
+    return db.prepare<[string, number, string | null], Pick<Observation, "kind" | "evidence">>(
+      "SELECT kind,evidence FROM demand_observations WHERE id=? AND experimentId=? AND leadId IS ?")
+      .get(observationId, experimentId, link.leadId);
+  }
+  return { current, organization, organizationSuppressed, summary, hasConversation, reviewAllowed, reviewEvidence };
 }
 
 function demandOperations(db: Database.Database) {

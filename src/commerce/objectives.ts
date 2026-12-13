@@ -103,7 +103,7 @@ export function planExperimentReview(test: Experiment | null) {
   const linked = withSales(db => db.transaction(() => {
     const store = demandStore(db);
     const current = store.current();
-    if (!current || current.blocker || current.id !== test.id ||
+    if (!current || current.blocker || current.id !== test.id || !demandReads(db).reviewAllowed(observation?.leadId ?? null) ||
         observation && !current.observations.some(row => row.id === observation.id)) return false;
     store.linkJob(`objective-${id}`, observation?.leadId ?? null);
     return true;
@@ -112,11 +112,8 @@ export function planExperimentReview(test: Experiment | null) {
   change((db, config) => {
     if (exists(db)) return;
     const outcome = observation?.kind ?? "acceptance";
-    const evidenceJobId = new JobStore(db, false).enqueueOnce(`sales-${id}`, `Demand test ${test.id} evidence`, [
-      `${test.market}, ${test.channel}, ${test.offerVersion} audit. ${test.hypothesis}`,
-      `${test.conversations} conversations, ${test.offers} offers, ${test.accepted} acceptances. No payment inferred.`,
-      observation ? `${outcome} ${observation.id} for ${observation.leadId ?? observation.sourceUrl}: ${observation.evidence}` : "",
-    ].join("\n"));
+    const evidenceJobId = new JobStore(db, false).enqueueOnce(`sales-${id}`, `Demand test ${test.id} evidence`,
+      observation?.id ?? "acceptance");
     const budget = approvedModelSpending(config).monetary;
     insertObjective(db, {
       id, evidenceJobId, priority: 1, deadline: test.startedAt + 14 * 86_400_000,
@@ -169,13 +166,27 @@ export function queuedReviewFunding(db: Database.Database, config: LoadedAgentCo
   return { minimum: reviewMinimum(jobInstructions(chief, config, "openai"), review.prompt), deadline: review.deadline };
 }
 
+function experimentEvidence(plan: Objective, observationId: string) {
+  return readSales(db => {
+    const demand = demandReads(db);
+    const current = demand.current();
+    if (!current || `experiment-${current.id}` !== plan.id || current.blocker) return;
+    const observation = demand.reviewEvidence(`objective-${plan.id}`, current.id, observationId);
+    if (!observation || (observation.kind === "acceptance" && !current.accepted)) return;
+    return [
+      `${current.market}, ${current.channel}, ${current.offerVersion} audit. ${current.hypothesis}`,
+      `${current.conversations} conversations, ${current.offers} offers, ${current.accepted} acceptances. No payment inferred.`,
+      `${observation.kind}: ${observation.evidence}`,
+    ].join("\n");
+  });
+}
+
 function eligibility(db: Database.Database, plan: Objective, available: ReturnType<typeof allowance>) {
   if (plan.status !== "active") return plan.status;
   if (Date.now() >= plan.deadline) return "expired";
-  if (plan.evidenceJobId === `sales-${plan.id}` && plan.id.startsWith("experiment-")) {
-    const current = readSales(db => demandReads(db).current());
-    if (!current || `experiment-${current.id}` !== plan.id || current.blocker) return "The experiment ended or was replaced.";
-  }
+  const experiment = plan.evidenceJobId === `sales-${plan.id}` && plan.id.startsWith("experiment-");
+  const details = experiment ? experimentEvidence(plan, evidence(db, plan.evidenceJobId)) : undefined;
+  if (experiment && !details) return "The experiment evidence is unavailable or contact was withdrawn.";
   if (typeof available === "string") return available;
   const ceiling = Math.min(plan.maxCostUsdNanos, available.ceiling);
   const prompt = plan.jobId ? new JobStore(db, false).get(plan.jobId)?.prompt : [
@@ -188,10 +199,11 @@ function eligibility(db: Database.Database, plan: Objective, available: ReturnTy
     evidence(db, plan.evidenceJobId).slice(0, 1800),
   ].join("\n");
   if (!prompt) return "missing review";
-  const minimum = reviewMinimum(available.instructions, prompt);
+  const request = details ? `${prompt}\n${details}` : prompt;
+  const minimum = reviewMinimum(available.instructions, request);
   if (minimum > ceiling) return "unaffordable";
   if (minimum > available.remaining) return { shortage: minimum };
-  return { limit: Math.min(ceiling, available.remaining), prompt };
+  return { limit: Math.min(ceiling, available.remaining), prompt, request };
 }
 
 export function commercialObjectives() {
@@ -368,5 +380,5 @@ export function requireObjectiveReview(db: Database.Database, agentId: string, j
   const result = eligibility(db, plan, available);
   if (typeof result === "string") throw new InferenceStop("limit", `Objective blocked: ${result}.`);
   if ("shortage" in result) throw new ResourceWait("Waiting for objective funding.", result.shortage);
-  return result.limit;
+  return { limit: result.limit, prompt: result.request };
 }

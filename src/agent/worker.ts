@@ -206,9 +206,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
-        const reviewLimit = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
+        const review = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
         const incoming = id === "chief-of-staff" && job.trigger === "message" && job.id.startsWith("sales-");
-        const prompt = incoming ? incomingReviewPrompt(job.id, job.prompt) : job.prompt;
+        const prompt = incoming ? incomingReviewPrompt(job.id, job.prompt) : review?.prompt ?? job.prompt;
         if (!prompt) throw new InferenceStop("limit", "The incoming sales record is unavailable or contact was withdrawn.");
         const jobBudget = { maxCalls: objective || incoming ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
@@ -217,7 +217,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           if (reason) throw new InferenceStop("budget", reason);
         }
         const jobActivity = activity = new JobActivity(db.raw, job.id);
-        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, reviewLimit,
+        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, reviewLimit: review?.limit,
           recordFallback: reason => jobs.recordFallback(job, reason),
           request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget,
             beforeDispatch: provider => {
@@ -225,8 +225,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               if (incoming && incomingReviewPrompt(job.id, job.prompt) !== prompt) {
                 throw new InferenceStop("limit", "The incoming sales record or permission changed before review.");
               }
-              if (reviewLimit !== undefined && requireObjectiveReview(db.raw, id, job.id) < reviewLimit) {
-                throw new ResourceWait("Objective allowance changed before dispatch.");
+              if (review) {
+                const current = requireObjectiveReview(db.raw, id, job.id);
+                if (current.prompt !== prompt) throw new InferenceStop("limit", "Objective evidence changed before dispatch.");
+                if (current.limit < review.limit) throw new ResourceWait("Objective allowance changed before dispatch.");
               }
               const capacity = executionCapacity(fleet);
               if (!capacity.limit) throw new ResourceWait(capacity.reason ?? "Waiting for host capacity.");
