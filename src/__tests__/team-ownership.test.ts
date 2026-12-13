@@ -60,8 +60,8 @@ function command(manager: string, action: (db: Database.Database, scope: FileWor
   });
 }
 
-function finishWorker(id: string, output: string) {
-  withConversationAgent("alpha", db => {
+function finishWorker(id: string, output: string, workerId = "alpha") {
+  withConversationAgent(workerId, db => {
     const jobs = new JobStore(db);
     const now = Date.now();
     const claim = jobs.claimDashboardJob(id, jobs.get(`worker-chat-${id}`)!.prompt, now, now + 60_000, "worker-chat");
@@ -129,6 +129,46 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+it("keeps South's existing turn and commitment for an implicit Worker when only Alpha changes Teams", async () => {
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+  await addSecondWorker();
+  setUnattended(agentDirectory("beta"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+  fundChiefs();
+  mandate();
+  const before = teams.workerResponsibility("beta");
+  const choice = { ...split, expectedRevision: teams.teamRevision() };
+  let alpha!: ReturnType<typeof delegateWork>;
+  let beta!: ReturnType<typeof delegateWork>;
+  command("south", (db, scope) => {
+    alpha = delegateWork(db, scope, "alpha", "Count stock.", () => {});
+    beta = delegateWork(db, scope, "beta", "Check invoices.", () => {});
+    const promotion = teams.promoteChief(choice);
+    expect(teams.workerResponsibility("beta")).toMatchObject(before);
+    expect(promotion.revision).toBe(choice.expectedRevision + 1);
+    const read = delegationTools(db, scope, () => {}).get("read_worker_conversation")!;
+    expect(read.run(JSON.stringify({ workerId: "beta", conversationId: beta.workerConversationId }))).toContain("Check invoices.");
+    expect(() => teams.requireManager(db, "south", scope.jobId, "alpha")).toThrow(/responsible Chief/);
+  });
+  reconcileDelegations();
+  finishWorker(alpha.workerMessageId, "Stock counted.");
+  finishWorker(beta.workerMessageId, "Invoices checked.", "beta");
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {promoteChief} from './src/team-ownership.ts';
+     import {reconcileDelegations} from './src/conversations/delegation-service.ts';
+     promoteChief(${JSON.stringify(choice)}); reconcileDelegations();`]);
+  reconcileDelegations();
+  expect(teams.workerResponsibility("beta")).toMatchObject(before);
+  expect(agentConversations("south").conversations).toHaveLength(1);
+  expect(agentConversation("south", beta.originConversationId).messages).toMatchObject([
+    { jobId: beta.originJobId }, { id: beta.resultMessageId, text: expect.stringContaining("Invoices checked.") },
+  ]);
+  const reviews = agentConversations("north").conversations;
+  expect(reviews).toHaveLength(1);
+  expect(agentConversation("north", reviews[0].id).messages).toMatchObject([
+    { id: alpha.resultMessageId, text: expect.stringContaining("Stock counted.") },
+  ]);
+}, 20_000);
 
 it("keeps the selected Team for a newly recruited Worker when promotion competes with transfer", async () => {
   teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
