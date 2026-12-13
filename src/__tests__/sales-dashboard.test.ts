@@ -24,6 +24,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   let sends = 0;
   let repliesAvailable = false;
   let threadStatus = 200;
+  let expireDuringRead = false;
   let sendStatus = 200;
   let sentLookupStatus = 200;
   let modelTurns = 0;
@@ -110,6 +111,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         } });
       }
       if (url.pathname.endsWith("/threads/sales-thread")) {
+        if (expireDuringRead) vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86_400_000);
         if (threadStatus !== 200) return new Response("fixture-mail", { status: threadStatus });
         return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
       }
@@ -160,6 +162,19 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Business discovery · Enabled", { exact: true }).waitFor();
     expect((await post("/api/sales", { action: "restart-demand-test", hypothesis: "Australia: supplier price audit",
       channel: "introductions", approved: true })).status).toBe(200);
+    const { policyVersion } = await (await actualFetch(`${origin}/api/operating-mandate`)).json();
+    const revise = async (expectedRevision: number, research: boolean, inboundOnly: boolean) => {
+      const result = await post("/api/operating-mandate", { confirm: true, expectedRevision, policyVersion,
+        terms: { research, inboundOnly, supplierAudits: true, manageTeams: false, customerReplies: true,
+          openAi: false, tavily: false, agentMail: false, monthlyAudCents: 1000, monthlyUsdCents: 500,
+          reserveAudCents: 1000, growthPercent: 0 } });
+      expect(result.status).toBe(200);
+    };
+    await revise(0, false, true);
+    await salesTick();
+    expect(searches).toBe(0);
+    expect(await (await post("/api/sales", { action: "discover" })).text()).toMatch(/mandate revision 1.*Research/);
+    await revise(1, true, true);
     await salesTick();
     await page.getByRole("button", { name: "Refresh" }).click();
     const prospect = page.locator("#sales-leads").getByText("Example distributor", { exact: true });
@@ -189,6 +204,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
     await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
     await page.getByText("Gmail · Connected", { exact: true }).waitFor();
+    expect(await (await post("/api/sales", { action: "send", id: draft.id, approved: true })).text()).toMatch(/mandate revision 2.*inbound/);
+    expect(sends).toBe(0);
+    await revise(2, true, false);
     await prospect.click();
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
@@ -236,6 +254,16 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const invoice = (await (await actualFetch(`${origin}/api/payments/chief-of-staff`)).json()).orders[0];
     expect(invoice).toMatchObject({ amountCents: 29_900, state: "awaiting_payment" });
     expect(record.messages.at(-1).body).toContain(invoice.invoiceId);
+    expireDuringRead = true;
+    try {
+      const denied = await post("/api/sales", { action: "send", id: record.messages.at(-1).id, approved: true });
+      expect(await denied.text()).toMatch(/permission/i);
+      expect(sends).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      expireDuringRead = false;
+    }
+    expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
     const mandate = operatingMandate();
     confirmOperatingMandate({ policyVersion: mandate.policyVersion, expectedRevision: mandate.current?.revision ?? 0, confirm: true, terms: {
       research: false, openAi: false, customerReplies: true, supplierAudits: true, manageTeams: false,

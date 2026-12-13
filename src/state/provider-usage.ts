@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
+import { MandateError, withUsdReservation } from "../operating-mandate.js";
+import { businessSalesStatus } from "../integrations/business-sales.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -77,19 +79,6 @@ function monthlySpendingTotals(db: Database.Database, maximumRequest: number) {
     COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(cost_nanos, reserved_cost_nanos, ?) ELSE 0 END), 0) AS monthly
     FROM provider_usage WHERE status <> 'rejected' AND provider = 'openai'`)
     .get(maximumRequest, monthStart, maximumRequest) as { lifetime: number; monthly: number };
-}
-
-export function monthlyCommitments(db: Database.Database, now: number) {
-  const start = `${new Date(now).toISOString().slice(0, 7)}-01`;
-  const total = db.prepare<[string], number | null>(`
-    SELECT CASE WHEN COUNT(*) = COUNT(amount) AND MIN(amount) >= 0 THEN SUM(amount)
-      WHEN COUNT(*) = 0 THEN 0 END
-    FROM (SELECT CASE status WHEN 'actual' THEN cost_nanos
-      WHEN 'pending' THEN reserved_cost_nanos END AS amount
-      FROM provider_usage WHERE status <> 'rejected' AND (started_at >= ? OR status IN ('pending','unresolved')))
-  `).pluck().get(start);
-  if (total == null || !Number.isSafeInteger(total)) throw new Error("Review unconfirmed model costs.");
-  return total;
 }
 
 export function remainingMonthlyAllowance(db: Database.Database, budget: MonthlyBudget) {
@@ -267,14 +256,21 @@ export class ProviderUsageLedger {
   }
 
   reserve<T>(prepare: () => { reservation: Reservation; value: T }, parallel: boolean): T {
-    const { reservation, value } = this.db.transaction(() => {
-      this.assertResolved();
-      const prepared = prepare();
-      this.insert(prepared.reservation);
-      return prepared;
-    }).immediate();
-    if (parallel) this.live.add(reservation.id);
-    return value;
+    try {
+      const { reservation, value } = withUsdReservation(businessSalesStatus, check => this.db.transaction(() => {
+        this.assertResolved();
+        const prepared = prepare();
+        const { provider, reservedCostNanos } = prepared.reservation;
+        if (provider !== "chatgpt") check(reservedCostNanos);
+        this.insert(prepared.reservation);
+        return prepared;
+      }).immediate(), this.db);
+      if (parallel) this.live.add(reservation.id);
+      return value;
+    } catch (error) {
+      if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
+      throw error;
+    }
   }
 
   private insert(reservation: Reservation) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { InferenceToolCall } from "../types.js";
-import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkSpendingReservation, readUsage, spendingTotals } from "../state/provider-usage.js";
 
 export const OPENROUTER_MODEL = "z-ai/glm-5.3-flash";
@@ -47,6 +47,8 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
   const budget = options.jobBudget;
   const ledger = new ProviderUsageLedger(db);
   const reserve = (id: string, purpose: string, requestedOutput: number, inputBytes: number) => ledger.reserve(() => {
+    options.beforeDispatch?.();
+    requireModelAuthority("openrouter", requestCeilingNanos ?? lifetimeLimitNanos);
     const total = readUsage(db);
     const now = new Date().toISOString();
     const today = readUsage(db, now.slice(0, 10));

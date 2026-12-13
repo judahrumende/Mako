@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
 import { exactPayment } from "./payment-evidence.js";
+import { MandateError, requireMandate } from "./operating-mandate.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 
@@ -43,7 +44,7 @@ type CatalogTerms = { inputFingerprint: string; maxDirectCostCents: number; proj
 type Progress =
   | { state: "awaiting_payment" }
   | { state: "reversed" }
-  | { state: "paid" }
+  | { state: "paid"; blocker?: string }
   | { state: "queued"; jobId: string }
   | { state: "delivering"; jobId: string; connectorId: string }
   | { state: "delivered"; jobId: string; connectorId: string; deliveryReceipt: string };
@@ -195,6 +196,13 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       if (payment?.state !== "paid") throw new Error("Confirm the bank payment before queuing.");
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
+        if (order.catalogArtifact !== null) {
+          try { requireMandate({ auditCents: order.amountCents }); }
+          catch (error) {
+            if (!(error instanceof MandateError)) throw error;
+            return { ...orderView(order, payment), state: "paid" as const, blocker: error.message };
+          }
+        }
         const jobId = jobs.enqueue(order.invoiceId, order.prompt, order.catalogArtifact ?? undefined);
         if (!jobId.trim()) throw new Error("The job store did not return a job ID.");
         db.prepare("UPDATE bank_report_orders SET jobId = ? WHERE id = ? AND jobId IS NULL").run(jobId, id);
@@ -265,6 +273,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
         maxDirectCostCents = cost;
       }
       if (!find.get(terms.id)) {
+        if (catalog) requireMandate({ auditCents: terms.amountCents });
         const bank = withFinance(finance => finance.bank());
         if (!bank) throw new Error("Enter your Westpac deposit details before creating invoices.");
         insert.run({ ...terms, bankName: bank.name, bankBsb: bank.bsb, bankAccount: bank.accountNumber,
@@ -302,6 +311,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     enqueue,
     prepareManualDelivery(id: string) {
       const existing = requireOrder(id);
+      if (existing.catalogArtifact !== null && !existing.deliveryReceipt) requireMandate({ auditCents: existing.amountCents });
       const connectorId = existing.catalogArtifact === null ? existing.connectorId ?? manualConnectorId : manualConnectorId;
       const order = prepareWithPayment(id, connectorId);
       if (order.deliveryReceipt !== null) throw new Error("This report was already delivered.");
@@ -324,6 +334,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       if (connector.mode !== "idempotent" || !connector.id.trim() || connector.id === manualConnectorId) {
         throw new Error("Report delivery requires a named connector with durable idempotency.");
       }
+      requireMandate({ auditCents: order.amountCents }, "customerReplies", "outboundContact");
       const prepared = prepareWithPayment(id, connector.id);
       if (prepared.deliveryReceipt !== null) return orderView(prepared, paymentState(prepared));
       if (prepared.artifact === null) throw new Error("No report artifact is ready for delivery.");

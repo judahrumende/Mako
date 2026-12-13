@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { agentIds } from "../fleet-paths.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { readOpenRouterKey } from "../agent/provider.js";
 import { checkMonthlySpendingReservation, checkSpendingReservation, readUsage } from "../state/provider-usage.js";
 import { InferenceStop } from "../inference/client.js";
@@ -41,6 +42,7 @@ function delegationAuthority(workerId: string, db: Database.Database): string | 
   if (config.businessAssignment && !growthWorkerActive(workerId)) return "Worker's funded assignment ended or needs payment or allocation review.";
   const fixture = Boolean(process.env.ARCHIPELAGO_FIXTURE_URL);
   try {
+    requireMandate("manageTeams");
     if (monetary.provider === "openai") {
       if (fixture || !openAiStatus().connected) return "Connect the capped OpenAI API backup in Settings.";
       checkMonthlySpendingReservation(db, monetary.budget);
@@ -54,7 +56,7 @@ function delegationAuthority(workerId: string, db: Database.Database): string | 
     } else return "Worker inference provider is unavailable.";
     if (!jobs.running() && readUsage(db).unresolved) return "Worker model usage needs owner reconciliation.";
   } catch (error) {
-    return error instanceof InferenceStop ? error.message : "Worker inference authority could not be confirmed.";
+    return error instanceof InferenceStop || error instanceof MandateError ? error.message : "Worker inference authority could not be confirmed.";
   }
 }
 
