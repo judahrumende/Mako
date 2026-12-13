@@ -94,8 +94,10 @@ function assess() {
   return assessChiefSupervision({ managerId: chief, periodMs: day });
 }
 
-function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unlike = "",
-  timing = (_period: number, _index: number) => ({ gap: 0, run: 200 }) } = {}) {
+const standardTiming = (_period: number, _index: number) => ({ gap: 0, run: 200 });
+
+function assignedBatches({ tighten = false, clusterAfter = 1, unlike = "",
+  timing = standardTiming, reviewTiming = standardTiming } = {}) {
   for (const period of [0, 1, 2]) {
     const at = start + period * day;
     const ids = [randomUUID(), randomUUID(), randomUUID()];
@@ -105,13 +107,16 @@ function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unli
     };
     vi.setSystemTime(at);
     const pending: string[] = [];
-    const finishReview = (id: string) => complete(chief, id, () => vi.setSystemTime(Date.now() + 200));
+    const finishReview = (id: string, index: number) => {
+      const { gap, run } = reviewTiming(period, index);
+      vi.setSystemTime(Date.now() + gap);
+      complete(chief, id, () => vi.setSystemTime(Date.now() + run));
+    };
     if (period >= clusterAfter) ids.forEach(submit);
     for (const [index, id] of ids.entries()) {
       if (period < clusterAfter) submit(id);
       const { gap, run } = timing(period, index);
       vi.setSystemTime(Date.now() + gap);
-      if (period && idle) vi.setSystemTime(Date.now() + 500);
       const workerId = period && index === 1 ? "beta" : "alpha";
       const assignment = complete(chief, id, (db, scope) => {
         vi.setSystemTime(Date.now() + run);
@@ -127,7 +132,7 @@ function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unli
       const review = withConversationAgent(chief, db => db.prepare<[string], { id: string }>(
         "SELECT id FROM chief_messages WHERE delegationId=?").get(assignment)!);
       if (period >= clusterAfter) pending.push(review.id);
-      else finishReview(review.id);
+      else finishReview(review.id, index);
     }
     pending.forEach(finishReview);
   }
@@ -140,6 +145,29 @@ it.each([0, 1])("does not blame the Chief when idle time moves to short assignme
     run: index === 2 ? 1000 : 100,
   }) });
   expect(assess().kind).toBe("insufficient-evidence");
+});
+
+it("does not attribute missed deadlines to the Chief when review gaps and runtimes change partners", () => {
+  assignedBatches({ clusterAfter: 3, reviewTiming: (period, index) => ({
+    gap: index === 0 ? 0 : 200,
+    run: index === (period ? 0 : 1) ? 100 : 200,
+  }) });
+  expect(assess().kind).toBe("insufficient-evidence");
+});
+
+it("does not attribute a longer median assignment wait to unchanged median Chief contention", () => {
+  assignedBatches({ clusterAfter: 0, timing: (period, index) => ({
+    gap: 0, run: index === (period ? 1 : 2) ? 1000 : 100,
+  }) });
+  expect(assess()).toMatchObject({ kind: "no-persistent-pressure", declines: [],
+    periods: [{ assignmentWaitMs: 200 }, { assignmentWaitMs: 1100 }, { assignmentWaitMs: 1100 }] });
+});
+
+it("recognizes contention when the same assignment runtimes arrive in another order", () => {
+  assignedBatches({ timing: (period, index) => ({
+    gap: 0, run: index === (period ? 1 : 2) ? 1000 : 100,
+  }) });
+  expect(assess()).toMatchObject({ kind: "management-pressure", declines: expect.arrayContaining(["assignmentWaitMs"]) });
 });
 
 it("compares normal assignments queued behind other Chief work without supplied telemetry", () => {
@@ -155,7 +183,12 @@ it("compares normal assignments queued behind other Chief work without supplied 
   expect(teamRevision()).toBe(0);
 });
 
-it.each([{ idle: true }, { tighten: true }, { unlike: "role" }, { unlike: "workload" }])("rejects unobserved waits or changed terms %j", options => {
+it("rejects unobserved waits", () => {
+  assignedBatches({ timing: period => ({ gap: period ? 500 : 0, run: 200 }) });
+  expect(assess().kind).toBe("insufficient-evidence");
+});
+
+it.each([{ tighten: true }, { unlike: "role" }, { unlike: "workload" }])("rejects changed terms %j", options => {
   assignedBatches(options);
   expect(assess().kind).toBe("insufficient-evidence");
 });
