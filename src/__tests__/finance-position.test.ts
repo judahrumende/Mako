@@ -345,6 +345,65 @@ it.each([false, true])("recovers a rejected pending Worker attempt after restart
     .toEqual([-150]);
 });
 
+it("retains only matched Worker rejections through an increase and a credit", async () => {
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    growthAccounting(db).reserveWorker("job", "worker", "AP1", 200);
+    finance.propose({ id: "tools", agent, merchant: "Tools", checkout: "https://example.com/checkout",
+      reason: "Delivery", amountCents: 700, expectedRevenueCents: 2000 });
+  });
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  const review = (usdRateCents: number) => growthService({ action: "reconcile", approved: true, evidence: "Statement",
+    usdRateCents, cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const approve = () => withFinance(finance => finance.decide("tools", "approved"));
+  const db = new Database(stateFile(directory));
+  try {
+    const insert = db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,billing_account,answered)
+      VALUES (?,?,'agent_turn','fixture',?,?,'fixture-account',0)`);
+    const at = new Date().toISOString();
+    insert.run("charge", at, "actual", 1_000_000_000);
+    insert.run("matched", at, "pending", null);
+    adjust(150);
+    db.exec("UPDATE provider_usage SET status='rejected' WHERE attempt_id='matched'");
+    review(150);
+    expect((await position()).status).toBe("ready");
+    const fingerprint = growthCostFingerprint();
+    insert.run("unrelated", at, "rejected", null);
+    expect(growthCostFingerprint()).toBe(fingerprint);
+    review(200);
+    adjust(200);
+    db.exec("DELETE FROM provider_usage WHERE attempt_id='unrelated'");
+    expect((await position()).status).toBe("ready");
+    await stopDashboard();
+    await startDashboard();
+    db.exec("UPDATE provider_usage SET attempt_id='substitute' WHERE attempt_id='matched'");
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    expect(approve).toThrow(/available budget/);
+    db.exec("UPDATE provider_usage SET attempt_id='matched' WHERE attempt_id='substitute'");
+    await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+      statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+    review(200);
+    adjust(160);
+    await stopDashboard();
+    await startDashboard();
+    db.exec("DELETE FROM provider_usage WHERE attempt_id='matched'");
+    review(200);
+    expect(await position()).toMatchObject({ status: "review", availableCents: null });
+    expect(() => adjust(160)).toThrow(/evidence changed/);
+    expect(approve).toThrow(/available budget/);
+    insert.run("matched", at, "rejected", null);
+    adjust(160);
+    expect(await position()).toMatchObject({ status: "ready", expensesCents: 160, commitmentsCents: 40 });
+    withFinanceDatabase(db => {
+      const ledger = growthAccounting(db);
+      expect(ledger.workerHasAllowance(ledger.allocations()[0])).toBe(false);
+    });
+    expect(approve().status).toBe("approved");
+  } finally { db.close(); }
+});
+
 it("accepts a previously unconfirmed Worker charge after restart only for its original job", async () => {
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   withFinanceDatabase((db, finance) => {
