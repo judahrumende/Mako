@@ -12,6 +12,7 @@ import { work } from "../agent/worker.js";
 import { salesTick } from "../dashboard/sales-service.js";
 import { privateWrite } from "../private-storage.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { addSalesLead, closeSalesLead, draftSalesMail, qualifySalesLead, salesLead } from "../sales.js";
 
 it("discovers a company, sends only an approved message, tracks a reply, and gates a verified AUD audit on payment", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-"));
@@ -242,6 +243,20 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sends).toBe(0);
     await revise(2, true, false);
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
+    const { lead: outsideLead } = addSalesLead({
+      organization: "Out-of-limit fixture", sourceUrl: "https://outside.example.net", evidence: "Disposable test fixture",
+    });
+    qualifySalesLead(outsideLead.id, "outside@example.net", "Buyer requested a priced offer.",
+      { requestedAt: Date.now() }, email);
+    const outsideQuote = draftSalesMail(outsideLead.id, "Supplier audit offer", "I can do this for AUD $99.00.");
+    const rejectedQuote = await post("/api/sales", {
+      action: "send", id: outsideQuote.id, approved: true, qualifiedQuote: true, currency: "USD",
+    });
+    expect(rejectedQuote.status).toBe(403);
+    expect(await rejectedQuote.text()).toMatch(/mandate revision \d+.*Quote and deliver supplier audits at AUD 299/);
+    expect(sends).toBe(0);
+    expect(salesLead(outsideLead.id).messages[0].state).toBe("draft");
+    closeSalesLead(outsideLead.id);
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages[0].state).toBe("sent");
     expect(sends).toBe(1);
