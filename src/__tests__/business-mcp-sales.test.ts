@@ -242,7 +242,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     await page.getByRole("button", { name: "Create inbox for US$2" }).click();
     await expect.poll(async () => (await state()).business.mailboxPending).toBe(true);
     const beforeRecovery = (await state()).business;
+    pauseFleet(true);
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    pauseFleet(false);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
       unreportedReadCalls: beforeRecovery.unreportedReadCalls + Number(replacementCharge === null), reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
