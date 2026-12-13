@@ -9,6 +9,7 @@ import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, sea
 import { MandateError, requireMandate, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
+import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
@@ -78,14 +79,17 @@ export function addSalesLead(input: { organization: unknown; sourceUrl: unknown;
   const organization = salesText(input.organization, "organization", 240);
   const sourceUrl = publicSource(input.sourceUrl);
   const evidence = salesText(input.evidence, "source evidence", 1200);
-  const id = `lead-${digest(input.buyerRequest ? sourceUrl : new URL(sourceUrl).hostname.replace(/^www\./, ""))}`;
-  return withSales(db => {
+  const original = `lead-${digest(input.buyerRequest ? sourceUrl : new URL(sourceUrl).hostname.replace(/^www\./, ""))}`;
+  return withSales(db => db.transaction(() => {
+    if (removedEvidence(db, sourceUrl, evidence)) throw new Error("This evidence was removed.");
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(sourceUrl);
     if (existing) return { lead: existing, inserted: false };
-    const inserted = db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
-      .run(id, organization, sourceUrl, evidence, Date.now()).changes;
+    const id = db.prepare("SELECT 1 FROM sales_removals WHERE leadId=?").get(original)
+      ? `lead-${digest(JSON.stringify([sourceUrl, evidence]))}` : original;
+    const inserted = db.prepare(`INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage)
+      VALUES (?,?,?,?,?,'found')`).run(id, organization, sourceUrl, evidence, Date.now()).changes;
     return { lead: requireLead(db, id), inserted: inserted === 1 };
-  });
+  }).immediate());
 }
 
 function liveQuotePermission(lead: Lead, now = Date.now()) {
@@ -348,14 +352,6 @@ export function salesMailThread(id: string) {
   });
 }
 
-function commercialMailAddressKey(email: string) {
-  const [local, domain] = email.toLowerCase().split("@");
-  if (!local || !domain) return email.toLowerCase();
-  const untagged = local.split("+")[0];
-  return domain === "gmail.com" || domain === "googlemail.com"
-    ? `${untagged.replace(/\./g, "")}@gmail.com` : `${untagged}@${domain}`;
-}
-
 function reportMailReference(recipient: string, content: string) {
   for (const id of agentIds({ order: "filesystem" })) {
     const file = path.join(agentDirectory(id), "bank-orders.db");
@@ -376,15 +372,22 @@ function reportMailReference(recipient: string, content: string) {
 }
 
 export function commercialThreads(mailbox: string, ids: string[]) {
-  return readSales(db => new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
+  return readSales(db => {
+    const known = new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
     SELECT threadId FROM sales_messages WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
     UNION SELECT threadId FROM sales_inbound WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
-  `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId)));
+    `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId));
+    if (hasRemovedContactAddresses(db)) {
+      const removed = db.prepare("SELECT 1 FROM sales_removed_threads WHERE threadHash=?");
+      for (const id of ids) if (removed.get(threadHash(mailbox, id))) known.add(id);
+    }
+    return known;
+  });
 }
 
 export function canPreviewUnidentifiedMail() {
   // Gmail search results omit the sender, so a new thread cannot be checked against known customers.
-  if (readSales(db => db.prepare(`
+  if (readSales(db => hasRemovedContactAddresses(db) || db.prepare(`
     SELECT 1 FROM sales_leads WHERE email IS NOT NULL OR sourceUrl LIKE 'mailto:%'
     UNION ALL SELECT 1 FROM sales_suppressed
     UNION ALL SELECT 1 FROM sales_inbound
@@ -397,8 +400,9 @@ export function requiresCommercialMailReview(mailbox: string, recipient: string,
   if (threadId && commercialThreads(mailbox, [threadId])?.has(threadId)) return true;
   if (reportMailReference(recipient, content.toLowerCase())) return true;
   if (!fs.existsSync(path.join(fleetDirectory(), "sales.db"))) return false;
-  return withSales(db => Boolean(db.prepare(`
+  return withSales(db => removedAddress(db, recipient, content) || Boolean(db.prepare(`
     SELECT 1 FROM sales_leads WHERE lower(email)=@recipient OR lower(sourceUrl)='mailto:'||@recipient
+    UNION ALL SELECT 1 FROM sales_removals WHERE instr(@content,lower(leadId))>0
     UNION ALL SELECT 1 FROM sales_suppressed WHERE lower(email)=@recipient
     UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient
     UNION ALL SELECT 1 FROM sales_replies WHERE lower("from")=@recipient
@@ -421,7 +425,9 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
   try { email = salesEmail(message.from); } catch { return; }
   if (email === account) return;
   const target = withSales(db => db.transaction(() => {
-    if (db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
+    const optOut = /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text);
+    if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
+        db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
         db.prepare("SELECT 1 FROM sales_replies WHERE id=?").get(message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
       SELECT m.leadId, MIN(m.sentAt) AS sentAt FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
@@ -429,12 +435,12 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     `).get(account, message.threadId, email);
     if (sent && message.receivedAt >= sent.sentAt) return { leadId: sent.leadId, reply: true };
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE email=?").get(email);
-    if (/\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text)) {
+    if (optOut) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(email, message.receivedAt);
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?").run(email, `mailto:${email}`);
       return null;
     }
-    if (existing?.stage === "declined") return null;
+    if (existing?.stage === "declined" || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(email)) return null;
     const existingThread = db.prepare<[string, string, string], { leadId: string }>("SELECT leadId FROM sales_inbound WHERE account=? AND threadId=? AND \"from\"=? LIMIT 1")
       .get(account, message.threadId, email);
     if (existingThread) {
@@ -447,7 +453,8 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       return { leadId: lead.id, reply: lead.stage !== "found" };
     }
     if (existing) return null;
-    const id = `enquiry-${digest(email)}`;
+    const prior = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`);
+    const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
     db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
       .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
     if (requireLead(db, id).stage === "declined") return null;
@@ -511,6 +518,7 @@ export function noteSalesThreadCheck(threadId: string) {
 export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId">) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
+    if (removedMessage(db, reply)) return false;
     if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || salesEmail(reply.from) !== lead.email ||
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const content = salesText(reply.text.length > 7900 ? `${reply.text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : reply.text, "reply", 8000);
@@ -645,6 +653,9 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
     }
     if ((kind === "conversation" || kind === "loss") && !leadId) throw new Error("Choose the corresponding buyer.");
     const sourceUrl = input.sourceUrl ? publicSource(input.sourceUrl) : null;
+    if (sourceUrl && removedEvidence(db, sourceUrl, evidence)) {
+      throw new Error("This evidence was removed.");
+    }
     if ((kind === "research" || kind === "buyer-request") && !sourceUrl) throw new Error("Record the original public source.");
     let details: string | undefined;
     if (kind === "research") {
@@ -745,6 +756,7 @@ export async function discoverSalesLeads(lease: SalesLease) {
         const sourceUrl = publicSource(result.url);
         const title = "title" in result && typeof result.title === "string" ? result.title.trim().slice(0, 200) : new URL(sourceUrl).hostname;
         const snippet = "description" in result && typeof result.description === "string" ? result.description.trim().slice(0, 1200) : "";
+        if (withSales(db => removedEvidence(db, sourceUrl, snippet))) continue;
         try {
           withSales(db => db.prepare("INSERT OR IGNORE INTO sales_search_sources(day,url,title,snippet) VALUES (?,?,?,?)")
             .run(day, sourceUrl, title, snippet));

@@ -75,6 +75,12 @@ function fleetEntries(root) {
   return entries;
 }
 
+async function sha256(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 async function fleetManifest(root, entries) {
   const files = [];
   for (const entry of entries) {
@@ -82,14 +88,77 @@ async function fleetManifest(root, entries) {
       files.push(entry);
       continue;
     }
-    const hash = createHash("sha256");
-    for await (const chunk of fs.createReadStream(path.join(root, entry.path))) hash.update(chunk);
-    files.push({ ...entry, sha256: hash.digest("hex") });
+    files.push({ ...entry, sha256: await sha256(path.join(root, entry.path)) });
   }
   return { version: 1, entries: files };
 }
 
-async function copyFleet(command, source, target) {
+function isSalesDatabase(file) {
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    return Boolean(db.prepare(`SELECT 1 FROM sqlite_schema WHERE type='table'
+      AND name IN ('sales_leads','sales_suppressed','sales_removals')`).get());
+  } finally {
+    db.close();
+  }
+}
+
+async function verifySalesRetention(restored, source, evidence) {
+  const home = process.env.ARCHIPELAGO_HOME;
+  const current = home && path.join(home, "sales.db");
+  const currentInfo = current ? fs.lstatSync(current, { throwIfNoEntry: false }) : undefined;
+  if (!fs.existsSync(restored)) {
+    if (!currentInfo && !evidence) return;
+    throw new Error("Backup lacks current Sales records. Check removals and opt-outs.");
+  }
+  if (!isSalesDatabase(restored)) throw new Error("Expected a Sales database.");
+  if (evidence) {
+    if (currentInfo) throw new Error("Use the current fleet instead of recovery evidence.");
+    const info = fs.lstatSync(evidence.file);
+    const candidate = fs.statSync(source);
+    if (!info.isFile() || (info.dev === candidate.dev && info.ino === candidate.ino)) {
+      throw new Error("Supply an independent Sales snapshot.");
+    }
+    const proof = path.join(path.dirname(restored), ".sales-evidence");
+    fs.copyFileSync(evidence.file, proof, fs.constants.COPYFILE_EXCL);
+    try {
+      if (await sha256(proof) !== evidence.digest) {
+        throw new Error("Sales evidence failed the digest or database check.");
+      }
+      compareSalesRetention(proof, restored);
+    } finally {
+      fs.unlinkSync(proof);
+    }
+    return;
+  }
+  if (!currentInfo?.isFile() || fs.realpathSync(current) === fs.realpathSync(source)) {
+    throw new Error("Set ARCHIPELAGO_HOME to the current fleet to check Sales removals and opt-outs.");
+  }
+  compareSalesRetention(current, restored);
+}
+
+function compareSalesRetention(current, restored) {
+  const db = openVerified(current);
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sales_suppressed'").get()) {
+      throw new Error("Current Sales evidence lacks the opt-out register.");
+    }
+    db.prepare("ATTACH DATABASE ? AS snapshot").run(restored);
+    const tables = ["sales_removals", "sales_suppressed", "sales_removed_messages", "sales_removed_threads", "sales_removed_evidence"];
+    for (const table of tables) {
+      if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(table)) continue;
+      if (!db.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get()) continue;
+      if (!db.prepare("SELECT 1 FROM snapshot.sqlite_schema WHERE type='table' AND name=?").get(table) ||
+          db.prepare(`SELECT * FROM main.${table} EXCEPT SELECT * FROM snapshot.${table} LIMIT 1`).get()) {
+        throw new Error("Backup lacks current Sales removals or opt-outs. Use a newer backup.");
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function copyFleet(command, source, target, evidence) {
   if (!fs.lstatSync(path.resolve(source)).isDirectory()) throw new Error("Fleet source must be a directory.");
   const root = fs.realpathSync(source);
   const destination = path.join(fs.realpathSync(path.dirname(path.resolve(target))), path.basename(path.resolve(target)));
@@ -129,6 +198,7 @@ async function copyFleet(command, source, target) {
       for (const entry of entries) {
         if (entry.kind === "sqlite") openVerified(path.join(temporary, entry.path)).close();
       }
+      await verifySalesRetention(path.join(temporary, "sales.db"), path.join(root, "sales.db"), evidence);
     } else {
       fs.writeFileSync(path.join(temporary, manifestName), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     }
@@ -145,14 +215,22 @@ async function copyFleet(command, source, target) {
   }
 }
 
-async function main([command, source, target]) {
+async function main([command, source, target, ...options]) {
+  let evidence;
+  if (options.length) {
+    const [flag, file, digest] = options;
+    if (!["restore", "restore-fleet"].includes(command) || flag !== "--sales-evidence" || options.length !== 3) {
+      throw new Error("Only restore and restore-fleet accept --sales-evidence FILE SHA256.");
+    }
+    evidence = { file, digest };
+  }
   if (command === "verify" && source && !target) {
     openVerified(source).close();
     console.log("SQLite integrity check passed.");
     return;
   }
   if ((command === "backup-fleet" || command === "restore-fleet") && source && target) {
-    await copyFleet(command, source, target);
+    await copyFleet(command, source, target, evidence);
     return;
   }
   if ((command !== "backup" && command !== "restore") || !source || !target) {
@@ -163,6 +241,9 @@ async function main([command, source, target]) {
   const copy = path.join(temporary, "state.db");
   try {
     await snapshotDatabase(source, copy);
+    if (command === "restore" && (evidence || isSalesDatabase(copy) || path.basename(destination) === "sales.db")) {
+      await verifySalesRetention(copy, source, evidence);
+    }
     fs.linkSync(copy, destination);
     console.log(destination);
   } finally {
