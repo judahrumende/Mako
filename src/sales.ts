@@ -478,12 +478,19 @@ export function requiresCommercialMailReview(mailbox: string, recipient: string,
     `).all().some(row => commercialMailAddressKey(row.email) === commercialMailAddressKey(recipient)));
 }
 
-function replayInbound(db: Database.Database, id: string) {
-  const saved = db.prepare<[string, string], Pick<Inbound, "from" | "text" | "subject" | "receivedAt">>(`
-    SELECT "from",text,subject,receivedAt FROM sales_inbound WHERE id=?
-    UNION ALL SELECT "from",text,'',receivedAt FROM sales_replies WHERE id=? LIMIT 1`).get(id, id);
+type GmailThread = { account: string; threadId: string; mode: "all" | "withdrawals" };
+
+function replayInbound(db: Database.Database, id: string, gmailWithdrawal?: Reply & GmailThread) {
+  const saved = db.prepare<[string, string], Reply & { subject: string | null }>(`
+    SELECT id,leadId,"from",text,subject,receivedAt FROM sales_inbound WHERE id=?
+    UNION ALL SELECT id,leadId,"from",text,NULL,receivedAt FROM sales_replies WHERE id=? LIMIT 1`).get(id, id);
   if (!saved) return false;
-  if (withdrawn(saved.text) || withdrawn(saved.subject)) suppressContact(db, salesEmail(saved.from), saved.receivedAt);
+  const email = salesEmail(saved.from);
+  const verified = saved.subject === null && gmailWithdrawal && saved.leadId === gmailWithdrawal.leadId &&
+    email === gmailWithdrawal.from && saved.receivedAt === gmailWithdrawal.receivedAt &&
+    db.prepare(`SELECT 1 FROM sales_messages WHERE leadId=? AND account=? AND threadId=? AND state='sent' AND sentAt<=?`)
+      .get(saved.leadId, gmailWithdrawal.account, gmailWithdrawal.threadId, saved.receivedAt);
+  if (verified || withdrawn(saved.text) || withdrawn(saved.subject ?? "")) suppressContact(db, email, saved.receivedAt);
   return true;
 }
 
@@ -587,16 +594,17 @@ export function noteSalesThreadCheck(threadId: string) {
   withSales(db => db.prepare("INSERT OR REPLACE INTO sales_thread_checks VALUES (?,?)").run(threadId, Date.now()));
 }
 
-export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string }, mode: "all" | "withdrawals" = "all") {
+export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string }, gmail?: GmailThread) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
-    if (removedMessage(db, reply) || replayInbound(db, reply.id)) return false;
+    if (removedMessage(db, reply)) return false;
     if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || !reply.from ||
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const optOut = withdrawn(reply.text) || withdrawn(reply.subject ?? "");
-    if (mode === "withdrawals" && !optOut) return false;
     const from = salesEmail(reply.from);
     if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;
+    if (replayInbound(db, reply.id, gmail && optOut ? { ...gmail, ...reply, from, leadId } : undefined)) return false;
+    if (gmail?.mode === "withdrawals" && !optOut) return false;
     const text = reply.text.trim() || (optOut ? reply.subject : "");
     const content = salesText(text && text.length > 7900 ? `${text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : text, "reply", 8000);
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)

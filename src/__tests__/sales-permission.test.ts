@@ -29,6 +29,14 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+function reopenedLead() {
+  const saved = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { salesLead } from "./src/sales.ts";
+    process.stdout.write(JSON.stringify(salesLead(process.argv[1])));
+  `, id], { encoding: "utf8" });
+  return JSON.parse(saved);
+}
+
 it.each([
   { recipient: email, from: email, legacy: false },
   { recipient: "a.b+intro@googlemail.com", from: "ab@gmail.com", legacy: false },
@@ -51,28 +59,32 @@ it.each([
     } finally { db.close(); }
   }
   let sent = false;
+  let author = from;
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.includes("/messages/send")) {
       sent = true;
       return Response.json({ id: "second", threadId: "thread" });
     }
     return Response.json({ id: "thread", messages: [{ id: "withdraw", internalDate: String(receivedAt), payload: {
-      mimeType: "text/plain", headers: [{ name: "From", value: from }, { name: "Message-ID", value: "<stop@example.net>" },
+      mimeType: "text/plain", headers: [{ name: "From", value: author }, { name: "Message-ID", value: "<stop@example.net>" },
         { name: "Subject", value: legacy === "subject" ? "STOP" : "Re: quote" }],
       body: { data: Buffer.from(legacy ? "Thanks" : "Please remove me.").toString("base64url") },
     } }] });
   });
+  if (legacy === "subject") {
+    recordBusinessInbound(sender, { id: "withdraw", threadId: "thread", from, subject: "STOP", text: "Thanks", receivedAt });
+    author = "other@example.org";
+    await salesService({ action: "check-replies" });
+    expect(salesLead(id).stage).toBe("qualified");
+    author = from;
+  }
   await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow(/permission/);
   expect(sent).toBe(false);
   expect(salesLead(id).stage).toBe("declined");
   expect(salesLead(id).messages.at(-1)?.state).toBe("draft");
   if (legacy === "subject") {
     await salesService({ action: "check-replies" });
-    const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-      import { salesLead } from "./src/sales.ts";
-      process.stdout.write(JSON.stringify(salesLead(process.argv[1])));
-    `, id], { encoding: "utf8" });
-    expect(JSON.parse(restarted)).toMatchObject({ stage: "declined", replies: [{ id: "new" }, { id: "withdraw", text: "Thanks" }] });
+    expect(reopenedLead()).toMatchObject({ stage: "declined", replies: [{ id: "new" }, { id: "withdraw", text: "Thanks" }] });
   }
 });
 
@@ -96,11 +108,7 @@ it("keeps the direct opt-in and sender with an uncertain response across reopen 
     requestedAt, expiresAt: requestedAt + 30 * 86_400_000, proof: grant().consent };
   await salesService({ ...grant(), id, consent: "A different request" });
   await expect(salesService()).resolves.toMatchObject({ leads: [{ messages: [{ state: "unconfirmed", permission }] }] });
-  const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-    import { salesLead } from "./src/sales.ts";
-    process.stdout.write(JSON.stringify(salesLead(process.argv[1]).messages));
-  `, id], { encoding: "utf8" });
-  expect(JSON.parse(restarted)).toMatchObject([{ state: "unconfirmed", permission }]);
+  expect(reopenedLead()).toMatchObject({ messages: [{ state: "unconfirmed", permission }] });
   expect(() => claimSalesMail(draft.id, sender, true)).toThrow();
   finishSalesMail(draft.id, { id: "receipt", threadId: "thread" });
   expect(salesLead(id).messages).toMatchObject([{ state: "sent", permission }]);

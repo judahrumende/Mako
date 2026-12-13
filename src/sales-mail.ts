@@ -409,7 +409,11 @@ function threadMessages(data: Record<string, unknown>, threadId: string): Record
   if (data.id !== threadId || !Array.isArray(data.messages) || !data.messages.length || data.messages.length > 200) {
     throw new Error("Invalid or oversized Gmail sales thread.");
   }
-  return data.messages.map(object).filter(message => !Array.isArray(message.labelIds) || !message.labelIds.includes("DRAFT"));
+  const messages = data.messages.map(object);
+  if (messages.some(message => message.threadId !== undefined && message.threadId !== threadId)) {
+    throw new Error("Unexpected Gmail message thread.");
+  }
+  return messages.filter(message => !Array.isArray(message.labelIds) || !message.labelIds.includes("DRAFT"));
 }
 
 function validateOutgoingMail(input: OutgoingMail) {
@@ -652,9 +656,10 @@ function salesMessage(message: Record<string, unknown>): SalesMessage {
   };
 }
 
-export async function readSalesThread(threadId: string): Promise<SalesMessage[]> {
+export async function readSalesThread(threadId: string, account: string): Promise<SalesMessage[]> {
   const url = threadUrl(threadId);
   const saved = await access();
+  if (saved.email !== account) throw new Error("Use the original mailbox to check replies.");
   const data = await requestSalesJson(saved, url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
   const messages = threadMessages(data, threadId).map(salesMessage);
   gmailEvidence(saved).record("verified");
