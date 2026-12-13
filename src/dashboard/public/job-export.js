@@ -1,5 +1,11 @@
-export function downloadJob(text, filename = "archipelago-result.md") {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+export const reportFormats = [
+  { format: "printable", label: "Printable report", extension: "txt", type: "text/plain" },
+  { format: "csv", label: "Changes CSV", extension: "csv", type: "text/csv" },
+  { format: "json", label: "Report JSON", extension: "json", type: "application/json" },
+];
+
+export function downloadJob(text, filename = "archipelago-result.md", type = "text/markdown") {
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

@@ -10,7 +10,7 @@ import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore, type Job } from "./state/jobs.js";
 import { audCents, readFinancePayments } from "./manual-finance.js";
-import { createOrderStore, openReportCommitments, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
+import { createOrderStore, openReportCommitments, readOrderStore, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
 
@@ -39,7 +39,7 @@ function connector(): ReportDelivery | undefined {
       const response = await onlineFetch(url, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
-        body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact }),
+        body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact, audit: input.audit }),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -242,15 +242,7 @@ export function orderOperations(agent: string) {
   return {
     issue: (input: ReportOrderInput) => write(({ orders }) => orders.create(input)),
     list: async () => await read(orders => orders.list()) ?? [],
-    deliveredCatalog: (input: { orderId: string; recipient: string; inputFingerprint: string }) =>
-      read((orders, db) => {
-        const order = orders.get(input.orderId);
-        if (order?.state !== "delivered" || order.recipient !== input.recipient ||
-            order.catalog?.inputFingerprint !== input.inputFingerprint) return undefined;
-        return db.prepare<[string], { artifact: string }>(`
-          SELECT artifact FROM bank_report_orders WHERE id=? AND artifact=catalogArtifact
-        `).get(input.orderId)?.artifact;
-      }),
+    deliveredCatalog: (input: CatalogExport) => read(orders => orders.deliveredCatalog(input)),
     async invoice(id: string) {
       const order = await read(orders => orders.get(id));
       if (!order) throw new Error("Issue the order before sharing its invoice.");
