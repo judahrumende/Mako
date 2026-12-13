@@ -7,12 +7,48 @@ import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { workspaceActivity, workspaceJob, workspaceJobPreviews } from "../jobs/workspace-reads.js";
 import { chiefOverview } from "../dashboard/chief-service.js";
+import { liveFeed } from "../dashboard/live-feed.js";
 import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { recordChiefActivity } from "../state/chief-activity.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { dispatchQueue } from "../supervisor.js";
+
+it("refreshes Chief proposals and Live outcomes after Worker publication, loss and recovery", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "archipelago-worker-observation-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    const chief = await initializeAgent("chief-of-staff", "Plan work.");
+    const state = createDatabase(stateFile(chief));
+    try {
+      new JobStore(state.raw).enqueueOnce("proposal", "Propose drafts",
+        '```worker-proposal\n{"name":"Writer","instructions":"Prepare drafts."}\n```');
+    } finally { state.close(); }
+    const proposal = expect.objectContaining({ href: "/inbox/worker-proposals/proposal" });
+    expect(chiefOverview().attention).toContainEqual(proposal);
+    const worker = await createConfiguredAgent({ id: "alpha", name: "Writer", instructions: "Prepare drafts.",
+      openRouterKey: "fixture", proposalJobId: "proposal" });
+    expect(chiefOverview().attention).not.toContainEqual(proposal);
+    expect(liveFeed("alpha").events).toEqual([]);
+    const db = createDatabase(stateFile(worker));
+    try {
+      new JobStore(db.raw).enqueueOnce("draft", "Draft", "Finished");
+      expect(liveFeed("alpha").events).toMatchObject([{ label: "Writer · Job completed" }]);
+      const profile = path.join(worker, "agent.json");
+      renameSync(profile, `${profile}.saved`);
+      expect(chiefOverview().partialAgents).toEqual(["alpha"]);
+      expect(liveFeed("alpha")).toMatchObject({ events: [], unavailable: expect.arrayContaining(["Agents"]) });
+      renameSync(`${profile}.saved`, profile);
+      saveAgentProfile(worker, { name: "Editor", avatar: "" });
+      expect(chiefOverview().attention).not.toContainEqual(proposal);
+      expect(liveFeed("alpha").events).toMatchObject([{ label: "Editor · Job completed" }]);
+    } finally { db.close(); }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("matches Job detail as the clock catches up to a pending attempt before a later event", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-clock-"));

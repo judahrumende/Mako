@@ -1,6 +1,7 @@
 import { agentIds } from "../fleet-paths.js";
 import type { Delegation } from "../conversations/delegation-records.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
+import { agentSummaryIndex } from "../state/agent-summary.js";
 import { jobEvidenceFields, jobResolvedByOwner, type Job } from "../state/jobs.js";
 import { readSales, type SalesAcceptance, type Lead } from "../sales-store.js";
 import { availableHistory, type FinanceHistory, type Posting } from "../finance-history.js";
@@ -25,51 +26,63 @@ const moneyLabels = {
   deposit: "Deposit", withdrawal: "Withdrawal",
 };
 
+function agentEvents(agent: string, workerId: string | null) {
+  return readAgentSnapshot(agent, (db, config) => {
+    const events: FeedEvent[] = [];
+    let partial = false;
+    if (agent === chief) {
+      type Update = Pick<Delegation, "id" | "workerId" | "workerName" | "originJobId" | "state" | "updatedAt">;
+      const updates = db.prepare<[string | null, string | null], Update>(`
+        SELECT id, workerId, workerName, originJobId, state, updatedAt FROM chief_delegations
+        WHERE ? IS NULL OR workerId = ? ORDER BY updatedAt DESC, id LIMIT ${limit}`).all(workerId, workerId);
+      for (const update of updates) {
+        events.push({
+          category: "Agents", kind: "delegation", workerId: update.workerId,
+          id: `delegation:${update.id}:${update.state}:${update.updatedAt}`, at: update.updatedAt,
+          label: `${update.workerName} · Delegation ${update.state}`,
+          href: `/jobs/${chief}/${encodeURIComponent(update.originJobId)}`,
+        });
+      }
+      if (workerId !== null) return { events, partial };
+    }
+    type Outcome = Pick<Job, "id" | "state" | "output" | "finishedAt" | "resolution" | "failureKind" | "error">;
+    const jobs = db.prepare<[], Outcome>(`
+      SELECT id, state, error, ${jobEvidenceFields(db)}, substr(trim(output),1,180) AS output
+      FROM agent_jobs WHERE state IN ('succeeded','failed')
+      ORDER BY finishedAt DESC, id LIMIT ${limit}`).all();
+    for (const job of jobs) {
+      if (job.finishedAt === null) {
+        partial = true;
+        continue;
+      }
+      const failed = job.state === "failed";
+      const owner = jobResolvedByOwner(job);
+      const summary = !owner && !failed && agent === chief && job.output ? ` · ${job.output}` : "";
+      events.push({
+        category: "Agents", kind: failed ? "failed" : "completed",
+        id: `job:${agent}:${job.id}:${job.finishedAt}`, at: job.finishedAt, workerId: agent === chief ? null : agent,
+        label: `${config.name} · ${owner ? "Owner marked job" : "Job"} ${failed ? "failed" : "completed"}${summary}`,
+        href: `/jobs/${agent}/${encodeURIComponent(job.id)}`,
+      });
+    }
+    return { events, partial };
+  });
+}
+
+const feedIndex = agentSummaryIndex(id => ({ value: agentEvents(id, null), expiresAt: Infinity }));
+
 export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
   const agents = agentIds();
   if (workerId !== null && (!agents.includes(workerId) || workerId === chief)) throw new Error("Unknown Business.");
   const { events, unavailable } = businessEvents(availableHistory(checkedAt), workerId, limit);
+  const read = feedIndex(agents, checkedAt);
   for (const agent of agents) {
     if (workerId !== null && agent !== workerId && agent !== chief) continue;
     try {
-      readAgentSnapshot(agent, (db, config) => {
-        if (agent === chief) {
-          type Update = Pick<Delegation, "id" | "workerId" | "workerName" | "originJobId" | "state" | "updatedAt">;
-          const updates = db.prepare<[string | null, string | null], Update>(`
-            SELECT id, workerId, workerName, originJobId, state, updatedAt FROM chief_delegations
-            WHERE ? IS NULL OR workerId = ? ORDER BY updatedAt DESC, id LIMIT ${limit}`).all(workerId, workerId);
-          for (const update of updates) {
-            events.push({
-              category: "Agents", kind: "delegation", workerId: update.workerId,
-              id: `delegation:${update.id}:${update.state}:${update.updatedAt}`, at: update.updatedAt,
-              label: `${update.workerName} · Delegation ${update.state}`,
-              href: `/jobs/${chief}/${encodeURIComponent(update.originJobId)}`,
-            });
-          }
-          if (workerId !== null) return;
-        }
-        type Outcome = Pick<Job, "id" | "state" | "output" | "finishedAt" | "resolution" | "failureKind" | "error">;
-        const jobs = db.prepare<[], Outcome>(`
-          SELECT id, state, error, ${jobEvidenceFields(db)}, substr(trim(output),1,180) AS output
-          FROM agent_jobs WHERE state IN ('succeeded','failed')
-          ORDER BY finishedAt DESC, id LIMIT ${limit}`).all();
-        for (const job of jobs) {
-          if (job.finishedAt === null) {
-            unavailable.add("Agents");
-            continue;
-          }
-          const failed = job.state === "failed";
-          const owner = jobResolvedByOwner(job);
-          const summary = !owner && !failed && agent === chief && job.output ? ` · ${job.output}` : "";
-          events.push({
-            category: "Agents", kind: failed ? "failed" : "completed",
-            id: `job:${agent}:${job.id}:${job.finishedAt}`, at: job.finishedAt, workerId: agent === chief ? null : agent,
-            label: `${config.name} · ${owner ? "Owner marked job" : "Job"} ${failed ? "failed" : "completed"}${summary}`,
-            href: `/jobs/${agent}/${encodeURIComponent(job.id)}`,
-          });
-        }
-      });
+      const row = workerId !== null && agent === chief ? agentEvents(agent, workerId) : read(agent);
+      if (row.partial) unavailable.add("Agents");
+      events.push(...row.events);
     } catch { unavailable.add("Agents"); }
   }
   events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
@@ -79,7 +92,7 @@ export function liveFeed(workerId: string | null = null) {
     counts.set(category, count);
     return count <= limit;
   });
-  return { events: recent, unavailable: [...unavailable], checkedAt, limit };
+  return { events: recent.map(event => ({ ...event })), unavailable: [...unavailable], checkedAt, limit };
 }
 
 export function businessEvents(ledger: FinanceHistory | null, workerId: string | null = null, maxRows = -1) {
