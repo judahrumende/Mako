@@ -6,13 +6,13 @@ import { agentDirectory, agentIds } from "./fleet-paths.js";
 import { businessSalesStatus } from "./integrations/business-sales.js";
 
 type ProviderCost = { attemptId: string; jobId: string | null; provider: string; status: string; costNanos: number | null };
-export function growthCostSources() {
+export function growthCostSources({ requireAgentHistory = false } = {}) {
     const usage = agentIds({ order: "locale" }).flatMap(agent => {
         const file = path.join(agentDirectory(agent), "state.db");
-        if (!fs.existsSync(file)) return [];
+        if (!requireAgentHistory && !fs.existsSync(file)) return [];
         const db = new Database(file, { readonly: true, fileMustExist: true });
         try {
-          if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_usage'").get()) return [];
+          if (!requireAgentHistory && !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_usage'").get()) return [];
           const charges = db.prepare<[], ProviderCost>(`SELECT attempt_id AS attemptId,job_id AS jobId,provider,status,cost_nanos AS costNanos
             FROM provider_usage WHERE status <> 'rejected' ORDER BY attempt_id`).all();
           return charges.length ? [{ agent, charges }] : [];

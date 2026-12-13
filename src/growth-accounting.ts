@@ -151,7 +151,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents,
-      growthCommittedCents, reserveShortfallCents,
+      growthCommittedCents, reserveShortfallCents, operatingExpenseCents, workerPaidCents, workerReservedCents,
       availableCents: requiresReview ? 0 : Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
         unusedSeedCents + remainingGrowthAllocationCents - otherCommitmentsCents)),
       growthAvailableCents: Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,

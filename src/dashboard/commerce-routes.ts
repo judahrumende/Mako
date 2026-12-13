@@ -1,6 +1,7 @@
 import { liveFeed } from "./live-feed.js";
 import { salesService, salesDecisions } from "./sales-service.js";
 import { businessWatchlist } from "../tracked-funds.js";
+import { financePosition } from "../finance-position.js";
 import { portfolioHistory } from "./portfolio-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
 import { growthService } from "../commerce/growth-service.js";
@@ -129,6 +130,11 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       if (pathname === "/api/live/watchlist") return sendJson(response, 200, businessWatchlist({ from, now }));
       return sendJson(response, 200, portfolioHistory({ from, now, agentId }));
     } catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
+  }
+  if (pathname === "/api/finance-position" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try { return sendJson(response, 200, financePosition()); }
+    catch { return sendJson(response, 503, { error: "Financial position unavailable." }); }
   }
   if (pathname === "/api/finance-receipts-trend" && request.method === "GET") {
     const days = searchParams.get("days");

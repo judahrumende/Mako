@@ -176,7 +176,7 @@ export function readFinanceRecords<T>(action: (records: ReturnType<typeof financ
   });
 }
 
-function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
+export function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
   return {
     baseBudget: () => baseBudget(db, sql),
     cashCapital(sourceFingerprint = growthCostFingerprint(), now = Date.now()) {
