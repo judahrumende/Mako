@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { redactTeamRequests } from "./team-request-privacy.mjs";
 
 function openVerified(file) {
   const db = new Database(file, { readonly: true, fileMustExist: true });
@@ -13,7 +14,7 @@ function openVerified(file) {
   return db;
 }
 
-async function snapshotDatabase(source, target) {
+async function snapshotDatabase(source, target, fleetPath) {
   const db = openVerified(source);
   try {
     await db.backup(target);
@@ -24,6 +25,9 @@ async function snapshotDatabase(source, target) {
   const snapshot = new Database(target, { fileMustExist: true });
   try {
     snapshot.pragma("journal_mode = DELETE");
+    if (!fleetPath) redactTeamRequests(snapshot);
+    else if (fleetPath === "teams.db") redactTeamRequests(snapshot, "ledger");
+    else if (path.basename(fleetPath) === "state.db") redactTeamRequests(snapshot, "agent");
   } finally {
     snapshot.close();
   }
@@ -32,7 +36,7 @@ async function snapshotDatabase(source, target) {
 
 const manifestName = "backup-manifest.json";
 const fleetFiles = [
-  "automation.paused", "commercial-pilot.db", "key-assignments.db", "operating-mandate.db",
+  "automation.paused", "commercial-pilot.db", "key-assignments.db", "operating-mandate.db", "teams.db",
   "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db",
 ];
 const agentFiles = ["agent.json", "state.db", "bank-orders.db", "report-offer.json"];
@@ -238,7 +242,7 @@ async function copyFleet(command, source, target, evidence) {
       if (entry.kind === "directory") {
         fs.mkdirSync(output, { mode: 0o700 });
       } else if (entry.kind === "sqlite" && !restoring) {
-        await snapshotDatabase(input, output);
+        await snapshotDatabase(input, output, entry.path);
       } else {
         fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
         fs.chmodSync(output, 0o600);
