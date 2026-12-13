@@ -1,4 +1,6 @@
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
+import { promoteChief, teamRevision } from "../team-ownership.js";
+import { MandateError } from "../operating-mandate.js";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { ConversationInputError, ConversationRejected, ownerMessageReceipt, unconfirmedConversationChange } from "../conversations/conversation-records.js";
@@ -35,6 +37,18 @@ export async function conversationRoutes({ request, response, pathname, searchPa
     error: chiefAlias ? "Open your Chief of Staff on this computer." : "Local access only.",
   });
   try {
+    if (pathname === "/api/chief/promotion" && request.method === "GET") {
+      return sendJson(response, 200, { revision: teamRevision() });
+    }
+    if (pathname === "/api/chief/promotion" && request.method === "POST") {
+      const input = await readJsonBody(request, 200_000);
+      try {
+        return sendJson(response, 200, promoteChief(input));
+      } catch (error) {
+        if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
+        return sendJson(response, 409, { error: "Check the current Team assignments and Chief spending limits before promotion." });
+      }
+    }
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
       return sendJson(response, 200, { ...chiefOverview(), canSend: dashboardRunsEnabled() });
     }
