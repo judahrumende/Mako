@@ -19,6 +19,7 @@ import { businessSalesStatus, checkBusinessMail, searchBusiness, sendBusinessMai
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
+import { financeHistory } from "../finance-history.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { reconcileUsage, remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { pauseFleet } from "../state/fleet-state.js";
@@ -62,6 +63,34 @@ async function position() {
 const policy = { seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 };
 const agent = "chief-of-staff";
 
+it("separates order contribution from all-time Profit through replay, restart and reversal", async () => {
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    finance.confirm({ reference: "AP1", agent, statementId: "private-transfer", amountCents: 5000, receivedAt: Date.now() });
+    growthAccounting(db).accept({ reference: "AP1", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Buyer confirmed", acceptedAt: Date.now(), deliveryCostCents: 600, gstCents: 400 });
+  });
+  const review = { action: "reconcile", approved: true, evidence: "Statement",
+    cashExpensesCents: 1300, laborCents: 500, holdsCents: 100, otherCommitmentsCents: 300 };
+  growthService(review);
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  const allocate = (target: string, sourceId: string, amountCents: number, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, target, sourceId, amountCents, category, evidence: "Receipt" });
+  allocate("AP1", "delivery", 600);
+  allocate("AP1", "delivery", 600);
+  expect(() => allocate("shared", "delivery", 600)).toThrow(/different allocation/);
+  allocate("AP1", "time", 500, "labor");
+  allocate("acquisition:AP1", "ads", 300);
+  allocate("shared", "subscription", 400);
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).results).toMatchObject({ profitCents: 2800, sharedCents: 400,
+    orders: [{ reference: "AP1", contributionCents: 3200, acquisitionCents: 300, deliveryCents: 600, laborCents: 500 }] });
+  withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
+  expect((await position()).results).toMatchObject({ profitCents: -1800,
+    orders: [{ accepted: false, refundsCents: 5000, contributionCents: -1400 }] });
+});
+
 it("traces a card deposit and partial refund without counting the settlement or fees twice", async () => {
   withFinance(finance => {
     finance.saveBudget(policy);
@@ -77,7 +106,319 @@ it("traces a card deposit and partial refund without counting the settlement or 
   expect(await position()).toMatchObject({
     grossReceiptsCents: 5000, reversalsCents: 1000, feesCents: 150, receiptsCents: 3850,
     cashCents: 13850, restrictedCents: 4000, availableCents: 8850,
+    results: { profitCents: null, orders: [{ refundsCents: 1000, feesCents: 150, contributionCents: null, accepted: false }] },
   });
+});
+
+async function chargedOrder(id = agent, nanos = 1_000_000_000, deliveryCostCents = 0, secondNanos = 0) {
+  const directory = await createConfiguredAgent({ id, name: "Agent", instructions: "Review.", openRouterKey: "fixture" });
+  const usage = new Database(stateFile(directory));
+  try {
+    const insert = usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES (?,?,'agent_turn','fixture','actual',?,'AP1','fixture-account')`);
+    insert.run("charge", new Date().toISOString(), nanos);
+    if (secondNanos) insert.run("second", new Date().toISOString(), secondNanos);
+  } finally { usage.close(); }
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    finance.confirm({ reference: "AP1", agent, statementId: "transfer", amountCents: 5000, receivedAt: Date.now() });
+    const ledger = growthAccounting(db);
+    ledger.accept({ reference: "AP1", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Buyer confirmed", acceptedAt: Date.now(), deliveryCostCents, gstCents: 0 });
+    if (id === "worker") ledger.reserveWorker("job", id, "AP1", 200);
+  });
+  if (id === "worker") growthService({ action: "worker-cost", approved: true, agentId: id, jobId: "job",
+    actualCents: 150, evidence: "Worker statement" });
+  const review = (cashExpensesCents: number, usdRateCents = 150) => growthService({ action: "reconcile", approved: true,
+    evidence: "Bank statement", usdRateCents, cashExpensesCents, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const allocate = (amountCents: number, target = "AP1", sourceId = `provider:${id}:charge`, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, sourceId, category, target, amountCents, evidence: "Receipt" });
+  review(150);
+  allocate(0, "acquisition:AP1", "ads");
+  allocate(0, "AP1", "time", "labor");
+  return { review, allocate };
+}
+
+it("requires the exact net conversion on the recorded order, including after reversal", async () => {
+  const { allocate } = await chargedOrder();
+  expect(() => allocate(0)).toThrow();
+  expect(() => allocate(150, "shared")).toThrow();
+  allocate(150);
+  expect((await position()).results).toMatchObject({ profitCents: 4850, orders: [{ contributionCents: 4850 }] });
+  withFinance(finance => finance.reverse("AP1", agent, "Refund"));
+  expect((await position()).results).toMatchObject({ profitCents: -150, orders: [{ contributionCents: -150 }] });
+});
+
+it("excludes Worker charges from additional costs and withholds legacy duplicates", async () => {
+  const { allocate, review } = await chargedOrder("worker");
+  expect(() => allocate(150)).toThrow();
+  withFinanceDatabase(db => growthAccounting(db).allocateCost({ sourceId: "PROVIDER:WORKER:CHARGE",
+    category: "cash", amountCents: 150, target: "AP1", evidence: "Legacy duplicate" }));
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  review(0);
+  expect((await position()).results).toMatchObject({ profitCents: 4850, orders: [{ contributionCents: 4850 }] });
+});
+
+it("rejects aggregate substitutions and corrects a net charge once after restart", async () => {
+  const { allocate, review } = await chargedOrder(agent, 1_000_000_000, 150);
+  allocate(150);
+  withFinanceDatabase(db => db.exec("UPDATE growth_cost_allocations SET target='shared' WHERE amountCents=150"));
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  withFinanceDatabase(db => db.exec("UPDATE growth_cost_allocations SET target='AP1' WHERE amountCents=150"));
+  await agentOperation(agent, "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).results.profitCents).toBeNull();
+  const origin = new URL(url).origin;
+  const adjust = () => fetch(`${origin}/api/growth`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "reconcile", approved: true, evidence: "Net statement", usdRateCents: 150,
+      cashExpensesCents: 120, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 }) });
+  expect((await Promise.all([adjust(), adjust()])).map(response => response.status)).toEqual([200, 200]);
+  expect((await position()).results.profitCents).toBeNull();
+  expect(() => allocate(150)).toThrow();
+  allocate(120);
+  allocate(120);
+  review(120);
+  expect((await position()).results).toMatchObject({ profitCents: 4880, orders: [{ contributionCents: 4880 }],
+    corrections: [{ previousCents: 150, previousTarget: "AP1" }] });
+});
+
+it.each([[150, 120, 150], [140, 112, 150], [140, 112, 0]])("requires the verified Worker credit at rate %i for net %i and acceptance %i", async (rate, net, floor) => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, floor);
+  review(0);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Net Worker statement" });
+  expect(() => adjust(120)).toThrow();
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0, rate);
+  expect((await position()).results.profitCents).toBeNull();
+  expect(() => adjust(net - 1)).toThrow();
+  adjust(net);
+  adjust(net);
+  await stopDashboard();
+  await startDashboard();
+  expect(await position()).toMatchObject({ expensesCents: net, commitmentsCents: 200 - net,
+    results: { profitCents: 5000 - net, orders: [{ contributionCents: 5000 - net, workerCents: net }] } });
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 150 - net]);
+  withFinance(finance => finance.reverse("AP1", agent, "Refund"));
+  expect((await position()).results).toMatchObject({ profitCents: -net, orders: [{ contributionCents: -net }] });
+});
+
+it("does not use a credit to erase an unexplained Worker payment difference", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const payment = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  payment(155);
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0, 160);
+  expect(() => payment(128)).toThrow();
+  expect(await position()).toMatchObject({ status: "review", results: { profitCents: null, workerCents: 155 } });
+});
+
+it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
+  "revalues a Worker credit from rate %i after unrelated Chief usage and restart", async (rate, first, corrected, net) => {
+    const { review, allocate } = await chargedOrder("worker", 1_000_000_000, 150);
+    await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+      statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+    const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+      jobId: "job", agentId: "worker", actualCents, evidence: "Revised conversion" });
+    review(0, rate);
+    adjust(first);
+    await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+    recordCharge(agent, 1_000_000_000);
+    await stopDashboard();
+    await startDashboard();
+    expect(() => adjust(net)).toThrow(/Reconcile/);
+    review(corrected, corrected);
+    adjust(net);
+    adjust(net);
+    allocate(corrected, "shared", `provider:${agent}:charge`);
+    expect(await position()).toMatchObject({ expensesCents: net + corrected, results: {
+      profitCents: 5000 - net - corrected, orders: [{ workerCents: net, contributionCents: 5000 - net }] } });
+    expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+      .toEqual([-150, 150 - first, first - net]);
+  });
+
+it("keeps seed above the reserve available before a fresh fleet's first review", () => {
+  withFinance(finance => finance.saveBudget(policy));
+  expect(growthSnapshot()).toMatchObject({ availableCents: 9000, reconciled: false });
+});
+
+it.each([[1_000_000_000, 0], [600_000_000, 400_000_000]])(
+  "blocks seed spending when a recorded Worker charge disappears with %i nanos billed first", async (first, second) => {
+    const { review } = await chargedOrder("worker", first, 150, second);
+    review(0);
+    withFinance(finance => finance.propose({ id: "tools", agent, merchant: "Tools", checkout: "https://example.com/checkout",
+      reason: "Delivery", amountCents: 700, expectedRevenueCents: 2000 }));
+    const approve = () => withFinance(finance => finance.decide("tools", "approved"));
+    const setCharge = (status: "actual" | "rejected") => {
+      const usage = new Database(stateFile(agentDirectory("worker")));
+      try { usage.prepare("UPDATE provider_usage SET status=? WHERE attempt_id='charge'").run(status); }
+      finally { usage.close(); }
+    };
+    setCharge("rejected");
+    expect.soft(growthSnapshot()).toMatchObject({ availableCents: 0, reconciled: false });
+    review(0);
+    await stopDashboard();
+    await startDashboard();
+    expect.soft(growthSnapshot()).toMatchObject({ availableCents: 0, reconciled: false });
+    expect(await position()).toMatchObject({ status: "review", availableCents: null,
+      results: { profitCents: null, workerCents: 150, orders: [{ contributionCents: null }] } });
+    expect(approve).toThrow(/available budget/);
+    setCharge("actual");
+    review(0);
+    expect((await position()).results).toMatchObject({ profitCents: 4850, workerCents: 150 });
+    expect(approve().status).toBe("approved");
+  });
+
+it("rejects a substituted Worker job on replay, increase and subsequent reduction", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0, 140);
+  adjust(112);
+  const changeJob = (job: string) => {
+    const usage = new Database(stateFile(agentDirectory("worker")));
+    try { usage.prepare("UPDATE provider_usage SET job_id=? WHERE attempt_id='charge'").run(job); }
+    finally { usage.close(); }
+  };
+  changeJob("other");
+  review(0, 140);
+  expect.soft(() => adjust(112)).toThrow();
+  expect(await position()).toMatchObject({ status: "review", availableCents: null, results: { profitCents: null } });
+  review(0, 150);
+  expect.soft(() => adjust(120)).toThrow();
+  await stopDashboard();
+  await startDashboard();
+  review(0, 100);
+  expect.soft(() => adjust(80)).toThrow();
+  expect.soft((await position()).results).toMatchObject({ profitCents: null, workerCents: 112 });
+  changeJob("AP1");
+  review(0, 100);
+  adjust(80);
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 38, 32]);
+});
+
+it("accepts a previously unconfirmed Worker charge after restart only for its original job", async () => {
+  await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    growthAccounting(db).reserveWorker("job", "worker", "AP1", 150);
+  });
+  await modelCall("worker", "fixture-api", "worker-request");
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  adjust(150);
+  const [charge] = (await position()).providerExpenses.models;
+  expect(charge.actualNanos).toBeNull();
+  await stopDashboard();
+  await startDashboard();
+  await agentOperation("worker", "reconcile", { attemptId: charge.attemptId, currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  const review = () => growthService({ action: "reconcile", approved: true, evidence: "Statement", usdRateCents: 150,
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try {
+    usage.exec("UPDATE provider_usage SET job_id='other'");
+    review();
+    expect(() => adjust(120)).toThrow();
+    usage.exec("UPDATE provider_usage SET job_id=NULL");
+  } finally { usage.close(); }
+  review();
+  adjust(120);
+  adjust(120);
+  expect(await position()).toMatchObject({ expensesCents: 120, commitmentsCents: 30 });
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 30]);
+});
+
+it("adds a new Worker attempt without replacing earlier credit evidence", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0);
+  adjust(120);
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('another',?,'agent_turn','fixture','actual',200000000,'AP1','fixture-account')`).run(new Date().toISOString());
+  } finally { usage.close(); }
+  review(0);
+  adjust(150);
+  review(0, 140);
+  adjust(140);
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 30, -30, 10]);
+});
+
+it("applies successive credits only to the original Worker charges", async () => {
+  const { review } = await chargedOrder("worker", 500_000_000, 150, 500_000_000);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Net Worker statement" });
+  const credit = (attemptId: string) => agentOperation("worker", "reconcile", { attemptId, currency: "USD",
+    statementLine: `credit-${attemptId}`, costNanos: 500_000_000, creditNanos: 100_000_000 });
+  await credit("charge");
+  review(0);
+  adjust(135);
+  await credit("second");
+  review(0, 140);
+  adjust(112);
+  expect(await position()).toMatchObject({ results: { profitCents: 4888, orders: [{ contributionCents: 4888 }] } });
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try { usage.exec("UPDATE provider_usage SET job_id='other' WHERE attempt_id='second'"); }
+  finally { usage.close(); }
+  review(0, 112);
+  expect(() => adjust(90)).toThrow();
+  expect((await position()).results.profitCents).toBeNull();
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 15, 23]);
+});
+
+it("revalues the same confirmed Worker credit without replaying earlier adjustments", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  for (const [rate, actualCents] of [[140, 112], [100, 80], [140, 112]]) {
+    review(0, rate);
+    growthService({ action: "worker-cost", approved: true, jobId: "job", agentId: "worker",
+      actualCents, evidence: "Revised conversion" });
+    expect(await position()).toMatchObject({ expensesCents: actualCents, results: { profitCents: 5000 - actualCents } });
+  }
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150, 38, 32, -32]);
+});
+
+it("keeps separate fractional charges and never substitutes an unrelated receipt", async () => {
+  const { allocate, review } = await chargedOrder(agent, 1);
+  const usage = new Database(stateFile(agentDirectory(agent)));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
+      VALUES ('second',?,'agent_turn','fixture','actual',1)`).run(new Date().toISOString());
+  } finally { usage.close(); }
+  review(2);
+  allocate(1);
+  allocate(1, "shared", "other");
+  expect((await position()).results.profitCents).toBeNull();
+  review(3);
+  allocate(1, "shared", `provider:${agent}:second`);
+  expect(await position()).toMatchObject({ providerExpenses: { audCents: 2 },
+    results: { profitCents: 4997, orders: [{ contributionCents: 4999 }] } });
+});
+
+it.each([[0, 0], [1, 1], [10_000_000, 2]])("rounds %i net nanos up once per charge", async (nanos, cents) => {
+  const { allocate, review } = await chargedOrder(agent, nanos);
+  review(cents);
+  allocate(cents);
+  expect((await position()).results).toMatchObject({ profitCents: 5000 - cents, orders: [{ contributionCents: 5000 - cents }] });
 });
 
 function recordCharge(id: string, costNanos: number | null) {
@@ -106,7 +447,7 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
-  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null, results: { profitCents: null } });
   growthService({ ...review, usdRateCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
@@ -119,8 +460,12 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  growthService({ action: "allocate-cost", target: "shared", sourceId: "PROVIDER:chief-of-staff:charge",
+    category: "cash", amountCents: 150, evidence: "Converted charge", approved: true });
+  expect((await position()).results).toMatchObject({ profitCents: -300, orders: [], sharedCents: 150 });
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   recordCharge("worker", 1_000_000_000);
+  expect((await position()).results.profitCents).toBeNull();
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8700 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
@@ -141,7 +486,7 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
   growthService(review);
   expect(await position()).toMatchObject({ status: "ready", availableCents: 9000 });
   privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 0, [field]: 1 }));
-  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null, providerExpenses: { tools: { audCents: null } } });
   expect(growthSnapshot().reconciled).toBe(false);
   expect(() => growthService(review)).toThrow(/unavailable provider cost/);
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0, growthAvailableCents: 0 });
