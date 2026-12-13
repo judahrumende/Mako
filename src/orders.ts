@@ -101,11 +101,36 @@ function paymentProjection(agent: string, finance: Pick<ReturnType<typeof financ
   const routes = new Map(finance.cardRoutes(agent).map(route => [route.reference, route.merchantReference]));
   const payments = finance.orderPayments(agent, now);
   const reversed = finance.orderReversals(agent, now);
-  return (order: SavedOrderRow): PaymentStatus => ({
+  return (order: Pick<Terms, "invoiceId" | "amountCents">): PaymentStatus => ({
     cardReference: routes.get(order.invoiceId),
     state: reversed.has(order.invoiceId) ? "reversed" :
       exactPayment(payments, { agent, reference: order.invoiceId, amountCents: order.amountCents }) ? "paid" : "awaiting",
   });
+}
+
+export function openReportCommitments(db: Database.Database, agent: string, before?: string) {
+  type Row = Pick<OrderRow, "id" | "invoiceId" | "amountCents" | "jobId"> & { delivering: number };
+  type Commitment = Pick<Row, "invoiceId" | "amountCents"> & (
+    Extract<Progress, { state: "awaiting_payment" | "paid" | "queued" }> | { state: "delivering"; jobId: string });
+  const commitments: Commitment[] = [];
+  const payment = readFinancePayments(finance => paymentProjection(agent, finance));
+  if (!payment) throw new Error("Report payment evidence unavailable.");
+  const records = db.prepare<[string | null, string | null], Row>(`
+    SELECT id, invoiceId, amountCents, jobId, connectorId IS NOT NULL AS delivering
+    FROM bank_report_orders WHERE deliveryReceipt IS NULL AND (? IS NULL OR invoiceId < ?) ORDER BY invoiceId DESC`);
+  for (const row of records.iterate(before ?? null, before ?? null)) {
+    const { invoiceId, amountCents, jobId } = row;
+    if (invoiceId !== orderInvoiceId(agent, row.id) || (jobId !== null && jobId !== invoiceId)) {
+      throw new Error("Unverified report identity.");
+    }
+    const { state } = payment(row);
+    if (state === "reversed") continue;
+    if (commitments.length === 20) return { commitments, next: commitments.at(-1)?.invoiceId };
+    if (state === "awaiting") commitments.push({ invoiceId, amountCents, state: "awaiting_payment" });
+    else if (!jobId) commitments.push({ invoiceId, amountCents, state: "paid" });
+    else commitments.push({ invoiceId, amountCents, jobId, state: row.delivering ? "delivering" : "queued" });
+  }
+  return { commitments };
 }
 
 export function readOrderStore(db: Database.Database, agent: string) {
