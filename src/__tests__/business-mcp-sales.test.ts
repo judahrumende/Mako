@@ -44,6 +44,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
   ] };
   let threadOffline = false;
   let backlog = false;
+  const backlogPages: string[] = [];
   let incomplete = false;
   let inboxes = 0;
   let inboxLists = 0;
@@ -128,6 +129,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
       if (backlog) {
+        backlogPages.push(args.page_token ?? "first");
         if (threadOffline) throw new Error("Inbox offline");
         if (args.page_token !== "older") return result({ messages: [inbound()], next_page_token: "older" });
         return result({ messages: repeatReplies });
@@ -305,10 +307,18 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       threadOffline = false;
       repeatReplies.push({ ...inbound(), message_id: "<withdraw@example.net>", thread_id: "another-thread", extracted_text: "STOP" });
       const send = () => post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      const interrupted = (await state()).business.unmatchedReservations;
+      expect(interrupted).toMatchObject([{ category: "email", reservedMills: 0 }]);
       expect((await send()).status).toBe(400);
+      expect(backlogPages).toEqual(["first"]);
+      expect(sends).toBe(0);
+      expect((await send()).status).toBe(400);
+      expect(backlogPages).toEqual(["first", "first"]);
       expect(sends).toBe(0);
       incomplete = true;
       expect((await send()).status).toBe(400);
+      expect(backlogPages.at(-1)).toBe("older");
+      expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)).toMatchObject({ stage: "qualified" });
       expect(sends).toBe(0);
       incomplete = false;
       expect((await send()).status).toBe(400);
