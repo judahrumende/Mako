@@ -91,6 +91,8 @@ try {
   await needs.locator("summary").click();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1268, height: 789 });
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page.getByRole("button", { name: "Open agent context" }).click();
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
