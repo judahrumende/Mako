@@ -1,4 +1,5 @@
 import { audNumber, setNumber } from "./workspace-numbers.js";
+import { connectivityNotice } from "./workspace-connectivity.js";
 import { observeWorking, workingLabel } from "./workspace-activity.js";
 import { receiptLine } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
@@ -299,7 +300,13 @@ export async function mountHome(root) {
       meta("These totals aren’t your bank balance. USD model costs stay separate until conversion to AUD is verified.")));
   financialOverview.classList.add("owner-home-finance");
   const dashboard = el("div", "owner-home-grid", trend.node, decisions.node, recent.node, businesses.node);
-  showWorkspacePage(root, header);
+  let connection;
+  const notice = connectivityNotice(state => {
+    if (connection === state) return;
+    connection = state;
+    renderHeader();
+  });
+  showWorkspacePage(root, header, notice);
 
   function renderHeader() {
     const fleet = value("fleet");
@@ -318,6 +325,8 @@ export async function mountHome(root) {
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");
+    else if (connection === "unavailable") label = clock("Check connection");
+    else if (connection && connection !== "online") label = clock("Online work paused");
     else if (confirmedEmptyFleet()) label = clock("Not set up");
     else if (!current || stale("fleet")) label = clock("Operating status unavailable");
     else if (stale("readiness")) label = clock("Provider availability unknown");

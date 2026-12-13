@@ -58,6 +58,7 @@ export function toolActivity(name: string): ActivityKind {
   switch (name) {
     case "growth_status": return "finances";
     case "preview_supplier_audit": return "auditPreview";
+    case "sales_opportunities":
     case "sales_list": return "sales";
     case "list_files":
     case "read_file": return "files";

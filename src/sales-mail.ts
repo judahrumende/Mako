@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { onlineFetch, requireOnline } from "./state/connectivity.js";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
 import { commercialMailAddressKey } from "./sales-retention.js";
@@ -156,6 +157,7 @@ let pending: Authorization | undefined;
 
 export function beginMailSignIn(origin: string, clientId: string, clientSecret: string,
   destination: MailSignInDestination = "sales"): string {
+  requireOnline();
   if (!nonempty(origin) || !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?\/?$/.test(origin)) {
     throw new Error("Gmail sign-in requires the local dashboard.");
   }
@@ -195,7 +197,7 @@ class GmailRequestError extends Error {
 }
 
 async function requestJson(url: string, init: RequestInit, limit = 64_000): Promise<Record<string, unknown>> {
-  const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  const response = await onlineFetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) });
   if (!response.ok) {
     if (url === tokenUrl && response.status === 400 && response.body) {
       const error = await readJsonBody(response.body, limit).catch(() => undefined);
@@ -466,6 +468,7 @@ export async function sendSalesMail(input: OutgoingMail & { sender: string; befo
     const reference = messageId(prior);
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
+  requireOnline();
   input.beforeSend(replies);
   try {
     return await postMail(saved, input, headers);

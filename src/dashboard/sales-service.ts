@@ -1,9 +1,11 @@
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
+import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
+import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
 import {
@@ -19,7 +21,7 @@ import {
 } from "../sales.js";
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail, sharedMailConnection } from "../sales-mail.js";
 import {
-  acknowledgeBusinessCost, businessInboxHealth, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
+  acknowledgeBusinessCost, matchBusinessCost, businessInboxHealth, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
   provisionBusinessInbox, recoverBusinessInbox, reconcileInboxCost, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
 import { compareOrderExports, supplierFiles } from "../skills/supplier-export.js";
@@ -267,7 +269,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 }
 
 export async function salesTick() {
-  if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  if (fleetPaused() || connectivity() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
     try { requireChiefDispatch(); } catch { return; }
     await discoverSalesLeads(lease).catch(() => {});
@@ -324,7 +326,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       leads, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
-      outcomes: salesOutcomes(),
+      outcomes: salesOutcomes(), opportunities: salesOpportunities(),
       cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",
       businessIdentityConfigured: Boolean(withFinance(finance => finance.businessIdentity())),
       orders: withFinance(finance => orders.map(order => {
@@ -344,6 +346,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     });
     if (input.action === "provision-business-inbox") return provisionBusinessInbox(lease, input.approved);
     if (input.action === "recover-business-inbox") return recoverBusinessInbox(lease);
+    if (input.action === "match-business-cost") return matchBusinessCost(lease, input);
     if (input.action === "reconcile-inbox-cost") {
       if (!Object.hasOwn(input, "reference")) return reconcileInboxCost(lease);
       if (typeof input.reference !== "string") throw new Error("Select an outstanding inbox charge.");

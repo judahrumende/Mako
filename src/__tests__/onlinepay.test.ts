@@ -32,6 +32,7 @@ describe("OnlinePay checkout", () => {
   let creates: number;
   let lostResponse: boolean;
   let expectedAmount: number;
+  let pathChanged: (online: boolean) => void;
 
   beforeEach(async () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-onlinepay-"));
@@ -74,7 +75,11 @@ describe("OnlinePay checkout", () => {
       if (url.pathname.endsWith("/v2/transactions")) return Response.json([transaction, ...related]);
       throw new Error(`Unexpected fixture request: ${url.pathname}`);
     });
-    server = createDashboardServer();
+    server = createDashboardServer({
+      online: () => true,
+      watch(change) { pathChanged = change; return () => {}; },
+      notify() {},
+    });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected the dashboard port.");
@@ -93,7 +98,7 @@ describe("OnlinePay checkout", () => {
     method: "POST", headers: { Origin: source, "Content-Type": "application/json" }, body: JSON.stringify(payload),
   });
 
-  it("recovers a lost creation response and verifies only an exact, active captured sale", async () => {
+  async function continueAfterLostCheckout() {
     expect((await post(connection, "https://example.test")).status).toBe(403);
     expect((await post({ ...connection, mode: "live" })).status).toBe(400);
     const connected = await (await post(connection)).json();
@@ -103,6 +108,40 @@ describe("OnlinePay checkout", () => {
     lostResponse = true;
     const first = await (await post(draft)).json();
     expect(first.invoices[0].state).toBe("creating");
+    pathChanged(false);
+    pathChanged(true);
+    const url = `${origin}/api/connectivity`;
+    const { outage } = await (await fetch(url)).json();
+    const continued = await fetch(url, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ outage }) });
+    expect(await continued.json()).toMatchObject({ state: "online", review: { pendingCheckouts: 1 } });
+    expect(creates).toBe(1);
+    return draft;
+  }
+
+  it.each([chromium, webkit])("warns on opening Home and Live after Continue with an uncertain checkout", async engine => {
+    await continueAfterLostCheckout();
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 320, height: 600 } });
+      await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+      for (const route of ["/workspace", "/live"]) {
+        await page.goto(origin + route);
+        const warning = page.getByText(/Check unconfirmed payment links in Finance/);
+        await warning.waitFor({ timeout: 7000 });
+        for (const theme of ["dark", "light"]) {
+          await page.evaluate(value => Reflect.get(window, "archipelagoTheme").setPreference(value), theme);
+          expect(await warning.isVisible()).toBe(true);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        }
+        expect(await page.getByRole("button", { name: "Continue", exact: true }).isVisible()).toBe(false);
+      }
+      expect(creates).toBe(1);
+    } finally { await browser.close(); }
+  }, 40_000);
+
+  it("recovers a lost creation response and verifies only an exact, active captured sale", async () => {
+    const draft = await continueAfterLostCheckout();
     expect((await post({ ...draft, id: randomUUID() })).status).toBe(400);
     const recovered = await (await post(draft)).json();
     expect(recovered.invoices[0].state).toBe("awaiting");

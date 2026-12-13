@@ -179,8 +179,8 @@ function checkSalesFile(file: string, flags: number) {
   }
 }
 
-export function readSales<T>(action: (db: Database.Database) => T) {
-  const file = path.join(fleetDirectory(), "sales.db");
+export function readSales<T>(action: (db: Database.Database) => T, directory = fleetDirectory()) {
+  const file = path.join(directory, "sales.db");
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
   checkSalesFile(file, 0);
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
@@ -203,6 +203,14 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
   try {
     db.pragma("foreign_keys = ON");
     db.exec(`
+      CREATE TABLE IF NOT EXISTS model_billing_claims (digest TEXT PRIMARY KEY, reference TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sales_billing_statements (
+        digest TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, actualMills INTEGER NOT NULL, creditMills INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sales_billing_reports (
+        reference TEXT PRIMARY KEY, account TEXT NOT NULL, category TEXT NOT NULL, started INTEGER NOT NULL, actualMills INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sales_billing_logs (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sales_leads (
         id TEXT PRIMARY KEY, organization TEXT NOT NULL, sourceUrl TEXT UNIQUE NOT NULL,
         evidence TEXT NOT NULL, discoveredAt INTEGER NOT NULL,
@@ -288,6 +296,11 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       );
     `);
     db.transaction(() => {
+      for (const table of ["sales_billing_statements", "model_billing_claims"]) {
+        if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='legacyDigest'").get(table)) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN legacyDigest TEXT`);
+        }
+      }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_opportunities') WHERE name='opportunityId'").get()) {
         db.exec(`ALTER TABLE sales_opportunities ADD COLUMN opportunityId TEXT;
           UPDATE sales_opportunities AS entry SET opportunityId=(

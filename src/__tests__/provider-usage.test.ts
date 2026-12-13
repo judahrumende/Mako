@@ -12,7 +12,7 @@ import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { withSalesLock } from "../dispatch-lock.js";
-import { businessSalesStatus, provisionBusinessInbox, readBusinessThread, recoverBusinessInbox, searchBusiness } from "../integrations/business-sales.js";
+import { businessSalesStatus, matchBusinessCost, provisionBusinessInbox, readBusinessThread, recoverBusinessInbox, searchBusiness } from "../integrations/business-sales.js";
 import { spendingTools } from "./fixtures/spending-tools.js";
 import { connectionHealth } from "../dashboard/connection-health.js";
 
@@ -68,6 +68,16 @@ it("renews only the dated fleet allowance at midnight UTC, not the lifetime tool
     vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
     expect(ledger.remainingAllowance(5_000_000_000)).toBe(3_992_000_000);
     expect(businessSalesStatus()).toMatchObject({ allowanceMills: 5000, reservedMills: 1016, unreportedCalls: 1 });
+    const [reservation] = businessSalesStatus().unmatchedReservations;
+    const match = () => withSalesLock(home, lease => matchBusinessCost(lease, {
+      reference: reservation.reference, statementLine: "november-search", currency: "USD",
+      approved: true, actualMills: 10, creditMills: 1,
+    }));
+    await match();
+    await expect(match()).rejects.toThrow();
+    expect(businessSalesStatus()).toMatchObject({ monthlyMills: 1000, undatedMills: 1000, reservedMills: 1018,
+      research: { statementMills: 10, creditMills: 1 }, unreportedCalls: 0 });
+    expect(ledger.remainingAllowance(5_000_000_000)).toBe(4_000_000_000);
   } finally { db.close(); }
 });
 
@@ -219,8 +229,8 @@ it("holds a pending Job through restart and replaces its reservation once after 
       lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 1_000_000_000, boundRequestCost: true, transport });
     await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "auth" });
     expect(transport).not.toHaveBeenCalled();
-    reconcileUsage(resumed.raw, "interrupted", 4_000_000_000);
-    expect(() => reconcileUsage(resumed.raw, "interrupted", 0)).toThrow();
+    reconcileUsage(resumed.raw, "interrupted", 4_000_000_000, 0, "interrupted-statement");
+    expect(() => reconcileUsage(resumed.raw, "interrupted", 0, 0, "interrupted-statement")).toThrow();
     expect(inference.boundedModel?.().remainingAllowanceNanos).toBe(1_000_000_000);
     await expect(inference.chat(messages)).rejects.toMatchObject({ reason: "definitive-throttle" });
     expect(transport).toHaveBeenCalledOnce();
@@ -230,8 +240,8 @@ it("holds a pending Job through restart and replaces its reservation once after 
   }
 });
 
-it("does not free a paid helper reservation on a smaller OpenAI estimate", async () => {
-  confirm(0, 500);
+it.each([false, true])("holds the higher helper reservation until reconciliation with mandate %s", async mandated => {
+  if (mandated) confirm(0, 500);
   const db = createDatabase(":memory:");
   const generations: string[] = [];
   try {
@@ -244,7 +254,7 @@ it("does not free a paid helper reservation on a smaller OpenAI estimate", async
       } })}\n\n`);
     };
     const context = { db: db.raw, jobId: new JobStore(db.raw).enqueue("Review."), transport };
-    const limits = { monthlyLimitNanos: 10_000_000_000, maxRequestNanos: 1_029_000 };
+    const limits = { monthlyLimitNanos: mandated ? 10_000_000_000 : 5_000_000_000, maxRequestNanos: 1_029_000 };
     const inference = createOpenAi(context, limits);
     await inference.chat(messages, { purpose: "subagent:review" });
     expect(jobAttempts(db.raw, context.jobId)).toMatchObject([{ costNanos: 7500, reservedCostNanos: 1_029_000 }]);
@@ -253,6 +263,11 @@ it("does not free a paid helper reservation on a smaller OpenAI estimate", async
     expect(worker.boundedModel?.().remainingAllowanceNanos).toBe(0);
     await expect(worker.chat(messages, { maxTokens: 16 })).rejects.toMatchObject({ kind: "budget" });
     expect(generations).toHaveLength(1);
+    const [attempt] = jobAttempts(db.raw, context.jobId);
+    reconcileUsage(db.raw, attempt.id, 6000, 1000, "helper-statement");
+    expect(() => reconcileUsage(db.raw, attempt.id, 0)).toThrow();
+    expect(inference.boundedModel?.().remainingAllowanceNanos).toBe(4_999_994_000);
+    expect(worker.boundedModel?.().remainingAllowanceNanos).toBe(1_023_000);
   } finally { db.close(); }
 });
 
@@ -425,12 +440,12 @@ it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and revie
       }
       const reviews = usageToReview(db.raw);
       expect(reviews.some(row => row.attemptId === attempt.id))
-        .toBe(result === "partial" || provider === "chatgpt" && result !== "rejected");
+        .toBe(result === "partial" || provider !== "openrouter" && result !== "rejected");
       expect(attempt.failureReason !== null).toBe(result !== "answered");
       if (result === "partial") {
         await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "usage" });
         expect(jobAttempts(db.raw, jobId)).toHaveLength(4);
-        reconcileUsage(db.raw, attempt.id, 7_500);
+        reconcileUsage(db.raw, attempt.id, 7_500, 0, "fixture-statement");
         expect(jobAttempts(db.raw, jobId).at(-1)).toMatchObject({ status: "actual", answered: 0, costNanos: 7_500 });
       }
     }

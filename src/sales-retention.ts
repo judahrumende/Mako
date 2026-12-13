@@ -139,7 +139,7 @@ function chiefExists() {
 
 function hasChiefCopies(id: string) {
   return chiefExists() && readAgentSnapshot(chief, db => Boolean(db.prepare(`
-    SELECT 1 FROM tool_calls WHERE (name='sales_list' AND instr(result,?)>0)
+    SELECT 1 FROM tool_calls WHERE (name IN ('sales_list','sales_opportunities') AND instr(result,?)>0)
       OR (name='draft_sales_message' AND instr(arguments,?)>0) LIMIT 1
   `).get(id, id)));
 }

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { connectivity, onlineFetch } from "./state/connectivity.js";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { MandateError, requireMandate } from "./operating-mandate.js";
@@ -35,7 +36,7 @@ function connector(): ReportDelivery | undefined {
     mode: "idempotent",
     async deliver(input) {
       if (input.recipient !== recipient) throw new Error("Report recipient does not match the approved destination.");
-      const response = await fetch(url, {
+      const response = await onlineFetch(url, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
         body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact }),
@@ -296,6 +297,7 @@ async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext)
       if (!(error instanceof AgreementReview)) throw error;
     }
   }
+  if (connectivity()) return null;
   const delivery = connector();
   if (!delivery) return null;
   for (const order of orders.awaitingDelivery()) {
