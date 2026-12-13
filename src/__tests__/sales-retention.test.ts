@@ -147,6 +147,14 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
       }
       examples.push(
         [`${start}Reference${marker}${newline}---`, true],
+        [`${start}buyer | Bob${marker}${newline}---`, true],
+        [`${start}buyer \\| Bob${marker}${newline}---`, true],
+        [`${start}buyer \\| Bob${marker}${newline}| --- |`, false],
+        [`${start}buyer \\| Bob${marker}${newline}--- | ---`, true],
+        [`${start}buyer \\\\| Bob${marker}${newline}--- | ---`, false],
+        [`${start}| buyer | Bob${marker} |${newline}| --- |`, true],
+        [`${start}buyer | Bob${marker}${newline}| --- | --- | --- |`, true],
+        [`${start}buyer \\| seller | Bob${marker}${newline}| --- | --- |`, false],
         [`${marker}${from}${newline}| backup: Bob${marker} |  `, false],
         [`${marker}${from}${newline}| backup: Bob${marker}${newline}| --- | notes`, true],
         [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
