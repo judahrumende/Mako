@@ -1,5 +1,18 @@
+import { lstatSync } from "node:fs";
+import { agentDirectory, loadAgent } from "../local-config.js";
 import { agentIdPattern, jobPagePattern } from "./dashboard-paths.js";
 import { dashboardRunsEnabled, localHost, sendJson, type RouteContext } from "./dashboard-http.js";
+
+function chiefConfiguration(): "missing" | "configured" | "unavailable" {
+  const directory = agentDirectory("chief-of-staff");
+  try {
+    if (!lstatSync(directory, { throwIfNoEntry: false })) return "missing";
+    loadAgent(directory);
+    return "configured";
+  } catch {
+    return "unavailable";
+  }
+}
 
 export async function jobRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void | false> {
   if (request.method === "GET" && pathname === "/api/jobs") {
@@ -66,7 +79,7 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
   if (request.method === "GET" && pathname === "/api/workspace-readiness") {
     const mode = process.env.ARCHIPELAGO_FIXTURE_URL ? "fixture"
       : dashboardRunsEnabled() ? "real" : "off";
-    return sendJson(response, 200, { mode });
+    return sendJson(response, 200, localHost(request) ? { mode, chief: chiefConfiguration() } : { mode });
   }
   return false;
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { chromium, webkit } from "playwright";
@@ -27,6 +27,8 @@ try {
     assert.equal((await fetch(`${origin}/${asset}`)).status, 200);
   }
   assert.deepEqual(await (await fetch(`${origin}/api/fleet/pause`)).json(), { paused: false });
+  const readiness = async () => (await fetch(`${origin}/api/workspace-readiness`)).json();
+  assert.deepEqual(await readiness(), { mode: "off", chief: "missing" });
   const main = page.getByRole("main");
   const text = value => main.getByText(value, { exact: true });
   const metric = (label, amount) => main.getByRole("term").filter({ hasText: label })
@@ -38,6 +40,7 @@ try {
   const capture = name => page.screenshot({ path: join(evidence, `${name}.png`), fullPage: page.viewportSize().width > 390 });
   await visit("/workspace");
   await text("You don’t have any agents yet.").waitFor();
+  await text("Chief not set up · Provider work off").waitFor();
   assert.equal(await main.getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
   assert.equal(await main.getByRole("heading", { name: "Financial overview" }).isVisible(), false);
   assert.equal(await main.getByRole("button", { name: "Pause operations" }).isVisible(), false);
@@ -51,6 +54,15 @@ try {
   await page.setViewportSize({ width: 1268, height: 789 });
 
   const chiefDir = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate the fleet.", openRouterKey: "fixture" });
+  assert.deepEqual(await readiness(), { mode: "off", chief: "configured" });
+  process.env.ARCHIPELAGO_FIXTURE_URL = "http://127.0.0.1:1";
+  await visit();
+  await text("Chief configured · Simulated execution").waitFor();
+  delete process.env.ARCHIPELAGO_FIXTURE_URL;
+  await page.route("**/api/workspace-readiness", route => route.fulfill({ json: { mode: "real", chief: "configured" } }));
+  await visit();
+  await text("Chief configured · Real execution mode").waitFor();
+  await page.unroute("**/api/workspace-readiness");
   await visit();
   await metric("Confirmed receipts", "AUD 0.00").waitFor();
   await text("No confirmed deposits in this period.").waitFor();
@@ -114,6 +126,7 @@ try {
     await pause.focus();
     await pause.press("Enter");
     await text("Fleet pause saved.").waitFor();
+    await text("Fleet paused").waitFor();
     assert.equal(fleetPaused(), true);
     assert.equal(await pause.evaluate(node => node === document.activeElement), true);
     assert.equal(await active.isVisible(), true, "Pausing does not rewrite a running job's evidence");
@@ -184,6 +197,7 @@ try {
     await page.setViewportSize({ width: 320, height: 600 });
     await active.press("Enter");
     await page.waitForURL(`${origin}/live#working`);
+    await main.getByRole("region", { name: "Working now" }).getByRole("button", { name: /Supplier audit/ }).press("Enter");
     await main.locator(`a[href="/jobs/supplier-audit/${running}"]`).waitFor();
     await visit();
     db.raw.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, status, cost_nanos)
@@ -205,6 +219,11 @@ try {
     db.close();
     chiefDb.close();
   }
+  await rename(join(chiefDir, "agent.json"), join(chiefDir, "agent.bak"));
+  assert.deepEqual(await readiness(), { mode: "off", chief: "unavailable" });
+  await visit();
+  await text("Chief status unavailable · Provider work off").waitFor();
+  assert.equal(await main.getByRole("link", { name: "Set up an agent" }).count(), 0);
   assert.deepEqual(errors, []);
   console.log(`Home verified. Evidence: ${evidence}`);
 } finally {
