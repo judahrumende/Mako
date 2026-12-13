@@ -81,6 +81,42 @@ async function sendReport(leadId: string, kind: "correction" | "delivery") {
   } finally { vi.unstubAllGlobals(); }
 }
 
+it("regenerates only unclaimed legacy report drafts and invalidates old approvals", async () => {
+  const { lead, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  for (const kind of ["delivery", "correction"] as const) {
+    if (kind === "correction") {
+      await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
+        kind, evidence: "Buyer requested correction.", minutes: 5, approved: true });
+    }
+    const request = { ...invoice, orderId, action: `draft-${kind}`, after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
+    await salesService(request);
+    const draft = () => salesLead(lead.id).messages.find(message => message.kind === kind);
+    const old = draft()?.id;
+    const db = new Database(path.join(home, "sales.db"));
+    try {
+      db.prepare("UPDATE sales_messages SET body='Legacy text',reportDigest=NULL WHERE id=?").run(old);
+    } finally { db.close(); }
+    vi.resetModules();
+    const { salesService: reopened } = await import("../dashboard/sales-service.js");
+    if (kind === "correction") {
+      await expect(reopened({ ...request, evidence: "Changed" })).rejects.toThrow(/different approved evidence/);
+      await expect(reopened({ ...request, after: request.after + ".00" })).rejects.toThrow(/different approved evidence/);
+    }
+    await reopened(request);
+    const replacement = draft();
+    expect(replacement?.id).not.toBe(old);
+    await expect(reopened({ action: "send", id: old, approved: true })).rejects.toThrow();
+    await expect(reopened(request)).resolves.toMatchObject({ id: replacement?.id, state: "draft" });
+    const sent = await sendReport(lead.id, kind);
+    expect(sent).toContain(`alpha | Changed | 10.00 | ${kind === "delivery" ? "12" : "11"}.00`);
+    if (kind === "correction") await expect(reopened(request)).resolves.toMatchObject({ id: replacement?.id, state: "sent" });
+  }
+});
+
 it("rejects an altered report before contacting the mailbox", async () => {
   const { key } = await issue("alpha");
   const reports = orderOperations("chief-of-staff");
