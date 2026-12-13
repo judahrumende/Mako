@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { withSalesLock } from "../../dispatch-lock.js";
-import { readBusinessThread } from "../../integrations/business-sales.js";
+import { readBusinessThread, recoverBusinessInbox } from "../../integrations/business-sales.js";
 import { spendingTools } from "./spending-tools.js";
 
 const home = process.env.ARCHIPELAGO_HOME;
@@ -12,7 +12,7 @@ let dispatched = false;
 const provider = spendingTools(name => {
   dispatched = true;
   fs.writeSync(1, name);
-  if (interruption === "before report") process.exit(79);
+  if (interruption === "before report" || interruption === "during recovery") process.exit(79);
 });
 globalThis.fetch = async (url, init) => {
   const response = await provider(url, init);
@@ -29,4 +29,5 @@ fs.renameSync = (from, to) => {
   rename(from, to);
   if (interruption === "after reservation" || dispatched && interruption === "after settings") process.exit(79);
 };
-await withSalesLock(home, lease => readBusinessThread(lease, "thread", () => {}));
+if (interruption === "during recovery") await withSalesLock(home, recoverBusinessInbox);
+else await withSalesLock(home, lease => readBusinessThread(lease, "thread", () => {}));

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { acknowledgeBusinessCost, businessSalesStatus, matchBusinessCost, provisionBusinessInbox, readBusinessThread,
-  reconcileInboxCost, recoverBusinessInbox, searchBusiness } from "../integrations/business-sales.js";
+  reconcileInboxCost, recoverBusinessInbox, renewBusinessInbox, searchBusiness } from "../integrations/business-sales.js";
 import { tools } from "./fixtures/business-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -135,6 +135,7 @@ function inboxProvider(logs: typeof purchase[]) {
   privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",
     sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
   const requests: string[] = [];
+  let inboxEmail = email;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const target = new URL(input instanceof Request ? input.url : String(input));
     const log = logs.find(entry => target.pathname === `/api/v3.1/logs/tool_execution/${entry.logId}`);
@@ -151,12 +152,51 @@ function inboxProvider(logs: typeof purchase[]) {
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
     if (request.method === "tools/list") return respond({ tools });
     requests.push(request.params.name);
-    const inbox = { inbox_id: mailbox.id, email, deactivate_at: new Date(mailbox.expiresAt).toISOString() };
+    if (request.params.name === "AGENT_MAIL_CREATE_INBOX") inboxEmail = `${request.params.arguments.username}@composio.agentmail.to`;
+    if (request.params.name !== "AGENT_MAIL_LIST_POD_INBOXES") throw new Error("Connection lost after dispatch");
+    const inbox = { inbox_id: `${inboxEmail}.fixture`, email: inboxEmail, deactivate_at: new Date(mailbox.expiresAt).toISOString() };
     return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, data: { inboxes: [inbox] },
       instant_charge: { currency: "USD", amount: "0" } }) }] });
   });
   return requests;
 }
+
+it.each([
+  { operation: "Create inbox", tool: "AGENT_MAIL_CREATE_INBOX", purchase: provisionBusinessInbox, existing: null },
+  { operation: "Renew inbox", tool: "AGENT_MAIL_EXTEND_INBOX", purchase: renewBusinessInbox, existing: { ...mailbox, expiresAt: started } },
+])("recovers $operation at capacity after repeated process exits without spending again", async ({ operation, tool, purchase, existing }) => {
+  const requests = inboxProvider([]);
+  save({ mailbox: existing, mailboxName: existing ? name : null, reservedMills: 248,
+    unmatchedReservations: Array.from({ length: 31 }, () => ({
+      reference: crypto.randomUUID(), category: "research", started, reservedMills: 8,
+    })) });
+  await expect(withSalesLock(home, lease => purchase(lease, true))).rejects.toThrow();
+  const held = businessSalesStatus().unmatchedReservations;
+  expect(held).toHaveLength(32);
+  const fixture = fileURLToPath(new URL("./fixtures/interrupted-inbox-read.ts", import.meta.url));
+  for (const statementLine of ["read-one", "read-two"]) {
+    const child = spawnSync(process.execPath, ["--import", "tsx", fixture, "during recovery"],
+      { encoding: "utf8", env: { ...process.env, ARCHIPELAGO_HOME: home } });
+    expect(child.status, child.stderr).toBe(79);
+    expect(child.stdout).toBe("AGENT_MAIL_LIST_POD_INBOXES");
+    const status = businessSalesStatus();
+    expect(status).toMatchObject({ pending: { operation }, undatedMills: 2248, unreportedReadCalls: 1 });
+    expect(status.unmatchedReservations).toHaveLength(33);
+    await expect(withSalesLock(home, recoverBusinessInbox)).rejects.toThrow();
+    await expect(withSalesLock(home, lease => purchase(lease, true))).rejects.toThrow();
+    const read = status.unmatchedReservations.find(entry => !entry.reservedMills);
+    assert(read);
+    await withSalesLock(home, async lease => matchBusinessCost(lease, {
+      reference: read.reference, currency: "USD", approved: true, statementLine, actualMills: 0,
+    }));
+    expect(businessSalesStatus().unmatchedReservations).toEqual(held);
+  }
+  await withSalesLock(home, recoverBusinessInbox);
+  expect(businessSalesStatus()).toMatchObject({ pending: null, mailboxActive: true, undatedMills: 2248, unmatchedReservations: held });
+  await expect(withSalesLock(home, lease => searchBusiness(lease, "fixture"))).rejects.toThrow();
+  await expect(withSalesLock(home, lease => readBusinessThread(lease, "thread", () => {}))).rejects.toThrow();
+  expect(requests).toEqual([tool, "AGENT_MAIL_LIST_POD_INBOXES"]);
+});
 
 it.each([
   { operation: "Create inbox", undated: 0, existing: null },

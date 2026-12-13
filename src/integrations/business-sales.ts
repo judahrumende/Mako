@@ -9,6 +9,7 @@ import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusines
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
 const storage = "business-sales.json";
+const reservationLimit = 32;
 const costs = { search: 8, inbox: 2000, send: 2 };
 type Mailbox = { id: string; email: string; expiresAt: number };
 type Pending = { mills: number } & (
@@ -119,14 +120,19 @@ function savedAccount(account: unknown) {
   return account;
 }
 
-function unmatchedReservations(value: unknown): UnmatchedReservation[] {
+function inboxReadLimit(pending: Pending | null) {
+  return pending?.kind === "create" || pending?.kind === "renew" ? reservationLimit + 1 : reservationLimit;
+}
+
+function unmatchedReservations(value: unknown, pending: Pending | null): UnmatchedReservation[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 32) throw new Error("Invalid unmatched reservations.");
+  if (!Array.isArray(value) || value.length > inboxReadLimit(pending)) throw new Error("Invalid unmatched reservations.");
   const seen = new Set<string>();
-  return value.map(item => {
+  return value.map((item, index) => {
     const { reference, category, started, reservedMills, account, overrunMills } = object(item);
     if (typeof reference !== "string" || !/^[a-f0-9-]{36}$/.test(reference) || seen.has(reference) ||
-        !nonnegative(started) || !nonnegative(reservedMills) || (overrunMills !== undefined && !nonnegative(overrunMills)) ||
+        !nonnegative(started) || !nonnegative(reservedMills) || (index === reservationLimit && reservedMills !== 0) ||
+        (overrunMills !== undefined && !nonnegative(overrunMills)) ||
         !(category === "research" && reservedMills === costs.search ||
           category === "email" && (reservedMills === 0 || reservedMills === costs.send || reservedMills === costs.inbox))) {
       throw new Error("Invalid unmatched reservation.");
@@ -222,7 +228,7 @@ function read(): Settings {
     const settledLimit = s.reservedMills - Math.max(pending?.mills ?? 0, hold?.confirmedMills ?? 0);
     const settings: Settings = { market: s.market, enabled: s.enabled, allowanceMills: s.allowanceMills, reservedMills: s.reservedMills,
       research: toolAmounts(s.research), email: toolAmounts(s.email),
-      unmatchedReservations: unmatchedReservations(s.unmatchedReservations),
+      unmatchedReservations: unmatchedReservations(s.unmatchedReservations, pending),
       creditMills: s.creditMills ?? 0, statementMills: s.statementMills ?? 0,
       reportedMills: s.reportedMills, unreportedReadCalls: s.unreportedReadCalls,
       unreportedCalls: s.unreportedCalls ?? (s.reservedMills && s.reportedMills === undefined && !s.unmatchedReservations ? 1 : 0),
@@ -411,7 +417,7 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
   requireBillingSpace(s);
-  if (s.unmatchedReservations.length >= 32) throw new Error("Match outstanding tool reservations before spending again.");
+  if (s.unmatchedReservations.length >= reservationLimit) throw new Error("Match outstanding tool reservations before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   const category = pending.kind === "search" ? "research" : "email";
   const reference = randomUUID();
@@ -543,9 +549,10 @@ function applyExecutionCharge(s: Settings, bill: InboxBill, actual: number) {
   else if (bill.reserved) confirmCost(s, bill.started, bill.reserved);
 }
 
-function reserveRead(lease: SalesLease, reference: string, started: number, account?: string) {
+function reserveRead(lease: SalesLease, tool: MailRead, reference: string, started: number, account?: string) {
   const s = read();
-  if (s.unmatchedReservations.length >= 32) {
+  const limit = tool === "AGENT_MAIL_LIST_POD_INBOXES" ? inboxReadLimit(s.pending) : reservationLimit;
+  if (s.unmatchedReservations.length >= limit) {
     throw new Error("Match outstanding tool reservations before another inbox read.");
   }
   s.unmatchedReservations.push({ reference, category: "email", started, account, reservedMills: 0 });
@@ -590,7 +597,7 @@ async function readTool(lease: SalesLease, tool: MailRead, args: Record<string, 
     withUsdReservation(businessSalesStatus, check => {
       authorize("agentMail");
       if (tool !== "AGENT_MAIL_LIST_POD_INBOXES") check("mailbox-read");
-      reserveRead(lease, reference, started, account);
+      reserveRead(lease, tool, reference, started, account);
     });
   }, s.mailbox?.id);
   accountReadCharge(lease, result);
@@ -612,7 +619,7 @@ export async function connectBusinessSales(lease: SalesLease, key: string) {
     expectedInbox,
     beforeDispatch: (reference, started) => {
       requireChiefDispatch("agentMail");
-      reserveRead(lease, reference, started);
+      reserveRead(lease, "AGENT_MAIL_LIST_POD_INBOXES", reference, started);
     },
     accountRead: billing => accountReadCharge(lease, billing),
   } : undefined);
