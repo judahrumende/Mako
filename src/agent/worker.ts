@@ -5,6 +5,7 @@ import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLeas
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
+import { RequestCeilingExceeded } from "../inference/chatgpt.js";
 import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
@@ -130,6 +131,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
       const { job } = claim;
+      const objective = job.id.startsWith("objective-");
       let activity: JobActivity | undefined;
       try {
         observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
@@ -186,7 +188,6 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
-        const objective = job.id.startsWith("objective-");
         const reviewLimit = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
         const beforeDispatch = () => {
           active();
@@ -256,7 +257,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
-        const action = kind === "auth" || kind === "budget" || kind === "usage"
+        const action = objective && error instanceof RequestCeilingExceeded ? "fail"
+          : kind === "auth" || kind === "budget" || kind === "usage"
           ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },

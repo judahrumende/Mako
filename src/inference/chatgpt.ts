@@ -7,6 +7,7 @@ import { InferenceStop, ProviderUnavailable, requireModelAuthority, type Provide
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
+export class RequestCeilingExceeded extends PrimaryUnavailable {}
 
 // Luna Standard rates, using the higher cache-write input rate as a
 // conservative upper bound. This excludes taxes and other account charges.
@@ -186,7 +187,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         }
         if (paid) {
           outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
-          if (outputLimit < minimumPaidOutputTokens) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
+          if (outputLimit < minimumPaidOutputTokens) throw new RequestCeilingExceeded("budget", "OpenAI API request would exceed its configured limit.");
         }
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
