@@ -50,7 +50,7 @@ type Settings = {
 };
 export type BusinessInbound = Omit<Inbound, "account"> & (
   | { notice?: MailNotice["kind"]; failedRecipient?: never; withdrawal?: boolean }
-  | { notice: "bounce" | "complaint"; failedRecipient: string; withdrawal?: never }
+  | { notice: "bounce" | "complaint"; failedRecipient: string; failedDraftId?: string; withdrawal?: never }
 );
 type Outgoing = { to: string; subject: string; body: string; messageId: string; replyId?: string; threadId?: string };
 
@@ -838,13 +838,13 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing) {
+function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, failure?: string) {
   requireInbox(item, mailbox);
   if (input.threadId && item.thread_id !== input.threadId) return false;
   if ([item.cc, item.bcc, item.attachments].some(field => field != null && (!Array.isArray(field) || field.length))) return false;
   const labels = item.labels;
   if (!Array.isArray(labels) || !labels.includes("sent") || !labels.includes(input.messageId) ||
-      labels.some(label => typeof label !== "string" || ["received", "blocked", "bounced", "complained", "spam", "unauthenticated"].includes(label) ||
+      labels.some(label => typeof label !== "string" || label !== failure && ["received", "blocked", "bounced", "complained", "spam", "unauthenticated"].includes(label) ||
         label.endsWith("@archipelago.local") && label !== input.messageId)) return false;
   if (fromAddress(item.from) !== mailbox.email || !Array.isArray(item.to) || item.to.length !== 1 ||
       fromAddress(item.to[0]) !== input.to || item.subject !== input.subject) return false;
@@ -988,7 +988,7 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
   return !next;
 }
 
-export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
+export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, record: (message: BusinessInbound) => void) {
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
@@ -1000,8 +1000,14 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   requireInbox(candidate, mailbox);
   const id = text(candidate.message_id);
   const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
+  const failure = ["complained", "bounced"].find(label => Array.isArray(item.labels) && item.labels.includes(label));
   if (item.message_id !== id || candidate.thread_id !== undefined && candidate.thread_id !== item.thread_id ||
-      !matchesReceipt(item, mailbox, input) || !matchesReceipt({ ...item, ...candidate }, mailbox, input)) return null;
+      !matchesReceipt(item, mailbox, input, failure) || !matchesReceipt({ ...item, ...candidate }, mailbox, input, failure)) return null;
+  if (failure) {
+    const message = inbound(item, mailbox);
+    if (message?.failedRecipient) record({ ...message, failedDraftId: input.messageId.split("@")[0] });
+    return null;
+  }
   const receipt = { id, threadId: text(item.thread_id) };
   evidence?.record("verified", "Mail request");
   const pending = read().pending;

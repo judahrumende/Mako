@@ -106,7 +106,10 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const draft = unconfirmedSalesMail(id, account.email);
   if (draft.orderId && draft.kind !== "quote") await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
-  const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail({ ...outgoing, sender: account.email }));
+  if (draft.providerId) throw new Error("Review the failed message in the original mailbox.");
+  const receipt = await (account.kind === "mcp"
+    ? confirmBusinessMail(lease, outgoing, message => recordBusinessInbound(account.email, message))
+    : confirmSentMail({ ...outgoing, sender: account.email }));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
   finishSalesMail(id, receipt);
   if (draft.kind === "delivery" && draft.orderId) await reports.recordDelivery(draft.orderId, receipt.id);

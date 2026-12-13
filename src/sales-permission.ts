@@ -8,17 +8,23 @@ export function mailNotice(from: string, subject: string, automatic: boolean): M
       /^(?:automatic reply|auto[- ]?reply|out of (?:the )?office|delivery status notification)\b/i.test(subject)) return "service";
 }
 
-export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string; gmailLeadId?: string }) {
+export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string; failedDraftId?: string; gmailLeadId?: string }) {
+  if (notice.failedDraftId && notice.from === notice.account && notice.failedRecipient) {
+    db.prepare(`UPDATE sales_messages SET providerId=@id,threadId=@threadId,state='unconfirmed'
+      WHERE id=@failedDraftId AND account=@account AND state IN ('sending','unconfirmed')
+        AND providerId IS NULL AND (threadId IS NULL OR threadId=@threadId)
+        AND leadId IN (SELECT id FROM sales_leads WHERE email=@failedRecipient)`).run(notice);
+  }
   const owners = db.prepare<[MailNotice], { leadId: string; email: string }>(`
     SELECT leadId,"from" AS email FROM sales_inbound WHERE account=@account AND threadId=@threadId
     UNION SELECT m.leadId,l.email FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
-      WHERE m.account=@account AND m.threadId=@threadId AND m.state='sent'`).all(notice);
+      WHERE m.account=@account AND m.threadId=@threadId AND m.providerId IS NOT NULL`).all(notice);
   if (owners.length !== 1) return;
   const [owner] = owners;
   if (notice.failedRecipient) {
     if (notice.from !== notice.account || notice.failedRecipient !== owner.email ||
         !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
-          AND providerId=@id AND leadId=@leadId AND state='sent'`).get({ ...notice, leadId: owner.leadId })) return;
+          AND providerId=@id AND leadId=@leadId`).get({ ...notice, leadId: owner.leadId })) return;
   } else if (commercialMailAddressKey(notice.from) !== commercialMailAddressKey(owner.email)) {
     const localDaemon = notice.gmailLeadId === owner.leadId && /^(mailer-daemon|postmaster)@/.test(notice.from) &&
       notice.from.split("@")[1] === notice.account.split("@")[1];
