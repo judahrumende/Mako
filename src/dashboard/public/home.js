@@ -63,27 +63,6 @@ function taskButton(label, action, type = "button") {
   return button;
 }
 
-function taskForm(label, buttonLabel, type, action) {
-  const form = taskElement("form", "", "office-task-form");
-  const field = taskElement("label", label);
-  const input = taskElement("input");
-  input.type = type;
-  input.required = true;
-  input.autocomplete = "off";
-  if (type === "password") input.maxLength = 4096;
-  else {
-    input.inputMode = "decimal";
-    input.pattern = "[0-9]{1,4}(\\.[0-9]{1,9})?";
-  }
-  field.append(input);
-  form.append(field, taskButton(buttonLabel, null, "submit"));
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    action(input.value.trim());
-  });
-  return form;
-}
-
 function paintOfficeSave(message) {
   const unresolved = taskAgent && uncertainTaskSaves.has(taskAgent.id);
   $("#office-task-save").hidden = !unresolved;
@@ -170,7 +149,6 @@ async function loadOfficeTasks() {
     if (!response.ok) throw new Error("Could not load tasks.");
     const agent = await response.json();
     if (request !== taskRequest) return;
-    const reviewInputs = new Map([...list.querySelectorAll("[data-attempt]")].map(input => [input.dataset.attempt, input.value]));
     const items = [];
     for (const job of agent.reviews) {
       const item = taskElement("section", "", "office-task-item");
@@ -186,14 +164,7 @@ async function loadOfficeTasks() {
     for (const usage of agent.usageReviews) {
       const item = taskElement("section", "", "office-task-item");
       item.append(taskElement("h3", `Confirm ${providerLabels[usage.provider] ?? usage.provider} charge`),
-        taskForm("Charge in USD", "Save charge", "text", value => {
-          const [whole, fraction = ""] = value.split(".");
-          const costNanos = Number(whole) * 1_000_000_000 + Number(fraction.padEnd(9, "0"));
-          void resolveTask("reconcile", { attemptId: usage.attemptId, costNanos });
-        }));
-      const input = item.querySelector("input");
-      input.dataset.attempt = usage.attemptId;
-      input.value = reviewInputs.get(usage.attemptId) ?? "";
+        taskButton("Check charge in Finance", () => location.assign(`/finance?charge=${encodeURIComponent(usage.attemptId)}#provider-expenses`)));
       items.push(item);
     }
     if (agent.missingPrimaryKey) {

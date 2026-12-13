@@ -72,7 +72,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       maxOutput = Math.min(maxOutput, Math.floor((requestCeilingNanos - inputNanos) / (maxPrice.completion * 1000)));
       if (maxOutput < 1) throw new InferenceStop("budget", "OpenRouter request would exceed its configured spending ceiling.");
     }
-    return { value: maxOutput, reservation: { id, startedAt: now, jobId, purpose, provider: "openrouter", model: OPENROUTER_MODEL,
+    return { value: maxOutput, reservation: { id, startedAt: now, jobId, purpose, provider: "openrouter", account: apiKey, model: OPENROUTER_MODEL,
       reservedCostNanos: requestCeilingNanos ?? null, reservedTokens: inputBytes + maxOutput } };
   }, Boolean(options.boundRequestCost && requestCeilingNanos !== undefined));
   let checkedKey = false;

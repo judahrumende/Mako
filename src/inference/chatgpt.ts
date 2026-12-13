@@ -197,6 +197,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           }
         }
         return { value: { outputLimit, reserved }, reservation: { id: attempt, startedAt: new Date().toISOString(), jobId, purpose, provider, model,
+          account: "subject" in credential ? credential.subject : accessToken,
           reservedCostNanos: reserved, reservedTokens: paid ? estimatedInput + outputLimit : null, fallbackReason } };
       }, Boolean(paid));
       const timeout = AbortSignal.timeout(90_000);

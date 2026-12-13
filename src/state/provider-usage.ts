@@ -1,3 +1,4 @@
+import { billingDigest, claimModelCost } from "./billing-identity.js";
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
 import { activeMandate, MandateError, remainingFleetUsdNanos, withUsdReservation } from "../operating-mandate.js";
@@ -26,7 +27,9 @@ export function initializeUsage(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS usage_reconciliations (
       attempt_id TEXT PRIMARY KEY REFERENCES provider_usage(attempt_id),
       reconciled_at TEXT NOT NULL,
-      cost_nanos INTEGER NOT NULL
+      cost_nanos INTEGER NOT NULL,
+      estimated_nanos INTEGER,
+      credit_nanos INTEGER NOT NULL DEFAULT 0
     );
   `);
   db.transaction(() => {
@@ -35,7 +38,7 @@ export function initializeUsage(db: Database.Database): void {
       provider: "TEXT NOT NULL DEFAULT 'openrouter'", requested_model: "TEXT",
       reported_model: "TEXT", fallback_reason: "TEXT", failure_reason: "TEXT",
       answered: "INTEGER", reported_total_tokens: "INTEGER", reserved_cost_nanos: "INTEGER",
-      reported_request_id: "TEXT", reserved_tokens: "INTEGER",
+      reported_request_id: "TEXT", reserved_tokens: "INTEGER", billing_account: "TEXT",
     })) {
       if (!columns.some(column => column.name === name)) {
         db.exec(`ALTER TABLE provider_usage ADD COLUMN ${name} ${definition}`);
@@ -53,14 +56,11 @@ export interface UnattendedBudget {
 function periodTotals(db: Database.Database, maximumRequest: number, period: "day" | "month") {
   const today = new Date().toISOString().slice(0, 10);
   const start = period === "day" ? today : `${today.slice(0, 7)}-01`;
-  const usage = activeMandate() ? providerCommitments : `
-    SELECT started_at, provider, status IN ('pending','unresolved') AS held, COALESCE(cost_nanos, reserved_cost_nanos) AS amount
-    FROM provider_usage WHERE status <> 'rejected'`;
   const totals = db.prepare<[number, string, number], { lifetime: number; committed: number }>(`SELECT
     COALESCE(SUM(COALESCE(amount, ?)), 0) AS lifetime,
     COALESCE(SUM(CASE WHEN started_at >= ? OR held
       THEN COALESCE(amount, ?) ELSE 0 END), 0) AS committed
-    FROM (${usage}) ${period === "month" ? "WHERE provider = 'openai'" : ""}`)
+    FROM (${providerCommitments}) ${period === "month" ? "WHERE provider = 'openai'" : ""}`)
     .get(maximumRequest, start, maximumRequest);
   if (!totals) throw new InferenceStop("usage", "Unable to verify spending commitments.");
   return totals;
@@ -159,14 +159,16 @@ export function assertUsageResolved(db: Database.Database, live: ReadonlySet<str
 export function usageToReview(db: Database.Database, current?: { id: string; startedAt: number | null }) {
   return db.prepare<[string, string], { attemptId: string; jobId: string | null; startedAt: string; status: AttemptStatus; provider: string }>(`
     SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider
-    FROM provider_usage WHERE (status IN ('pending', 'unresolved')
-      OR (status = 'actual' AND cost_nanos IS NULL))
+    FROM (${providerCommitments}) WHERE (held OR amount IS NULL)
       AND NOT (status = 'pending' AND COALESCE(job_id, '') = ? AND started_at >= ?)
     ORDER BY started_at
   `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
 }
 
-export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
+export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number, creditNanos = 0, statementLine?: unknown): void {
+  if (!Number.isSafeInteger(creditNanos) || creditNanos < 0 || creditNanos > costNanos) {
+    throw new Error("The USD credit cannot exceed the confirmed charge.");
+  }
   if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
     throw new Error("Enter the confirmed charge as integer USD nanos.");
   }
@@ -175,11 +177,16 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
       throw new Error("Wait for the agent worker to stop before reconciling usage.");
     }
     const changed = db.prepare(`
-      UPDATE provider_usage SET status = 'actual', cost_nanos = ?
-      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
-    `).run(costNanos, attempt).changes;
+      INSERT INTO usage_reconciliations (attempt_id, reconciled_at, cost_nanos, estimated_nanos, credit_nanos)
+      SELECT attempt_id, ?, ?, CASE WHEN provider='openai' THEN cost_nanos END, ? FROM provider_usage
+      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR
+        (status = 'actual' AND (cost_nanos IS NULL OR provider = 'openai' OR
+          (provider = 'openrouter' AND billing_account IS NOT NULL AND cost_nanos = ? AND ? > 0))))
+        AND NOT EXISTS (SELECT 1 FROM usage_reconciliations WHERE attempt_id = ?)
+    `).run(new Date().toISOString(), costNanos, creditNanos, attempt, costNanos, creditNanos, attempt).changes;
     if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
-    db.prepare("INSERT INTO usage_reconciliations VALUES (?, ?, ?)").run(attempt, new Date().toISOString(), costNanos);
+    claimModelCost(db, attempt, { line: statementLine, cost: costNanos, credit: creditNanos });
+    db.prepare("UPDATE provider_usage SET status='actual', cost_nanos=? WHERE attempt_id=?").run(costNanos, attempt);
   }).immediate();
 }
 
@@ -237,6 +244,7 @@ type Reservation = {
   reservedCostNanos: number | null;
   reservedTokens: number | null;
   fallbackReason?: string;
+  account?: string;
 };
 
 type UsageEvidence = {
@@ -296,9 +304,10 @@ export class ProviderUsageLedger {
   private insert(reservation: Reservation) {
     const { id, startedAt, jobId, purpose, provider, model, reservedCostNanos, reservedTokens, fallbackReason } = reservation;
     this.db.prepare(`INSERT INTO provider_usage
-      (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, reserved_tokens, fallback_reason)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?)`)
-      .run(id, startedAt, jobId ?? null, purpose, provider, model, model, reservedCostNanos, reservedTokens, fallbackReason ?? null);
+      (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, reserved_tokens, fallback_reason, billing_account)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)`)
+      .run(id, startedAt, jobId ?? null, purpose, provider, model, model, reservedCostNanos, reservedTokens, fallbackReason ?? null,
+        reservation.account ? billingDigest(provider, reservation.account) : null);
   }
 
   release(id: string) {
@@ -311,17 +320,16 @@ export class ProviderUsageLedger {
 
   record(id: string, evidence: AttemptEvidence) {
     const { requestId, reportedModel, inputTokens, outputTokens, cachedTokens, reasoningTokens, costNanos, totalTokens } = evidence;
-    const values = [requestId, reportedModel, inputTokens, outputTokens, cachedTokens, reasoningTokens, costNanos, totalTokens];
-    if (evidence.kind === "accounted") {
-      this.db.prepare(`UPDATE provider_usage SET status = 'actual', request_id = ?, model = ?,
-        reported_request_id = ?, reported_model = ?, input_tokens = ?, output_tokens = ?, cached_tokens = ?,
-        reasoning_tokens = ?, cost_nanos = ?, reported_total_tokens = ? WHERE attempt_id = ?`)
-        .run(requestId, reportedModel ?? "unreported", ...values, id);
-    } else {
-      this.db.prepare(`UPDATE provider_usage SET reported_request_id = ?, reported_model = ?, input_tokens = ?,
-        output_tokens = ?, cached_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, reported_total_tokens = ? WHERE attempt_id = ?`)
-        .run(...values, id);
-    }
+    this.db.prepare(`UPDATE provider_usage SET reported_request_id = ?, reported_model = ?, input_tokens = ?, output_tokens = ?,
+      cached_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, reported_total_tokens = ? WHERE attempt_id = ? AND status='pending'`)
+      .run(requestId, reportedModel, inputTokens, outputTokens, cachedTokens, reasoningTokens,
+        evidence.kind === "partial" ? costNanos : null, totalTokens, id);
+    if (evidence.kind === "partial") return;
+    this.db.transaction(() => {
+      const provider = this.db.prepare(`UPDATE provider_usage SET status='actual', cost_nanos=?, request_id=reported_request_id,
+        model=COALESCE(reported_model, 'unreported') WHERE attempt_id=? AND status='pending' RETURNING provider`).pluck().get(costNanos, id);
+      if (provider === "openrouter") claimModelCost(this.db, id);
+    }).immediate();
   }
 
   answer(id: string) {

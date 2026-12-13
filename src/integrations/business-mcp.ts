@@ -1,3 +1,4 @@
+import { billingDigest } from "../state/billing-identity.js";
 import { randomUUID } from "node:crypto";
 import { onlineFetch } from "../state/connectivity.js";
 import { MandateError } from "../operating-mandate.js";
@@ -25,9 +26,15 @@ interface Connection {
   url: string;
   userId: string;
   sessionId?: string;
+  billingAccount?: string;
 }
 
-export type Execution = { logId: string; sessionId: string; started: number; finished: number };
+function project(saved: Connection) {
+  return saved.billingAccount ?? billingDigest("composio", saved.key, saved.userId);
+}
+
+export type Execution = { account?: string; logId: string; sessionId: string; started: number; finished: number };
+export type ReadBilling = { chargeMills: number | null; execution: Execution | null; account: string; started: number; reference: string };
 
 function identifier(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(value) ? value : undefined;
@@ -71,7 +78,9 @@ function connection(): Connection | undefined {
   if (!record(value) || !validKey(value.key) || typeof value.userId !== "string" || !value.userId) {
     throw new Error("Invalid business MCP connection.");
   }
-  return { key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
+  const billingAccount = value.billingAccount;
+  if (billingAccount !== undefined && (typeof billingAccount !== "string" || !/^[a-f0-9]{64}$/.test(billingAccount))) throw new Error("Invalid business account.");
+  return { billingAccount, key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
 }
 
 export function businessMcpConnected(): boolean {
@@ -176,8 +185,8 @@ async function withSession<T>(
 
 export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: { id: string } | { name: string };
-  beforeDispatch: () => void;
-  accountRead: (chargeMills: number | null, execution: Execution | null) => void;
+  beforeDispatch: (reference: string, started: number) => void;
+  accountRead: (billing: ReadBilling) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
   let rejected = false;
@@ -216,11 +225,12 @@ export async function connectBusinessMcp(key: string, verification?: {
     }
     const result: unknown = await response.json();
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
-    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id) };
+    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id),
+      billingAccount: previous && (previous.key === key || verification) ? project(previous) : undefined };
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
-        const started = Date.now();
-        verification.beforeDispatch();
+        const started = Date.now(), reference = randomUUID();
+        verification.beforeDispatch(reference, started);
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;
@@ -228,7 +238,8 @@ export async function connectBusinessMcp(key: string, verification?: {
           data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
             ("id" in expectedInbox ? inbox.inbox_id === expectedInbox.id
               : inbox.inbox_id.startsWith(`${expectedInbox.name}@composio.agentmail.to.`)));
-        verification.accountRead(chargeMills, ownsInbox ? execution : null);
+        const account = ownsInbox ? project(saved) : project({ ...saved, billingAccount: undefined });
+        verification.accountRead({ chargeMills, execution: ownsInbox ? execution : null, account, started, reference });
         if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
         }
@@ -268,7 +279,7 @@ function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Co
   const charge = envelope.instant_charge ?? (record(body) ? body.instant_charge : undefined);
   if (charge != null && (!record(charge) || charge.currency !== "USD")) throw new Error("Invalid reported tool charge.");
   const logId = identifier(envelope.log_id);
-  const execution = logId && saved.sessionId ? { logId, sessionId: saved.sessionId, started, finished: Date.now() } : null;
+  const execution = logId && saved.sessionId ? { account: project(saved), logId, sessionId: saved.sessionId, started, finished: Date.now() } : null;
   return { data, chargeMills: charge == null ? null : usdMills(charge.amount), execution };
 }
 
@@ -301,7 +312,9 @@ async function inboxExecutionLog(saved: Connection, execution: Execution) {
 export async function inboxExecutionCharge(execution: Execution) {
   const saved = connection();
   if (!saved) throw new Error("Missing business tool connection.");
+  if (execution.account && execution.account !== project(saved)) throw new Error("Reconnect the original business account.");
   const metadata = await inboxExecutionLog(saved, execution);
+  if (metadata.currency !== undefined && metadata.currency !== "USD") throw new Error("Invalid reported tool charge currency.");
   return usdMills(metadata.instant_charge);
 }
 
@@ -313,7 +326,7 @@ export function currentBusinessExecution<T extends Execution>(outstanding: T[]) 
 export async function recoverBusinessKey(key: string, execution: Execution, authorize: () => void) {
   const saved = connection();
   if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
-  const replacement = { ...saved, key };
+  const replacement = { ...saved, key, billingAccount: project(saved) };
   authorize();
   try {
     await inboxExecutionLog(replacement, execution);
@@ -324,7 +337,8 @@ export async function recoverBusinessKey(key: string, execution: Execution, auth
   privateWrite(storage, JSON.stringify(replacement));
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: () => void, inboxId?: string) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>,
+  beforeDispatch: (account: string, reference: string, started: number) => void, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   let saved: Connection | undefined;
   let rejected = false;
@@ -339,10 +353,10 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
           (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
         throw new Error("Invalid business MCP arguments.");
       }
-      beforeDispatch();
-      const started = Date.now();
+      const started = Date.now(), reference = randomUUID();
+      beforeDispatch(project(current), reference, started);
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
-      return providerData(result, current, started);
+      return { ...providerData(result, current, started), account: project(current), started, reference };
     }, () => { rejected = true; });
   } catch (error) {
     if (error instanceof MandateError) throw error;

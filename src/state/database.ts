@@ -107,6 +107,12 @@ function applyMigrations(db: DatabaseType): void {
     addColumn("inbox_messages", "max_retries", MIGRATION_V4_ALTER_INBOX_MAX_RETRIES);
   }
 
+  function teamColumns() {
+    addColumn("chief_messages", "teamRevision",
+      "ALTER TABLE chief_messages ADD COLUMN teamRevision INTEGER NOT NULL DEFAULT 0");
+    addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
+  }
+
   const migrations: { version: number; apply: () => void }[] = [
     {
       version: 2,
@@ -167,10 +173,21 @@ function applyMigrations(db: DatabaseType): void {
     },
     {
       version: 13,
+      apply: teamColumns,
+    },
+    {
+      version: 14,
       apply: () => {
-        addColumn("chief_messages", "teamRevision",
-          "ALTER TABLE chief_messages ADD COLUMN teamRevision INTEGER NOT NULL DEFAULT 0");
-        addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
+        addColumn("usage_reconciliations", "estimated_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN estimated_nanos INTEGER");
+        addColumn("usage_reconciliations", "credit_nanos", "ALTER TABLE usage_reconciliations ADD COLUMN credit_nanos INTEGER NOT NULL DEFAULT 0");
+      },
+    },
+    {
+      version: 15,
+      apply: () => {
+        // The pre-merge billing schema used versions 13 and 14 without Team metadata.
+        if (currentVersion === 13 || currentVersion === 14) teamColumns();
+        addColumn("provider_usage", "billing_account", "ALTER TABLE provider_usage ADD COLUMN billing_account TEXT");
       },
     },
   ];
