@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import { audCents, withFinance } from "../manual-finance.js";
+import { salesInvoiceDraft } from "../sales-orders.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
@@ -153,7 +154,7 @@ function overview(db: Database.Database) {
     ? new Set(withFinance(finance => finance.orderPayments("chief-of-staff")).map(row => row.reference)) : new Set<string>();
   return {
     liveEnabled: liveEnabled(),
-    businessIdentity: withFinance(finance => finance.businessIdentity()) ?? null,
+    ...withFinance(finance => finance.tradingIdentity()),
     adjustments: withFinance(finance => finance.cardAdjustmentHistory()),
     connections: db.prepare<[], Pick<Credentials, "mode" | "entityId">>("SELECT mode, entityId FROM credentials.merchant_connections").all(),
     invoices: invoices.map(invoice => ({ ...invoice, settled: Boolean(invoice.orderReference && settled.has(invoice.orderReference)) })),
@@ -346,14 +347,14 @@ async function createInvoice(db: Database.Database, fields: Record<string, unkno
   }
 }
 
-export async function createLinkedCheckout(order: LinkedOrder, approved: unknown) {
+export async function createLinkedCheckout(order: LinkedOrder, draftId: string, approved: unknown) {
   if (approved !== true || !liveEnabled()) {
     throw new Error("Approve live card checkout for an unpaid verified report order.");
   }
-  if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity in Billing settings first.");
   const db = privateDatabase();
   try {
     const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+      if (salesInvoiceDraft(draftId).orderId !== order.id) throw new Error("Review the matching invoice in Sales.");
       const prior = withFinance(finance => finance.cardRoute(order.invoiceId));
       if (prior) {
         const failed = db.prepare<[string], Invoice>("SELECT * FROM merchant_invoices WHERE reference=? AND state='failed' AND checkoutId IS NULL").get(prior.merchantReference);
@@ -444,6 +445,10 @@ export async function onlinePay(payload?: unknown) {
       const fields = record(payload);
       if (fields.action === "connect") await connect(db, fields, modeOf(fields.mode));
       else if (fields.action === "save-business-identity") withFinance(finance => finance.saveBusinessIdentity(fields));
+      else if (fields.action === "preview-trading-evidence" || fields.action === "import-trading-evidence") {
+        const preview = withFinance(finance => finance.importTradingEvidence(fields));
+        return { ...overview(db), preview };
+      }
       else if (fields.action === "create") await createInvoice(db, fields, modeOf(fields.mode));
       else if (fields.action === "settle-batch") await settleBatch(db, fields);
       else if (fields.action === "record-adjustment") recordAdjustment(db, fields);
