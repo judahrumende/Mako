@@ -8,7 +8,7 @@ import {
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
   salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, recordDemandEvidence,
-  salesDemandHistory, salesDemandAttribution, salesOutcomes, recordSalesOutcome,
+  salesDemandHistory, salesDemandAttribution, salesOutcomes,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
   salesSummary, salesOrderHistory, sharedBraveConnection,
@@ -21,12 +21,14 @@ import {
 import { compareOrderExports } from "../skills/supplier-export.js";
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
+import { customerRecords } from "../customer-records.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
 const chiefId = "chief-of-staff";
 const reports = orderOperations(chiefId);
+const records = customerRecords({ kind: "agent", agentId: chiefId });
 
 export function salesDecisions(limit = 20) {
   const business = businessSalesStatus();
@@ -87,6 +89,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const id = salesText(input.id, "message ID", 80);
   const account = chooseMailbox(salesMailAccount(id));
   const draft = unconfirmedSalesMail(id, account.email);
+  if (draft.orderId) await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
   const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
@@ -98,9 +101,9 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
 async function linkCardCheckout(input: Record<string, unknown>) {
   const id = salesText(input.id, "invoice draft ID", 80);
   const draft = salesInvoiceDraft(id);
-  const order = await reports.show(draft.orderId);
-  if (order.state !== "awaiting_payment" || !order.catalog) throw new Error("Choose an unpaid verified report order.");
-  const checkout = await createLinkedCheckout({ id: order.id, invoiceId: order.invoiceId, amountCents: order.amountCents }, input.approved);
+  const order = await records.order(draft);
+  if (order.state !== "awaiting_payment") throw new Error("Choose an unpaid verified report order.");
+  const checkout = await createLinkedCheckout({ id: order.orderId, invoiceId: order.invoiceId, amountCents: order.amountCents }, input.approved);
   if (checkout.state !== "awaiting" || !checkout.url) throw new Error("Card checkout needs review in Billing before sending the invoice.");
   return setSalesCardInvoice(id, { reference: checkout.reference, url: checkout.url, amountCents: checkout.amountCents });
 }
@@ -112,7 +115,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (!kind || kind === "unknown") throw new Error("Review the saved message before sending.");
   if (kind === "invoice") {
     const draft = salesInvoiceDraft(messageId);
-    const order = await reports.show(draft.orderId);
+    const order = await records.order(draft);
     const reference = order.invoiceId;
     const route = withFinance(finance => finance.cardRoute(reference));
     if (route) {
@@ -132,6 +135,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (kind === "delivery") {
     const order = salesMessageOrder(messageId);
     if (!order?.orderId) throw new Error("The delivery order is missing.");
+    await records.order(order);
     // Recheck the active receipt even if a draft was prepared earlier.
     const prepared = await reports.prepareDelivery(order.orderId);
     if (prepared.recipient !== order.email) throw new Error("The report recipient no longer matches this order.");
@@ -139,7 +143,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (kind === "correction") {
     const link = salesMessageOrder(messageId);
     if (!link?.orderId) throw new Error("The correction order is missing.");
-    const order = await reports.show(link.orderId);
+    const order = await records.order(link);
     if (order.state !== "delivered") {
       throw new Error("The original report payment is no longer active.");
     }
@@ -172,13 +176,11 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
     throw new Error("Confirm the buyer's correction and both approved exports.");
   }
   const orderId = salesText(input.orderId, "order ID", 64);
-  const accepted = salesLead(id).orderHistory.find(order => order.orderId === orderId && order.issuedAt !== null);
-  const order = await reports.show(orderId);
-  if (!accepted?.currency || !accepted.version || order.state !== "delivered") {
+  const order = await records.order({ leadId: id, orderId });
+  if (!order.version || order.state !== "delivered") {
     throw new Error("Choose an actively paid and delivered order.");
   }
-  const currency = accepted.currency;
-  const contract = supplierContract(accepted.contractJson ? JSON.parse(accepted.contractJson) : undefined);
+  const { currency, contract } = order;
   const { fingerprint, artifact } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
   if (Buffer.byteLength(artifact) > 64 * 1024) throw new Error("The corrected report exceeds 64 KiB.");
   return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact,
@@ -320,19 +322,13 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);
+      await records.order({ leadId: id, orderId });
       const report = await reports.prepareDelivery(orderId);
       return draftSalesDelivery(id, orderId, report.recipient, report.artifact, report.contract);
     }
     if (input.action === "record-outcome") {
       const orderId = salesText(input.orderId, "order ID", 64);
-      if (!salesLead(id).orderHistory.some(order => order.orderId === orderId && order.issuedAt !== null)) {
-        throw new Error("Choose the customer's issued order.");
-      }
-      const order = await reports.show(orderId);
-      if (order.state !== "delivered") {
-        throw new Error("Record an outcome after the paid report is delivered.");
-      }
-      return recordSalesOutcome(orderId, input);
+      return records.recordOutcome({ leadId: id, orderId }, input);
     }
     if (input.action === "draft-correction") return draftCorrection(id, input);
     if (input.action === "invoice") return issueAcceptedInvoice(id, input);
