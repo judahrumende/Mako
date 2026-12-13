@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { work } from "../agent/worker.js";
 import { withFinance } from "../manual-finance.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
@@ -15,9 +16,15 @@ import { growthService } from "../commerce/growth-service.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
 
 let home: string;
+function connectMailbox(email = "sales@example.net") {
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
+    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email, expiresAt: Date.now() + 120_000 }));
+}
+
 beforeEach(async () => {
   home = mkdtempSync(path.join(tmpdir(), "customer-records-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
+  connectMailbox();
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review orders.", openRouterKey: "fixture" });
   withFinance(finance => {
@@ -34,7 +41,7 @@ afterEach(() => {
 function buyer(name: string, quote = true) {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
-  qualifySalesLead(lead.id, email, "Requested an offer");
+  qualifySalesLead(lead.id, email, "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
   let text = "Please send a quote.";
   if (quote) {
     const draft = defaultSalesDraft(lead.id);
@@ -300,6 +307,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   await expect(salesService({ ...invoice, replyId: "late" })).rejects.toThrow(/quote/);
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
+  qualifySalesLead(lead.id, email, "Buyer requested an updated AUD quote.", { requestedAt: Date.now() }, "sales@example.net");
   const revised = defaultSalesDraft(lead.id, "AUD");
   claimSalesMail(revised.id, "sales@example.net", true);
   finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
@@ -494,9 +502,22 @@ it("counts two linked contacts and one independent buyer as two customers after 
     accept(buyer === independent ? "independent" : "shared");
     await expect(salesService()).resolves.toMatchObject({ customers: buyer === independent ? 2 : 1 });
   }
-  recordSalesReply(first.key.leadId, { id: "opt-out", from: first.actor.email, text: "Unsubscribe", receivedAt: Date.now() });
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(linked.key.leadId); }
+  finally { db.close(); }
+  const reminder = { action: "record-outcome", id: linked.key.leadId, orderId: linked.key.orderId, approved: true,
+    requestId: "requested", kind: "feedback", evidence: "Accepted", minutes: 0, nextUpdateOn: new Date().toISOString().slice(0, 10),
+    followUpRequestedAt: Date.now(), followUpPermission: "Please remind me when my update is due." };
+  await salesService(reminder);
+  expect(growthService()).toMatchObject({ dueFollowUps: 1 });
+  expect(() => customerRecords({ ...first.actor, email: independent.actor.email }).withdrawPermission()).toThrow("Record unavailable");
+  expect(growthService()).toMatchObject({ dueFollowUps: 1 });
+  customerRecords(first.actor).withdrawPermission();
+  customerRecords(first.actor).withdrawPermission();
+  expect(growthService()).toMatchObject({ dueFollowUps: 0 });
+  await expect(salesService({ ...reminder, requestId: "another" })).rejects.toThrow(/follow-up/);
   await expect(salesService()).resolves.toMatchObject({ customers: 2 });
-  await expect(salesService({ action: "qualify", id: first.key.leadId, email: first.actor.email,
+  await expect(salesService({ action: "qualify", requestedAt: Date.now(), id: first.key.leadId, email: first.actor.email,
     consent: "Original referral", approved: true })).rejects.toThrow(/opted out/);
 });
 
@@ -602,12 +623,12 @@ it("rejects another buyer's complete order key even with a valid approved outcom
 
 it("keeps a customer's reply bound to the original address even before an outgoing draft", () => {
   const { lead } = addSalesLead({ organization: "Alpha", sourceUrl: "https://alpha.example.org", evidence: "Referral" });
-  qualifySalesLead(lead.id, "alpha@example.org", "Requested an offer");
+  qualifySalesLead(lead.id, "alpha@example.org", "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
   const reply = { id: "reply", from: "alpha@example.org", text: "Private request", receivedAt: Date.now() };
   expect(recordSalesReply(lead.id, reply)).toBe(true);
   expect(recordSalesReply(lead.id, reply)).toBe(false);
   expect(recordSalesReply(lead.id, { ...reply, id: "foreign", from: "beta@example.org", text: "unsubscribe" })).toBe(false);
-  expect(() => qualifySalesLead(lead.id, "beta@example.org", "New contact")).toThrow();
+  expect(() => qualifySalesLead(lead.id, "beta@example.org", "New contact", { requestedAt: Date.now() }, "sales@example.net")).toThrow();
   expect(salesLead(lead.id)).toMatchObject({ email: "alpha@example.org", replies: [reply] });
 });
 
@@ -678,4 +699,92 @@ it("rejects malformed or oversized data without accepting instructions or prepar
     await expect(salesService({ ...invoice, before })).rejects.toThrow(reason);
   }
   expect(salesLead(lead.id)).toMatchObject({ stage: "qualified", orderHistory: [], messages: [] });
+});
+
+it("recovers an expired invoice with permission for that response alone", async () => {
+  const { key, actor } = await issue("alpha");
+  const [quote, invoice] = salesLead(key.leadId).messages;
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(key.leadId); }
+  finally { db.close(); }
+  const send = { action: "send", id: invoice.id, approved: true };
+  const request = { purpose: "invoice", sender: "sales@example.net", recipient: actor.email, channel: "email",
+    requestedAt: Date.now(), proof: "Buyer asked for the invoice again." };
+  await expect(salesService(send)).rejects.toThrow(/permission/);
+  await expect(salesService({ ...send, request: { ...request, purpose: "delivery" } })).rejects.toThrow(/permission/);
+  let sends = 0;
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.includes("/messages/send")) {
+      sends++;
+      return Response.json({ id: "sent-invoice", threadId: "thread-alpha" });
+    }
+    return Response.json({ id: "thread-alpha", messages: [{ id: "original", internalDate: String(quote.sentAt), payload: {
+      mimeType: "text/plain", headers: [{ name: "From", value: request.sender }, { name: "Message-ID", value: "<quote@example.net>" }],
+      body: { data: Buffer.from(quote.body).toString("base64url") },
+    } }] });
+  });
+  try {
+    await expect(salesService({ ...send, request })).resolves.toMatchObject({ id: "sent-invoice" });
+    expect(sends).toBe(1);
+    expect(salesLead(key.leadId)).toMatchObject({ stage: "invoiced", consentExpiresAt: 1,
+      messages: [{ permission: quote.permission }, { permission: { ...request, basis: "request" } }] });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+async function returningBuyer() {
+  const { key, actor } = await issue("returning");
+  const { leadId } = key;
+  const { messages, replies } = salesLead(leadId);
+  const invoice = messages[1];
+  claimSalesMail(invoice.id, "sales@example.net", true).beforeSend();
+  finishSalesMail(invoice.id, { id: "invoice", threadId: "thread-returning" });
+  expect(salesLead(leadId).messages[1].permission?.requestedAt).toBe(replies[0].receivedAt);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(leadId); }
+  finally { db.close(); }
+  const reply = { id: "next", from: actor.email, text: "Please email a quote for next month.", receivedAt: Date.now() };
+  recordSalesReply(leadId, reply);
+  await salesService({ action: "draft-repeat", id: leadId, offer: "audit", approved: true });
+  return { actor, leadId, reply, repeat: salesLead(leadId).messages[2] };
+}
+
+it("dates the order response from the buyer's reply and a repeat offer from its own request", async () => {
+  const { leadId, reply, repeat } = await returningBuyer();
+  claimSalesMail(repeat.id, "sales@example.net", true).beforeSend();
+  expect(salesLead(leadId).messages[2].permission).toMatchObject({ purpose: "repeat", basis: "reply", proof: reply.id, requestedAt: reply.receivedAt });
+});
+
+it("replaces a stale repeat offer on day 15 without renewing consent or reusing approval", async () => {
+  const { leadId, reply, repeat } = await returningBuyer();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(reply.receivedAt + 15 * 86_400_000);
+  try {
+    const request = { action: "replace-draft", id: leadId, draftId: repeat.id };
+    connectMailbox("other@example.net");
+    await expect(salesService(request)).rejects.toThrow(/mailbox/);
+    connectMailbox();
+    await salesService(request);
+    const replacement = salesLead(leadId).messages[2];
+    expect(replacement.id).not.toBe(repeat.id);
+    expect(replacement).toMatchObject({ state: "draft", permission: null, replyId: reply.id });
+    expect(() => claimSalesMail(repeat.id, "sales@example.net", true)).toThrow();
+    expect(() => claimSalesMail(replacement.id, "sales@example.net", false)).toThrow(/Approve/);
+    claimSalesMail(replacement.id, "sales@example.net", true).beforeSend();
+    finishSalesMail(replacement.id);
+    await expect(salesService({ ...request, draftId: replacement.id })).rejects.toThrow();
+    expect(salesLead(leadId).consentExpiresAt).toBe(1);
+    expect(salesLead(leadId).messages[2]).toMatchObject({ state: "unconfirmed",
+      permission: { purpose: "repeat", proof: reply.id, expiresAt: reply.receivedAt + 30 * 86_400_000 } });
+  } finally { clock.mockRestore(); }
+});
+
+it.each(["expired", "withdrawn"])("keeps a stale repeat draft unchanged when its request is %s", async reason => {
+  const { actor, leadId, reply, repeat } = await returningBuyer();
+  const days = reason === "expired" ? 31 : 15;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(reply.receivedAt + days * 86_400_000);
+  try {
+    connectMailbox();
+    if (reason === "withdrawn") customerRecords(actor).withdrawPermission();
+    await expect(salesService({ action: "replace-draft", id: leadId, draftId: repeat.id })).rejects.toThrow(/permission/);
+    expect(salesLead(leadId).messages[2]).toEqual(repeat);
+  } finally { clock.mockRestore(); }
 });
