@@ -157,7 +157,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         authorization = url;
         const callback = new URL(url.searchParams.get("redirect_uri")!);
         callback.search = new URLSearchParams({ code: "fixture-code", state: url.searchParams.get("state")! }).toString();
-        return route.fulfill({ status: 302, headers: { Location: callback.href } });
+        return route.fulfill({ contentType: "text/html", body: `<script>location.replace(${JSON.stringify(callback.href)})</script>` });
       }
       return route.abort();
     });
