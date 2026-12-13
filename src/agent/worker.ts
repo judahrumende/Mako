@@ -24,7 +24,7 @@ import { reportJobExecutionBlock } from "../order-operations.js";
 import { chiefPlaybookInstructions } from "../business-playbook.js";
 import { jobInstructions } from "./draft-context.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
-import { requireObjectiveReview } from "../commerce/objectives.js";
+import { ObjectivePaused, requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
@@ -260,7 +260,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
         const action = objective && error instanceof RequestCeilingExceeded ? "fail"
           : kind === "auth" || kind === "budget" || kind === "usage"
-          ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
+          ? "pause" : error instanceof ObjectivePaused || fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },
           supervised ? "fail" : action, config.maxJobRetries);

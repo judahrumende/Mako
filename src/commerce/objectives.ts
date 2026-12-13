@@ -15,6 +15,7 @@ import { activeMandate } from "../operating-mandate.js";
 const chief = "chief-of-staff";
 
 export class ObjectiveError extends Error {}
+export class ObjectivePaused extends InferenceStop {}
 
 export interface CommercialObjective {
   id: string;
@@ -160,6 +161,7 @@ export function updateObjective(input: unknown) {
 export function requireObjectiveReview(db: Database.Database, agentId: string, jobId: string) {
   const plan = db.prepare<[string], Objective>("SELECT * FROM commercial_objectives WHERE jobId=?").get(jobId);
   if (!plan || agentId !== chief) throw new InferenceStop("limit", "Unknown Chief objective.");
+  if (plan.status === "paused") throw new ObjectivePaused("limit", "Objective paused.");
   const result = eligibility(db, plan, allowance(db, loadAgent(agentDirectory(chief))));
   if (typeof result === "string") throw new InferenceStop("limit", `Objective blocked: ${result}.`);
   return result.limit;
