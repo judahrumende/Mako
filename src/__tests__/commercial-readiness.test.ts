@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { generateKeyPairSync, sign } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -255,10 +256,16 @@ it("allows supervised bank invoices but invalidates disputed and expired trading
     gst: "not-registered", approved: true };
   withFinance(finance => finance.saveBusinessIdentity(identity));
   expect((await capabilities()).invoice.state).toBe("manual");
-  const evidence = { ...identity, revision: 1, reference: "fixture-secret", active: true, gstRegistered: true, checkedAt: now };
-  withFinance(finance => finance.recordRegisterCheck(evidence));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  vi.stubEnv("ARCHIPELAGO_REGISTER_PUBLIC_KEY", publicKey.export({ type: "spki", format: "pem" }).toString());
+  function register(reference: string, gstRegistered: boolean) {
+    const payload = JSON.stringify({ ...identity, kind: "register", reference, active: true, gstRegistered, checkedAt: now });
+    const signature = sign(null, Buffer.from(payload), privateKey).toString("base64");
+    withFinance(finance => finance.importTradingEvidence({ approved: true, expectedRevision: 1, evidence: { payload, signature } }));
+  }
+  register("fixture-secret", true);
   expect(await capabilities()).toMatchObject({ invoice: { state: "blocked" }, settlement: { state: "manual" } });
-  withFinance(finance => finance.recordRegisterCheck({ ...evidence, gstRegistered: false, reference: "correct" }));
+  register("correct", false);
   expect((await capabilities()).invoice.state).toBe("manual");
   clock.mockReturnValue(now + 180 * day);
   mandate();
