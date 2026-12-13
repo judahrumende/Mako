@@ -371,6 +371,13 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByRole("button", { name: "Prepare verified report email" }).click();
     await page.getByText(/ABC,10.00,12.50/).waitFor();
+    const legacy = new Database(path.join(home, "sales.db"));
+    try {
+      legacy.prepare("UPDATE sales_messages SET reportDigest=NULL,body='Legacy report' WHERE kind='delivery'").run();
+    } finally { legacy.close(); }
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByRole("button", { name: "Regenerate verified report" }).press("Enter", { timeout: 3000 });
+    await page.getByText(/ABC,10.00,12.50/).waitFor();
     privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture", url: "https://backend.composio.dev/fixture" }));
     expect((await capabilities()).delivery).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
     expect(sends).toBe(2);
@@ -400,6 +407,29 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sentBodies[2]).toContain(artifact);
     await page.setViewportSize({ width: 390, height: 800 });
     await checkDownloads(page);
+    expect((await post("/api/sales", { action: "record-outcome", id: lead.id, orderId: invoice.id,
+      kind: "correction", requestId: "fixture-correction", minutes: 5, approved: true, evidence: "Replacement files approved." })).status).toBe(200);
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("Prepare verified correction", { exact: true }).click();
+    const prices = (price: number) => Buffer.from("sku,unit_price\n" + Array.from({ length: 950 }, (_, index) => `SKU${index},${price}`).join("\n"));
+    await page.getByLabel("Corrected old price list").setInputFiles({ ...before, buffer: prices(10) });
+    await page.getByLabel("Corrected new price list").setInputFiles({ ...after, buffer: prices(11) });
+    await page.getByLabel("The buyer approved these corrected files for the original scope.").check();
+    await page.getByLabel("I approve the requested correction.").check();
+    await page.getByRole("button", { name: "Prepare correction draft" }).press("Enter");
+    await page.getByText(/too large for email/i).waitFor({ timeout: 5000 });
+    for (const [label, lastRow] of [["Printable report", "SKU949 | Changed | 10.00 | 11.00"],
+      ["Changes CSV", "SKU949,10.00,11.00,Changed"], ["Report JSON", '"sku":"SKU949","beforeCents":1000,"afterCents":1100']]) {
+      const pending = page.waitForEvent("download", { timeout: 5000 });
+      await page.getByRole("button", { name: `Correction 1: ${label}` }).press("Enter");
+      const download = await pending;
+      expect(download.suggestedFilename()).toContain(`${invoice.id}-correction-`);
+      const content = fs.readFileSync(await download.path(), "utf8");
+      expect(content).toContain(lastRow);
+      expect(content.match(/SKU\d+/g)).toHaveLength(950);
+    }
+    expect(sends).toBe(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.setViewportSize({ width: 1440, height: 900 });
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);
     const secondLead = await (await post("/api/sales", { action: "add-lead", organization: "Second distributor",
