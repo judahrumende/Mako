@@ -628,7 +628,15 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     if (message.state === "draft" && (delivery || correction) && !message.reportDigest && allowed) {
       if (delivery) {
         item.append(el("p", "ws-meta", "Regenerate this older draft and review the new report before sending."),
-          action("Regenerate verified report", { action: "draft-delivery", id: lead.id, orderId: message.orderId }));
+          action("Regenerate verified report", { action: "draft-delivery", id: lead.id, orderId: message.orderId }),
+          disclosure("Restore original files",
+            el("p", "ws-meta", "If the original prices are missing, upload both approved CSV files with their original names."),
+            form("Restore and regenerate", [
+              field("Original old price list", "before", { type: "file" }),
+              field("Original new price list", "after", { type: "file" }),
+              field("These are the original buyer-approved files.", "approvedFiles", { type: "checkbox" }),
+            ], async values => post({ action: "draft-delivery", id: lead.id, orderId: message.orderId, restoreFiles: true,
+              approved: values.has("approvedFiles"), approvedFiles: values.has("approvedFiles"), ...await supplierUploads(values) }))));
       } else {
         item.append(el("p", "ws-meta", "Use Prepare verified correction in Order history with the same approved files and evidence. Review the new draft before sending."));
       }
@@ -771,8 +779,12 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
           downloads("");
           accepted.manualCorrections.forEach(({ revision, evidence }, index) => {
             const title = `Correction ${index + 1}`;
-            row.append(el("strong", "", title), el("p", "ws-meta", evidence),
-              el("p", "ws-meta", `Too large for email. Download the files for manual delivery to ${lead.email}. A download does not send or confirm delivery.`));
+            row.append(el("strong", "", title), el("p", "ws-meta", evidence));
+            if (lead.stage !== "invoiced" || report.recipient !== lead.email) {
+              row.append(el("p", "ws-meta", "Review the original order and recipient before delivery."));
+              return;
+            }
+            row.append(el("p", "ws-meta", `Too large for email. Download the files for manual delivery to ${report.recipient}. A download does not send or confirm delivery.`));
             downloads(`${title}: `, revision);
           });
         }

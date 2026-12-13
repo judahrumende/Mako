@@ -417,7 +417,13 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);
-      await records.order({ leadId: id, orderId });
+      const order = await records.order({ leadId: id, orderId });
+      if (input.restoreFiles === true) {
+        const accepted = salesLead(id).orderHistory.find(entry => entry.orderId === orderId);
+        if (!accepted || !["queued", "delivering"].includes(order.state)) throw new Error("Choose an active paid report.");
+        await issueAcceptedInvoice(id, { ...input, replyId: order.acceptance.id, offer: accepted.offer,
+          period: accepted.period, offerVersion: order.version, currency: order.currency, contract: order.contract });
+      }
       const report = await reports.prepareDelivery(orderId);
       if (!report.audit) throw new Error("Review the original approved exports before drafting the report.");
       return draftSalesDelivery(id, orderId, report.recipient, report.audit, report.artifact);

@@ -78,7 +78,8 @@ export function customerRecords(actor: Actor) {
     const source = await order(file);
     if (source.state !== "delivered" || file.inputFingerprint !== source.inputFingerprint) unavailable();
     const original = await orderOperations(chief).deliveredCatalog({
-      orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint, format,
+      orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint,
+      format: file.revision === undefined ? format : "json",
     }) ?? unavailable();
     if (file.revision === undefined) return original;
     if (!isFleetChief) unavailable();
