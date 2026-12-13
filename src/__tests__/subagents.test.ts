@@ -6,12 +6,14 @@ import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import { agentConversation } from "../conversations/history.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
+import { remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose } from "../state/subagents.js";
 import { citeSource, finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, researchEvidence, saveResearchAllowance, sourceEvidence } from "../state/conversation-research.js";
@@ -265,23 +267,30 @@ it.each(["available", "unavailable", "authorization", "exhausted", "reservation-
       const directory = await initializeAgent("alpha", "Review ordinary business notes.");
       const config = path.join(directory, "agent.json");
       writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), providerChain: ["openai", "chatgpt"] }));
-      setUnattended(directory, scenario === "exhausted"
-        ? { monthlyLimitNanos: 13_000, maxRequestNanos: 13_000 }
-        : scenario === "reservation-too-high" ? { monthlyLimitNanos: 1_030_000, maxRequestNanos: 1_029_000 }
-        : { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000 });
+      const { outputLimit, ...budget } = scenario === "exhausted"
+        ? { monthlyLimitNanos: 13_000, maxRequestNanos: 13_000, outputLimit: 16 }
+        : scenario === "reservation-too-high"
+          // The remaining 10,000 covers selection (8,125), but not the counted request (13,000 minimum).
+          ? { monthlyLimitNanos: 1_030_000, maxRequestNanos: 1_020_000, outputLimit: 2030 }
+          : { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000, outputLimit: 2048 };
+      setUnattended(directory, budget);
       const chat = randomUUID();
       updateAgentConversation("alpha", { id: chat });
       submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Delegate the total extraction.", workMode: "files" });
       expect(await dispatchAgentMessage("alpha")).toBe(true);
       const message = agentConversation("alpha", chat).messages[0]!;
       const child = message.subagents[0]!;
+      const parentHold = 40 * 125 + outputLimit * 500;
+      expect(requests[0]?.max_output_tokens).toBe(outputLimit);
+      expect(message.attempts[0]).toMatchObject({
+        status: "actual", inputTokens: 40, outputTokens: 5, costNanos: 7_500, reservedCostNanos: parentHold,
+      });
       expect(child.selection).toMatchObject({
         requiredCapabilities: ["text"],
         candidate: {
           provider: "openai", model: "gpt-6-luna", available: true,
           priceNanosPerToken: { input: 125, output: 500 },
-          remainingAllowanceNanos: scenario === "exhausted" ? 5_500
-            : scenario === "reservation-too-high" ? 1_022_500 : 3_992_500,
+          remainingAllowanceNanos: budget.monthlyLimitNanos - parentHold,
           reservation: "token-count",
         },
         excludedProviders: [{ provider: "chatgpt", reason: expect.stringContaining("cannot be reserved") }],
@@ -296,6 +305,14 @@ it.each(["available", "unavailable", "authorization", "exhausted", "reservation-
           selectedRunner: null, actualRunner: null, attempts: [],
         });
         expect(requests).toHaveLength(1);
+        const db = new Database(stateFile(directory), { readonly: true });
+        try {
+          expect(remainingMonthlyAllowance(db, budget)).toBe(0);
+          await agentOperation("alpha", "reconcile", {
+            attemptId: message.attempts[0]?.id, statementLine: "parent-bill", currency: "USD", costNanos: 8_000,
+          });
+          expect(remainingMonthlyAllowance(db, budget)).toBe(5_000);
+        } finally { db.close(); }
       } else if (scenario === "reservation-too-high") {
         expect(message.state).toBe("needs_review");
         expect(child).toMatchObject({
