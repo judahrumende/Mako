@@ -115,6 +115,25 @@ it.each([
   expect(salesLeads()).toEqual(approved);
 });
 
+it("shows the latest inbox sender in customer history when enquiry timestamps tie", async () => {
+  const first = enquiry("person@gmail.com");
+  const latest = { ...first, id: "followup", from: "per.son+tag@googlemail.com" };
+  recordBusinessInbound(mailbox, first);
+  recordBusinessInbound(mailbox, latest);
+  await site.close();
+  site = await previewEnquiries();
+  recordBusinessInbound(mailbox, first);
+
+  const [lead] = salesLeads();
+  const query = new URLSearchParams({ history: lead.id });
+  await expect(salesService(undefined, undefined, query)).resolves.toMatchObject({
+    contacts: [{ id: lead.id, email: latest.from, stage: "found" }],
+  });
+  expect(() => qualifySalesLead(lead.id, first.from, "Stale sender", { requestedAt: Date.now() }, mailbox))
+    .toThrow(/sender of the recorded enquiry/);
+  expect(salesLeads()).toMatchObject([{ enquiry: latest, consent: null, messages: [] }]);
+});
+
 it("does not let a web alias append to or duplicate private mail history", async () => {
   const message = enquiry("person@gmail.com");
   recordBusinessInbound(mailbox, message);

@@ -124,7 +124,7 @@ export function customerRecords(actor: Actor) {
       type Contact = Pick<Lead, "id" | "organization" | "email" | "stage" | "evidence" | "discoveredAt">;
       const contacts = db.prepare<[string], Contact>(`
         SELECT l.id, l.organization, COALESCE(l.email, (SELECT "from" FROM sales_inbound
-          WHERE leadId=l.id ORDER BY receivedAt DESC LIMIT 1)) AS email, l.stage, l.evidence, l.discoveredAt
+          WHERE leadId=l.id ORDER BY receivedAt DESC, rowid DESC LIMIT 1)) AS email, l.stage, l.evidence, l.discoveredAt
         FROM sales_leads l LEFT JOIN demand_organizations a ON a.leadId=l.id
         WHERE COALESCE(a.organizationId,l.id)=? ORDER BY l.discoveredAt,l.rowid
       `).all(organizationId);
