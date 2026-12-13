@@ -153,6 +153,7 @@ it("inspects recorded Worker output in Chief follow-up work and opens the origin
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();
     await outputLink.waitFor();
     await page.goto(`${origin}/agents?bot=chief-of-staff&chat=${chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Files", exact: true }).click();
     const inspector = page.getByLabel("Agent context", { exact: true });
     const referenceLink = inspector.getByRole("link", { name: filename, exact: true });

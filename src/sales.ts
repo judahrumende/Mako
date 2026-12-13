@@ -13,7 +13,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import {
-  withSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
   salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
@@ -106,7 +106,10 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
-    if (db.prepare("SELECT 1 FROM sales_messages WHERE leadId = ?").get(id) && lead.email !== address) {
+    if (lead.email !== address && db.prepare(`
+      SELECT 1 FROM sales_messages WHERE leadId=?
+      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=? LIMIT 1
+    `).get(id, id)) {
       throw new Error("Keep the original recipient for this conversation.");
     }
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {
@@ -273,21 +276,39 @@ function reportMailReference(recipient: string, content: string) {
   return false;
 }
 
+export function commercialThreads(mailbox: string, ids: string[]) {
+  return readSales(db => new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
+    SELECT threadId FROM sales_messages WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
+    UNION SELECT threadId FROM sales_inbound WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
+  `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId)));
+}
+
+export function canPreviewUnidentifiedMail() {
+  // Gmail search results omit the sender, so a new thread cannot be checked against known customers.
+  if (readSales(db => db.prepare(`
+    SELECT 1 FROM sales_leads WHERE email IS NOT NULL OR sourceUrl LIKE 'mailto:%'
+    UNION ALL SELECT 1 FROM sales_suppressed
+    UNION ALL SELECT 1 FROM sales_inbound
+    LIMIT 1
+  `).get())) return false;
+  return !agentIds({ order: "filesystem" }).some(id => fs.existsSync(path.join(agentDirectory(id), "bank-orders.db")));
+}
+
 export function requiresCommercialMailReview(mailbox: string, recipient: string, threadId: string | null, content = ""): boolean {
+  if (threadId && commercialThreads(mailbox, [threadId])?.has(threadId)) return true;
   if (reportMailReference(recipient, content.toLowerCase())) return true;
   if (!fs.existsSync(path.join(fleetDirectory(), "sales.db"))) return false;
   return withSales(db => Boolean(db.prepare(`
     SELECT 1 FROM sales_leads WHERE lower(email)=@recipient OR lower(sourceUrl)='mailto:'||@recipient
     UNION ALL SELECT 1 FROM sales_suppressed WHERE lower(email)=@recipient
-    UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient OR (lower(account)=@mailbox AND threadId=@threadId)
-    UNION ALL SELECT 1 FROM sales_messages WHERE lower(account)=@mailbox AND threadId=@threadId
+    UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient
     UNION ALL SELECT 1 FROM sales_replies WHERE lower("from")=@recipient
     UNION ALL SELECT 1 FROM sales_leads WHERE instr(@content,lower(id))>0 OR (email IS NOT NULL AND instr(@content,lower(email))>0)
     UNION ALL SELECT 1 FROM sales_messages WHERE instr(@content,lower(id))>0 OR
       (length(body)>20 AND instr(@content,lower(body))>0)
     UNION ALL SELECT 1 FROM sales_orders WHERE instr(@content,lower(orderId))>0
     LIMIT 1
-  `).get({ mailbox: mailbox.toLowerCase(), recipient: recipient.toLowerCase(), threadId, content: content.toLowerCase() })) ||
+  `).get({ recipient: recipient.toLowerCase(), content: content.toLowerCase() })) ||
     db.prepare<[], { email: string }>(`
       SELECT email FROM sales_leads WHERE email IS NOT NULL
       UNION SELECT email FROM sales_suppressed
