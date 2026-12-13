@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import { InferenceStop, ResourceWait } from "../inference/client.js";
 import { activeMandate, InsufficientHeadroom, MandateError, remainingFleetUsdNanos, withUsdReservation } from "../operating-mandate.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
-import { providerCommitments } from "./provider-commitments.js";
+import { providerCommitments, unmatchedOverrun, usageWithMatches } from "./provider-commitments.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -134,31 +134,36 @@ export function jobAttempts(db: Database.Database, jobId: string, limit?: number
 export function readUsage(db: Database.Database, since = "") {
   return db.prepare(`
     SELECT COUNT(*) AS attempts, COALESCE(SUM(status = 'actual' AND answered IS NOT 0), 0) AS calls,
-           COALESCE(SUM(status IN ('pending', 'unresolved')), 0) AS unresolved,
-           COALESCE(SUM(cost_nanos), 0) AS costNanos,
+           COALESCE(SUM(status IN ('pending', 'unresolved') OR ${unmatchedOverrun}), 0) AS unresolved,
+           COALESCE(SUM(u.cost_nanos), 0) AS costNanos,
            COALESCE(SUM(input_tokens), 0) AS inputTokens,
            COALESCE(SUM(output_tokens), 0) AS outputTokens,
            COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
            COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens
-    FROM provider_usage WHERE started_at >= ?
+    ${usageWithMatches} WHERE started_at >= ?
   `).get(since) as {
     attempts: number; calls: number; unresolved: number; costNanos: number;
     inputTokens: number; outputTokens: number; cachedTokens: number; reasoningTokens: number;
   };
 }
 
-export function assertUsageResolved(db: Database.Database, live: ReadonlySet<string>): void {
-  const unsettled = db.prepare<[], { id: string; status: string }>(
-    "SELECT attempt_id AS id,status FROM provider_usage WHERE status IN ('pending','unresolved')",
+export function modelUsageHold(db: Database.Database, live?: ReadonlySet<string>) {
+  const unsettled = db.prepare<[], { id: string; status: string; overrun: number }>(
+    `SELECT attempt_id AS id, status, overrun FROM (${providerCommitments}) WHERE status IN ('pending','unresolved') OR overrun`,
   ).all();
-  if (unsettled.some(attempt => attempt.status === "unresolved" || !live.has(attempt.id))) {
-    throw new InferenceStop("usage", "Provider usage needs operator reconciliation.");
+  if (unsettled.some(attempt => attempt.overrun)) {
+    return "Model work for this agent is paused. A charge exceeded its reservation. Match the USD statement line in Finance.";
+  }
+  if (unsettled.some(attempt => attempt.status === "unresolved" || !live?.has(attempt.id))) {
+    return "Model work for this agent is paused. Match the uncertain charge to its USD statement line in Finance before continuing.";
   }
 }
 
 export function usageToReview(db: Database.Database, current?: { id: string; startedAt: number | null }) {
-  return db.prepare<[string, string], { attemptId: string; jobId: string | null; startedAt: string; status: AttemptStatus; provider: string }>(`
-    SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider
+  return db.prepare<[string, string], { attemptId: string; jobId: string | null; startedAt: string; status: AttemptStatus; provider: string;
+    heldNanos: number | null; reason: "overrun" | "uncertain" | "statement" }>(`
+    SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider, amount AS heldNanos,
+      CASE WHEN overrun THEN 'overrun' WHEN status IN ('pending','unresolved') THEN 'uncertain' ELSE 'statement' END AS reason
     FROM (${providerCommitments}) WHERE (held OR amount IS NULL)
       AND NOT (status = 'pending' AND COALESCE(job_id, '') = ? AND started_at >= ?)
     ORDER BY started_at
@@ -179,9 +184,11 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
     const changed = db.prepare(`
       INSERT INTO usage_reconciliations (attempt_id, reconciled_at, cost_nanos, estimated_nanos, credit_nanos)
       SELECT attempt_id, ?, ?, CASE WHEN provider='openai' THEN cost_nanos END, ? FROM provider_usage
-      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR
-        (status = 'actual' AND (cost_nanos IS NULL OR provider = 'openai' OR
-          (provider = 'openrouter' AND billing_account IS NOT NULL AND cost_nanos = ? AND ? > 0))))
+      WHERE attempt_id = ? AND (
+        status IN ('pending', 'unresolved') OR
+        (status = 'actual' AND (cost_nanos IS NULL OR provider = 'openai')) OR
+        (status = 'actual' AND provider = 'openrouter' AND cost_nanos = ?
+          AND (cost_nanos > reserved_cost_nanos OR (billing_account IS NOT NULL AND ? > 0))))
         AND NOT EXISTS (SELECT 1 FROM usage_reconciliations WHERE attempt_id = ?)
     `).run(new Date().toISOString(), costNanos, creditNanos, attempt, costNanos, creditNanos, attempt).changes;
     if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
@@ -269,11 +276,13 @@ export class ProviderUsageLedger {
   constructor(private readonly db: Database.Database) {}
 
   assertResolved() {
-    assertUsageResolved(this.db, this.live);
+    const hold = modelUsageHold(this.db, this.live);
+    if (hold) throw new InferenceStop("usage", hold);
   }
 
   remainingAllowance(agentNanos: number) {
     try {
+      this.assertResolved();
       const mandate = activeMandate();
       if (!mandate) return agentNanos;
       const now = Date.now();
