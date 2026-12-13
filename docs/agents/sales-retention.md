@@ -28,14 +28,43 @@ commercial mail private. A new message from the same sender or new evidence
 at the same URL can start a separate lead. Removal does not grant permission
 to contact anyone. Treat the receipt and identifiers as private.
 
+Older receipts lack message and evidence fingerprints. For those receipts,
+Sales blocks reuse of the exact source URL, mail received by the removal
+time and replay in a removed thread from the same contact. It accepts
+later enquiries in new threads. Older receipts for public leads group
+addresses with different plus tags. They cannot distinguish those aliases.
+
 Removal does not erase provider mail, independent exports, unlinked notes,
 older backups or filesystem snapshots. Restrict access to those copies.
 
-Stop writes on the original fleet. Point `ARCHIPELAGO_HOME` at that fleet
-when running `restore-fleet`. For a Sales backup, the command requires the
-current Sales database. It rejects snapshots missing current removal receipts,
-replay fingerprints or opt-outs before publishing the destination. It cannot
-verify which fleet is authoritative. If the original is unavailable, keep
-the backup offline. Do not substitute another snapshot as the current fleet.
-This check does not transfer dispatch authority or verify a host handover.
-Those recovery checks belong to #132.
+## Restore Sales records
+
+Stop writes on the original fleet. Set `ARCHIPELAGO_HOME` to that fleet.
+Both `restore-fleet` and `restore` check Sales databases before publishing
+the destination, even if you renamed a single database backup. They reject
+backups missing current removal receipts, replay fingerprints or opt-outs.
+
+To prepare for disk loss, keep an independent Sales snapshot on protected
+storage outside the fleet backup. While writes are stopped, run:
+
+```sh
+node scripts/backup-restore.mjs backup "$ARCHIPELAGO_HOME/sales.db" "$EVIDENCE"
+shasum -a 256 "$EVIDENCE"
+```
+
+Record the digest with the fleet identity and date in a separate trusted
+location. The snapshot contains private customer data. Refresh it and the
+digest after every removal or opt-out. Use a new path each time.
+
+After disk loss, use the latest independent snapshot and its recorded
+digest only if you can confirm no later removals or opt-outs occurred:
+
+```sh
+node scripts/backup-restore.mjs restore-fleet "$BACKUP" "$NEW_HOME" --sales-evidence "$EVIDENCE" "$SHA256"
+node scripts/backup-restore.mjs restore "$SALES_BACKUP" "$NEW_FILE" --sales-evidence "$EVIDENCE" "$SHA256"
+```
+
+Choose one command. The digest proves file integrity, not freshness or fleet
+identity. Never derive it from the backup you want to restore. If you lack
+current evidence, keep the backup offline. The commands do not transfer
+dispatch authority or verify a host handover. Those checks belong to #132.

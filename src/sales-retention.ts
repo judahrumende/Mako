@@ -4,7 +4,7 @@ import { assertSalesLease, withWorkerLock, type SalesLease } from "./dispatch-lo
 import { agentDirectory } from "./fleet-paths.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { demandStore } from "./sales-demand.js";
-import { digest, requireLead, withSales } from "./sales-store.js";
+import { digest, requireLead, withSales, type Reply } from "./sales-store.js";
 
 export function commercialMailAddressKey(email: string) {
   const [local, domain] = email.toLowerCase().split("@");
@@ -17,8 +17,29 @@ export function threadHash(account: string, thread: string) {
   return digest(JSON.stringify([account.toLowerCase(), thread]));
 }
 
+// Only receipts written before message and evidence fingerprints counted search sources.
+const legacyReceipt = "json_type(counts, '$.sources') IS NOT NULL";
+
 export function removedEvidence(db: Database.Database, url: string, evidence: string) {
-  return db.prepare("SELECT 1 FROM sales_removed_evidence WHERE fingerprint=?").get(digest(JSON.stringify([url, evidence])));
+  return db.prepare(`SELECT 1 FROM sales_removed_evidence WHERE fingerprint=?
+    UNION ALL SELECT 1 FROM sales_removals WHERE sourceHash=? AND ${legacyReceipt} LIMIT 1`)
+    .get(digest(JSON.stringify([url, evidence])), digest(url));
+}
+
+function legacyAddressHash(email: string) {
+  return digest(commercialMailAddressKey(email).replace(/\+[^@]*@/, "@"));
+}
+
+export function removedMessage(db: Database.Database, message: Pick<Reply, "id" | "from" | "receivedAt">, thread: string | null = null) {
+  const email = message.from.trim().toLowerCase();
+  return db.prepare(`SELECT 1 FROM sales_removed_messages WHERE messageHash=@message
+    UNION ALL SELECT 1 FROM sales_removals WHERE ${legacyReceipt}
+      AND (sourceHash=@source OR (leadId NOT LIKE 'enquiry-%' AND addressHash=@address))
+      AND (removedAt>=@received OR EXISTS (SELECT 1 FROM sales_removed_threads WHERE threadHash=@thread))
+    LIMIT 1`).get({
+      message: digest(message.id), source: digest(`mailto:${email}`), address: legacyAddressHash(email),
+      received: message.receivedAt, thread,
+    });
 }
 
 export function hasRemovedContactAddresses(db: Database.Database) {
@@ -27,10 +48,13 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 }
 
 export function removedAddress(db: Database.Database, email: string, content = "") {
-  const match = db.prepare("SELECT 1 FROM sales_removals WHERE addressHash=?");
+  const match = db.prepare(`SELECT 1 FROM sales_removals WHERE addressHash=? OR (addressHash=? AND ${legacyReceipt})`);
   const addresses = content.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
-  const known = (address: string) => match.get(digest(commercialMailAddressKey(address)));
-  return Boolean(known(email) || addresses.some(address => known(address) || known(address.replace(/^[*_`~]+/, ""))));
+  const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
+  return Boolean(known(email) || addresses.some(address => {
+    const cell = address.slice(address.lastIndexOf("|") + 1);
+    return known(address) || known(cell.replace(/^[*_`~]+/, ""));
+  }));
 }
 
 const chief = "chief-of-staff";

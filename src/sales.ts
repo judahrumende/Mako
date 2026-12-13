@@ -8,7 +8,7 @@ import { JobStore } from "./state/jobs.js";
 import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, searchBraveForSales } from "./integrations/brave-search.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
-import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, threadHash } from "./sales-retention.js";
+import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
@@ -326,7 +326,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
   try { email = salesEmail(message.from); } catch { return; }
   if (email === account) return;
   const target = withSales(db => db.transaction(() => {
-    if (db.prepare("SELECT 1 FROM sales_removed_messages WHERE messageHash=?").get(digest(message.id)) ||
+    if (removedMessage(db, message, threadHash(account, message.threadId)) ||
         db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
         db.prepare("SELECT 1 FROM sales_replies WHERE id=?").get(message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
@@ -406,7 +406,7 @@ export function noteSalesThreadCheck(threadId: string) {
 export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId">) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
-    if (db.prepare("SELECT 1 FROM sales_removed_messages WHERE messageHash=?").get(digest(reply.id))) return false;
+    if (removedMessage(db, reply)) return false;
     if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || salesEmail(reply.from) !== lead.email ||
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const content = salesText(reply.text.length > 7900 ? `${reply.text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : reply.text, "reply", 8000);

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -93,8 +94,45 @@ it("keeps commercial mail isolated and prevents a mailbox replay from restoring 
   expect(commercialThreads(mailbox, ["thread-a", "thread-b"])).toEqual(new Set(["thread-a"]));
   expect(requiresCommercialMailReview(mailbox, "alpha+alias@example.org", null)).toBe(false);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "Copy **alpha@example.org**")).toBe(true);
+  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|alpha@example.org|")).toBe(true);
+  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|buyer|alpha@example.org|")).toBe(true);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "Copy alpha@example.org today")).toBe(true);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null)).toBe(false);
+});
+
+it("honors pre-fingerprint receipts after upgrade without blocking other contacts", async () => {
+  const inbox = "sales@example.org";
+  const from = "alpha+buyer@example.org";
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+  const id = `enquiry-${hash(from)}`;
+  privateWrite("sales.db", "");
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.exec(`CREATE TABLE sales_removals (
+      leadId TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, removedAt INTEGER NOT NULL,
+      counts TEXT NOT NULL, sourceHash TEXT NOT NULL, addressHash TEXT);
+      CREATE TABLE sales_removed_threads (threadHash TEXT PRIMARY KEY)`);
+    const receipt = db.prepare("INSERT INTO sales_removals VALUES (?, ?, 100, ?, ?, ?)");
+    receipt.run(id, "one", '{"sources":0,"enquiries":1}', hash(`mailto:${from}`), hash("alpha@example.org"));
+    receipt.run("lead-old", "two", '{"sources":0}', hash("https://alpha.example.org/"), null);
+    db.prepare("INSERT INTO sales_removed_threads VALUES (?)").run(hash(JSON.stringify([inbox, "old"])));
+  } finally {
+    db.close();
+  }
+  const message = { id: "old", threadId: "old", from, subject: "Rates", text: "Private", receivedAt: 99 };
+  recordBusinessInbound(inbox, message);
+  recordBusinessInbound(inbox, { ...message, receivedAt: 101 });
+  expect(salesLeads()).toEqual([]);
+  expect(() => prospect("alpha")).toThrow(/removed/);
+  expect(requiresCommercialMailReview(inbox, from, null)).toBe(true);
+  recordBusinessInbound(inbox, { ...message, threadId: "other", id: "other", from: "beta@example.org" });
+  expect(salesLeads()).toMatchObject([{ organization: "beta@example.org" }]);
+  recordBusinessInbound(inbox, { ...message, threadId: "fresh", id: "fresh", receivedAt: 101 });
+  expect(salesLeads()).toHaveLength(2);
+  recordBusinessInbound(inbox, { ...message, threadId: "distinct", id: "distinct", from: "alpha+other@example.org" });
+  expect(salesLeads()).toHaveLength(3);
+  expect(prospect("gamma").organization).toBe("gamma");
+  expect(await preview(id)).toMatchObject({ status: "removed", revision: "one" });
 });
 
 it("accepts a new enquiry but never a removed message or an opted-out address", async () => {
@@ -202,7 +240,27 @@ function run(...args: string[]) {
   const log = result.stdout + result.stderr;
   expect(log).not.toMatch(/fixture-private-|private-canary|alpha@example\.org/);
   if (result.status !== 0) throw new Error(log);
+  return result.stdout.trim();
 }
+
+it("checks single Sales restores by schema even after renaming the backup", async () => {
+  const { id } = prospect("alpha");
+  qualifySalesLead(id, "alpha@example.org", "Requested quote");
+  const source = path.join(home, "sales.db"), target = path.join(home, "restored.db");
+  const first = path.join(home, "first"), second = path.join(home, "second");
+  run("backup", source, first);
+  recordSalesReply(id, { id: "reply", from: "alpha@example.org", text: "Unsubscribe", receivedAt: Date.now() });
+  expect(() => run("restore", first, target)).toThrow(/opt-out/i);
+  expect(existsSync(target)).toBe(false);
+  run("backup", source, second);
+  await remove(id, await review(id));
+  expect(() => run("restore", second, target)).toThrow(/removal/i);
+  expect(existsSync(target)).toBe(false);
+  const latest = path.join(home, "latest");
+  run("backup", source, latest);
+  run("restore", latest, target);
+  run("verify", target);
+});
 
 it("rejects a snapshot missing a later opt-out or removal before publishing a restore", async () => {
   const files = mkdtempSync(path.join(tmpdir(), "retention-stale-"));
@@ -221,6 +279,34 @@ it("rejects a snapshot missing a later opt-out or removal before publishing a re
     vi.stubEnv("ARCHIPELAGO_HOME", path.join(files, "unknown"));
     expect(() => run("restore-fleet", first, target)).toThrow(/current/i);
     expect(existsSync(target)).toBe(false);
+  } finally {
+    rmSync(files, { recursive: true, force: true });
+  }
+});
+
+it("recovers after disk loss only with an independently pinned current Sales snapshot", async () => {
+  const files = mkdtempSync(path.join(tmpdir(), "retention-recovery-"));
+  try {
+    const stale = path.join(files, "stale"), latest = path.join(files, "latest");
+    const target = path.join(files, "restore"), evidence = path.join(files, "evidence");
+    const { id } = prospect("alpha");
+    await salesService({ action: "decline", id });
+    run("backup-fleet", home, stale);
+    const receipt = await remove(id, await review(id));
+    run("backup", path.join(home, "sales.db"), evidence);
+    const pin = createHash("sha256").update(readFileSync(evidence)).digest("hex");
+    run("backup-fleet", home, latest);
+    vi.stubEnv("ARCHIPELAGO_HOME", path.join(files, "missing"));
+    const proof = ["--sales-evidence", evidence, pin];
+    expect(() => run("restore-fleet", latest, target, "--sales-evidence", evidence, "0".repeat(64))).toThrow(/digest/i);
+    expect(() => run("restore-fleet", stale, target, ...proof)).toThrow(/removal/i);
+    expect(() => run("restore", path.join(stale, "sales.db"), target, ...proof)).toThrow(/removal/i);
+    expect(existsSync(target)).toBe(false);
+    run("restore", path.join(latest, "sales.db"), path.join(files, "single"), ...proof);
+    run("restore-fleet", latest, target, ...proof);
+    vi.stubEnv("ARCHIPELAGO_HOME", target);
+    expect(await preview(id)).toEqual(receipt);
+    expect(salesLeads()).toEqual([]);
   } finally {
     rmSync(files, { recursive: true, force: true });
   }
