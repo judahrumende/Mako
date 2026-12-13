@@ -16,9 +16,11 @@ import { startDashboardRuntime } from "./dashboard-runtime.js";
 import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
+import { connectivityRoutes } from "./connectivity.js";
+import { systemNetwork, type Network } from "../network-path.js";
 import { requireExecutionHost } from "../state/fleet-state.js";
 
-export function createDashboardServer() {
+export function createDashboardServer(network?: Network) {
   requireExecutionHost();
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
@@ -32,6 +34,7 @@ export function createDashboardServer() {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams });
   });
+  routes.unshift(connectivityRoutes(server, network));
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
@@ -42,7 +45,7 @@ export function dashboardLaunchUrl(origin: string): string {
 }
 
 export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): void {
-  const server = createDashboardServer();
+  const server = createDashboardServer(systemNetwork);
   server.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code === "EADDRINUSE") {
       console.error(`Port ${port} is busy. Open your existing dashboard or try PORT=4174 ./scripts/archipelago.sh dashboard.`);

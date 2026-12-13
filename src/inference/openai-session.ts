@@ -1,4 +1,5 @@
 import { privateRead, privateWrite } from "./chatgpt-session.js";
+import { onlineFetch } from "../state/connectivity.js";
 import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
@@ -35,7 +36,7 @@ export async function saveOpenAiKey(candidate: string) {
   const evidence = connectionEvidence("openai", key);
   let rejected = false;
   try {
-    const response = await fetch(`https://api.openai.com/v1/models/${OPENAI_MODEL}`, {
+    const response = await onlineFetch(`https://api.openai.com/v1/models/${OPENAI_MODEL}`, {
       headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {

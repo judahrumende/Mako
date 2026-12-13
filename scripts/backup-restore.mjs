@@ -36,7 +36,7 @@ async function snapshotDatabase(source, target, fleetPath) {
 
 const manifestName = "backup-manifest.json";
 const fleetFiles = [
-  "automation.paused", "commercial-pilot.db", "key-assignments.db", "operating-mandate.db", "teams.db",
+  "automation.paused", "connectivity.db", "commercial-pilot.db", "key-assignments.db", "operating-mandate.db", "teams.db",
   "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db",
 ];
 const agentFiles = ["agent.json", "state.db", "bank-orders.db", "report-offer.json"];
@@ -101,6 +101,7 @@ const requiredTables = {
   "state.db": ["agent_jobs", "identity", "kv", "schema_version"],
   "bank-orders.db": ["bank_report_orders"],
   "commercial-pilot.db": ["pilot_orders", "pilot_entries"],
+  "connectivity.db": ["outages"],
   "key-assignments.db": ["assigned_keys"],
   "operating-mandate.db": ["decisions"],
   "manual-finance.db": ["bank_receipts", "bank_reversals", "purchase_requests"],

@@ -9,6 +9,8 @@ import { agentSummaryIndex } from "./state/agent-summary.js";
 import { hasConversationMessages } from "./conversations/conversation-records.js";
 import { conversationTurnRelation, outstandingTurn } from "./conversations/conversation-turns.js";
 import { agentIds } from "./fleet-paths.js";
+import { connectivity } from "./state/connectivity.js";
+import { growthReviewPrompt } from "./commerce/growth-service.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
@@ -30,6 +32,7 @@ const queueIndex = agentSummaryIndex(id => readAgentSnapshot(id, (db, config) =>
 }));
 
 export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor") {
+  const offline = connectivity();
   const read = queueIndex(ids, Date.now());
   const chats: { id: string; at: number }[] = [];
   const candidates: { id: string; at: number }[] = [];
@@ -43,8 +46,15 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     }
     try {
       const { dueAt, provider, running, chatAt } = read(id);
-      if (mode === "dashboard" && chatAt != null) chats.push({ id, at: chatAt });
+      if (!offline && mode === "dashboard" && chatAt != null) chats.push({ id, at: chatAt });
       if (!provider || (mode === "dashboard" && provider !== "openai")) continue;
+      if (offline && !running) {
+        if (id === "chief-of-staff" && dueAt !== noDeadline) {
+          const local = readAgentSnapshot(id, db => new JobStore(db, false).nextLocalReview(growthReviewPrompt));
+          if (local) candidates.push({ id, at: local.dueAt });
+        }
+        continue;
+      }
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
       if (dueAt !== noDeadline) candidates.push({ id, at: dueAt });
     } catch {
