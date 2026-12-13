@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -112,6 +112,12 @@ it.each(["north", chief])("defers the queued Job until %s receives the handover 
     expect(job()).toMatchObject({ id: assignment.workerJobId, state: "queued", attempts: 0 });
     expect(reservations).toEqual([]);
   } finally { writer.close(); }
+  const memory = vi.spyOn(os, "freemem").mockReturnValueOnce(1024 ** 3).mockReturnValue(0);
+  try {
+    expect(await dispatchAgentMessage("alpha")).toBe(true);
+    expect(job()).toMatchObject({ state: "queued", error: expect.stringContaining("memory") });
+    expect(reservations).toEqual([]);
+  } finally { memory.mockRestore(); }
   await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
     `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
   expect(await dispatchAgentMessage("alpha")).toBe(true);
