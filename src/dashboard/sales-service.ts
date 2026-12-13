@@ -2,6 +2,7 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { acceptedAgreement } from "../sales-agreement.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
@@ -198,7 +199,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     throw new Error("Confirm the smaller audit's exact supplier, unit and row limit.");
   }
   if (contract && contract.currency !== currency) throw new Error("The approved contract and invoice currency must match.");
-  if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope and price.");
+  if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope, price and terms.");
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   const files = supplierFiles(input);
@@ -239,7 +240,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
   if (payload === undefined) {
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
-    const leads = salesLeads(offset, query?.get("lead") ?? undefined);
+    const leads = salesLeads(offset, query?.get("lead") ?? undefined).map(lead => ({
+      ...lead, orderHistory: lead.orderHistory.map(order => ({ ...order, agreementStatus: acceptedAgreement(order).status })),
+    }));
     const history = new Set(salesOrderHistory().map(order => order.orderId));
     const orders = history.size ? (await reports.list()).filter(order => history.has(order.id)) : [];
     let chiefConfigured = false;

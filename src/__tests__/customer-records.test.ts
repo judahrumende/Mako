@@ -6,9 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { salesService } from "../dashboard/sales-service.js";
-import { addSalesLead, claimSalesMail, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
-import { orderOperations } from "../order-operations.js";
+import { orderOperations, reportJobPaymentActive } from "../order-operations.js";
 
 let home: string;
 beforeEach(async () => {
@@ -27,16 +27,119 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function buyer(name: string) {
+function buyer(name: string, quote = true) {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
   qualifySalesLead(lead.id, email, "Requested an offer");
+  if (quote) {
+    const draft = defaultSalesDraft(lead.id);
+    claimSalesMail(draft.id, "sales@example.net", true);
+    finishSalesMail(draft.id, { id: `quote-${name}`, threadId: `thread-${name}` });
+  }
   const replyId = `reply-${name}`;
   recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(), text: `${name} accepts AUD 299` });
   return { lead, email, invoice: { action: "invoice", id: lead.id, replyId, approved: true, approvedFiles: true,
     beforeName: "Old prices.csv", afterName: "New prices.CSV",
     before: `sku,unit_price\n${name},10`, after: `sku,unit_price\n${name},12` } };
 }
+
+it("shows the buyer the exact service and policies from their sent quote after reopening Sales", async () => {
+  const { actor, key } = await issue("alpha");
+  const [quote, invoice] = salesLead(key.leadId).messages;
+  const { agreement } = await customerRecords(actor).order(key);
+  expect(agreement).toMatchObject({ status: "current", quoteId: quote.id, revision: expect.stringMatching(/^[a-f0-9]{32}$/) });
+  if (!agreement.text) throw new Error("Missing accepted terms");
+  for (const label of ["Service:", "AUD $299.00", "USD currency", "Privacy:", "Corrections:", "Refunds:"]) {
+    expect(agreement.text).toContain(label);
+  }
+  expect(quote.body).toContain(agreement.text);
+  expect(invoice.body).toContain(agreement.text);
+});
+
+it("requires a fresh reply to the current sent terms, even outside a demand experiment", async () => {
+  const { lead, email, invoice } = buyer("alpha", false);
+  await expect(salesService(invoice)).rejects.toThrow(/quote/);
+  const draft = defaultSalesDraft(lead.id);
+  claimSalesMail(draft.id, "sales@example.net", true);
+  finishSalesMail(draft.id, { id: "sent", threadId: "thread" });
+  await expect(salesService(invoice)).rejects.toThrow(/quote/);
+  recordSalesReply(lead.id, { id: "late", from: email, receivedAt: Date.now() + 16 * 86400000, text: "I accept the terms." });
+  await expect(salesService({ ...invoice, replyId: "late" })).rejects.toThrow(/quote/);
+  expect(await orderOperations("chief-of-staff").list()).toEqual([]);
+  expect(salesLead(lead.id).orderHistory).toEqual([]);
+  const revised = defaultSalesDraft(lead.id, "AUD");
+  claimSalesMail(revised.id, "sales@example.net", true);
+  finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
+  recordSalesReply(lead.id, { id: "new", from: email, receivedAt: Date.now(), text: "Accept AUD files and the revised terms." });
+  await expect(salesService({ ...invoice, replyId: "new" })).rejects.toThrow(/quote/);
+  await expect(salesService({ ...invoice, replyId: "new", currency: "AUD" })).resolves.toMatchObject({ state: "awaiting_payment" });
+});
+
+it("keeps an older agreement visible but holds replay, invoice send and fulfilment for renewed agreement", async () => {
+  const { lead, email, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const { messages: [, draft], orderHistory: [original] } = salesLead(lead.id);
+  const records = customerRecords({ kind: "customer", leadId: lead.id, email });
+  const key = { leadId: lead.id, orderId: original.orderId };
+  const before = await records.order(key);
+  const prior = `Terms revision 0123456789abcdef0123456789abcdef\nService: ${original.scope}\nPrivacy: Prior handling terms.\nCorrections: Prior procedure.\nRefunds: Prior procedure.`;
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(prior, original.orderId); }
+  finally { db.close(); }
+  await expect(records.order(key)).resolves.toMatchObject({
+    agreement: { status: "revised", text: prior, currentRevision: before.agreement.revision }, acceptance: before.acceptance,
+  });
+  await expect(salesService(invoice)).rejects.toThrow(/terms/);
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/terms/);
+  const reports = orderOperations("chief-of-staff");
+  await expect(reports.settle(key.orderId, { statementId: "alpha-payment", amountCents: 29900, receivedAt: Date.now() - 1 })).rejects.toThrow(/terms/);
+  await expect(reports.show(key.orderId)).resolves.toMatchObject({ state: "paid" });
+  await expect(reports.retry(key.orderId)).rejects.toThrow(/terms/);
+  expect(salesLead(lead.id).orderHistory).toEqual([{ ...original, agreementText: prior }]);
+});
+
+it("rechecks the agreed scope at execution and delivery while retaining payment and acceptance", async () => {
+  const { actor, key } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  const paid = await reports.settle(key.orderId, { statementId: "alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  expect(reportJobPaymentActive("chief-of-staff", paid.invoiceId)).toBe(true);
+  const original = await customerRecords(actor).order(key);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_orders SET scope='Unexpected scope' WHERE orderId=?").run(key.orderId); }
+  finally { db.close(); }
+  expect(reportJobPaymentActive("chief-of-staff", paid.invoiceId)).toBe(false);
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/terms/);
+  await expect(customerRecords(actor).order(key)).resolves.toMatchObject({
+    state: "queued", agreement: { status: "revised", text: original.agreement.text }, acceptance: original.acceptance,
+  });
+});
+
+it("does not use a substituted reply as evidence for the original quote", async () => {
+  const { invoice, lead } = buyer("alpha");
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_replies SET text='I decline.' WHERE id=?").run(invoice.replyId); }
+  finally { db.close(); }
+  await expect(salesService(invoice)).rejects.toThrow(/quote/);
+  expect(salesLead(lead.id).orderHistory).toEqual([]);
+  expect(await orderOperations("chief-of-staff").list()).toEqual([]);
+});
+
+it("does not backfill terms on a legacy obligation or erase evidence of its delivery", async () => {
+  const { key, actor } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "legacy", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(key.orderId);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec("ALTER TABLE sales_orders DROP COLUMN agreementText; ALTER TABLE sales_orders DROP COLUMN quoteId; DROP TABLE sales_reply_quotes"); }
+  finally { db.close(); }
+  const [migrated] = salesLead(key.leadId).orderHistory;
+  expect(migrated).toMatchObject({ quoteId: null, agreementText: null });
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/terms/);
+  await reports.recordDelivery(key.orderId, "original-send-receipt");
+  await expect(customerRecords(actor).order(key)).resolves.toMatchObject({
+    agreement: { status: "legacy", text: null }, acceptance: { id: migrated.replyId }, state: "delivered",
+  });
+});
 
 async function issue(name: string) {
   const { lead, email, invoice } = buyer(name);
@@ -115,7 +218,7 @@ it("returns only the buyer's own sent correspondence without mailbox or draft de
   const a = await issue("alpha");
   const b = await issue("beta");
   const records = customerRecords(a.actor);
-  const [invoice] = salesLead(a.key.leadId).messages;
+  const [, invoice] = salesLead(a.key.leadId).messages;
   const key = { ...a.key, messageId: invoice.id };
   await expect(records.message(key)).rejects.toThrow("Record unavailable");
   claimSalesMail(invoice.id, "sales@example.net", true);
@@ -128,7 +231,7 @@ it("returns only the buyer's own sent correspondence without mailbox or draft de
 });
 
 it("rejects unsafe CSV names before accepting a sale or drafting mail", async () => {
-  const { lead, invoice } = buyer("alpha");
+  const { lead, invoice } = buyer("alpha", false);
   await expect(salesService({ ...invoice, beforeName: undefined, afterName: undefined })).rejects.toThrow(/Old file.*name.*csv/i);
   for (const afterName of ["../new.csv", "C:\\new.csv", "bad\u0000.csv", "prices.xlsx", "report.csv.exe", "", null]) {
     await expect(salesService({ ...invoice, afterName })).rejects.toThrow(/New file.*name.*csv/i);
@@ -145,13 +248,13 @@ it("pins the exact source pair across retries without changing the comparison or
   for (const substitution of [{ beforeName: "other.csv" }, { before: invoice.before + ".00" }, { after: invoice.after + "\n" }]) {
     await expect(salesService({ ...invoice, ...substitution })).rejects.toThrow(/different terms or files/);
   }
-  expect(salesLead(lead.id)).toMatchObject({ messages: [{ kind: "invoice", state: "draft" }], orderHistory: [{ sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+  expect(salesLead(lead.id)).toMatchObject({ messages: [{ kind: "quote", state: "sent" }, { kind: "invoice", state: "draft" }], orderHistory: [{ sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
 });
 
 it("requires review for legacy invoice uploads without losing an unconfirmed send", async () => {
   const { lead, invoice } = buyer("alpha");
   await salesService(invoice);
-  const [message] = salesLead(lead.id).messages;
+  const [, message] = salesLead(lead.id).messages;
   claimSalesMail(message.id, "sales@example.net", true);
   finishSalesMail(message.id);
   const db = new Database(path.join(home, "sales.db"));
@@ -162,11 +265,11 @@ it("requires review for legacy invoice uploads without losing an unconfirmed sen
   await expect(salesService(invoice)).rejects.toThrow(/review/i);
   expect(salesLead(lead.id)).toEqual(saved);
   finishSalesMail(message.id, { id: "original-send", threadId: "original-thread" });
-  expect(salesLead(lead.id).messages).toMatchObject([{ id: message.id, state: "sent" }]);
+  expect(salesLead(lead.id).messages[1]).toMatchObject({ id: message.id, state: "sent" });
 });
 
 it("rejects malformed or oversized data without accepting instructions or preparing an order", async () => {
-  const { lead, invoice } = buyer("alpha");
+  const { lead, invoice } = buyer("alpha", false);
   for (const [before, reason] of [
     [invoice.before + "\t", /row 2/],
     [invoice.before + "\nalpha,9", /duplicate SKU/],

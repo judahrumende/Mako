@@ -34,6 +34,22 @@ function sendQuote(id: string, index: number) {
   finishSalesMail(draft.id, { id: `sent-${index}`, threadId: `thread-${index}` });
 }
 
+it("does not count a superseded experiment quote as acceptance of a different revision", () => {
+  restartSalesDemandTest({ hypothesis: "Test an audit", approved: true });
+  const { id, email } = buyer(1);
+  sendQuote(id, 1);
+  recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() });
+  const draft = defaultSalesDraft(id, "AUD");
+  claimSalesMail(draft.id, "fixture-mail@example.net", true);
+  finishSalesMail(draft.id, { id: "sent-revised", threadId: "thread-1" });
+  recordSalesReply(id, { id: "accept-aud", from: email, text: "Accept the AUD price lists and terms.", receivedAt: Date.now() });
+  const order = { id, approved: true, terms: salesOfferTerms("audit", null), sourceDigest: "source",
+    inputFingerprint: "fingerprint", priorFingerprints: new Map<string, string>() };
+  expect(() => approvedSalesOrder({ ...order, replyId: "request-aud" })).toThrow(/quote/);
+  expect(approvedSalesOrder({ ...order, replyId: "accept-aud", currency: "AUD" }).acceptance.quoteId).toBe(draft.id);
+  expect(salesDemandHistory()[0]).toMatchObject({ offers: 1, accepted: 0 });
+});
+
 it("stops a ten-quote experiment permanently and keeps a late acceptance in its original cohort", () => {
   restartSalesDemandTest({ hypothesis: "Test supplier review", approved: true });
   const buyers = Array.from({ length: 10 }, (_, index) => buyer(index));

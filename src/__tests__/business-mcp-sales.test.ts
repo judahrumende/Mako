@@ -456,13 +456,23 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/work?view=sales`);
-    await appendReply("<third-accept@example.net>", "We accept a new AUD 299 comparison with fresh AUD price lists.");
+    const quoteAudit = async (name: string) => {
+      await appendReply(`<${name}-request@example.net>`, "Please quote another comparison of AUD price lists.");
+      const quote = await (await post({ action: "draft-repeat", id: lead.id, offer: "audit", currency: "AUD", approved: true })).json();
+      expect(quote.body).toContain("Terms revision");
+      expect((await post({ action: "send", id: quote.id, approved: true })).status).toBe(200);
+    };
+    await quoteAudit("third");
+    await appendReply("<third-accept@example.net>", "We accept the terms and AUD 299 comparison with fresh AUD price lists.");
     expect((await post({ ...freshMonitoring, replyId: "<third-accept@example.net>", after: "sku,unit_price\nABC,15.00" })).status).toBe(400);
     const contract = { version: 2, supplier: "Fixture supplier", unit: "each", currency: "AUD", rowLimit: 1000,
       before: { sku: "code", price: "price" }, after: { sku: "item", price: "each" } };
     const third = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<third-accept@example.net>", before: "price,code\n13.50,ABC", after: "item,each\nABC,15.00" })).json();
     expect(third).toMatchObject({ amountCents: 29900, catalog: { currency: "AUD", contract } });
+    const thirdInvoice = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    expect((await post({ action: "send", id: thirdInvoice.id, approved: true })).status).toBe(200);
     expect((await payment({ action: "confirm", id: third.id, statementId: "third-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
+    await quoteAudit("fourth");
     const thirdDelivery = await (await post({ action: "draft-delivery", id: lead.id, orderId: third.id })).json();
     expect(thirdDelivery.body).toContain("sku,old_aud_unit_price,new_aud_unit_price");
     expect(thirdDelivery.body).toContain("ABC,13.50,15.00");
@@ -510,7 +520,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(beforeReversalSends);
-    await appendReply("<fourth-accept@example.net>", "We accept another AUD 299 comparison.");
+    await appendReply("<fourth-accept@example.net>", "We accept another AUD 299 comparison and its terms.");
     const fourth = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<fourth-accept@example.net>",
       before: "price,code\n15.00,ABC", after: "item,each\nABC,16.00" })).json();
     expect(fourth).toMatchObject({ amountCents: 29900 });

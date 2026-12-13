@@ -70,6 +70,7 @@ export type SalesAcceptance = OfferTerms & {
   orderId: string; leadId: string; replyId: string; acceptedAt: number;
   amountCents: number; scope: string; inputFingerprint: string | null; issuedAt: number | null;
   invoiceIdentity?: string | null; gstCents?: number | null;
+  quoteId: string | null; agreementText: string | null;
   contractJson?: string | null;
   sourceDigest?: string | null;
   currency: CatalogCurrency | null; version: AuditVersion | null;
@@ -191,6 +192,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id), "from" TEXT NOT NULL,
         text TEXT NOT NULL, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_reply_quotes (
+        replyId TEXT PRIMARY KEY REFERENCES sales_replies(id),
+        quoteId TEXT NOT NULL REFERENCES sales_messages(id), evidence TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_search_runs (
         day TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0
       );
@@ -247,6 +252,8 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
       const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all();
+      if (!orderColumns.some(column => column.name === "quoteId")) db.exec("ALTER TABLE sales_orders ADD COLUMN quoteId TEXT");
+      if (!orderColumns.some(column => column.name === "agreementText")) db.exec("ALTER TABLE sales_orders ADD COLUMN agreementText TEXT");
       if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");

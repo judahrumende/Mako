@@ -13,9 +13,10 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
+import { bindReplyQuote, offeredAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
-  salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
+  salesScope, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
 export {
@@ -131,10 +132,15 @@ export function closeSalesLead(id: string) {
 }
 
 export function draftSalesMail(id: string, subject: unknown, body: unknown, repeatOffer?: OfferTerms & { currency?: CatalogCurrency },
-  quote?: { currency: CatalogCurrency; version: AuditVersion; expiresAt: number }) {
+  quote?: { currency: CatalogCurrency; version: AuditVersion }) {
   const title = salesText(subject, "a subject", 150);
-  const content = salesText(body, "the message", 3000);
-    if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
+  const introduction = salesText(body, "the message", 3000);
+  if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
+  const currency = quote?.currency ?? repeatOffer?.currency ?? "USD";
+  const version = quote?.version ?? "standard";
+  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version);
+  const content = salesText(`${introduction}\n\nQuote valid until ${expiresOn} (UTC). Please reply to confirm the scope, price and terms below if you wish to proceed.\n\n${agreement.text}`, "the message including its terms", 3000);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
@@ -167,22 +173,19 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
       .run(messageId, id, threadSubject, content, Date.now(), reply?.id ?? enquiry?.id ?? null, repeatTerms,
-        repeatOffer ? "repeat" : "quote", quote?.currency ?? repeatOffer?.currency ?? null, quote?.version ?? null, quote?.expiresAt ?? null);
+        repeatOffer ? "repeat" : "quote", currency, version, Date.parse(expiresOn) + 86_400_000 - 1);
     return { id: messageId, leadId: id, subject: threadSubject, body: content };
   }).immediate());
 }
 
 export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
   const { lead, version } = withSales(db => ({ lead: requireLead(db, id), version: demandStore(db).current()?.offerVersion ?? "standard" }));
-  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
-  return draftSalesMail(id, "Supplier price-change audit", `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, undefined,
-    { currency, version, expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
+  return draftSalesMail(id, "Supplier price-change audit", `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, undefined,
+    { currency, version });
 }
 
 export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
-  const offer = salesOffers[terms.offer];
-  const description = terms.offer === "audit" ? "another supplier price-change audit" : `one prepaid monitoring month (${terms.period}, UTC)`;
-  return draftSalesMail(id, "Repeat supplier comparison", `Hello,\n\nThanks for your reply. We can offer ${description} for AUD $${offer.amountAud}. ${salesScope(terms.offer, currency)}\n\nPlease confirm the scope and price if you wish to proceed, and provide the fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, currency === "AUD" ? { ...terms, currency } : terms);
+  return draftSalesMail(id, "Repeat supplier comparison", "Hello,\n\nThanks for your reply. A repeat comparison requires fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.", currency === "AUD" ? { ...terms, currency } : terms);
 }
 
 export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
@@ -407,6 +410,7 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId">) {
     const content = salesText(reply.text.length > 7900 ? `${reply.text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : reply.text, "reply", 8000);
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
       .run(reply.id, leadId, reply.from, content, reply.receivedAt).changes;
+    if (inserted) bindReplyQuote(db, { ...reply, leadId, text: content });
     // A clear opt-out closes the contact immediately. No automated sends follow.
     if (inserted && /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(content)) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(lead.email, reply.receivedAt);

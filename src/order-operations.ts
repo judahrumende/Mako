@@ -9,6 +9,7 @@ import { JobStore, type Job } from "./state/jobs.js";
 import { audCents, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
+import { AgreementReview, requireReportAgreement, type ReportEvidence } from "./sales-agreement.js";
 import { openWorkspace } from "./agent/workspace.js";
 
 export const ordersUsage = "orders AGENT accept ORDER | issue FILE | invoice ORDER | confirm-payment ORDER STATEMENT_ID AUD YYYY-MM-DD | " +
@@ -126,7 +127,13 @@ export function reportJobPaymentActive(agent: string, jobId: string) {
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
     if (!hasTable(db, "bank_report_orders")) return false;
-    const order = db.prepare<[string], { amountCents: number }>("SELECT amountCents FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    const order = db.prepare<[string], ReportEvidence>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    try {
+      if (order) requireReportAgreement(agent, order);
+    } catch (error) {
+      if (error instanceof AgreementReview) return false;
+      throw error;
+    }
     return Boolean(order && readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents })));
   }) ?? false;
 }
@@ -275,7 +282,12 @@ export function orderOperations(agent: string) {
 
 async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext) {
   if (jobs.pauseReason() || !canRunUnattended(config)) return null;
-  for (const order of orders.list().filter(order => order.state === "paid")) orders.enqueue(order.id);
+  for (const order of orders.list().filter(order => order.state === "paid")) {
+    try { orders.enqueue(order.id); }
+    catch (error) {
+      if (!(error instanceof AgreementReview)) throw error;
+    }
+  }
   const delivery = connector();
   if (!delivery) return null;
   for (const order of orders.awaitingDelivery()) {

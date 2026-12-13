@@ -511,7 +511,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         field("Old price list", "before", { type: "file" }),
         field("New price list", "after", { type: "file" })),
         fieldGroup("Confirm customer approval",
-        field("The customer accepted the scope and price.", "approved", { type: "checkbox" }),
+        field("The buyer explicitly accepted the quoted scope, price and terms.", "approved", { type: "checkbox" }),
         field("Both exports use identical supplier, selected currency, and unit sizes.", "approvedFiles", { type: "checkbox" })),
       ], async values => {
         const selectedVersion = values.get("offerVersion") ?? version;
@@ -534,6 +534,12 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       const row = el("div", "sales-message ws-stack-small",
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${orderStage(report)}`));
+      if (accepted.agreementStatus === "legacy") {
+        row.append(el("p", "ws-meta", "No terms revision recorded. Review the original agreement."));
+      } else {
+        if (accepted.agreementStatus === "revised") row.append(el("p", "ws-meta", "Terms changed. Obtain renewed agreement before further work."));
+        row.append(disclosure("Accepted terms", el("p", "sales-message-text", accepted.agreementText)));
+      }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);

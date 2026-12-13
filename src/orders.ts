@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
 import { exactPayment } from "./payment-evidence.js";
+import { requireReportAgreement } from "./sales-agreement.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 
@@ -195,6 +196,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       if (payment?.state !== "paid") throw new Error("Confirm the bank payment before queuing.");
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
+        requireReportAgreement(agent, order);
         const jobId = jobs.enqueue(order.invoiceId, order.prompt, order.catalogArtifact ?? undefined);
         if (!jobId.trim()) throw new Error("The job store did not return a job ID.");
         db.prepare("UPDATE bank_report_orders SET jobId = ? WHERE id = ? AND jobId IS NULL").run(jobId, id);
@@ -206,6 +208,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   const prepareDelivery = db.transaction((id: string, connectorId: string, finance: ReturnType<typeof financeStore>) => {
     const order = requireOrder(id);
     if (paymentState(order, finance).state !== "paid") throw new Error("The invoice has no active bank payment.");
+    requireReportAgreement(agent, order);
     if (order.catalogArtifact !== null && order.artifact !== null && order.artifact !== order.catalogArtifact) {
       throw new Error("Pinned delivery does not match the verified catalog report.");
     }
