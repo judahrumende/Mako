@@ -505,7 +505,7 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
 }
 
 type PaidAction = Exclude<Pending, { kind: "send" | "read-charge" | "inbox-overrun" }>
-  | (Extract<Pending, { kind: "send" }> & { beforeSend: () => void });
+  | (Extract<Pending, { kind: "send" }> & { beforeSend: () => void | Promise<void> });
 
 async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: PaidAction,
   confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
@@ -524,17 +524,24 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
     else requireChiefDispatch("agentMail", cost);
   }
   checkAuthority();
-  const { data, chargeMills, execution } = await businessMcpCall(tool, args, account => withUsdReservation(businessSalesStatus, check => {
-    checkAuthority();
-    check(mills * 1_000_000);
-    if (pending.kind === "send") pending.beforeSend();
-    s[category].reservedMills += mills;
-    const started = Date.now();
-    s.unmatchedReservations.push({ reference, category, account, started, reservedMills: mills });
-    save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
-      pendingCost: { started, confirmedMills: null },
-      mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
-  }), s.mailbox?.id);
+  const { data, chargeMills, execution } = await businessMcpCall(tool, args, async account => {
+    if (pending.kind === "send") await pending.beforeSend();
+    const current = read();
+    if (current.pending) throw new Error("Review the unresolved business tool operation before spending again.");
+    requireBillingSpace(current);
+    if (current.unmatchedReservations.length >= reservationLimit) throw new Error("Match outstanding tool reservations before spending again.");
+    if (current.reservedMills + mills > current.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
+    withUsdReservation(businessSalesStatus, check => {
+      checkAuthority();
+      check(mills * 1_000_000);
+      current[category].reservedMills += mills;
+      const started = Date.now();
+      current.unmatchedReservations.push({ reference, category, account, started, reservedMills: mills });
+      save(lease, { ...current, reservedMills: current.reservedMills + mills, pending,
+        pendingCost: { started, confirmedMills: null },
+        mailboxName: pending.kind === "create" ? pending.name : current.mailboxName });
+    });
+  }, s.mailbox?.id);
   const latest = read();
   const reservation = latest.unmatchedReservations.find(entry => entry.reference === reference);
   if (!reservation) throw new Error("Missing tool reservation.");
@@ -857,7 +864,7 @@ function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: 
   return typeof item.text === "string" && normalize(item.text) === normalize(input.body);
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void }) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void; verifyBeforeSend?: () => Promise<void> }) {
   const mailbox = activeMailbox();
   if (mailbox.email !== input.sender) throw new Error("Use the approved sender mailbox.");
   const evidence = businessEvidence(mailbox.id);
@@ -867,7 +874,10 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { se
     ...common, message_id: input.replyId, to: input.to, reply_all: false,
   } : {
     ...common, to: [input.to], subject: input.subject,
-  }, { kind: "send", messageId: input.messageId, beforeSend: input.beforeSend, mills: costs.send }, data => {
+  }, { kind: "send", messageId: input.messageId, beforeSend: async () => {
+    await input.verifyBeforeSend?.();
+    input.beforeSend();
+  }, mills: costs.send }, data => {
     const response = object(data);
     if (!matchesReceipt(response, mailbox, input)) throw new Error("The sent conversation identity is unconfirmed.");
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };

@@ -200,7 +200,21 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       },
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
-    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) :
+    const threadId = draft.threadId;
+    const replyId = draft.remoteReplyId;
+    const verifyBusinessReply = account.kind === "mcp" && threadId && replyId ? async () => {
+      const currentParticipants = new Map<string, string>();
+      await readBusinessThread(lease, threadId, message => {
+        recordBusinessInbound(account.email, message);
+        if (!message.notice) currentParticipants.set(message.id, message.from);
+      });
+      const newerBuyerReply = Array.from(currentParticipants).some(([id, from]) => from === draft.to && !participants.has(id));
+      if (currentParticipants.get(replyId) !== draft.to || newerBuyerReply) {
+        throw new MandateError("A newer buyer reply arrived. Refresh the draft and approve its replacement before sending.");
+      }
+    } : undefined;
+    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId,
+      verifyBeforeSend: verifyBusinessReply }) :
       sendSalesMail({ ...outgoing, inspect(replies) {
         if (draft.threadId) for (const reply of replies) {
           recordSalesReply(draft.leadId, reply, { account: account.email, threadId: draft.threadId, mode: "withdrawals" });
