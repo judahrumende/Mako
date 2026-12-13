@@ -54,7 +54,11 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       expect(request.tools.some((tool: { function: { name: string } }) => tool.function.name === "sales_list")).toBe(true);
       expect(request.tools.some((tool: { function: { name: string } }) => tool.function.name === "draft_sales_message")).toBe(true);
       const tool = (name: string, args: object) => ({ id: `call-${modelTurns}`, type: "function", function: { name, arguments: JSON.stringify(args) } });
-      const response = modelTurns === 1 ? { tool_calls: [tool("sales_list", {})], content: "" } : modelTurns === 2
+      if (modelTurns === 2) expect(JSON.parse(request.messages.at(-1).content)).toMatchObject({
+        status: "local-preview", amountCents: 29900, sample: { label: "Synthetic example" },
+      });
+      const response = modelTurns === 1 ? { tool_calls: [tool("preview_supplier_audit", {})], content: "" }
+        : modelTurns === 2 ? { tool_calls: [tool("sales_list", {})], content: "" } : modelTurns === 3
         ? { tool_calls: [tool("draft_sales_message", {
           lead_id: JSON.parse(request.messages.at(-1).content)[0].id, subject: "Supplier price-change audit",
           body: "Hello, thank you for requesting the offer. We can compare two approved USD price lists for AUD $299, one supplier and matching units. Please reply if you would like to proceed, or tell us to stop contacting you.",
@@ -138,6 +142,10 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const sales = async () => (await actualFetch(`${origin}/api/sales`)).json();
+    const offer = await (await actualFetch(`${origin}/api/sales?offer=audit`)).json();
+    expect(offer.text).toContain("sku,unit_price");
+    expect(offer.text).toContain("Turnaround:");
+    expect(offer.text).toContain("Exclusions:");
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     const pageErrors: string[] = [];
@@ -199,14 +207,20 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Record permission" }).click();
     await page.getByRole("button", { name: "Prepare standard offer" }).waitFor();
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin);
-    expect(await work("chief-of-staff", true)).toMatchObject({ state: "succeeded" });
+    const review = await work("chief-of-staff", true);
+    expect(review.state).toBe("succeeded");
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
-    expect(modelTurns).toBe(3);
+    expect(modelTurns).toBe(4);
+    const job = await (await actualFetch(`${origin}/api/jobs/chief-of-staff/${review.jobId}`)).json();
+    expect(job.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Previewing the supplier audit" }),
+      expect.objectContaining({ label: "Reviewing sales records" }),
+    ]));
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Supplier price-change audit", { exact: true }).last().waitFor();
     const draft = (await sales()).leads[0].messages[0];
     expect(draft.state).toBe("draft");
-    expect(draft.body).toContain("Terms revision");
+    expect(draft.body).toContain(offer.text);
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     await page.getByLabel("Google OAuth client ID").fill("fixture-client");
