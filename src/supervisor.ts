@@ -23,15 +23,16 @@ import { fileWorkScope } from "./state/conversation-files.js";
 import { parseChiefModelSelection } from "./inference/chief-models.js";
 
 const recoverFirst = -1;
-type Candidate = { id: string; at: number; priority: number; kind: "chat" | "queue"; required: number };
+type Candidate = { id: string; at: number; priority: number; kind: "chat" | "queue"; required: number; ceiling: number };
 const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, config) => {
   const jobs = new JobStore(db, false);
   const { monetary, preferred } = approvedModelSpending(config);
   const paused = !!jobs.pauseReason();
   const running = !!jobs.running();
-  const deadlines = running ? [{ priority: 0, at: recoverFirst }] : paused ? [] : jobs.dispatchDeadlines();
+  const deadlines = running ? [{ priority: 0, at: recoverFirst, wait: 0 }] : paused ? [] :
+    jobs.dispatchDeadlines().map(entry => ({ priority: entry.priority, at: entry.at, wait: jobs.fundingWait(entry.id) }));
   const schedule = !running && !paused ? jobs.nextSchedule() : undefined;
-  if (schedule !== undefined) deadlines.push({ priority: 3, at: schedule });
+  if (schedule !== undefined) deadlines.push({ priority: 3, at: schedule, wait: 0 });
   const chat = hasConversationMessages(db) ? db.prepare<{ blocked: number },
     { at: number; expectedJobId: string; modelSelection: string | null }>(`
     SELECT CASE WHEN jobState='running' THEN ${recoverFirst} ELSE COALESCE(dueAt,0) END AS at, expectedJobId, modelSelection
@@ -41,9 +42,11 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   const selected = chat?.modelSelection ? parseChiefModelSelection(JSON.parse(chat.modelSelection)) : undefined;
   const chatProvider = selected?.provider ?? (chat && fileWorkScope(db, chat.expectedJobId) ? monetary?.provider : preferred);
   let required = 0;
+  let available = Infinity;
+  const ceiling = monetary?.provider === "openai" ? monetary.budget.maxRequestNanos : 0;
   if ((deadlines.length || chat) && !running && monetary) {
     if (monetary.provider === "openai") {
-      const available = Math.min(monetary.budget.maxRequestNanos, remainingMonthlyAllowance(db, monetary.budget));
+      available = Math.min(ceiling, remainingMonthlyAllowance(db, monetary.budget));
       required = available >= minimumReservationNanos ? minimumReservationNanos : Infinity;
     } else {
       const ceiling = config.unattended ? config.unattended.maxRequestNanos : 1;
@@ -55,7 +58,8 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   let committed: number | null;
   try { committed = monthlyCommitments(db, now); } catch { committed = null; }
   const expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
-  return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed,
+  return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
+    chatWait: chat ? jobs.fundingWait(chat.expectedJobId) : 0,
     provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
 }));
 
@@ -90,7 +94,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
       const row = read(id);
       const { deadlines, provider, running, chatAt, chatProvider } = row;
       committed += row.committed ?? Infinity;
-      function offer(kind: Candidate["kind"], model: ProviderId | undefined, at: number, priority: number) {
+      function offer(kind: Candidate["kind"], model: ProviderId | undefined, at: number, priority: number, wait: number) {
         const recovery = at === recoverFirst;
         if (model && !recovery) {
           const until = shared.get(model) ?? cooldownUntil(model, id);
@@ -101,13 +105,14 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
           }
         }
         const blocked = mandate && (!row.capped || model === "openai" && !mandate.terms.openAi);
-        const required = recovery || model === "chatgpt" ? 0 : blocked ? Infinity : row.required;
-        candidates.push({ id, kind, at, priority, required });
+        const needed = model === "openai" ? Math.max(row.required, Math.min(wait, row.ceiling)) : row.required;
+        const required = recovery || model === "chatgpt" ? 0 : blocked || needed > row.available ? Infinity : needed;
+        candidates.push({ id, kind, at, priority, required, ceiling: model === "openai" ? row.ceiling : required });
       }
-      if (mode === "dashboard" && chatAt != null) offer("chat", chatProvider, chatAt, chatAt === recoverFirst ? 0 : 2);
+      if (mode === "dashboard" && chatAt != null) offer("chat", chatProvider, chatAt, chatAt === recoverFirst ? 0 : 2, row.chatWait);
       if (!deadlines.length || !provider || (mode === "dashboard" && provider !== "openai")) continue;
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
-      for (const entry of deadlines) offer("queue", provider, entry.at, entry.priority);
+      for (const entry of deadlines) offer("queue", provider, entry.at, entry.priority, entry.wait);
     } catch {
       committed = Infinity;
       unavailable.push(id);
@@ -120,17 +125,26 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     catch { remaining = 0; }
   }
   let unfunded = false;
+  let counting = false;
   const offered = new Set<string>();
+  const queues = new Set<string>();
   const due = candidates.filter(job => job.at <= now)
     .sort((a, b) => a.priority - b.priority || a.at - b.at)
     .filter(job => {
       if (offered.has(job.id)) return false;
-      if (job.required > remaining) {
+      if (job.kind === "queue") {
+        if (queues.has(job.id)) return false;
+        queues.add(job.id);
+      }
+      // Counts can finish out of order. Only the first contender may use
+      // partial headroom, including while it is counting on a later tick.
+      if (job.required > remaining || job.required && counting && job.ceiling > remaining) {
         unfunded = true;
         return false;
       }
       offered.add(job.id);
-      remaining -= job.required;
+      counting ||= job.ceiling > 0;
+      remaining = Math.max(0, remaining - job.ceiling);
       return true;
     });
   publish([reason, limited && "Waiting for the provider rate limit to reset.",

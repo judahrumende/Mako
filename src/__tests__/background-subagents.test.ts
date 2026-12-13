@@ -9,6 +9,9 @@ import { submitAgentMessage, updateAgentConversation } from "../conversations/co
 import { agentDirectory, createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { JobStore } from "../state/jobs.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 const tasks = ["Prepare the invoice note.", "Prepare the supplier note.", "Review a third note."];
 const model = "z-ai/glm-5.3-flash-20260826";

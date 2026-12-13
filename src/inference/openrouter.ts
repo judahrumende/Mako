@@ -47,7 +47,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
   const budget = options.jobBudget;
   const ledger = new ProviderUsageLedger(db);
   const reserve = (id: string, purpose: string, requestedOutput: number, inputBytes: number) => ledger.reserve(() => {
-    options.beforeDispatch?.();
+    options.beforeDispatch?.("openrouter");
     requireModelAuthority("openrouter", requestCeilingNanos ?? lifetimeLimitNanos);
     const total = readUsage(db);
     const now = new Date().toISOString();
@@ -95,12 +95,18 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
     async chat(messages, { maxTokens = 2048, temperature, tools, purpose = "agent_turn", toolChoice, responseFormat } = {}) {
       if (!apiKey) throw new InferenceStop("auth", "No OpenRouter key configured for this agent.");
       if (options.verifyCap && !checkedKey) {
+        options.beforeDispatch?.("openrouter");
         const timeout = AbortSignal.timeout(10_000);
         const response = await transport(`${API}key`, {
           headers: { Authorization: `Bearer ${apiKey}` }, redirect: "error",
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         }).catch(() => { throw new InferenceStop("transport", "Could not check the OpenRouter key."); });
         if (!response.ok) {
+          if (response.status === 429) {
+            options.rateLimited?.("openrouter", response);
+            await response.body?.cancel();
+            throw new InferenceStop("budget", "OpenRouter key check throttled.", "definitive-throttle");
+          }
           await response.body?.cancel();
           throw new InferenceStop(response.status === 402 ? "budget" : "auth", "OpenRouter key check failed.");
         }

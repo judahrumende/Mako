@@ -14,6 +14,12 @@ export class InferenceStop extends Error {
 
 export class ProviderUnavailable extends InferenceStop {}
 
+export class ResourceWait extends InferenceStop {
+  constructor(message: string, readonly requiredNanos?: number, kind: "auth" | "budget" = "budget") {
+    super(kind, message);
+  }
+}
+
 export function requireModelAuthority(provider: "openai" | "openrouter", usdNanos: number) {
   try {
     if (provider === "openai") requireMandate("openAi", { usdNanos });
@@ -27,7 +33,7 @@ export function requireModelAuthority(provider: "openai" | "openrouter", usdNano
 export interface ProviderRequestContext {
   db: Database.Database;
   rateLimited?: (provider: "openai" | "chatgpt" | "openrouter", response: Response) => void;
-  beforeDispatch?: () => void;
+  beforeDispatch?: (provider: "openai" | "chatgpt" | "openrouter") => void;
   jobId?: string;
   jobBudget?: {
     maxCalls: number;

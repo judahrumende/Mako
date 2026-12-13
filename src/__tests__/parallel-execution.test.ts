@@ -11,6 +11,9 @@ import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { work } from "../agent/worker.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));

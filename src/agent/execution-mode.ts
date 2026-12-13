@@ -30,6 +30,13 @@ export function executionMode(dispatch: Dispatch, fileScope: FileWorkScope | und
     : { kind: "text", origin: dispatch.kind, selection };
 }
 
+export function executionProvider(policy: ApprovedModelSpending, mode: ExecutionMode) {
+  if (mode.kind === "queue") return policy.monetary?.provider;
+  if (mode.selection) return mode.selection.provider;
+  if (mode.kind === "conversation") return policy.monetary?.provider;
+  return mode.origin === "dashboard" ? reviewedJobProvider(policy) : policy.preferred;
+}
+
 export function admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, request }: {
   id: string;
   directory: string;
@@ -48,7 +55,7 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   }
   const reviewedJob = mode.kind === "text" && mode.origin === "dashboard";
   const bounded = mode.kind !== "text" || reviewedJob && Boolean(policy.monetary);
-  const providerId = selection?.provider ?? (reviewedJob ? reviewedJobProvider(policy) : bounded ? policy.monetary?.provider : policy.preferred);
+  const providerId = executionProvider(policy, mode);
   if (!providerId || bounded && providerId === "chatgpt") {
     throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
   }

@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
-import { InferenceStop } from "../inference/client.js";
-import { activeMandate, MandateError, remainingFleetUsdNanos, withUsdReservation } from "../operating-mandate.js";
+import { InferenceStop, ResourceWait } from "../inference/client.js";
+import { activeMandate, InsufficientHeadroom, MandateError, remainingFleetUsdNanos, withUsdReservation } from "../operating-mandate.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { providerCommitments } from "./provider-commitments.js";
 
@@ -99,7 +99,7 @@ export function remainingMonthlyAllowance(db: Database.Database, budget: Monthly
 export function checkMonthlySpendingReservation(db: Database.Database, budget: MonthlyBudget, reservationNanos = budget.maxRequestNanos): void {
   const totals = monthlySpendingTotals(db, budget.maxRequestNanos);
   if (totals.monthly + reservationNanos > budget.monthlyLimitNanos) {
-    throw new InferenceStop("budget", "OpenAI API monthly spending limit reached.");
+    throw new ResourceWait("OpenAI API monthly spending limit reached.", reservationNanos);
   }
   if (budget.approvedPlanLimitNanos !== undefined && totals.lifetime + reservationNanos > budget.approvedPlanLimitNanos) {
     throw new InferenceStop("budget", "OpenAI API approved business plan spending limit reached.");
@@ -288,6 +288,7 @@ export class ProviderUsageLedger {
       if (parallel) this.live.add(reservation.id);
       return value;
     } catch (error) {
+      if (error instanceof InsufficientHeadroom) throw new ResourceWait(error.message, error.requiredNanos, "auth");
       if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
       throw error;
     }

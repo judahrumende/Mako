@@ -3,7 +3,7 @@ import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus, textEvidence } from "./chatgpt-session.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, ResourceWait, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
@@ -119,6 +119,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
       ledger.assertResolved();
+      options.beforeDispatch?.(provider);
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { accessToken, model } = credential;
@@ -171,7 +172,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {
-        options.beforeDispatch?.();
+        options.beforeDispatch?.(provider);
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
         if (jobBudget && latest) {
@@ -189,6 +190,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           try {
             checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {
+            if (error instanceof ResourceWait) throw error;
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
             throw error;
           }

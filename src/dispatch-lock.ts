@@ -75,6 +75,27 @@ export async function withExecutionSlot<T>(directory: string, action: () => Prom
   }
 }
 
+// The parent already holds one fleet slot. Lend it while waiting for helpers;
+// only work that actually overlaps needs a second fleet slot.
+export function shareExecutionSlot(directory: string) {
+  let borrowed: Promise<void> | undefined;
+  return async function run<T>(action: () => Promise<T>): Promise<T> {
+    if (borrowed) {
+      const parallel = await withExecutionSlot(directory, async () => ({ value: await action() }));
+      if (parallel) return parallel.value;
+      while (borrowed) await borrowed;
+    }
+    let release!: () => void;
+    borrowed = new Promise(resolve => { release = resolve; });
+    try {
+      return await action();
+    } finally {
+      borrowed = undefined;
+      release();
+    }
+  };
+}
+
 export function withProviderAccount<T>(directory: string, mode: "read" | "write", action: () => Promise<T>): Promise<T | undefined> {
   return withDatabaseLock(directory, "provider-account", mode === "read" ? "DEFERRED" : "EXCLUSIVE", action);
 }

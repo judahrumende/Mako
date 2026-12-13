@@ -1,10 +1,10 @@
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
-import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
+import { executionCapacity, withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
-import { InferenceStop } from "../inference/client.js";
+import { InferenceStop, ResourceWait } from "../inference/client.js";
 import { cooldownUntil, recordCooldown } from "../inference/provider-cooldown.js";
 import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
@@ -12,7 +12,7 @@ import { openAiStatus } from "../inference/openai-session.js";
 import { type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
 import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
-import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
+import { executionMode, executionProvider, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused, requireExecutionHost } from "../state/fleet-state.js";
 import { isChief, transferredQueueRevision, tryTeamClaim, workerResponsibility } from "../team-ownership.js";
@@ -107,11 +107,15 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const now = Date.now();
       const supervised = dispatch.kind !== "queue";
       if (!supervised && fleetPaused()) return { state: "idle" };
-      if (!supervised && policy.monetary && cooldownUntil(policy.monetary.provider, id) > now) {
+      const supervisedId = dispatch.kind !== "queue" ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
+      const fileWork = supervisedId && dispatch.kind !== "dashboard" ? fileWorkScope(db.raw, supervisedId) : undefined;
+      const mode = executionMode(dispatch, fileWork);
+      const provider = executionProvider(policy, mode);
+      const existing = supervisedId && jobs.get(supervisedId);
+      if ((!existing || existing.state === "queued") && provider && cooldownUntil(provider, id) > now) {
         return { state: "busy", error: "Waiting for the provider rate limit to reset." };
       }
-      const workerJobId = dispatch.kind === "worker-chat" && !isChief(id, config)
-        ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
+      const workerJobId = dispatch.kind === "worker-chat" && !isChief(id, config) ? supervisedId : undefined;
       const delegatedTask = workerJobId ? delegatedWorkerTask(db.raw, workerJobId) : undefined;
       const currentAssignment = (jobId: string, firstAttempt: boolean) => {
         if (delegatedTask?.sender !== "Chief of Staff") return true;
@@ -120,7 +124,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         return firstAttempt && transferredQueueRevision(id, jobId, delegatedTask.delegationId) === current.revision;
       };
       const claimJob = () => dispatch.kind === "queue"
-        ? jobs.claimQueued(now, now + config.maxJobMs)
+        ? jobs.claimQueued(now, now + config.maxJobMs, policy.monetary?.provider === "openai" ? policy.monetary.budget.maxRequestNanos : undefined)
         : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
       const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? tryTeamClaim(() => {
         const queued = jobs.get(workerJobId);
@@ -190,16 +194,22 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
-        const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         if (delegatedTask !== undefined) {
           const reason = delegatedExecutionBlock(id, db.raw, delegatedTask.text);
           if (reason) throw new InferenceStop("budget", reason);
         }
-        const mode = executionMode(dispatch, fileWork);
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch: active,
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget,
+            beforeDispatch: provider => {
+              active();
+              const capacity = executionCapacity(fleet);
+              if (!capacity.limit) throw new ResourceWait(capacity.reason ?? "Waiting for host capacity.");
+              if (cooldownUntil(provider, id) > Date.now()) {
+                throw new ResourceWait("Waiting for the provider rate limit to reset.");
+              }
+            },
             rateLimited: (provider, response) => recordCooldown(provider, id, response),
             onText: jobActivity.textStream(supervised) } });
         if (mode.kind === "conversation") {
@@ -256,12 +266,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
-        const action = error instanceof InferenceStop && error.reason === "definitive-throttle" ? "retry"
+        const waiting = error instanceof ResourceWait;
+        const action = waiting ? "defer" : error instanceof InferenceStop && error.reason === "definitive-throttle" ? "retry"
           : kind === "auth" || kind === "budget" || kind === "usage"
           ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
-        const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },
-          supervised ? "fail" : action, config.maxJobRetries);
+        const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal",
+          requiredNanos: waiting ? error.requiredNanos : undefined },
+          supervised && (!waiting || dispatch.kind === "dashboard") ? "fail" : action, config.maxJobRetries);
         if (unattended && (state === "needs_review" || action === "pause")) {
           console.error(`Agent ${id} needs attention (${job.id}): ${description}`);
         }

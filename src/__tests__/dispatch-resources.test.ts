@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,11 +10,14 @@ import { privateWrite } from "../private-storage.js";
 import { jobAttempts } from "../state/provider-usage.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
+import { recordCooldown } from "../inference/provider-cooldown.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { workspaceActivity } from "../jobs/workspace-reads.js";
 import { dispatchQueue } from "../supervisor.js";
 import { work } from "../agent/worker.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { agentConversation } from "../conversations/history.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { orderOperations } from "../order-operations.js";
@@ -37,6 +43,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+it.each([false, true])("shares one slot between a parent and two helpers (background=%s)", async background => {
+  vi.mocked(os.freemem).mockReturnValue(256 * MiB);
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft.", openRouterKey: "fixture" });
+  setUnattended(directory, { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 10_000_000, maxRequestNanos: 1_000_000 });
+  const chat = randomUUID();
+  updateAgentConversation("alpha", { id: chat });
+  submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Review both.", workMode: "files" });
+  let active = 0;
+  let peak = 0;
+  let first = true;
+  vi.stubGlobal("fetch", async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    const calls = first ? ["First", "Second"].map(task => ({ id: randomUUID(), type: "function",
+      function: { name: "spawn_subagent", arguments: JSON.stringify({ title: task, task, background, fileAccess: "none" }) } })) : [];
+    first = false;
+    return Response.json({ id: randomUUID(), model: OPENROUTER_MODEL,
+      usage: { prompt_tokens: 20, completion_tokens: 10, cost: 0.000001 },
+      choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
+        message: calls.length ? { tool_calls: calls } : { content: "Completed." } }] });
+  });
+  await dispatchAgentMessage("alpha");
+  const message = agentConversation("alpha", chat).messages[0]!;
+  expect(message.state).toBe("succeeded");
+  expect(message.subagents.map(child => child.status)).toEqual(["succeeded", "succeeded"]);
+  expect(peak).toBe(1);
 });
 
 it("keeps unfunded work queued until the mandate and the agent both have room", async () => {
@@ -112,6 +147,31 @@ function connectFixture() {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
 }
 
+it("keeps the longest concurrent provider cooldown after both writers exit", async () => {
+  const entry = ["--import", "tsx", "--input-type=module", "-e"];
+  const child = spawn(process.execPath, [...entry, `
+    import fs from "node:fs";
+    import { recordCooldown } from "./src/inference/provider-cooldown.ts";
+    const rename = fs.renameSync;
+    fs.renameSync = (...args) => {
+      process.send("writing");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      rename(...args);
+    };
+    recordCooldown("openai", "alpha", new Response(null, { headers: { "Retry-After": "30" } }));
+  `], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const exit = once(child, "exit");
+  await once(child, "message");
+  const minimum = Date.now() + 120_000;
+  recordCooldown("openai", "beta", new Response(null, { headers: { "Retry-After": "120" } }));
+  expect(await exit).toEqual([0, null]);
+  const reopened = execFileSync(process.execPath, [...entry, `
+    import { cooldownUntil } from "./src/inference/provider-cooldown.ts";
+    console.log(cooldownUntil("openai", "gamma"));
+  `], { encoding: "utf8" });
+  expect(Number(reopened)).toBeGreaterThanOrEqual(minimum);
+});
+
 it("starts a settled report before a chat when the dashboard regains one slot", async () => {
   connectFixture();
   const id = "supplier";
@@ -153,6 +213,66 @@ it("starts a settled report before a chat when the dashboard regains one slot", 
   }
 });
 
+it("protects a slow report count from faster research and resumes after funding returns", async () => {
+  connectFixture();
+  const confirm = (expectedRevision: number, monthlyUsdCents: number) => confirmOperatingMandate({
+    confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 0, monthlyUsdCents, reserveAudCents: 0, growthPercent: 0 },
+  });
+  confirm(0, 500);
+  privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: true, allowanceMills: 5000,
+    reservedMills: 4998, reportedMills: 4998, unreportedReadCalls: 0,
+    mailbox: null, pending: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+  const ids = ["research", "supplier"];
+  for (const id of ids) await createConfiguredAgent({ id, name: id, instructions: id, provider: "openai" });
+  withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "032001", accountNumber: "123456" }));
+  const orders = orderOperations("supplier");
+  const invoice = await orders.issue({ id: "test-report", recipient: "buyer@example.net", optedIn: true,
+    amountAud: "12.50", prompt: "Compare unique exports." });
+  await orders.settle(invoice.id, { statementId: "test-bank", amountCents: 1250, receivedAt: Date.now() - 1000 });
+  const generated: string[] = [];
+  let release!: () => void;
+  const slowCount = new Promise<void>(resolve => { release = resolve; });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const report = String(init.body).includes("Compare unique exports.");
+    if (url.endsWith("/input_tokens")) {
+      if (report) await slowCount;
+      return Response.json({ input_tokens: 40 });
+    }
+    generated.push(report ? "report" : "research");
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: randomUUID(), model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Complete." }] }],
+    } })}\n\n`);
+  });
+  const queue = () => dispatchQueue(ids, "dashboard");
+  const runs = (await queue()).ids.map(id => work(id, true));
+  let next;
+  let staleDispatch;
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    next = await queue();
+    staleDispatch = await work("research", true);
+  } finally { release(); }
+  await Promise.all(runs);
+  expect(generated).toEqual(["report"]);
+  expect(next.ids).not.toContain("research");
+  expect(staleDispatch).toMatchObject({ state: "queued", jobId: "initial-review" });
+  const db = createDatabase(stateFile(path.join(home, "agents", "research")));
+  try {
+    expect(new JobStore(db.raw).pauseReason()).toBeUndefined();
+    expect(jobAttempts(db.raw, "initial-review")).toEqual([]);
+  } finally { db.close(); }
+  expect((await queue()).ids).not.toContain("research");
+  expect(workspaceActivity().dispatcher.reason).toMatch(/funding/i);
+  confirm(1, 1000);
+  expect((await queue()).ids).toContain("research");
+  expect(await work("research", true)).toMatchObject({ state: "succeeded", jobId: "initial-review" });
+  expect(generated).toEqual(["report", "research"]);
+});
+
 it("keeps the same queued job through a shared API cooldown, restart and an independent pause", async () => {
   connectFixture();
   const request = vi.fn(async () => new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
@@ -170,6 +290,8 @@ it("keeps the same queued job through a shared API cooldown, restart and an inde
   expect(await dispatchQueue(ids, "dashboard")).toMatchObject({ ids: [], chatIds: [] });
   expect(workspaceActivity().dispatcher.reason).toMatch(/rate limit/i);
   expect(await work("beta", true)).toMatchObject({ state: "busy" });
+  expect(await dispatchAgentMessage("beta")).toBe(false);
+  expect(await work("beta", false, { requestId: "846a192e-d2e8-4505-bc38-9c70920742cd", prompt: "Review." })).toMatchObject({ state: "busy" });
   expect(request).toHaveBeenCalledTimes(1);
   const db = createDatabase(stateFile(path.join(home, "agents", "alpha")));
   try {
@@ -182,6 +304,41 @@ it("keeps the same queued job through a shared API cooldown, restart and an inde
     expect(jobAttempts(db.raw, "initial-review")).toEqual([]);
     jobs.resume();
     expect((await dispatchQueue(ids, "supervisor")).ids).toEqual(["beta", "alpha"]);
+  } finally { db.close(); }
+});
+
+it("does not fall back to a cooling API after a subscription rejection", async () => {
+  connectFixture();
+  const request = vi.fn(async () => new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
+  vi.stubGlobal("fetch", request);
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft.", provider: "openai" });
+  await work("alpha", true);
+  const chat = "55783b6a-69ac-4acd-b171-52dd577155ff";
+  updateAgentConversation("alpha", { id: chat });
+  submitAgentMessage("alpha", chat, { id: "846a192e-d2e8-4505-bc38-9c70920742cf", text: "Review" });
+  await dispatchAgentMessage("alpha");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(agentConversation("alpha", chat).messages[0]?.state).toBe("queued");
+});
+
+it("holds a counted request if capacity disappears and still pauses for invalid credentials", async () => {
+  connectFixture();
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft.", provider: "openai" });
+  const request = vi.fn(async () => new Response(null, { status: 401 }));
+  request.mockImplementationOnce(async () => {
+    vi.mocked(os.freemem).mockReturnValue(32 * MiB);
+    return Response.json({ input_tokens: 40 });
+  });
+  vi.stubGlobal("fetch", request);
+  expect(await work("alpha", true)).toMatchObject({ state: "queued" });
+  expect(request).toHaveBeenCalledOnce();
+  vi.mocked(os.freemem).mockReturnValue(2048 * MiB);
+  expect((await dispatchQueue(["alpha"], "dashboard")).ids).toEqual(["alpha"]);
+  expect(await work("alpha", true)).toMatchObject({ state: "queued" });
+  const db = createDatabase(stateFile(directory));
+  try {
+    expect(new JobStore(db.raw).pauseReason()).toContain("401");
+    expect(jobAttempts(db.raw, "initial-review")).toEqual([]);
   } finally { db.close(); }
 });
 
