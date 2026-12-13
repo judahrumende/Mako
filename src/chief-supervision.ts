@@ -203,8 +203,16 @@ export function assessChiefSupervision(input: Comparison) {
       new Set(records.map(row => row.originJobId)).size !== records.length) {
     return insufficient("Each period needs the same volume and at least three independent assignment requests.");
   }
-  for (const metric of ["assignmentIdleMs", "reviewIdleMs", "assignmentRunMs", "reviewRunMs"] as const) {
-    const durations = (period: typeof baseline) => period.assignments.map(row => row.capacity[metric]).sort((a, b) => a - b);
+  const nonContentionTimes: ((row: Records[number]) => number)[] = [
+    row => row.capacity.assignmentIdleMs,
+    row => row.capacity.reviewIdleMs,
+    row => row.capacity.assignmentRunMs,
+    row => row.capacity.reviewRunMs,
+    row => row.assignmentWaitMs - row.capacity.assignmentBusyMs,
+    row => row.capacity.reviewIdleMs + row.capacity.reviewRunMs,
+  ];
+  for (const measure of nonContentionTimes) {
+    const durations = (period: typeof baseline) => period.assignments.map(measure).sort((a, b) => a - b);
     const prior = durations(baseline);
     if (prior[0] < 0 || recent.some(period => durations(period).some((ms, i) => ms < 0 || ms > prior[i]))) {
       return insufficient("Dispatch gaps or slower execution could explain the change.");
