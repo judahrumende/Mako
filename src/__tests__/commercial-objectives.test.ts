@@ -202,6 +202,32 @@ it("holds a review paused during token counting until the Owner resumes it", asy
   expect(requests).toHaveLength(1);
 });
 
+it("never resends an uncertain review after pause and resume", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  const provider = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ input_tokens: 40 }))
+    .mockRejectedValueOnce(new Error("Response lost"));
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "needs_review" });
+  setObjectiveStatus(plan.id, "paused");
+  setObjectiveStatus(plan.id, "active");
+  expect(admitObjective(plan.id)).toBe(jobId);
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(workspaceJob(chief, jobId)?.state).toBe("needs_review");
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
+it("does not dispatch a review that expired while paused", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  setObjectiveStatus(plan.id, "paused");
+  vi.spyOn(Date, "now").mockReturnValue(plan.deadline);
+  setObjectiveStatus(plan.id, "active");
+  expect(commercialObjectives()[0]).toMatchObject({ jobId, blocker: "expired" });
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "failed" });
+  expect(requests).toHaveLength(0);
+});
+
 it("withholds paused, stopped and expired work and rechecks queued reviews", async () => {
   recordObjective({ ...plan, id: "late", deadline: Date.now() });
   expect(commercialObjectives()[0]).toMatchObject({ blocker: "expired", nextEligibleAction: null });
