@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { activeMandate } from "./operating-mandate.js";
 import { growthCostFingerprint, netToolNanos, type growthCostSources } from "./growth-cost-sources.js";
-import { convertedCents, providerAllocations, providerId } from "./provider-allocations.js";
+import { convertedCents, providerAllocations, providerId, sourceHash } from "./provider-allocations.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -401,6 +401,7 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       if (worker.evidence && actualCents === worker.actualCents) return;
       const review = reconciliation();
       const charges = source?.usage.find(row => row.agent === agentId)?.charges;
+      const workerFingerprint = charges && sourceHash(JSON.stringify(charges));
       if (actualCents < worker.actualCents || charges?.some(row => row.creditNanos)) {
         if (!charges || !review?.usdRateCents || growthCostFingerprint(source) !== review.sourceFingerprint) {
           throw new Error("Reconcile the credited Worker charges first.");
@@ -413,17 +414,18 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
         }, 0);
         if (!total || total.net !== actualCents) throw new Error("Use the confirmed net Worker cost.");
         if (actualCents < worker.actualCents && worker.actualCents !== total.gross && worker.actualCents !== original) {
-          const prior = db.prepare<[string, number, string], { rate: number }>(`
+          const prior = db.prepare<[string, number, string | undefined, string], { rate: number }>(`
             SELECT json_extract(review,'$.usdRateCents') AS rate FROM worker_cost_adjustments
-            WHERE jobId=? AND totalCents=? AND json_extract(review,'$.sourceFingerprint')=? ORDER BY id DESC LIMIT 1
-          `).get(worker.jobId, worker.actualCents, review.sourceFingerprint);
+            WHERE jobId=? AND totalCents=? AND (json_extract(review,'$.workerFingerprint')=?
+              OR json_extract(review,'$.sourceFingerprint')=?) ORDER BY id DESC LIMIT 1
+          `).get(worker.jobId, worker.actualCents, workerFingerprint, review.sourceFingerprint);
           if (!prior || modelTotals(charges, prior.rate)?.net !== worker.actualCents) throw new Error("Use the confirmed net Worker cost.");
         }
       }
       if (actualCents !== worker.actualCents) {
         db.prepare(`INSERT INTO worker_cost_adjustments (jobId,totalCents,deltaCents,priorEvidence,evidence,review,at)
           VALUES (?,?,?,?,?,?,?)`).run(worker.jobId, actualCents, actualCents - worker.actualCents,
-          worker.evidence, evidence, review ? JSON.stringify(review) : null, Date.now());
+          worker.evidence, evidence, review ? JSON.stringify({ ...review, workerFingerprint }) : null, Date.now());
       }
       db.prepare("UPDATE growth_worker_commitments SET actualCents=?,evidence=? WHERE agentId=?")
         .run(actualCents, evidence, agentId);
