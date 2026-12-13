@@ -1016,7 +1016,9 @@ it("reviews the paid artifact and correction evidence without claiming delivery 
   await reports.prepareDelivery(key.orderId);
   await reports.recordDelivery(key.orderId, "receipt");
   await salesService({ action: "record-outcome", id: key.leadId, orderId: key.orderId, approved: true,
-    requestId: "price", kind: "correction", evidence: "Unit price on row 3 is wrong", minutes: 2 });
+    requestId: "price", kind: "correction", evidence: "Unit price on row 3 is wrong", minutes: 2,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
   recordGrowthReview();
   expect(chiefWork()?.outcome).toContain("Unit price on row 3 is wrong");
   expect(chiefWork()?.outcome).toContain(order.invoiceId);
