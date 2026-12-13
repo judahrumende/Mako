@@ -100,6 +100,11 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     });
     command(chief, () => {});
     const pinned = chiefConversations().conversations[0].id;
+    const roster = async () => (await fetch(`${origin}/api/agents?roster=alpha`)).json();
+    expect(await roster()).toMatchObject({ agents: expect.arrayContaining([
+      expect.objectContaining({ id: "alpha", role: "worker", managerId: chief }),
+      expect.objectContaining({ id: "north", role: "chief" }),
+    ]) });
     expect(await (await fetch(`${origin}/api/chief/promotion`)).json()).toMatchObject({ revision: 0 });
     expect((await post()).status).toBe(403);
     mandate(500, false);
@@ -119,6 +124,11 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     const promotion = await result.json();
     expect(promotion).toMatchObject({ principalId: chief, firstChief: "north", secondChief: "south" });
     expect(await (await post()).json()).toEqual(promotion);
+    expect(await roster()).toMatchObject({ agents: expect.arrayContaining([
+      expect.objectContaining({ id: chief, role: "principal" }),
+      expect.objectContaining({ id: "alpha", managerId: "north" }),
+      expect.objectContaining({ id: "beta", managerId: "south" }),
+    ]) });
     expect(await (await fetch(`${origin}/api/chief/conversations`)).json()).toMatchObject({
       promotion, conversations: [{ id: pinned }],
     });

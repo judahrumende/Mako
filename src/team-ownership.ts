@@ -101,6 +101,26 @@ export function workerResponsibility(workerId: string) {
   return ledger(false, db => responsibility(db, workerId)) ?? initialResponsibility(workerId);
 }
 
+export function teamDirectory() {
+  return ledger(false, db => {
+    const split = promotion(db);
+    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name=?");
+    const sole = exists.get("sole_manager") ? db.prepare<[], { managerId: string }>("SELECT managerId FROM sole_manager").get() : undefined;
+    const managers = new Map<string, string>();
+    if (split && sole && exists.get("retained_workers")) {
+      for (const { workerId } of db.prepare<[], { workerId: string }>("SELECT workerId FROM retained_workers").iterate()) {
+        managers.set(workerId, sole.managerId);
+      }
+    }
+    for (const { workerId, managerId } of db.prepare<[], Responsibility>(`
+      SELECT t.workerId,t.managerId,t.revision FROM transfers t
+      JOIN (SELECT MAX(revision) AS revision FROM transfers GROUP BY workerId) USING(revision)`).iterate()) {
+      managers.set(workerId, managerId);
+    }
+    return { promoted: !!split, defaultManager: split?.firstChief ?? sole?.managerId ?? original, managers };
+  }) ?? { promoted: false, defaultManager: original, managers: new Map<string, string>() };
+}
+
 function latestRevision(db: Database.Database) {
   return db.prepare<[], { revision: number | null }>("SELECT MAX(revision) AS revision FROM transfers").get()?.revision ?? 0;
 }

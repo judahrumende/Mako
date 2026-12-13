@@ -474,10 +474,31 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
       undated: (completed?.undated ?? 0) + (failed?.undated ?? 0), review: (byState("needs_review")?.count ?? 0) + usageReviewCount,
     };
     return { expiresAt, value: {
-      agentName, pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
+      agentName, teamChief: config.teamChief === true, avatar: config.avatar?.startsWith("data:") ? undefined : config.avatar,
+      pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
       review, scheduled, next, days, usageReviewCount, counts: totals,
     } };
   }));
+
+export function workspaceRoster() {
+  const ids = agentIds();
+  const activity = activityIndex(ids, Date.now());
+  const paused = fleetPaused();
+  return ids.map(id => {
+    try {
+      const { counts, agentName, avatar, pauseReason, next, usageReviewCount, teamChief } = activity(id);
+      const state = counts.running || counts.unconfirmed ? "running" : paused || pauseReason ? "paused"
+        : counts.queued || counts.scheduled ? "queued" : "idle";
+      return {
+        id, name: agentName, teamChief, avatar,
+        state, fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
+        attentionCount: counts.review, nextJobAt: next.length ? new Date(Math.min(...next.map(job => job.dueAt))).toISOString() : null,
+      };
+    } catch {
+      return { id, name: id, state: "unavailable" };
+    }
+  });
+}
 
 export function workspaceActivity(at?: number) {
   const checkedAt = at ?? Date.now();

@@ -14,7 +14,8 @@ import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { connectionCheckedAt, credentialStatus } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { parseProposalApproval, type ProposalApproval } from "../business-playbook.js";
-import { visibleJobPrompt } from "../jobs/workspace-reads.js";
+import { visibleJobPrompt, workspaceRoster } from "../jobs/workspace-reads.js";
+import { teamDirectory } from "../team-ownership.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { profileIdentity } from "./profile-identity.js";
@@ -243,6 +244,23 @@ async function summaryFor(id: string): Promise<{ agent: AgentSummary; finance: A
     };
     return { agent, finance: null };
   }
+}
+
+export async function getAgentRoster(requested: string) {
+  const roster = workspaceRoster();
+  const selected = requested || (roster.some(row => row.id === "chief-of-staff") ? "chief-of-staff" : roster[0]?.id);
+  let directory;
+  try { directory = teamDirectory(); }
+  catch { directory = null; }
+  const detail = selected && roster.some(row => row.id === selected) ? (await summaryFor(selected)).agent : null;
+  const agents = roster.map(({ teamChief, ...row }) => {
+    const agent = detail?.id === row.id ? detail : row;
+    if (row.id === "chief-of-staff") return { ...agent, role: directory?.promoted ? "principal" : "chief" };
+    if (teamChief === undefined) return { ...agent, role: "unknown" };
+    if (teamChief) return { ...agent, role: "chief" };
+    return { ...agent, role: "worker", managerId: directory && (directory.managers.get(row.id) ?? directory.defaultManager) };
+  });
+  return { agents, teamsUnavailable: !directory };
 }
 
 export async function getFleetOverview(): Promise<FleetOverview> {
