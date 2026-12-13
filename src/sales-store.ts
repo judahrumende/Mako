@@ -71,6 +71,7 @@ export type SalesAcceptance = OfferTerms & {
   amountCents: number; scope: string; inputFingerprint: string | null; issuedAt: number | null;
   invoiceIdentity?: string | null; gstCents?: number | null;
   contractJson?: string | null;
+  sourceDigest?: string | null;
   currency: CatalogCurrency | null; version: AuditVersion | null;
 };
 
@@ -253,6 +254,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
       const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all();
+      if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
+        db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");
+      }
       if (!orderColumns.some(column => column.name === "invoiceIdentity")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceIdentity TEXT");
       if (!orderColumns.some(column => column.name === "gstCents")) db.exec("ALTER TABLE sales_orders ADD COLUMN gstCents INTEGER");
       if (!orderColumns.some(column => column.name === "contractJson")) db.exec("ALTER TABLE sales_orders ADD COLUMN contractJson TEXT");

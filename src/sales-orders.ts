@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { ReportOrder } from "./orders.js";
+import { sameSupplierSource } from "./skills/supplier-export.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { withFinance } from "./manual-finance.js";
@@ -11,6 +12,7 @@ import {
 export function approvedSalesOrder(input: {
   id: string; replyId: string; approved: boolean; terms: OfferTerms;
   inputFingerprint: string; priorFingerprints: ReadonlyMap<string, string>;
+  sourceDigest: string;
   currency?: CatalogCurrency;
   contract?: SupplierContract;
   version?: AuditVersion;
@@ -33,9 +35,10 @@ export function approvedSalesOrder(input: {
     const existing = history.find(order => order.replyId === replyId);
     if (existing) {
       if (existing.offer !== terms.offer || existing.period !== terms.period ||
+          !sameSupplierSource(existing, input) ||
           existing.amountCents !== offer.amountCents || existing.currency !== (input.currency ?? "USD") || existing.version !== version ||
           JSON.stringify(supplierContract(existing.contractJson ? JSON.parse(existing.contractJson) : undefined)) !== JSON.stringify(contract) ||
-          (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId) ?? inputFingerprint) !== inputFingerprint) {
+          (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId)) !== inputFingerprint) {
         throw new Error("This reply already accepted an order with different terms or files.");
       }
       return { lead, acceptance: existing };
@@ -71,9 +74,9 @@ export function approvedSalesOrder(input: {
     const orderId = `sale-${digest(key).slice(0, 24)}`;
     const acceptance = { ...terms, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
-      contractJson: contract ? JSON.stringify(contract) : null };
-    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version)
-      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version)`).run(acceptance);
+      contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest };
+    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest)
+      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest)`).run(acceptance);
     const demand = demandStore(db);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
     const activeTest = demand.current();
@@ -91,10 +94,11 @@ function orderMessageId(db: Database.Database, order: SalesAcceptance, kind: "in
 
 function invoiceIdentity(amountCents: number, recipient: string, issuedAt: number) {
   const identity = withFinance(finance => finance.businessIdentity());
-  if (!identity) return { text: "", gstCents: null };
+  if (!identity) throw new Error("Resolve the trading identity checks in Billing before invoicing.");
   const tax = identity.gst === "registered-taxable";
   const gstCents = tax ? Math.round(amountCents / 11) : 0;
-  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${identity.name}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
+  const names = identity.tradingName ? `${identity.name}\nTrading as: ${identity.tradingName}` : identity.name;
+  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${names}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
 }
 
 export function salesTaxEvidence() {
@@ -135,10 +139,23 @@ export function salesMessageOrder(id: string) {
     WHERE m.id=? AND l.stage='invoiced' AND o.issuedAt IS NOT NULL`).get(id));
 }
 
+export function requireInvoiceIdentity(db: Database.Database, message: Message) {
+  const order = message.orderId && db.prepare<[string, string], SalesAcceptance>(
+    "SELECT * FROM sales_orders WHERE orderId=? AND leadId=? AND issuedAt IS NOT NULL").get(message.orderId, message.leadId);
+  const { email } = requireLead(db, message.leadId);
+  if (!order || !email) throw new Error("Review the invoice order and recipient.");
+  const identity = invoiceIdentity(order.amountCents, email, order.acceptedAt);
+  if (order.invoiceIdentity !== identity.text || order.gstCents !== identity.gstCents || !message.body.startsWith(identity.text)) {
+    throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
+  }
+  return order;
+}
+
 export function salesInvoiceDraft(id: string) {
   return withSales(db => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=? AND state='draft' AND orderId IS NOT NULL").get(id);
     if (!message || message.kind !== "invoice" || !message.orderId) throw new Error("Choose the unsent invoice draft.");
+    requireInvoiceIdentity(db, message);
     return { ...message, orderId: message.orderId };
   });
 }
@@ -173,15 +190,10 @@ export function salesMessageKind(id: string) {
 export function setSalesCardInvoice(id: string, checkout: { reference: string; url: string; amountCents: number }) {
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=? AND state='draft'").get(id);
-    const order = message?.orderId && db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=?").get(message.orderId);
-    if (!message || message.kind !== "invoice" || !order || order.amountCents !== checkout.amountCents) throw new Error("Checkout must match the unsent invoice.");
-    const lead = requireLead(db, order.leadId);
-    if (!lead.email) throw new Error("The approved customer is missing.");
-    const identity = order.invoiceIdentity && order.gstCents !== null ? { text: order.invoiceIdentity, gstCents: order.gstCents }
-      : invoiceIdentity(checkout.amountCents, lead.email, order.acceptedAt);
-    if (!identity.text || identity.gstCents === null || identity.gstCents === undefined) throw new Error("Confirm the business identity first.");
-    db.prepare("UPDATE sales_orders SET invoiceIdentity=?,gstCents=? WHERE orderId=?").run(identity.text, identity.gstCents, order.orderId);
-    const body = `${identity.text}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.`;
+    if (!message || message.kind !== "invoice") throw new Error("Choose the unsent invoice draft.");
+    const order = requireInvoiceIdentity(db, message);
+    if (order.amountCents !== checkout.amountCents) throw new Error("Checkout must match the unsent invoice.");
+    const body = `${order.invoiceIdentity}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.`;
     db.prepare("UPDATE sales_messages SET body=?,paymentRoute='card',cardReference=?,checkoutUrl=? WHERE id=? AND state='draft'")
       .run(body, checkout.reference, checkout.url, id);
     return { ...message, body, paymentRoute: "card", cardReference: checkout.reference, checkoutUrl: checkout.url };
@@ -220,7 +232,7 @@ export function draftSalesDelivery(id: string, orderId: string, recipient: strin
   }).immediate());
 }
 
-export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; artifact: string; evidence: string; contract?: SupplierContract }) {
+export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; sourceDigest: string; artifact: string; evidence: string; contract?: SupplierContract }) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
@@ -228,10 +240,12 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
       ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
     if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
-    const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string }>(
-      "SELECT messageId,artifact,evidence FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
+    const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string; sourceDigest: string | null }>(
+      "SELECT messageId,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
     if (existing) {
-      if (existing.artifact !== input.artifact || existing.evidence !== input.evidence) throw new Error("This correction already has different approved evidence.");
+      if (!sameSupplierSource(existing, input) || existing.artifact !== input.artifact || existing.evidence !== input.evidence) {
+        throw new Error("This correction already has different approved evidence.");
+      }
       return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(existing.messageId);
     }
     if (db.prepare(`SELECT 1 FROM sales_messages WHERE orderId=? AND kind='correction' AND state IN ('draft','sending','unconfirmed')`).get(order.orderId)) {
@@ -248,8 +262,8 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const body = `Here is the verified correction to order ${order.orderId}. The original report remains in your order history.\n${input.contract ? `Supplier: ${input.contract.supplier}\nPrice unit: ${input.contract.unit}\n` : ""}\n${csv}\n\nPlease review this corrected comparison and confirm whether the requested correction is resolved.`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'correction')")
       .run(id, lead.id, subject, body, Date.now(), order.orderId);
-    db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?)")
-      .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now());
+    db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?,?)")
+      .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now(), input.sourceDigest);
     return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
   }).immediate());
 }

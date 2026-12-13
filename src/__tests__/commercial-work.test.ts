@@ -4,9 +4,52 @@ import path from "node:path";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
+import { runCommercialPilot } from "../commercial-pilot-cli.js";
+import { commercialPilot } from "../commercial-pilot.js";
+import { openPilotLedger } from "../commercial-pilot-storage.js";
+import { compareSupplierExports } from "../skills/supplier-export.js";
 
 const before = "sku,unit_price\nABC-1,10.00\nOLD-1,4.00";
 const after = "sku,unit_price\nABC-1,12.50\nNEW-1,9.00";
+
+it("checks the original supplier files again when the pilot CLI reopens a saved quote", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-upload-"));
+  const oldHome = process.env.ARCHIPELAGO_HOME;
+  process.env.ARCHIPELAGO_HOME = home;
+  try {
+    const quote = path.join(home, "quote.json");
+    const old = path.join(home, "old.csv"), current = path.join(home, "new.csv");
+    const unsupported = path.join(home, "new.txt");
+    const terms = { id: "fixture", buyer: "Buyer", source: "Referral", mappingId: "sku",
+      scope: "Compare", priceCents: 29900, maxCostCents: 1000, kind: "audit", rail: "bank" } as const;
+    fs.writeFileSync(quote, JSON.stringify(terms));
+    fs.writeFileSync(old, before);
+    fs.writeFileSync(unsupported, after);
+    expect(() => runCommercialPilot(["open", quote, old, unsupported])).toThrow(/New file.*csv/);
+    fs.writeFileSync(current, after);
+    const open = () => runCommercialPilot(["open", quote, old, current]);
+    expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    fs.writeFileSync(current, after.replace("12.50", "12.5"));
+    expect(open).toThrow(/different terms or inputs/);
+    const legacy = { ...terms, id: "legacy" };
+    const db = openPilotLedger();
+    try {
+      commercialPilot(db).open(legacy, compareSupplierExports(before, after));
+    } finally {
+      db.close();
+    }
+    fs.writeFileSync(quote, JSON.stringify(legacy));
+    expect(open).toThrow(/review/i);
+    fs.writeFileSync(current, after);
+    expect(open).toThrow(/review/i);
+    expect(runCommercialPilot(["show", legacy.id])).toMatchObject({ prepared: true, invoiceRef: null });
+  } finally {
+    if (oldHome === undefined) delete process.env.ARCHIPELAGO_HOME;
+    else process.env.ARCHIPELAGO_HOME = oldHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 async function chooseFiles(page: Page, newPrices = after) {
   await page.getByLabel("Old price file").setInputFiles({
@@ -31,6 +74,9 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     const api = (body: unknown) => fetch(`${origin}/api/work`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
+    const unsupported = await api({ kind: "check-files", before, after, beforeName: "old.csv", afterName: "new.xls" });
+    expect(unsupported.status).toBe(400);
+    expect(await unsupported.json()).toMatchObject({ error: expect.stringMatching(/New file.*csv/) });
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -46,6 +92,12 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByText("View all differences", { exact: true }).click();
       expect(await page.getByRole("row").filter({ hasText: "ABC-1" }).textContent()).toContain("$12.50");
       expect(fs.readdirSync(home, { recursive: true })).not.toContain("commercial-pilot.db");
+      const unnamed = await api({ kind: "open", draftRevision: 0, approvedFiles: true, before, after,
+        quote: { id: "unnamed", kind: "audit", buyer: "Buyer", source: "Referral", mappingId: "sku",
+          scope: "Compare", rail: "bank", priceCents: 29900, maxCostCents: 1000 } });
+      expect(unnamed.status).toBe(400);
+      expect(await unnamed.json()).toMatchObject({ error: expect.stringMatching(/Old file.*name/) });
+      expect((await (await fetch(`${origin}/api/work`)).json()).orders).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
       await page.goto(`${origin}/#revenue-goals`);
