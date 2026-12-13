@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MandateError } from "../operating-mandate.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -318,7 +319,7 @@ export async function recoverBusinessKey(key: string, execution: Execution) {
   privateWrite(storage, JSON.stringify(replacement));
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, inboxId?: string) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: () => void, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   let saved: Connection | undefined;
   let rejected = false;
@@ -333,11 +334,13 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
           (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
         throw new Error("Invalid business MCP arguments.");
       }
+      beforeDispatch();
       const started = Date.now();
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
       return providerData(result, current, started);
     }, () => { rejected = true; });
-  } catch {
+  } catch (error) {
+    if (error instanceof MandateError) throw error;
     if (saved && rejected) projectFailure(saved, inboxId, true);
     else if (saved && tool === "TAVILY_SEARCH") businessEvidence(undefined, saved)?.record("unavailable");
     else if (saved && inboxId) businessEvidence(inboxId, saved)?.record("unavailable", "Mail request");

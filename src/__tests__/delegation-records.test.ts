@@ -17,6 +17,9 @@ import { JobStore } from "../state/jobs.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { sessionInactivityMs } from "../conversations/work-sessions.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { work } from "../agent/worker.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const chief = "chief-of-staff";
 let home: string;
@@ -36,11 +39,12 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
 });
 
-function assign(task: string, conversationId = chat) {
+function assign(task: string, conversationId = chat, worker = "alpha") {
   const id = randomUUID();
   submitAgentMessage(chief, conversationId, { id, text: task, workMode: "files" });
   return withConversationAgent(chief, db => {
@@ -51,15 +55,41 @@ function assign(task: string, conversationId = chat) {
     if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
     const claim = receipt.job;
     const scope = fileWorkScope(db, claim.id)!;
-    const assignment = delegateWork(db, scope, "alpha", task, () => jobs.markEffect(claim));
+    const assignment = delegateWork(db, scope, worker, task, () => jobs.markEffect(claim));
     expect(assignment.state).toBe("queued");
-    expect(delegateWork(db, scope, "alpha", task, () => {
+    expect(delegateWork(db, scope, worker, task, () => {
       throw new Error("An accepted assignment must not run its effect twice.");
     }).id).toBe(assignment.id);
     jobs.complete(claim, "Assignment accepted.");
     return assignment;
   });
 }
+
+it("stops a delegated generation when Team authority changes during token counting", async () => {
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  privateWrite("chatgpt-session.json", JSON.stringify({
+    clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
+    refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+    refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+  }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+  await createConfiguredAgent({ id: "beta", name: "Beta", instructions: "Draft locally.", provider: "openai" });
+  const assignment = assign("Draft checklist.", chat, "beta");
+  const prompt = withConversationAgent("beta", db => new JobStore(db).get(assignment.workerJobId)!.prompt);
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(String(url));
+    if (!String(url).endsWith("/input_tokens")) return new Response(null, { status: 403 });
+    confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+      terms: { research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
+        openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+        monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30 } });
+    return Response.json({ input_tokens: 40 });
+  });
+  const result = await work("beta", false, { kind: "worker-chat", requestId: assignment.workerMessageId, prompt });
+  expect(result.error).toMatch(/revision 1.*Manage exclusive Teams/);
+  expect(requests).toEqual(["https://api.openai.com/v1/responses/input_tokens"]);
+});
 
 it("links a Worker’s delegation to the originating Chief job without mixing in fleet commentary", () => {
   const assignment = assign("Research Acme suppliers.");

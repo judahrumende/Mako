@@ -10,6 +10,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { issueDashboardOrder, runOrders } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -22,7 +23,7 @@ async function close(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
 }
 
-it("delegates real routine work, links both chats and returns an actual Worker result after restart", async () => {
+it.each(["restart", "revocation"])("delegates real routine work and tracks the Worker after %s", async scenario => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "delegation-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -42,6 +43,9 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     });
     const calls = firstChief ? [call("alpha"), call("alpha"), call("beta"), call("gamma")] : [];
     if (worker) await hold;
+    if (worker && scenario === "revocation" && !raw.includes('"role":"tool"')) {
+      calls.push({ id: randomUUID(), type: "function", function: { name: "list_files", arguments: '{"path":"."}' } });
+    }
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({
       id: `delegation-fixture-${requests.length}`, model: "z-ai/glm-5.3-flash-20260826",
@@ -109,6 +113,17 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     expect(JSON.parse(workerRequest).messages.at(-1).content).toContain(task);
     expect(workerRequest).not.toContain("Beta private role");
     expect(workerRequest).not.toContain('"name":"delegate_work"');
+    if (scenario === "revocation") {
+      confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+        terms: { research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
+          openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+          monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30 } });
+      release();
+      await expect.poll(async () => (await read(workerPath)).messages[0].error, { timeout: 5000 })
+        .toMatch(/mandate revision 1.*Manage exclusive Teams/);
+      expect(requests.filter(raw => raw.includes("You are Alpha."))).toHaveLength(1);
+      return;
+    }
     await page.getByRole("link", { name: "View Alpha conversation" }).click();
     await page.getByText(/^Chief of Staff ·/).first().waitFor();
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();

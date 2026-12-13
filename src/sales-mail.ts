@@ -444,7 +444,7 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   return { id: data.id, threadId: data.threadId };
 }
 
-export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; threadId: string }> {
+export async function sendSalesMail(input: OutgoingMail & { beforeSend: () => void }): Promise<{ id: string; threadId: string }> {
   const id = validateOutgoingMail(input);
   const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId, "metadata");
   const saved = await access();
@@ -458,6 +458,7 @@ export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; 
     const reference = messageId(prior);
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
+  input.beforeSend();
   try {
     return await postMail(saved, input, headers);
   } catch {

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
-import { fleetDirectory } from "./local-config.js";
+import { agentDirectory, agentIds, fleetDirectory } from "./fleet-paths.js";
+import { monthlyCommitments } from "./state/provider-commitments.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -31,7 +32,7 @@ const originalPolicy = {
   ],
 };
 
-const policy = {
+const recordedPolicy = {
   policyVersion: 2,
   fields: {
     ...originalPolicy.fields,
@@ -55,6 +56,15 @@ const policy = {
   ],
 };
 
+const policy = {
+  ...recordedPolicy,
+  policyVersion: 3,
+  restrictions: [
+    "These choices restrict queued and future actions across the fleet. Existing approvals and tighter limits still apply. Confirmation does not enable tools, start work or move money.",
+    ...recordedPolicy.restrictions.slice(1),
+  ],
+};
+
 type Fields = typeof policy.fields;
 export type MandateTerms = { [K in keyof Fields]: Fields[K]["options"][number] };
 type Decision = { revision: number; confirmedAt: number; policyVersion: number; terms: MandateTerms };
@@ -74,7 +84,7 @@ function decisions(db: Database.Database) {
   return db.prepare<[], Omit<Decision, "terms"> & { terms: string }>(
     "SELECT revision, confirmedAt, policyVersion, terms FROM decisions ORDER BY revision DESC",
   ).all().map((row, index, rows) => {
-    const definition = [originalPolicy, policy].find(candidate => candidate.policyVersion === row.policyVersion);
+    const definition = [originalPolicy, recordedPolicy, policy].find(candidate => candidate.policyVersion === row.policyVersion);
     if (!definition) throw new Error("Unknown mandate policy.");
     if (row.revision !== rows.length - index || !Number.isSafeInteger(row.confirmedAt) ||
         row.confirmedAt <= 0 || !Number.isFinite(new Date(row.confirmedAt).getTime())) {
@@ -97,6 +107,95 @@ export function operatingMandate() {
   } finally {
     db.close();
   }
+}
+
+type Permission = { [K in keyof MandateTerms]: MandateTerms[K] extends boolean ? K : never }[keyof MandateTerms];
+type Requirement = Exclude<Permission, "inboundOnly"> | "outboundContact"
+  | { auditCents: number }
+  | { usdNanos: number }
+  | { growthCommittedCents: number; growthAllocationCents: number }
+  | { monthlyAudCents: number; remainingCashCents: number };
+
+function blockedField(terms: MandateTerms, requirement: Requirement): keyof MandateTerms | undefined {
+  if (requirement === "outboundContact") return terms.inboundOnly ? "inboundOnly" : undefined;
+  if (typeof requirement === "string") return terms[requirement] ? undefined : requirement;
+  if ("auditCents" in requirement) {
+    return terms.supplierAudits && requirement.auditCents === 29_900 ? undefined : "supplierAudits";
+  }
+  if ("usdNanos" in requirement) {
+    return requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000 ? undefined : "monthlyUsdCents";
+  }
+  if ("growthCommittedCents" in requirement) {
+    return requirement.growthCommittedCents > requirement.growthAllocationCents ? "growthPercent" : undefined;
+  }
+  if (requirement.monthlyAudCents > terms.monthlyAudCents) return "monthlyAudCents";
+  if (requirement.remainingCashCents < terms.reserveAudCents) return "reserveAudCents";
+}
+
+export function activeMandate() {
+  try {
+    const current = operatingMandate().current;
+    return current && current.policyVersion >= 3 ? current : null;
+  } catch {
+    throw new MandateError("The operating mandate could not be verified. Check the saved policy before dispatch.", 503);
+  }
+}
+
+export function requireMandate(...requirements: Requirement[]) {
+  const current = activeMandate();
+  if (!current) return;
+  for (const requirement of requirements) {
+    const key = blockedField(current.terms, requirement);
+    if (key) throw new MandateError(`The operating mandate revision ${current.revision} blocks this action. Review "${current.fields[key].label}".`, 403);
+  }
+}
+
+type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
+
+function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
+  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
+  const now = Date.now();
+  let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
+  if (current) nanos += monthlyCommitments(current, now);
+  for (const id of agentIds()) {
+    const file = path.join(agentDirectory(id), "state.db");
+    if (current?.name === file) continue;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid agent ledger.");
+    const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+    try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
+  }
+  return nanos;
+}
+
+export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number | null) => void) => T,
+  current?: Database.Database): T {
+  if (!activeMandate()) return reserve(() => {});
+  const db = new Database(file(), { fileMustExist: true });
+  try {
+    return db.transaction(() => {
+      const [decision] = decisions(db);
+      return reserve(nanos => {
+        let total;
+        try {
+          if (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0) throw new Error("Unverified reservation.");
+          total = monthlyUsdCommitments(business(), current) + nanos;
+        } catch {
+          throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
+        }
+        if (!Number.isSafeInteger(total) || total > decision.terms.monthlyUsdCents * 10_000_000) {
+          throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
+        }
+      });
+    }).immediate();
+  } finally { db.close(); }
+}
+
+type SalesContact = { inbound: boolean; auditCents: number };
+
+export function requireSalesContact(contact: SalesContact) {
+  if (contact.inbound) requireMandate("customerReplies", contact);
+  else requireMandate("customerReplies", contact, "outboundContact");
 }
 
 export function confirmOperatingMandate(input: unknown) {

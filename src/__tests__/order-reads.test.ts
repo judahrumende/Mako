@@ -8,6 +8,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, stateFile } from "../local-config.js";
 import { reportJobPaymentActive, runOrders, orderOperations } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const agent = "chief-of-staff";
 const bank = { name: "Fixture Business", bsb: "032001", accountNumber: "123456" };
@@ -54,6 +55,22 @@ function exec(file: string, sql: string) {
   const db = new Database(file);
   try { db.exec(sql); } finally { db.close(); }
 }
+
+it("rechecks supplier authority on a settled queued audit without reversing the receipt", async () => {
+  withFinance(finance => finance.saveBank(bank));
+  const orders = orderOperations(agent);
+  const invoice = await orders.issue({ id: "fixture-order", recipient: "buyer@example.net", optedIn: true,
+    amountAud: "299", prompt: "Compare exports.",
+    catalog: { before: '{"SKU":100}', after: '{"SKU":200}', maxDirectCostAud: "1.00" } });
+  await orders.settle(invoice.id, { statementId: "bank", amountCents: 29900, receivedAt: Date.now() - 1000 });
+  expect(reportJobPaymentActive(agent, invoice.invoiceId, "execution")).toBe(true);
+  confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+    terms: { research: false, supplierAudits: false, manageTeams: false, customerReplies: true,
+      openAi: false, tavily: false, agentMail: false, inboundOnly: false,
+      monthlyAudCents: 1000, monthlyUsdCents: 0, reserveAudCents: 0, growthPercent: 0 } });
+  expect(() => reportJobPaymentActive(agent, invoice.invoiceId, "execution")).toThrow(/revision 1.*supplier audits/);
+  expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
+});
 
 it("reads missing reports through the CLI and dashboard without creating any databases", async () => {
   await expect(runOrders(agent, ["list"])).resolves.toEqual([]);

@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs, type ReportDelivery } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const terms = {
   id: "report-001", optedIn: true, recipient: "fixture-customer", amountAud: "12.50",
@@ -85,6 +86,38 @@ it("survives a lost enqueue reply and rejects a duplicate bank receipt across ag
     betaDb.close();
   }
   expect(withFinance(finance => finance.budget()).revenueCents).toBe(1250);
+});
+
+it("retains settlement but stops newly prohibited audit work and delivery after restart", async () => {
+  const revise = (supplierAudits: boolean) => {
+    const { policyVersion, current } = operatingMandate();
+    confirmOperatingMandate({ policyVersion, confirm: true, expectedRevision: current?.revision ?? 0,
+      terms: { research: false, supplierAudits, manageTeams: false, customerReplies: true,
+        openAi: false, tavily: false, agentMail: false, inboundOnly: false,
+        monthlyAudCents: 1000, monthlyUsdCents: 0, reserveAudCents: 0, growthPercent: 0 } });
+  };
+  const invoice = orders.create({ ...terms, amountAud: "299.00", catalog });
+  revise(false);
+  expect(orders.settle(terms.id, { ...payment, amountCents: invoice.amountCents }))
+    .toMatchObject({ state: "paid", blocker: expect.stringMatching(/mandate revision 1/) });
+  expect(orders.get(terms.id)?.state).toBe("paid");
+  expect(jobRows.size).toBe(0);
+  revise(true);
+  orders.enqueue(terms.id);
+  revise(false);
+  reopen();
+  const received: string[] = [];
+  const connector: ReportDelivery = { mode: "idempotent", id: "fixture", async deliver(input) {
+    received.push(input.recipient);
+    return { receipt: "fixture-receipt" };
+  } };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow(/mandate revision 3.*supplier audits/);
+  expect(received).toEqual([]);
+  revise(true);
+  await orders.deliver(terms.id, connector);
+  revise(false);
+  expect((await orders.deliver(terms.id, connector)).state).toBe("delivered");
+  expect(received).toEqual(["fixture-customer"]);
 });
 
 it("blocks delivery without a successful valid artifact and recovers a lost receipt without sending again", async () => {

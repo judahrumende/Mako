@@ -1,4 +1,5 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
@@ -159,6 +160,7 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   assertSalesLease(lease);
   const settings = braveSearchSettings();
   if (!settings?.enabled) throw new Error("Brave sales discovery is not enabled.");
+  requireMandate("research");
   let results: unknown[];
   try {
     results = await observedSearch(settings.key, query, 8);
@@ -200,10 +202,11 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   let settings: SearchSettings | undefined;
   let unavailable: string | undefined;
   try {
+    requireMandate("research");
     settings = braveSearchSettings();
     if (!settings) unavailable = "Brave Search is disconnected. Connect it in the workspace.";
-  } catch {
-    unavailable = "Brave Search connection is unavailable. Reconnect it in the workspace.";
+  } catch (error) {
+    unavailable = error instanceof MandateError ? error.message : "Brave Search connection is unavailable. Reconnect it in the workspace.";
   }
   const reservation = reserveResearch(scope, query, unavailable, subagentId);
   const searchId = Number(reservation.id);
