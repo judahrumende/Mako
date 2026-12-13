@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { mock } from "node:test";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
 
@@ -17,21 +18,23 @@ try {
     const db = createDatabase(stateFile(await initializeAgent(id, "Local fixture.")));
     try { new JobStore(db.raw).enqueue("Draft.", Date.now() - 420_000); } finally { db.close(); }
   }
-  const now = Date.now;
+  await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium);
   os.freemem = () => 256 * 1024 ** 2;
   const space = fs.statfsSync(fixture.fleet);
   fs.statfsSync = () => ({ ...space, bavail: 4096, bsize: 1024 ** 2 });
-  const end = now();
+  const end = Date.now();
+  const scanClock = mock.method(performance, "now", () => 0);
+  const clock = mock.method(Date, "now", () => end);
   try {
     for (let at = end - 300_000; at <= end; at += 10_000) {
-      Date.now = () => at;
+      clock.mock.mockImplementation(() => at);
       await dispatchQueue(ids, "supervisor");
     }
-  } finally { Date.now = now; }
+  } finally { scanClock.mock.restore(); }
   const origin = await fixture.listen(createDashboardServer());
-  await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium);
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
   const page = await context.newPage();
+  await page.clock.setFixedTime(end);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   for (const path of ["/", "/live"]) {
@@ -69,4 +72,7 @@ try {
     console.log(path, "provider cooldown suppressed advice");
   }
   assert.deepEqual(errors, []);
-} finally { await fixture.dispose(); }
+} finally {
+  mock.restoreAll();
+  await fixture.dispose();
+}
