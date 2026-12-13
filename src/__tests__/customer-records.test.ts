@@ -7,7 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { dispatchQueue } from "../supervisor.js";
 import { work } from "../agent/worker.js";
-import { withFinance } from "../manual-finance.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { growthAccounting } from "../growth-accounting.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService, salesTick } from "../dashboard/sales-service.js";
 import { chiefWork } from "../commerce/objectives.js";
@@ -17,8 +18,10 @@ import {
 } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
-import { growthService, recordGrowthReview } from "../commerce/growth-service.js";
+import { growthService, growthWorkerActive, recordGrowthReview } from "../commerce/growth-service.js";
 import { workspaceJobs, workspaceJob } from "../jobs/workspace-reads.js";
+import { financePosition } from "../finance-position.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
 
 let home: string;
@@ -772,6 +775,92 @@ it("reviews the paid artifact and correction evidence without claiming delivery 
   expect(chiefWork()?.outcome).toContain(order.invoiceId);
   expect(chiefWork()?.outcome).toContain("No message was sent");
   expect(salesLead(key.leadId).messages.filter(row => row.state === "sent")).toHaveLength(1);
+});
+
+async function paidReport(billed: string) {
+  const agent = "chief-of-staff";
+  withFinance(finance => finance.saveBudget({ seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+  const { key } = await issue("alpha");
+  const reports = orderOperations(agent);
+  const { invoiceId } = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  if (billed === "worker") {
+    await createConfiguredAgent({ id: billed, name: "Worker", instructions: "Check.", openRouterKey: "fixture",
+      businessAssignment: { method: 1, plan: 3, revision: "2026-12-05.1", procedure: "Check the paid report.",
+        lessons: [], workerCapUsdCents: 100 } });
+    withFinanceDatabase(db => growthAccounting(db).reserveWorker("job", billed, invoiceId, 150));
+  }
+  const db = new Database(stateFile(agentDirectory(billed)));
+  try {
+    db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('charge',?,'agent_turn','fixture','actual',1000000000,?,'fixture')`).run(new Date().toISOString(), invoiceId);
+  } finally { db.close(); }
+  return { reports, key, invoiceId, agent };
+}
+
+it("denies an exhausted Worker execution after FX and credit corrections before acceptance", async () => {
+  await paidReport("worker");
+  const cost = (actualCents: number) => growthService({ action: "worker-cost", approved: true, jobId: "job",
+    agentId: "worker", actualCents, evidence: "Worker statement" });
+  const review = (usdRateCents: number) => growthService({ action: "reconcile", approved: true,
+    evidence: "Statement", usdRateCents, cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  expect(growthWorkerActive("worker")).toBe(true);
+  cost(150);
+  review(150);
+  expect(growthWorkerActive("worker")).toBe(false);
+  review(140);
+  cost(140);
+  expect(financePosition()).toMatchObject({ expensesCents: 140, commitmentsCents: 10 });
+  expect(growthWorkerActive("worker")).toBe(false);
+  const denied = (requestId: string) => expect(work("worker", false, { requestId, prompt: "Check the report." }))
+    .resolves.toMatchObject({ state: "failed", error: expect.stringMatching(/assigned funded work/) });
+  await denied("after-fx");
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(140);
+  cost(112);
+  await denied("after-credit");
+  expect(financePosition()).toMatchObject({ expensesCents: 112, commitmentsCents: 38,
+    providerExpenses: { models: [{ agent: "worker", attemptId: "charge" }] } });
+});
+
+it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receives a credit on an accepted report", async billed => {
+  const { reports, key, invoiceId, agent } = await paidReport(billed);
+  await reports.prepareDelivery(key.orderId);
+  await reports.recordDelivery(key.orderId, "receipt");
+  const acceptance = { action: "accept", id: key.orderId, customerId: "alpha", approved: true,
+    deliveryCostCents: billed === "worker" ? 150 : 200, evidence: "Buyer accepted" };
+  growthService(acceptance);
+  const review = (cashExpensesCents: number) => growthService({ action: "reconcile", approved: true,
+    evidence: "Statement", usdRateCents: 150, cashExpensesCents, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const allocate = (sourceId: string, amountCents: number, target = invoiceId, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, sourceId, category, target, amountCents, evidence: "Receipt" });
+  const workerCost = (actualCents: number) => growthService({ action: "worker-cost", approved: true, jobId: "job",
+    agentId: billed, actualCents, evidence: "Worker statement" });
+  if (billed === "worker") workerCost(150);
+  review(billed === "worker" ? 0 : 200);
+  if (billed === agent) allocate(`provider:${agent}:charge`, 150);
+  allocate("time", 0, invoiceId, "labor");
+  allocate("ads", 0, `acquisition:${invoiceId}`);
+  await agentOperation(billed, "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  if (billed === "worker") {
+    review(0);
+    workerCost(120);
+  } else {
+    review(120);
+    allocate(`provider:${agent}:charge`, 120);
+    expect(financePosition()).toMatchObject({ expensesCents: 170, results: { profitCents: null } });
+    review(170);
+    allocate("other", 50);
+  }
+  const net = billed === "worker" ? 120 : 170;
+  growthService(acceptance);
+  expect(() => growthService({ ...acceptance, deliveryCostCents: net })).toThrow(/different recorded acceptance/);
+  expect(growthService()).toMatchObject({ economics: [{ directCostCents: net }] });
+  expect(financePosition()).toMatchObject({ expensesCents: net, results: { profitCents: 29900 - net,
+    orders: [{ deliveryCents: net, contributionCents: 29900 - net }] } });
+  await reports.reverse(key.orderId, "Refund");
+  expect(financePosition()).toMatchObject({ results: { profitCents: -net, orders: [{ contributionCents: -net }] } });
 });
 
 it("counts two linked contacts and one independent buyer as two customers after delivery acceptance", async () => {
