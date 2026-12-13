@@ -18,7 +18,7 @@ import {
   acknowledgeBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
   provisionBusinessInbox, recoverBusinessInbox, reconcileInboxCost, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
-import { compareOrderExports } from "../skills/supplier-export.js";
+import { compareOrderExports, supplierFiles } from "../skills/supplier-export.js";
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
 import { customerRecords } from "../customer-records.js";
@@ -172,7 +172,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
 }
 
 async function draftCorrection(id: string, input: Record<string, unknown>) {
-  if (input.approved !== true || input.approvedFiles !== true || typeof input.before !== "string" || typeof input.after !== "string") {
+  if (input.approved !== true || input.approvedFiles !== true) {
     throw new Error("Confirm the buyer's correction and both approved exports.");
   }
   const orderId = salesText(input.orderId, "order ID", 64);
@@ -181,9 +181,10 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
     throw new Error("Choose an actively paid and delivered order.");
   }
   const { currency, contract } = order;
-  const { fingerprint, artifact } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
+  const files = supplierFiles(input);
+  const { fingerprint, artifact } = compareOrderExports(files, currency, contract);
   if (Buffer.byteLength(artifact) > 64 * 1024) throw new Error("The corrected report exceeds 64 KiB.");
-  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact,
+  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, sourceDigest: files.sourceDigest,
     evidence: salesText(input.evidence, "buyer correction evidence", 1200), contract });
 }
 
@@ -200,8 +201,8 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope and price.");
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
-  if (typeof input.before !== "string" || typeof input.after !== "string") throw new Error("Choose the two customer-approved CSV files.");
-  const { before, after, fingerprint } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
+  const files = supplierFiles(input);
+  const { before, after, fingerprint } = compareOrderExports(files, currency, contract);
   const history = salesLead(id).orderHistory;
   const priorFingerprints = new Map<string, string>();
   for (const prior of history) {
@@ -213,7 +214,8 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
       priorFingerprints.set(prior.orderId, order.catalog.inputFingerprint);
     }
   }
-  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint, priorFingerprints, currency, contract, version });
+  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint,
+    sourceDigest: files.sourceDigest, priorFingerprints, currency, contract, version });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({
     id: acceptance.orderId, recipient: lead.email, optedIn: true, amountAud: (acceptance.amountCents / 100).toFixed(2),

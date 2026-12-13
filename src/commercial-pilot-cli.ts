@@ -3,7 +3,7 @@ import { openWorkspace } from "./agent/workspace.js";
 import { commercialPilot } from "./commercial-pilot.js";
 import { parsePilotEvent, parsePilotQuote, pilotApprovalRef, pilotDate, pilotOrderId } from "./commercial-pilot-input.js";
 import { openPilotLedger } from "./commercial-pilot-storage.js";
-import { compareSupplierExports } from "./skills/supplier-export.js";
+import { compareWorkFiles } from "./skills/supplier-export.js";
 
 export const pilotUsage = "pilot open QUOTE.json [BEFORE.csv AFTER.csv] | record ORDER ENTRY.json | " +
   "prepare ORDER [BEFORE.csv AFTER.csv] | revise ORDER APPROVAL_REF BEFORE.csv AFTER.csv | " +
@@ -15,7 +15,10 @@ function readFile(file: string, maxBytes: number) {
 }
 
 function compare(before: string, after: string) {
-  return compareSupplierExports(readFile(before, 256 * 1024), readFile(after, 256 * 1024));
+  return compareWorkFiles({
+    beforeName: path.basename(before), afterName: path.basename(after),
+    before: readFile(before, 256 * 1024), after: readFile(after, 256 * 1024),
+  });
 }
 
 export function runCommercialPilot(args: string[]) {

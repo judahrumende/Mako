@@ -216,11 +216,16 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Customer accepted the offer", { exact: true }).click();
     const before = { name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,10.00") };
     const after = { name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,12.50") };
-    await page.getByLabel("Old price list").setInputFiles(before);
+    await page.getByLabel("Old price list").setInputFiles({ ...before, name: "old.xlsx" });
     await page.getByLabel("New price list").setInputFiles(after);
     await page.getByLabel("Supplier", { exact: true }).fill("Fixture supplier");
     await page.getByLabel("The customer accepted the scope and price.").check();
     await page.getByLabel("Both exports use identical supplier, selected currency, and unit sizes.").check();
+    const rejected = page.waitForResponse(response => response.url().endsWith("/api/sales") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
+    expect((await rejected).status()).toBe(400);
+    await page.locator("#sales-status").getByText(/Old file.*name.*csv/).waitFor();
+    await page.getByLabel("Old price list").setInputFiles(before);
     await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
     await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
     const record = (await sales()).leads[0];

@@ -42,7 +42,7 @@ it("stops a ten-quote experiment permanently and keeps a late acceptance in its 
   const first = buyers[0];
   recordSalesReply(first.id, { id: "late-acceptance", from: first.email, text: "We accept AUD 299 and the scope.", receivedAt: Date.now() });
   approvedSalesOrder({ id: first.id, replyId: "late-acceptance", approved: true, terms: salesOfferTerms("audit", null),
-    inputFingerprint: "fixture-fingerprint", priorFingerprints: new Map() });
+    sourceDigest: "fixture-source", inputFingerprint: "fixture-fingerprint", priorFingerprints: new Map() });
   expect(salesDemandHistory()[0]).toMatchObject({ offers: 10, accepted: 1, blocker: "Ten qualified offers received no acceptance." });
   restartSalesDemandTest({ hypothesis: "Test partner introductions", channel: "partners", approved: true });
   expect(salesDemandHistory()).toMatchObject([{ offers: 0, accepted: 0 }, { offers: 10, accepted: 1 }]);
@@ -74,7 +74,7 @@ it("pins a reduced paid scope only after a changed, approved experiment", () => 
   finishSalesMail(draft.id, { id: "small-quote", threadId: "small-thread" });
   recordSalesReply(person.id, { id: "small-acceptance", from: person.email, text: "Accept AUD 99 for matching AUD files.", receivedAt: Date.now() });
   const terms = { id: person.id, replyId: "small-acceptance", approved: true, terms: salesOfferTerms("audit", null),
-    inputFingerprint: "small-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const };
+    sourceDigest: "small-source", inputFingerprint: "small-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const };
   expect(() => approvedSalesOrder(terms)).toThrow("match the attributed quote");
   expect(approvedSalesOrder({ ...terms, version: "small" }).acceptance).toMatchObject({ amountCents: 9900 });
 });
@@ -87,7 +87,7 @@ it("recovers recognizable legacy terms without rewriting the sent quote or admit
   finishSalesMail(draft.id, { id: "legacy-receipt", threadId: "legacy-thread" });
   recordSalesReply(person.id, { id: "legacy-acceptance", from: person.email, text: "We accept the AUD scope.", receivedAt: Date.now() });
   const terms = { id: person.id, replyId: "legacy-acceptance", approved: true, terms: salesOfferTerms("audit", null),
-    inputFingerprint: "legacy-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const, version: "small" as const };
+    sourceDigest: "legacy-source", inputFingerprint: "legacy-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const, version: "small" as const };
   const original = approvedSalesOrder(terms).acceptance;
   const db = new Database(path.join(home, "sales.db"));
   try {

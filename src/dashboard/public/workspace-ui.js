@@ -2,6 +2,22 @@ import { el } from "./workspace-dom.js";
 import { action as libraryAction, card, status, table } from "./workspace-library.js";
 export { el };
 
+export async function supplierUploads(data) {
+  const before = data.get("before"), after = data.get("after");
+  async function read(file, label) {
+    if (!(file instanceof File) || !file.size || file.size > 256 * 1024) {
+      throw new Error(`${label}: choose a CSV file no larger than 256 KB.`);
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw new Error(`${label}: save the file as UTF-8 CSV and choose it again.`);
+    }
+  }
+  return { before: await read(before, "Old file"), after: await read(after, "New file"),
+    beforeName: before.name, afterName: after.name };
+}
+
 export function workspaceIcon(name, className) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   if (className) svg.setAttribute("class", className);
