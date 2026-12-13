@@ -19,18 +19,28 @@ export type Dispatch =
 
 type ExecutionMode =
   | { kind: "queue" }
+  | { kind: "fallback"; reason: string }
   | { kind: "text"; origin: "dashboard" | ConversationDispatch["kind"]; selection?: ChiefModelSelection }
   | { kind: "conversation"; scope: FileWorkScope; selection?: ChiefModelSelection };
 
-export function executionMode(dispatch: Dispatch, fileScope: FileWorkScope | undefined): ExecutionMode {
+export function executionMode(dispatch: Dispatch, fileScope: FileWorkScope | undefined, fallbackReason?: string): ExecutionMode {
   if (dispatch.kind === "queue") return { kind: "queue" };
   if (dispatch.kind === "dashboard") return { kind: "text", origin: "dashboard" };
   const selection = dispatch.kind === "chief-chat" ? dispatch.modelSelection : undefined;
+  if (!selection && !fileScope && fallbackReason) return { kind: "fallback", reason: fallbackReason };
   return fileScope ? { kind: "conversation", scope: fileScope, selection }
     : { kind: "text", origin: dispatch.kind, selection };
 }
 
-export function admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, request, reviewLimit }: {
+export function executionProvider(policy: ApprovedModelSpending, mode: ExecutionMode) {
+  if (mode.kind === "fallback") return "openai";
+  if (mode.kind === "queue") return policy.monetary?.provider;
+  if (mode.selection) return mode.selection.provider;
+  if (mode.kind === "conversation") return policy.monetary?.provider;
+  return mode.origin === "dashboard" ? reviewedJobProvider(policy) : policy.preferred;
+}
+
+export function admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, recordFallback, request, reviewLimit }: {
   id: string;
   directory: string;
   config: LoadedAgentConfig;
@@ -40,16 +50,17 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   reviewLimit?: number;
   openRouterProvider: () => ReturnType<typeof providerOptions>;
   active: () => void;
+  recordFallback: (reason: string) => void;
   request: ProviderRequestContext & { onText?: (delta: string) => void };
 }) {
-  const selection = mode.kind === "queue" ? undefined : mode.selection;
+  const selection = mode.kind === "queue" || mode.kind === "fallback" ? undefined : mode.selection;
   if (selection) {
     if (id !== "chief-of-staff") throw new InferenceStop("auth", "Model selection is available only for Chief conversations.");
     requireChiefModel(selection, config, directory);
   }
   const reviewedJob = mode.kind === "text" && mode.origin === "dashboard";
   const bounded = mode.kind !== "text" || reviewedJob && Boolean(policy.monetary);
-  const providerId = selection?.provider ?? (reviewedJob ? reviewedJobProvider(policy) : bounded ? policy.monetary?.provider : policy.preferred);
+  const providerId = executionProvider(policy, mode);
   if (reviewLimit !== undefined && providerId !== "openai") throw new InferenceStop("limit", "Objective reviews require capped OpenAI.");
   if (!providerId || bounded && providerId === "chatgpt") {
     throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
@@ -64,10 +75,11 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   const paid = policy.monetary?.provider === "openai" ? policy.monetary : undefined;
   if (providerId === "openai") {
     if (!paid || paid.budget.maxRequestNanos <= 0) throw new InferenceStop("budget", "No approved OpenAI API spending limit.");
+    if (mode.kind === "fallback" && !paid.automatic) throw new InferenceStop("auth", "Automatic OpenAI fallback is no longer approved.");
     if (!openAiStatus().connected) throw new InferenceStop("auth", "Connect the capped OpenAI API backup in Settings.");
     const budget = reviewLimit === undefined ? paid.budget
       : { ...paid.budget, maxRequestNanos: Math.min(reviewLimit, paid.budget.maxRequestNanos) };
-    return { providerId, inference: createOpenAi(request, budget) };
+    return { providerId, inference: createOpenAi(request, budget, mode.kind === "fallback" ? mode.reason : undefined) };
   }
   if (providerId === "chatgpt") {
     const primary = createChatGpt({ ...request, requestedModel: selection?.model });
@@ -80,6 +92,7 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
         } catch (error) {
           if (!(error instanceof ProviderUnavailable) || !openAiStatus().connected) throw error;
           active();
+          recordFallback(error.message);
           return createOpenAi(request, paid.budget, error.message).chat(...args);
         }
       },
