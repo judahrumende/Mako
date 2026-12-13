@@ -780,11 +780,12 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
           accepted.manualCorrections.forEach(({ revision, evidence }, index) => {
             const title = `Correction ${index + 1}`;
             row.append(el("strong", "", title), el("p", "ws-meta", evidence));
-            if (lead.stage !== "invoiced" || report.recipient !== lead.email) {
+            const buyer = lead.replies.find(reply => reply.id === accepted.replyId);
+            if (lead.stage !== "invoiced" || buyer?.from.toLowerCase() !== lead.email) {
               row.append(el("p", "ws-meta", "Review the original order and recipient before delivery."));
               return;
             }
-            row.append(el("p", "ws-meta", `Too large for email. Download the files for manual delivery to ${report.recipient}. A download does not send or confirm delivery.`));
+            row.append(el("p", "ws-meta", `Too large for email. Download the files for manual delivery to ${lead.email}. A download does not send or confirm delivery.`));
             downloads(`${title}: `, revision);
           });
         }
