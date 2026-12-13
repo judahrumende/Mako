@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { publicSource } from "../sales-store.js";
-import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, inboxExecutionCharge, recoverBusinessKey,
+import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
@@ -236,7 +236,8 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
 export async function reconcileInboxCost(lease: SalesLease) {
   assertSalesLease(lease);
   const s = read();
-  const bill = s.inboxBills.find(entry => entry.actual === null);
+  const outstanding = s.inboxBills.filter(entry => entry.actual === null);
+  const bill = currentBusinessExecution(outstanding) ?? outstanding[0];
   if (!bill) throw new Error("No identifiable inbox charge is ready for review.");
   const actual = await inboxExecutionCharge(bill);
   const overrun = Math.max(0, actual - bill.reserved);
@@ -281,13 +282,14 @@ async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<s
 export async function connectBusinessSales(lease: SalesLease, key: string) {
   assertSalesLease(lease);
   const s = read();
-  const outstanding = s.inboxBills.filter(bill => bill.actual === null);
-  if (outstanding.length) {
+  const outstanding = currentBusinessExecution(s.inboxBills.filter(bill => bill.actual === null));
+  if (outstanding) {
     await recoverBusinessKey(key, outstanding);
     return businessSalesStatus();
   }
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   const expectedInbox = s.mailbox?.id ?? s.mailboxName;
+  if (expectedInbox) requireBillingSpace(s);
   await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: (charge, execution) => accountReadCharge(lease, charge, execution) } : undefined);
   return businessSalesStatus();
 }

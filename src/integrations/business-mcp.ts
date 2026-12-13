@@ -219,11 +219,12 @@ export async function connectBusinessMcp(key: string, verification?: {
         const started = Date.now();
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
-        verification.accountRead(chargeMills, execution);
         const { expectedInbox } = verification;
-        if (!record(data) || !Array.isArray(data.inboxes) ||
-            !data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
-              (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)))) {
+        const ownsInbox = record(data) && Array.isArray(data.inboxes) &&
+          data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
+            (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)));
+        verification.accountRead(chargeMills, ownsInbox ? execution : null);
+        if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
         }
       }
@@ -297,10 +298,14 @@ export async function inboxExecutionCharge(execution: Execution) {
   return usdMills(metadata.instant_charge);
 }
 
-export async function recoverBusinessKey(key: string, outstanding: Execution[]) {
+export function currentBusinessExecution<T extends Execution>(outstanding: T[]) {
+  const sessionId = connection()?.sessionId;
+  return outstanding.find(entry => entry.sessionId === sessionId);
+}
+
+export async function recoverBusinessKey(key: string, execution: Execution) {
   const saved = connection();
-  const execution = outstanding.find(entry => entry.sessionId === saved?.sessionId);
-  if (!saved || !execution || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
+  if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
   const replacement = { ...saved, key };
   try {
     await inboxExecutionLog(replacement, execution);
