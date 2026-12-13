@@ -7,7 +7,10 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { readFinanceRecords, withFinance } from "../manual-finance.js";
 import { previewEnquiries } from "../public-enquiry.js";
 import { withdrawPermission } from "../sales-permission.js";
-import { draftSalesMail, qualifySalesLead, recordBusinessInbound, salesLeads } from "../sales.js";
+import {
+  claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, recordBusinessInbound,
+  recordSalesReply, salesLeads, salesMailThread,
+} from "../sales.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { JobStore } from "../state/jobs.js";
 
@@ -88,6 +91,30 @@ it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enq
   expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
 });
 
+it.each([
+  ["per.son+tag@googlemail.com", "person@gmail.com"],
+  ["person@gmail.com", "per.son+tag@googlemail.com"],
+])("reviews each genuine enquiry from %s then %s once without granting permission", async (from, next) => {
+  await submit({ ...await form(), email: "person@gmail.com" });
+  const [lead] = salesLeads();
+  const first = enquiry(from);
+  recordBusinessInbound(mailbox, first);
+  const followup = { ...first, from: next, id: "followup", text: "What files?" };
+  recordBusinessInbound(mailbox, followup);
+  await site.close();
+  site = await previewEnquiries();
+  recordBusinessInbound(mailbox, first);
+  recordBusinessInbound(mailbox, followup);
+  expect(salesLeads()).toMatchObject([{ id: lead.id, stage: "found", email: next, enquiry: followup,
+    consent: null, messages: [], replies: [] }]);
+  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent())).toHaveLength(2);
+  expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
+  qualifySalesLead(lead.id, next, "Separate fixture confirmation", { requestedAt: Date.now() }, mailbox);
+  const approved = salesLeads();
+  recordBusinessInbound(mailbox, { ...first, id: "not-authorized" });
+  expect(salesLeads()).toEqual(approved);
+});
+
 it("does not let a web alias append to or duplicate private mail history", async () => {
   const message = enquiry("person@gmail.com");
   recordBusinessInbound(mailbox, message);
@@ -118,6 +145,55 @@ it("does not assign another recipient's private thread to a web request", async 
   const original = salesLeads();
   recordBusinessInbound(mailbox, { ...enquiry(fields.email), id: "unrelated" });
   expect(salesLeads()).toEqual(original);
+});
+
+it("reserves the web buyer's thread only in its own mailbox", async () => {
+  const fields = await form();
+  await submit(fields);
+  const first = enquiry(fields.email);
+  recordBusinessInbound(mailbox, first);
+  const [lead] = salesLeads();
+  qualifySalesLead(lead.id, fields.email, "Fixture confirmation", { requestedAt: Date.now() }, mailbox);
+  const draft = defaultSalesDraft(lead.id);
+  expect(salesMailThread(draft.id)).toBe(first.threadId);
+  const other = { ...enquiry("other@example.org"), id: "other" };
+  recordBusinessInbound(mailbox, other);
+  expect(salesLeads()).toHaveLength(1);
+  recordBusinessInbound("another@example.org", other);
+  expect(salesLeads().map(row => row.enquiry?.from).sort()).toEqual([first.from, other.from]);
+  recordBusinessInbound(mailbox, { ...other, id: "withdraw", text: "STOP" });
+  expect(salesLeads().find(row => row.enquiry?.from === other.from)?.stage).toBe("declined");
+  expect(salesMailThread(draft.id)).toBe(first.threadId);
+});
+
+it("blocks both routes on conflicting sent and inbound evidence but still honors withdrawals", async () => {
+  const fields = await form();
+  await submit(fields);
+  const incoming = enquiry(fields.email);
+  recordBusinessInbound(mailbox, incoming);
+  const [lead] = salesLeads();
+  qualifySalesLead(lead.id, fields.email, "Fixture permission", { requestedAt: Date.now() }, mailbox);
+  const draft = defaultSalesDraft(lead.id);
+  const pending = claimSalesMail(draft.id, mailbox, true);
+  const other = "other@example.org";
+  await submit({ ...fields, email: other });
+  const second = salesLeads().find(row => row.email === other);
+  if (!second) throw new Error("Missing second lead");
+  qualifySalesLead(second.id, other, "Fixture permission", { requestedAt: Date.now() }, mailbox);
+  const sent = defaultSalesDraft(second.id);
+  claimSalesMail(sent.id, mailbox, true);
+  finishSalesMail(sent.id, { id: "receipt", threadId: incoming.threadId });
+  const before = salesLeads();
+  recordBusinessInbound(mailbox, { ...incoming, id: "first-reply" });
+  const reply = { ...enquiry(other), id: "second-reply" };
+  recordBusinessInbound(mailbox, reply);
+  expect(salesLeads()).toEqual(before);
+  expect(recordSalesReply(second.id, reply, { account: mailbox, threadId: reply.threadId, mode: "all" })).toBe(false);
+  for (const message of [draft, sent]) expect(() => salesMailThread(message.id)).toThrow(/thread/);
+  expect(() => pending.beforeSend()).toThrow(/thread/);
+  recordBusinessInbound(mailbox, { ...reply, id: "withdraw", text: "STOP" });
+  expect(salesLeads().find(row => row.id === second.id)?.stage).toBe("declined");
+  expect(salesLeads().find(row => row.id === lead.id)?.stage).toBe("qualified");
 });
 
 it("does not transfer an approved recipient's permission to a different inbox address", async () => {
