@@ -15,6 +15,12 @@ const outputNanos = 500;
 const minimumPaidOutputTokens = 16;
 export const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
 
+export function draftReservationNanos(messages: ChatMessage[]) {
+  const input = { model: OPENAI_MODEL, input: responseInput(messages) };
+  // Budget one token per serialized byte locally. Dispatch still requires the provider count.
+  return Buffer.byteLength(JSON.stringify(input)) * inputNanos + minimumPaidOutputTokens * outputNanos;
+}
+
 function workerStopped(worker: AbortSignal | undefined, request: AbortSignal) {
   return worker?.aborted && request.reason === worker.reason;
 }

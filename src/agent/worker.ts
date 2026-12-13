@@ -20,7 +20,8 @@ import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobExecutionBlock } from "../order-operations.js";
-import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
+import { chiefPlaybookInstructions } from "../business-playbook.js";
+import { jobInstructions } from "./draft-context.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
 import { requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
@@ -231,11 +232,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const execute = mode.kind === "text" || objective ? runTextDraft : runLocalAutomaton;
         await execute({
           ...config,
-          instructions: [
-            config.instructions,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
-            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
-          ].filter(Boolean).join("\n\n"),
+          instructions: jobInstructions(id, config, policy.monetary?.provider ?? policy.preferred),
           db, inference, prompt: job.prompt, workspace, skillTask,
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
