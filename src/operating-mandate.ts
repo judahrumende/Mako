@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds, fleetDirectory } from "./fleet-paths.js";
+import { monthlyCommitments } from "./state/provider-commitments.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -149,32 +150,20 @@ export function requireMandate(...requirements: Requirement[]) {
   }
 }
 
-function modelCommitments(db: Database.Database, month: string) {
-  const usage = db.prepare<[string], { nanos: number; unknown: number }>(`
-    SELECT COALESCE(SUM(amount), 0) AS nanos, COUNT(*) - COUNT(amount) AS unknown FROM (
-      SELECT CASE WHEN status='actual' THEN cost_nanos
-        ELSE MAX(COALESCE(cost_nanos, 0), reserved_cost_nanos) END AS amount
-      FROM provider_usage WHERE status <> 'rejected' AND started_at >= ?
-    )
-  `).get(month);
-  if (!usage || usage.unknown || !Number.isSafeInteger(usage.nanos) || usage.nanos < 0) throw new Error("Unverified model cost.");
-  return usage.nanos;
-}
-
 type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
 
 function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
   if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  const month = new Date().toISOString().slice(0, 7);
+  const now = Date.now();
   let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
-  if (current) nanos += modelCommitments(current, month);
+  if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
     const file = path.join(agentDirectory(id), "state.db");
     if (current?.name === file) continue;
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid agent ledger.");
     const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-    try { nanos += modelCommitments(db, month); } finally { db.close(); }
+    try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
   }
   return nanos;
 }
