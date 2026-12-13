@@ -5,7 +5,7 @@ import { WorkspaceReadError } from "../agent/workspace.js";
 import { InferenceStop } from "../inference/client.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { openAiStatus } from "../inference/openai-session.js";
-import { createLocalAgent, getAgentDetail, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
+import { createLocalAgent, getAgentDetail, getAgentRoster, getFleetOverview, parseCreateAgentPayload } from "./agent-service.js";
 import { businessPlaybookCatalog, proposalReview } from "../commerce/business-review.js";
 import { recordedWorkerApproval, retireWorkerApproval, WorkerApprovalConflict } from "../worker-approval.js";
 import { MandateError } from "../operating-mandate.js";
@@ -182,6 +182,11 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
     return;
   }
   if (pathname === "/api/agents" && request.method === "GET") {
+    const roster = searchParams.get("roster");
+    if (roster !== null) {
+      if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+      return sendJson(response, 200, await getAgentRoster(roster));
+    }
     send(response, 200, JSON.stringify(await getFleetOverview()), "application/json; charset=utf-8");
     return;
   }

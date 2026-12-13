@@ -115,6 +115,13 @@ html[data-spectator] body.workspace-ui.ws-live {
 .ws-agents-workspace .agents-observation { padding-block: 16px; }
 .agents-observation > * { flex: none; min-width: 0; }
 .agents-observation .agents-observation-team { padding: 12px; }
+.agents-observation-detail { display: grid; gap: var(--ac-space-4); grid-template-columns: minmax(0, 1fr); }
+.agents-observation-team { grid-template-columns: minmax(0, 1fr); }
+.agents-observation-team .ar-segments { flex-wrap: wrap; max-width: 100%; }
+.agents-observation-team :is(.ar-field, .ar-input, .ar-action) { min-width: 0; max-width: 100%; }
+.agents-observation-team .agents-bot-copy :is(strong, .ar-meta) { white-space: normal; overflow-wrap: anywhere; }
+.agents-observation-team button.agents-observation-member { text-align: start; cursor: pointer; }
+.agents-observation-team [hidden] { display: none; }
 .agents-observation .agents-observation-member {
   border: none;
   border-radius: 12px;
