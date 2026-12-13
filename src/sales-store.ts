@@ -191,6 +191,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         reference TEXT PRIMARY KEY, account TEXT NOT NULL, category TEXT NOT NULL, started INTEGER NOT NULL, actualMills INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sales_billing_logs (digest TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sales_billing_scoped_lines (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sales_leads (
         id TEXT PRIMARY KEY, organization TEXT NOT NULL, sourceUrl TEXT UNIQUE NOT NULL,
         evidence TEXT NOT NULL, discoveredAt INTEGER NOT NULL,

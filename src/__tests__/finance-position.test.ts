@@ -100,7 +100,7 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   const db = new Database(stateFile(agentDirectory(agent)));
-  try { reconcileUsage(db, "charge", 1_000_000_000); } finally { db.close(); }
+  try { reconcileUsage(db, "charge", 1_000_000_000, 0, "fixture-charge"); } finally { db.close(); }
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
@@ -152,6 +152,48 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
   await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
   await salesService({ action: "acknowledge-business-cost", approved: true });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
+});
+
+it("keeps aggregate statement totals without inventing historical category amounts", async () => {
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 10, reportedMills: 2,
+    statementMills: 6, creditMills: 1, research: { reservedMills: 8, reportedMills: 0 }, email: { reservedMills: 2, reportedMills: 2 },
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+  }));
+  expect((await position()).providerExpenses.tools).toMatchObject({
+    statementMills: 6, creditMills: 1, research: { statementMills: null, creditMills: null },
+    email: { reportedMills: 2, statementMills: null, creditMills: null },
+  });
+});
+
+it("matches legacy reservations only to a unique statement time and protects the line after restart", async () => {
+  const started = Date.parse("2026-05-04T03:02:01.123Z");
+  const unmatchedReservations = [0, 1000, 1200, 2000, 3000].map((offset, index) => ({
+    reference: crypto.randomUUID(), started: started + offset, category: "research", reservedMills: 8,
+    account: index === 3 ? "a".repeat(64) : undefined,
+  }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 40, reportedMills: 0,
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+    research: { reservedMills: 40, reportedMills: 0 }, unmatchedReservations,
+  }));
+  const [first, ambiguous, , modern, last] = (await position()).providerExpenses.tools.unmatchedReservations;
+  const match = { action: "match-business-cost", approved: true, currency: "USD", actualMills: 6, creditMills: 1,
+    reference: first.reference, statementLine: "original-line" };
+  await expect(salesService(match)).rejects.toThrow();
+  await expect(salesService({ ...match, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
+  await expect(salesService({ ...match, reference: ambiguous.reference, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
+  expect((await position()).providerExpenses.unmatched).toBe(5);
+  await salesService({ ...match, statementTime: "2026-05-04T03:02:01Z" });
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService({ ...match, reference: modern.reference })).rejects.toThrow();
+  await salesService({ ...match, reference: modern.reference, statementLine: "modern-line" });
+  await expect(salesService({ ...match, reference: last.reference, statementLine: "modern-line",
+    statementTime: "2026-05-04T03:02:04Z" })).rejects.toThrow();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 3, tools: {
+    reservedMills: 40, statementMills: 12, creditMills: 2, research: { statementMills: 12, creditMills: 2 },
+  } });
 });
 
 it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {
@@ -664,6 +706,18 @@ it("upgrades a v12 ledger without inventing an estimate or confirming unbilled w
     { attemptId: "b", estimatedNanos: 7500, actualNanos: null },
   ] });
   expect((await getAgentDetail(agent))?.usageReviews).toMatchObject([{ attemptId: "b" }]);
+  const upgraded = new Database(stateFile(directory));
+  try {
+    expect(() => reconcileUsage(upgraded, "b", 0)).toThrow();
+    expect(() => reconcileUsage(upgraded, "b", 7500, 0, " ")).toThrow();
+    expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+      { attemptId: "a" }, { attemptId: "b", reservedNanos: 20000, actualNanos: null },
+    ] });
+    reconcileUsage(upgraded, "b", 0, 0, "provider-zero-line");
+    expect((await position()).providerExpenses).toMatchObject({ unmatched: 0, models: [
+      { attemptId: "a" }, { attemptId: "b", actualNanos: 0 },
+    ] });
+  } finally { upgraded.close(); }
 });
 
 it("holds the higher OpenAI reservation against a second agent until the Owner matches the bill", async () => {

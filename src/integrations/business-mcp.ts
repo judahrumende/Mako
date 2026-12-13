@@ -33,6 +33,7 @@ function project(saved: Connection) {
 }
 
 export type Execution = { account?: string; logId: string; sessionId: string; started: number; finished: number };
+export type ReadBilling = { chargeMills: number | null; execution: Execution | null; account: string; started: number; reference: string };
 
 function identifier(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(value) ? value : undefined;
@@ -183,7 +184,7 @@ async function withSession<T>(
 
 export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: { id: string } | { name: string };
-  accountRead: (chargeMills: number | null, execution: Execution | null) => void;
+  accountRead: (billing: ReadBilling) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
   let rejected = false;
@@ -226,7 +227,7 @@ export async function connectBusinessMcp(key: string, verification?: {
       billingAccount: previous && (previous.key === key || verification) ? project(previous) : undefined };
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
-        const started = Date.now();
+        const started = Date.now(), reference = randomUUID();
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;
@@ -234,7 +235,8 @@ export async function connectBusinessMcp(key: string, verification?: {
           data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
             ("id" in expectedInbox ? inbox.inbox_id === expectedInbox.id
               : inbox.inbox_id.startsWith(`${expectedInbox.name}@composio.agentmail.to.`)));
-        verification.accountRead(chargeMills, ownsInbox ? execution : null);
+        const account = ownsInbox ? project(saved) : project({ ...saved, billingAccount: undefined });
+        verification.accountRead({ chargeMills, execution: ownsInbox ? execution : null, account, started, reference });
         if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
         }
@@ -345,9 +347,9 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
         throw new Error("Invalid business MCP arguments.");
       }
       beforeDispatch(project(current));
-      const started = Date.now();
+      const started = Date.now(), reference = randomUUID();
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
-      return providerData(result, current, started);
+      return { ...providerData(result, current, started), account: project(current), started, reference };
     }, () => { rejected = true; });
   } catch (error) {
     if (error instanceof MandateError) throw error;

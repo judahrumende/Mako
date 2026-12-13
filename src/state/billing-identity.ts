@@ -12,7 +12,6 @@ export function claimModelCost(db: Database.Database, attempt: string, statement
     SELECT provider, billing_account AS account, COALESCE(request_id, reported_request_id) AS request
     FROM provider_usage WHERE attempt_id = ?`).get(attempt);
   if (!usage) throw new Error("The original model attempt is unavailable.");
-  if (!usage.account && statement?.line === undefined && !usage.request) return;
   const account = usage.account ?? billingDigest("legacy", usage.provider);
   const { request } = usage;
   const reference = billingDigest(path.basename(path.dirname(db.name)), attempt);

@@ -40,6 +40,7 @@ for (const engine of [chromium, webkit]) {
       await page.getByText("Research charges").waitFor();
       await page.getByText("USD 0.006", { exact: true }).waitFor();
       await page.getByText("Tool credits").waitFor();
+      assert.equal(await page.getByText("Unavailable", { exact: true }).count(), 4);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     }
     withFinanceDatabase(db => db.exec("UPDATE growth_reconciliation SET sourceFingerprint='outdated'"));
@@ -58,7 +59,7 @@ for (const engine of [chromium, webkit]) {
         VALUES ('attempt',?,'agent_turn','openai','fixture','actual',20000,7500,?)`).run(new Date().toISOString(), "a".repeat(64));
     } finally { db.close(); }
     privateWrite("business-sales.json", JSON.stringify({ ...tools, unmatchedReservations: [{
-      reference: crypto.randomUUID(), account: "b".repeat(64), category: "research", reservedMills: 8, started: Date.now(),
+      reference: crypto.randomUUID(), category: "research", reservedMills: 8, started: Date.parse("2026-04-03T02:01:00.456Z"),
     }] }));
     await page.setViewportSize({ width: 320, height: 800 });
     await page.goto(`${origin}/finance?tab=overview#provider-expenses`);
@@ -69,17 +70,26 @@ for (const engine of [chromium, webkit]) {
       await form.getByLabel("Gross charge (USD)").fill(amount);
       await form.getByLabel("Credit (USD)").fill(credit);
       await form.getByRole("checkbox").check();
+      if (label === "Match research") {
+        const time = form.getByLabel("Statement time (UTC)");
+        await time.fill("2026-04-03T02:01:01Z");
+        await form.getByRole("button", { name: "Confirm charge" }).press("Enter");
+        await form.getByText(/must identify one reservation/).waitFor();
+        await time.fill("2026-04-03T02:01:00Z");
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await form.getByRole("button", { name: "Confirm charge" }).press("Enter");
       await page.getByText("Charge saved.", { exact: true }).waitFor();
       await page.reload();
     }
     await page.getByText("Research statement charges").waitFor();
-    await page.getByText("USD 0.008", { exact: true }).first().waitFor();
+    await page.getByText("USD 0.01", { exact: true }).first().waitFor();
     const expenses = (await (await context.request.get(`${origin}/api/finance-position`)).json()).providerExpenses;
     assert.equal(expenses.unmatched, 0);
     assert.equal(expenses.models[0].creditNanos, 2000000);
-    assert.equal(expenses.tools.research.creditMills, 1);
+    assert.equal(expenses.tools.statementMills, 10);
+    assert.equal(expenses.tools.creditMills, 2);
+    assert.equal(expenses.tools.research.creditMills, null);
     withFinanceDatabase(db => db.exec("DROP TABLE growth_worker_commitments"));
     await page.reload();
     await page.getByText("Couldn’t verify the financial position.").waitFor();

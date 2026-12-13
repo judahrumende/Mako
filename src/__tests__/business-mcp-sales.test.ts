@@ -717,6 +717,24 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect(connections).toBe(beforeBlockedReconnect);
     expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    const read = (await state()).business.reportedCharges.at(-1);
+    expect(read).toMatchObject({ category: "email", actualMills: 5 });
+    const refund = { ...charge, reference: read.reference, actualMills: 5, statementLine: "read-refund" };
+    expect((await post({ ...refund, actualMills: 4 })).status).toBe(400);
+    expect((await post({ ...refund, statementLine: "fixture-1" })).status).toBe(400);
+    await page.goto(`${origin}/finance#provider-expenses`);
+    await page.getByText("Credits on reported charges").press("Enter");
+    await page.getByText(`Credit email · ${read.reference.slice(0, 8)}`).press("Enter");
+    const creditForm = page.locator("form:visible").filter({ hasText: "Statement line ID" });
+    expect(await creditForm.getByLabel("Gross charge (USD)").inputValue()).toBe("0.005");
+    await creditForm.getByLabel("Statement line ID").fill(refund.statementLine);
+    await creditForm.getByLabel("Credit (USD)").fill("0.001");
+    await creditForm.getByRole("checkbox").check();
+    await creditForm.getByRole("button", { name: "Confirm charge" }).press("Enter");
+    await page.getByText("Charge saved.", { exact: true }).waitFor();
+    expect((await post(refund)).status).toBe(400);
+    expect((await state()).business).toMatchObject({ creditMills: 3, emailCosts: { creditMills: 3 },
+      reportedMills: beforeReconnect.reportedMills + 5 });
     replacementCharge = "0";
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
     expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);

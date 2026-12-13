@@ -29,7 +29,7 @@ function ledgerEntry(label, cents, scale = 0) {
     scale > 0 ? comparisonBar(cents, scale) : null);
 }
 
-function costReview(title, endpoint, payload, { decimals, reported, detail } = {}) {
+function costReview(title, endpoint, payload, { decimals, reported, detail, legacy } = {}) {
   const notice = meta("");
   notice.role = "status";
   const form = el("form", "ar-stack", meta(detail));
@@ -42,6 +42,9 @@ function costReview(title, endpoint, payload, { decimals, reported, detail } = {
   }
   let values = () => payload;
   if (decimals) {
+    if (legacy) form.append(meta("This older reservation has no saved account. Check the original provider statement for this operation. Leave it unmatched if you cannot verify the account and exact UTC second."));
+    const time = legacy ? input("Statement time (UTC)") : null;
+    if (time) time.placeholder = "YYYY-MM-DDTHH:mm:ssZ";
     const line = input("Statement line ID");
     const gross = input("Gross charge (USD)", reported === undefined ? "" : (reported / (10 ** decimals)).toFixed(decimals));
     gross.readOnly = reported !== undefined;
@@ -50,7 +53,9 @@ function costReview(title, endpoint, payload, { decimals, reported, detail } = {
       control.inputMode = "decimal";
       control.pattern = `[0-9]+([.][0-9]{1,${decimals}})?`;
     }
-    const approved = toggle("I checked this charge and credit on the provider statement.", false, checked => {
+    const approval = legacy ? "I verified the original account, operation, charge and credit on the provider statement."
+      : "I checked this charge and credit on the provider statement.";
+    const approved = toggle(approval, false, checked => {
       submit.disabled = !checked;
     });
     approved.querySelector("input").required = true;
@@ -59,7 +64,7 @@ function costReview(title, endpoint, payload, { decimals, reported, detail } = {
       const [whole, fraction = ""] = value.split(".");
       return Number(whole + fraction.padEnd(decimals, "0"));
     };
-    values = () => ({ ...payload, statementLine: line.value, approved: true, currency: "USD", ...(decimals === 9
+    values = () => ({ ...payload, statementTime: time?.value, statementLine: line.value, approved: true, currency: "USD", ...(decimals === 9
       ? { costNanos: units(gross.value), creditNanos: units(credit.value) }
       : { actualMills: units(gross.value), creditMills: units(credit.value) }) });
   }
@@ -98,13 +103,15 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
   }
   const usd = new Intl.NumberFormat("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 9 });
   const amount = (label, value) => inline(grow(label), el("span", "", `USD ${usd.format(value)}`));
-  const toolCharge = (label, mills, unknown = false) => unknown && !mills
-    ? inline(grow(label), "Unconfirmed") : amount(label, mills / 1000);
+  const toolCharge = (label, mills, unknown = false) => {
+    if (mills === null) return inline(grow(label), el("span", "", "Unavailable"));
+    return unknown && !mills ? inline(grow(label), "Unconfirmed") : amount(label, mills / 1000);
+  };
   const issues = [...tools.unmatchedReservations, ...tools.outstanding];
   const category = (name, key) => {
     const costs = tools[key];
     const incomplete = issues.some(item => item.category === key);
-    if (!costs.reservedMills && !costs.reportedMills && !incomplete) return [];
+    if (!costs.reservedMills && costs.reportedMills === 0 && costs.statementMills === 0 && costs.creditMills === 0 && !incomplete) return [];
     return [toolCharge(`${name} charges reported`, costs.reportedMills, incomplete),
       toolCharge(`${name} statement charges`, costs.statementMills), toolCharge(`${name} credits`, costs.creditMills),
       incomplete ? meta(`${name} total unknown until all charges are matched.`) : null];
@@ -139,9 +146,9 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
       { decimals: 9, reported: model.actualNanos, detail: model.startedAt })),
     ...tools.outstanding.map(bill => costReview(`Check ${bill.category} log · ${bill.reference.slice(0, 8)}`, "/api/sales",
       { action: "reconcile-inbox-cost", reference: bill.reference }, { detail: toolDetail(bill) })),
-    ...tools.unmatchedReservations.map(bill => bill.identifiable ? costReview(`Match ${bill.category} · ${bill.reference.slice(0, 8)}`,
-      "/api/sales", { action: "match-business-cost", reference: bill.reference }, { decimals: 3, detail: toolDetail(bill) })
-      : meta(`Missing original ${bill.category} account. This charge stays unconfirmed.`)),
+    ...tools.unmatchedReservations.map(bill => costReview(`Match ${bill.category} · ${bill.reference.slice(0, 8)}`,
+      "/api/sales", { action: "match-business-cost", reference: bill.reference },
+      { decimals: 3, detail: toolDetail(bill), legacy: !bill.identifiable })),
     tools.reportedCharges.length ? disclosure("Credits on reported charges", ...tools.reportedCharges.map(bill =>
       costReview(`Credit ${bill.category} · ${bill.reference.slice(0, 8)}`, "/api/sales", { action: "match-business-cost", reference: bill.reference },
         { decimals: 3, reported: bill.actualMills, detail: toolDetail(bill) }))) : null,
