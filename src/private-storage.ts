@@ -3,8 +3,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fleetDirectory } from "./fleet-paths.js";
 
-export function privateRead(name: string): string | undefined {
-  const file = path.join(fleetDirectory(), name);
+export function privateRead(name: string, directory = fleetDirectory()): string | undefined {
+  const file = path.join(directory, name);
   let fd: number;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
