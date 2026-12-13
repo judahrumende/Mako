@@ -5,8 +5,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { withdrawn } from "../sales-permission.js";
 import { billingDigest, checkBillingScope } from "../state/billing-identity.js";
-import { publicSource, readSales, withSales } from "../sales-store.js";
+import { publicSource, readSales, salesEmail, withSales } from "../sales-store.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution, type ReadBilling } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
@@ -832,8 +833,9 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { beforeSend: () => void }) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void }) {
   const mailbox = activeMailbox();
+  if (mailbox.email !== input.sender) throw new Error("Use the approved sender mailbox.");
   const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
@@ -874,12 +876,13 @@ function inbound(value: unknown): BusinessInbound | null {
   const item = object(value);
   if (!Array.isArray(item.labels) || !item.labels.includes("received") ||
       item.labels.some(label => ["spam", "blocked", "unauthenticated", "bounced", "complained"].includes(String(label)))) return null;
-  const from = fromAddress(item.from);
+  const from = salesEmail(fromAddress(item.from));
+  const subject = typeof item.subject === "string" ? item.subject.slice(0, 150) : "Business enquiry";
   const body = item.extracted_text ?? item.text;
-  if (typeof body !== "string" || !body.trim()) return null;
+  const content = typeof body === "string" && body.trim() ? body : withdrawn(subject) ? subject : "";
+  if (!content) throw new Error("Cannot verify the business message text.");
   return { id: text(item.message_id), threadId: text(item.thread_id), from,
-    subject: typeof item.subject === "string" ? item.subject.slice(0, 150) : "Business enquiry",
-    text: body.slice(0, 7900), receivedAt: date(item.timestamp) };
+    subject, text: content.slice(0, 7900), receivedAt: date(item.timestamp) };
 }
 
 export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {
@@ -891,8 +894,9 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
-    await pollBusinessMail(lease, mailbox, cursor, record);
-    evidence?.record("verified");
+    const complete = await pollBusinessMail(lease, mailbox, cursor, record);
+    if (complete) evidence?.record("verified");
+    return complete && !s.cursor;
   } catch (error) {
     save(lease, { ...read(), pollError: true });
     throw error;
@@ -909,14 +913,17 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
     const item = object(value);
     const id = text(item.message_id);
     const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
-    if (full.message_id !== id) throw new Error("Invalid business message identity.");
+    if (full.message_id !== id || !Array.isArray(full.labels) || !full.labels.includes("received")) {
+      throw new Error("Cannot verify the received business message.");
+    }
     const message = inbound(full);
     if (message) record(message);
   }
   const latest = read();
-  const next = typeof result.next_page_token === "string" && result.next_page_token ? text(result.next_page_token, 8192) : null;
+  const next = result.next_page_token == null || result.next_page_token === "" ? null : text(result.next_page_token, 8192);
   save(lease, { ...latest, pollError: false, cursor: next ? { ...cursor, pageToken: next } : null,
     receivedThrough: next ? latest.receivedThrough : new Date(date(cursor.before) - 1000).toISOString() });
+  return !next;
 }
 
 export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {

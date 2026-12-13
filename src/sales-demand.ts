@@ -111,7 +111,9 @@ export function demandReads(db: Database.Database) {
   };
   function organizationSuppressed(leadId: string) {
     return Boolean(db.prepare<[string]>(`SELECT 1 FROM sales_leads l
-      LEFT JOIN demand_organizations a ON a.leadId=l.id JOIN sales_suppressed s ON s.email=l.email
+      LEFT JOIN demand_organizations a ON a.leadId=l.id
+      LEFT JOIN sales_inbound i ON i.leadId=l.id
+      JOIN sales_suppressed s ON s.email=l.email OR s.email=i."from"
       WHERE COALESCE(a.organizationId,l.id)=? LIMIT 1`).get(organization(leadId)));
   }
   function hasConversation(experimentId: number, leadId: string) {
