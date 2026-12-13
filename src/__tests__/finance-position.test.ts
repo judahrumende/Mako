@@ -18,15 +18,23 @@ let url: string;
 beforeEach(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "finance-position-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
+  await startDashboard();
+});
+
+async function startDashboard() {
   server = createDashboardServer();
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected loopback listener");
   url = `http://127.0.0.1:${address.port}/api/finance-position`;
-});
+}
+
+async function stopDashboard() {
+  await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+}
 
 afterEach(async () => {
-  await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  await stopDashboard();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
 });
@@ -96,7 +104,7 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(fs.existsSync(file)).toBe(false);
 });
 
-it("invalidates a review on unreported inbox reads until charges are known and reconciled", async () => {
+it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retries and restart for %s", async field => {
   withFinance(finance => finance.saveBudget(policy));
   const review = { action: "reconcile", approved: true, evidence: "Fixture statement", usdRateCents: 150,
     cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
@@ -104,14 +112,22 @@ it("invalidates a review on unreported inbox reads until charges are known and r
     mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() };
   growthService(review);
   expect(await position()).toMatchObject({ status: "ready", availableCents: 9000 });
-  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 0, unreportedReadCalls: 1 }));
+  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 0, [field]: 1 }));
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   expect(growthSnapshot().reconciled).toBe(false);
-  growthService(review);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0, growthAvailableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  await stopDashboard();
+  await startDashboard();
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 1000, reportedMills: 1000 }));
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   growthService({ ...review, cashExpensesCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8850 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8850, expensesCents: 150 });
 });
 
