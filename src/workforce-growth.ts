@@ -2,7 +2,12 @@ export type WorkforceAgent = {
   id: string;
   state: "running" | "paused" | "queued" | "idle" | "unavailable";
   fresh: boolean;
-  stateReason: string | null;
+  blockers: readonly WorkforceBlocker[];
+};
+
+export type WorkforceBlocker = {
+  kind: "pause" | "provider-missing" | "provider-unavailable" | "stale-execution" | "profile-unavailable";
+  reason: string;
 };
 
 const dayMs = 86_400_000;
@@ -39,21 +44,26 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
   const dueAt = (item: typeof stages[number]) => validStart ? startedAt + item.day * dayMs : null;
   const suspendedReasons = new Map<string, number>();
   for (const agent of suspendedAgents) {
-    const reason = agent.stateReason ?? "The suspension reason is not recorded.";
-    suspendedReasons.set(reason, (suspendedReasons.get(reason) ?? 0) + 1);
+    const reasons = agent.blockers.filter(({ kind }) => kind === "pause").map(({ reason }) => reason);
+    for (const reason of reasons.length ? reasons : ["The suspension reason is not recorded."]) {
+      suspendedReasons.set(reason, (suspendedReasons.get(reason) ?? 0) + 1);
+    }
   }
   const unavailableReasons = new Map<string, number>();
   for (const agent of unavailableAgents) {
-    const reason = agent.stateReason ?? (agent.state === "running"
-      ? "Running work has no fresh execution evidence."
-      : "Operating state could not be confirmed.");
-    unavailableReasons.set(reason, (unavailableReasons.get(reason) ?? 0) + 1);
+    const blockers = agent.blockers.filter(({ kind }) =>
+      kind === "provider-unavailable" || kind === "stale-execution" || kind === "profile-unavailable");
+    for (const { reason } of blockers.length ? blockers : [{
+      reason: agent.state === "running"
+        ? "Running work has no fresh execution evidence."
+        : "Operating state could not be confirmed.",
+    }]) unavailableReasons.set(reason, (unavailableReasons.get(reason) ?? 0) + 1);
   }
   const blockedReasons = new Map<string, number>();
   for (const agent of observed) {
-    if (!agent.stateReason || agent.state === "paused" || agent.state === "unavailable" ||
-        agent.state === "running" && !agent.fresh) continue;
-    blockedReasons.set(agent.stateReason, (blockedReasons.get(agent.stateReason) ?? 0) + 1);
+    for (const { reason } of agent.blockers.filter(({ kind }) => kind === "provider-missing")) {
+      blockedReasons.set(reason, (blockedReasons.get(reason) ?? 0) + 1);
+    }
   }
   const shortfallReasons: string[] = [];
   if (stage && stage.target > observed.length) {
@@ -64,6 +74,19 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
   }
   for (const [reason, count] of suspendedReasons) {
     shortfallReasons.push(`${count.toLocaleString("en-AU")} stored ${count === 1 ? "identity is" : "identities are"} suspended: ${reason}`);
+  }
+  const pauseReasons = new Map<string, number>();
+  for (const agent of observed) {
+    for (const { reason } of agent.blockers.filter(({ kind }) => kind === "pause")) {
+      pauseReasons.set(reason, (pauseReasons.get(reason) ?? 0) + 1);
+    }
+  }
+  for (const [reason, count] of pauseReasons) {
+    const suspendedCount = suspendedReasons.get(reason) ?? 0;
+    const otherCount = count - suspendedCount;
+    if (otherCount > 0) {
+      shortfallReasons.push(`${otherCount.toLocaleString("en-AU")} stored ${otherCount === 1 ? "identity has" : "identities have"} a recorded pause: ${reason}`);
+    }
   }
   for (const [reason, count] of unavailableReasons) {
     shortfallReasons.push(`${count.toLocaleString("en-AU")} stored ${count === 1 ? "identity does" : "identities do"} not have confirmed operating state: ${reason}`);

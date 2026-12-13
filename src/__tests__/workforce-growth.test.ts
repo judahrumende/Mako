@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { getAgentRoster } from "../dashboard/agent-service.js";
-import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { pauseFleet } from "../state/fleet-state.js";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,8 +10,8 @@ import { workforceGrowth, type WorkforceAgent } from "../workforce-growth.js";
 
 const launchAt = Date.UTC(2026, 0, 1);
 
-function agent(id: string, state: WorkforceAgent["state"], fresh = false, stateReason: string | null = null): WorkforceAgent {
-  return { id, state, fresh, stateReason };
+function agent(id: string, state: WorkforceAgent["state"], fresh = false, blockers: WorkforceAgent["blockers"] = []): WorkforceAgent {
+  return { id, state, fresh, blockers };
 }
 
 it("counts stored identities once and separates observed work from readiness", () => {
@@ -20,9 +21,9 @@ it("counts stored identities once and separates observed work from readiness", (
     agents: [
       agent("chief-of-staff", "running", true),
       agent("idle-worker", "idle"),
-      agent("queued-worker", "queued", false, "A required provider connection is missing."),
-      agent("paused-worker", "paused", false, "Fleet automation is paused."),
-      agent("broken-profile", "unavailable", false, "Agent status could not be confirmed."),
+      agent("queued-worker", "queued", false, [{ kind: "provider-missing", reason: "A required provider connection is missing." }]),
+      agent("paused-worker", "paused", false, [{ kind: "pause", reason: "Fleet automation is paused." }]),
+      agent("broken-profile", "unavailable", false, [{ kind: "profile-unavailable", reason: "Agent profile or job state could not be confirmed." }]),
       agent("unconfirmed-job", "running"),
       agent("chief-of-staff", "running", true),
     ],
@@ -47,7 +48,7 @@ it("counts stored identities once and separates observed work from readiness", (
   });
   expect(result.shortfallReasons).toContain("1 stored identity is suspended: Fleet automation is paused.");
   expect(result.shortfallReasons).toContain(
-    "1 stored identity does not have confirmed operating state: Agent status could not be confirmed.",
+    "1 stored identity does not have confirmed operating state: Agent profile or job state could not be confirmed.",
   );
   expect(result.shortfallReasons).toContain(
     "1 stored identity does not have confirmed operating state: Running work has no fresh execution evidence.",
@@ -138,6 +139,39 @@ it("exposes one read-only schedule through the normal fleet roster service", asy
     retirementHistory: { tracked: false },
   });
   expect(roster.agents.filter(agent => agent.id === "chief-of-staff")).toHaveLength(1);
+});
+
+it("keeps pause and provider blockers distinct through the roster service", async () => {
+  home = mkdtempSync(path.join(tmpdir(), "workforce-growth-blockers-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  await createConfiguredAgent({
+    id: "chief-of-staff",
+    name: "Chief of Staff",
+    instructions: "Local fixture only.",
+    openRouterKey: "fixture-no-network",
+  });
+  pauseFleet(true);
+  const key = path.join(agentDirectory("chief-of-staff"), "credentials", "openrouter.key");
+  rmSync(key);
+
+  const missingKey = await getAgentRoster("");
+  expect(missingKey.workforce.shortfallReasons).toContain(
+    "1 stored identity is suspended: Fleet automation is paused.",
+  );
+  expect(missingKey.workforce.shortfallReasons).toContain(
+    "1 stored identity is blocked from new work: A required provider connection is missing.",
+  );
+
+  rmSync(key.replace(/\/openrouter\.key$/, ""), { recursive: true });
+  writeFileSync(key.replace(/\/openrouter\.key$/, ""), "unsafe");
+  const unavailableProvider = await getAgentRoster("");
+  expect(unavailableProvider.agents.find(agent => agent.id === "chief-of-staff")?.state).toBe("unavailable");
+  expect(unavailableProvider.workforce.shortfallReasons).toContain(
+    "1 stored identity has a recorded pause: Fleet automation is paused.",
+  );
+  expect(unavailableProvider.workforce.shortfallReasons).toContain(
+    "1 stored identity does not have confirmed operating state: Provider availability could not be confirmed.",
+  );
 });
 
 it("reports missing state and rebuilds the census after a service restart", async () => {

@@ -20,6 +20,7 @@ import { workerApprovalStatuses, workerProposalPending } from "../worker-approva
 import { conversationJobId, conversationJobTitleExpression as jobTitleExpression, countUndispatchedConversationMessages, hasConversationMessages, messageForJob, unlinkedConversationMessages } from "../conversations/conversation-records.js";
 import { conversationTurnRelation, unlinkedTurnEvidence } from "../conversations/conversation-turns.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
+import type { WorkforceBlocker } from "../workforce-growth.js";
 
 interface JobRow {
   id: string;
@@ -517,19 +518,28 @@ export function workspaceRoster() {
         }
       });
       const needsKey = keys.includes("missing");
-      const stateReason = state === "paused"
-        ? [paused ? "Fleet automation is paused." : null, pauseReason].filter(Boolean).join(" · ") || "Agent work is paused."
-        : state === "running" && counts.running === 0 ? "Running work has no fresh execution evidence."
-        : needsKey ? "A required provider connection is missing."
-        : keys.includes("unavailable") ? "Provider availability could not be confirmed." : null;
+      const blockers: WorkforceBlocker[] = [];
+      if (paused) blockers.push({ kind: "pause", reason: "Fleet automation is paused." });
+      if (pauseReason) blockers.push({ kind: "pause", reason: pauseReason });
+      if (state === "paused" && blockers.length === 0) blockers.push({ kind: "pause", reason: "Agent work is paused." });
+      if (state === "running" && counts.running === 0) {
+        blockers.push({ kind: "stale-execution", reason: "Running work has no fresh execution evidence." });
+      }
+      if (needsKey) blockers.push({ kind: "provider-missing", reason: "A required provider connection is missing." });
+      if (keys.includes("unavailable")) {
+        blockers.push({ kind: "provider-unavailable", reason: "Provider availability could not be confirmed." });
+      }
       return {
-        id, name: agentName, teamChief, avatar, needsKey, originalChat, createdAt, stateReason,
+        id, name: agentName, teamChief, avatar, needsKey, originalChat, createdAt, blockers,
         state: keys.includes("unavailable") ? "unavailable" : state,
         fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
         attentionCount: counts.review + Number(needsKey), nextJobAt: next.length ? new Date(Math.min(...next.map(job => job.dueAt))).toISOString() : null,
       };
     } catch {
-      return { id, name: id, state: "unavailable", stateReason: "Agent profile or job state could not be confirmed." };
+      return {
+        id, name: id, state: "unavailable",
+        blockers: [{ kind: "profile-unavailable" as const, reason: "Agent profile or job state could not be confirmed." }],
+      };
     }
   });
 }

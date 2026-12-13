@@ -275,7 +275,7 @@ export async function getAgentRoster(requested: string) {
       state: row.state === "running" || row.state === "paused" || row.state === "queued" || row.state === "idle"
         ? row.state : "unavailable",
       fresh: row.fresh === true,
-      stateReason: row.stateReason ?? null,
+      blockers: row.blockers,
     })),
   });
   return { agents, teamChiefs: directory?.teamChiefs ?? [], teamsUnavailable: !directory, workforce };
