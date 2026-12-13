@@ -199,17 +199,16 @@ function demandOperations(db: Database.Database) {
         .run(messageId, test.id, identity, amountCents, scope, expiresAt);
     },
     linkOrder(orderId: string, leadId: string, receivedAt: number, terms: {
-      amountCents: number; scope: string; currency: "AUD" | "USD"; version: AuditVersion;
+      quoteId: string; amountCents: number; scope: string; currency: "AUD" | "USD"; version: AuditVersion;
     }) {
-      const quote = db.prepare<[string, number], {
+      const quote = db.prepare<[string, number, string], {
         messageId: string; amountCents: number; scope: string; expiresAt: number | null;
         quoteCurrency: string | null; quoteVersion: string | null;
       }>(`
         SELECT q.messageId,q.amountCents,q.scope,q.expiresAt,m.quoteCurrency,m.quoteVersion
         FROM demand_quotes q JOIN sales_messages m ON m.id=q.messageId
         WHERE m.leadId=? AND m.state='sent' AND m.sentAt<=?
-        AND NOT EXISTS(SELECT 1 FROM demand_order_links l WHERE l.messageId=q.messageId)
-        ORDER BY m.sentAt DESC LIMIT 1`).get(leadId, receivedAt);
+        AND q.messageId=?`).get(leadId, receivedAt, terms.quoteId);
       if (!quote) return false;
       if (quote.expiresAt !== null && receivedAt > quote.expiresAt) throw new Error("The quote expired before the buyer's reply. Approve a fresh offer.");
       const matches = quote.quoteCurrency !== null && quote.quoteVersion !== null

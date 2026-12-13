@@ -12,7 +12,8 @@ import { JobStore } from "../state/jobs.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
-import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, qualifySalesLead } from "../sales.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, salesLead } from "../sales.js";
+import { salesService } from "../dashboard/sales-service.js";
 
 let home: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -148,6 +149,42 @@ function installLegacyDecision({ version = 1, terms = JSON.stringify(first.terms
   }
 }
 
+it("replaces only undispatched legacy offers and requires approval of the new quote", async () => {
+  const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  for (const sent of [false, true]) {
+    const name = sent ? "uncertain" : "unsent";
+    const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    const draft = defaultSalesDraft(lead.id, "AUD");
+    const account = "owner@example.org";
+    if (sent) {
+      claimSalesMail(draft.id, account, true);
+      finishSalesMail(draft.id);
+    }
+    const db = new Database(path.join(home, "sales.db"));
+    try { db.prepare("UPDATE sales_messages SET body=? WHERE id=?").run("We offer a fixed-scope supplier price-change audit for AUD $299.00.", draft.id); }
+    finally { db.close(); }
+    const original = salesLead(lead.id).messages;
+    expect(() => claimSalesMail(draft.id, account, true)).toThrow();
+    const request = { action: "replace-draft", id: lead.id, draftId: draft.id };
+    if (sent) {
+      await expect(salesService(request)).rejects.toThrow();
+      expect(salesLead(lead.id).messages).toEqual(original);
+      continue;
+    }
+    await salesService(request);
+    const [replacement] = salesLead(lead.id).messages;
+    expect(replacement.id).not.toBe(draft.id);
+    expect(replacement.state).toBe("draft");
+    expect(replacement.body).toContain("AUD currency");
+    expect(replacement.body).toContain(`I accept quote ${replacement.id}`);
+    expect(() => claimSalesMail(draft.id, account, true)).toThrow();
+    expect(() => claimSalesMail(replacement.id, account, false)).toThrow();
+    expect(claimSalesMail(replacement.id, account, true).body).toBe(replacement.body);
+  }
+});
+
 it("does not treat a Chief's freeform or conflicting price as the approved AUD 299 offer", async () => {
   const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
   expect((await post({ ...first, terms })).status).toBe(200);
@@ -158,10 +195,9 @@ it("does not treat a Chief's freeform or conflicting price as the approved AUD 2
   };
   const valid = defaultSalesDraft(customer("approved"));
   const cheaper = draftSalesMail(customer("cheaper"), "Audit", "We can do this audit for AUD $99.");
-  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
   const conflicting = draftSalesMail(customer("conflict"), "Supplier price-change audit",
     `${valid.body.replace("with approved.", "with conflict.")}\nActually AUD $99.`, undefined,
-    { currency: "USD", version: "standard", expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
+    { currency: "USD", version: "standard" });
   for (const draft of [cheaper, conflicting]) {
     expect(() => claimSalesMail(draft.id, "owner@example.org", true)).toThrow(/revision 1.*AUD 299/);
   }

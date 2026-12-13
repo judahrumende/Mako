@@ -9,15 +9,17 @@ import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, sea
 import { MandateError, requireMandate, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
+import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
-  salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
+  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
 export {
@@ -77,14 +79,17 @@ export function addSalesLead(input: { organization: unknown; sourceUrl: unknown;
   const organization = salesText(input.organization, "organization", 240);
   const sourceUrl = publicSource(input.sourceUrl);
   const evidence = salesText(input.evidence, "source evidence", 1200);
-  const id = `lead-${digest(input.buyerRequest ? sourceUrl : new URL(sourceUrl).hostname.replace(/^www\./, ""))}`;
-  return withSales(db => {
+  const original = `lead-${digest(input.buyerRequest ? sourceUrl : new URL(sourceUrl).hostname.replace(/^www\./, ""))}`;
+  return withSales(db => db.transaction(() => {
+    if (removedEvidence(db, sourceUrl, evidence)) throw new Error("This evidence was removed.");
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(sourceUrl);
     if (existing) return { lead: existing, inserted: false };
-    const inserted = db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
-      .run(id, organization, sourceUrl, evidence, Date.now()).changes;
+    const id = db.prepare("SELECT 1 FROM sales_removals WHERE leadId=?").get(original)
+      ? `lead-${digest(JSON.stringify([sourceUrl, evidence]))}` : original;
+    const inserted = db.prepare(`INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage)
+      VALUES (?,?,?,?,?,'found')`).run(id, organization, sourceUrl, evidence, Date.now()).changes;
     return { lead: requireLead(db, id), inserted: inserted === 1 };
-  });
+  }).immediate());
 }
 
 function liveQuotePermission(lead: Lead, now = Date.now()) {
@@ -128,10 +133,14 @@ export function closeSalesLead(id: string) {
 }
 
 export function draftSalesMail(id: string, subject: unknown, body: unknown, repeatOffer?: OfferTerms & { currency?: CatalogCurrency },
-  quote?: { currency: CatalogCurrency; version: AuditVersion; expiresAt: number }) {
+  quote?: { currency: CatalogCurrency; version: AuditVersion }) {
   const title = salesText(subject, "a subject", 150);
-  const content = salesText(body, "the message", 3000);
-    if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
+  const introduction = salesText(body, "the message", 3000);
+  if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
+  const currency = quote?.currency ?? repeatOffer?.currency ?? "USD";
+  const version = quote?.version ?? "standard";
+  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
@@ -156,35 +165,85 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     if (blocker === "draft") throw new Error("Review the existing draft first.");
     if (blocker === "reply") throw new Error("Wait for a new reply before preparing a follow-up.");
     const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
+    const content = salesText(quoteBody(introduction, messageId, expiresOn, agreement.text), "the message including its terms", 3000);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
     const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
       .run(messageId, id, threadSubject, content, Date.now(), reply?.id ?? enquiry?.id ?? null, repeatTerms,
-        repeatOffer ? "repeat" : "quote", quote?.currency ?? repeatOffer?.currency ?? null, quote?.version ?? null, quote?.expiresAt ?? null);
+        repeatOffer ? "repeat" : "quote", currency, version, Date.parse(expiresOn) + 86_400_000 - 1);
     return { id: messageId, leadId: id, subject: threadSubject, body: content };
   }).immediate());
 }
 
-function quoteBody(lead: Lead, currency: CatalogCurrency, version: AuditVersion, expiresOn: string) {
-  return `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
+function quoteBody(introduction: string, id: string, expiresOn: string, text: string) {
+  return `${introduction}\n\nQuote valid until ${expiresOn} (UTC). To accept the scope, price and terms below, reply with only this line:\nI accept quote ${id}\n\n${text}`;
 }
+
+const introductionFor = (lead: Lead) => `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
+const repeatIntroduction = "Hello,\n\nThanks for your reply. A repeat comparison requires fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.";
 
 export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
   const { lead, version } = withSales(db => ({ lead: requireLead(db, id), version: demandStore(db).current()?.offerVersion ?? "standard" }));
-  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
-  return draftSalesMail(id, "Supplier price-change audit", quoteBody(lead, currency, version, expiresOn), undefined,
-    { currency, version, expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
-}
-
-function repeatBody(terms: OfferTerms, currency: CatalogCurrency) {
-  const offer = salesOffers[terms.offer];
-  const description = terms.offer === "audit" ? "another supplier price-change audit" : `one prepaid monitoring month (${terms.period}, UTC)`;
-  return `Hello,\n\nThanks for your reply. We can offer ${description} for AUD $${offer.amountAud}. ${salesScope(terms.offer, currency)}\n\nPlease confirm the scope and price if you wish to proceed, and provide the fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
+  return draftSalesMail(id, "Supplier price-change audit", introductionFor(lead), undefined, { currency, version });
 }
 
 export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
-  return draftSalesMail(id, "Repeat supplier comparison", repeatBody(terms, currency), currency === "AUD" ? { ...terms, currency } : terms);
+  return draftSalesMail(id, "Repeat supplier comparison", repeatIntroduction, currency === "AUD" ? { ...terms, currency } : terms);
+}
+
+export function staleOffer(message: Message) {
+  if (message.orderId || (message.kind !== "quote" && message.kind !== "repeat")) return;
+  const currency = message.quoteCurrency ?? "USD";
+  const version = message.quoteVersion ?? "standard";
+  const terms: OfferTerms | null = message.kind === "repeat" ? savedRepeatTerms(message.repeatOffer, currency) : { offer: "audit", period: null };
+  if (!terms) return null;
+  const { text } = offeredAgreement(terms, currency, version);
+  if (message.quoteCurrency && message.quoteVersion && message.quoteExpiresAt && message.quoteExpiresAt > Date.now() &&
+      message.body.endsWith(quoteBody("", message.id, new Date(message.quoteExpiresAt).toISOString().slice(0, 10), text))) return;
+  return { currency, version, text };
+}
+
+export function replaceSalesDraft(leadId: string, draftId: string) {
+  return withSales(db => db.transaction(() => {
+    const lead = requireLead(db, leadId);
+    const { latest } = salesDraftContext(db, leadId);
+    if (!latest || latest.id !== draftId || latest.state !== "draft" || latest.account || latest.sentAt !== null ||
+        latest.providerId || latest.threadId || db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('sending','unconfirmed')").get(leadId)) {
+      throw new Error("Only an undispatched draft can be replaced.");
+    }
+    const offer = staleOffer(latest);
+    if (!offer || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") || !liveQuotePermission(lead) ||
+        !lead.email || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+      throw new Error("Check the draft and current recipient permission.");
+    }
+    const id = `mail-${digest(draftId)}`;
+    const date = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const body = quoteBody(latest.kind === "repeat" ? repeatIntroduction : introductionFor(lead), id, date, offer.text);
+    db.prepare(`UPDATE sales_messages SET id=?,body=?,createdAt=?,quoteCurrency=?,quoteVersion=?,quoteExpiresAt=?
+      WHERE id=? AND state='draft'`).run(id, body, Date.now(), offer.currency, offer.version, Date.parse(date) + 86_400_000 - 1, draftId);
+    return { id, body };
+  }).immediate());
+}
+
+function requireMailAgreement(db: Database.Database, message: Message) {
+  const stale = staleOffer(message);
+  if (stale === null) throw new Error("Review the original repeat offer.");
+  if (stale) throw new Error("Replace the outdated offer and approve the new draft before sending.");
+  if (message.kind === "quote" && message.orderId) {
+    const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId);
+    if (!order) throw new Error("Review the original order.");
+    const history = agreementHistory(db, order);
+    if (history.activeTerms || pendingRenewal(db, order, history.renewals.at(-1)).quote?.id !== message.id) {
+      throw new Error("Prepare updated terms before sending.");
+    }
+  }
+  if (message.kind === "invoice") requireInvoiceIdentity(db, message);
+  if (message.kind === "delivery" || message.kind === "correction") {
+    const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId && row.issuedAt !== null);
+    if (!order) throw new Error("Review the original report order.");
+    requireCurrentAgreement(db, order);
+  }
 }
 
 export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
@@ -192,7 +251,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
     if (!message || message.state !== "draft" || message.kind === "unknown") throw new Error("The message was already sent, claimed or needs review.");
-    if (message.kind === "invoice") requireInvoiceIdentity(db, message);
+    requireMailAgreement(db, message);
     const lead = requireLead(db, message.leadId);
     const orderDraft = lead.stage === "invoiced" && (message.orderId !== null || message.repeatOffer !== null);
     if ((lead.stage !== "qualified" && !orderDraft) || !lead.email || !lead.consentAt) throw new Error("The recipient is no longer approved.");
@@ -232,37 +291,45 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     }
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
     db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
-    function beforeSend() {
+    const beforeSend = () => {
       const permitted = withSales(db => {
         const current = requireLead(db, lead.id);
-        return current.stage === lead.stage && current.email === lead.email && liveQuotePermission(current) &&
-          !demandStore(db).organizationSuppressed(lead.id) &&
-          db.prepare("SELECT 1 FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
-            .get(id, account, Date.now());
+        if (current.stage !== lead.stage || current.email !== lead.email || !liveQuotePermission(current) ||
+            demandStore(db).organizationSuppressed(lead.id)) return false;
+        const sending = db.prepare<[string, string, number], Message>(
+          "SELECT * FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
+          .get(id, account, Date.now());
+        if (!sending || sending.kind !== message.kind || sending.orderId !== message.orderId || sending.leadId !== lead.id ||
+            sending.body !== message.body || sending.subject !== message.subject ||
+            salesMessagePrice(db, current, sending) !== contact.auditCents) return false;
+        requireMailAgreement(db, sending);
+        return true;
       });
       if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
       requireSalesContact(contact);
-    }
+    };
     return { ...message, to: lead.email, beforeSend, threadId: prior?.threadId ?? enquiry?.threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
 }
 
 function salesMessagePrice(db: Database.Database, lead: Lead, message: Exclude<Message, { kind: "unknown" }>) {
-  if (message.kind === "quote") {
+  if (message.kind === "quote" || message.kind === "repeat") {
     const { quoteCurrency, quoteVersion, quoteExpiresAt } = message;
     if (!quoteCurrency || !quoteVersion || !quoteExpiresAt || quoteExpiresAt <= Date.now()) return 0;
     const date = new Date(quoteExpiresAt).toISOString().slice(0, 10);
-    if (quoteExpiresAt !== Date.parse(date) + 86_400_000 - 1 ||
-        message.body !== quoteBody(lead, quoteCurrency, quoteVersion, date) ||
-        (!message.replyId && message.subject !== "Supplier price-change audit")) return 0;
-    return auditOfferVersions[quoteVersion].amountCents;
-  }
-  if (message.kind === "repeat") {
-    const currency = message.quoteCurrency ?? "USD";
+    if (quoteExpiresAt !== Date.parse(date) + 86_400_000 - 1) return 0;
     const audit = { offer: "audit", period: null } satisfies OfferTerms;
-    return repeatTermsEqual(message.repeatOffer, audit, currency) && message.body === repeatBody(audit, currency)
-      ? salesOffers.audit.amountCents : 0;
+    const agreement = offeredAgreement(audit, quoteCurrency, quoteVersion);
+    if (message.orderId) {
+      const order = orderHistory(db, lead.id).find(row => row.orderId === message.orderId);
+      return order?.offer === "audit" && order.amountCents === agreement.amountCents && order.scope === agreement.scope &&
+        message.body === renewalBody(order.orderId, message.id, date, agreement.text) ? order.amountCents : 0;
+    }
+    if (message.kind === "repeat" && !repeatTermsEqual(message.repeatOffer, audit, quoteCurrency)) return 0;
+    if (message.kind === "quote" && !message.replyId && message.subject !== "Supplier price-change audit") return 0;
+    const introduction = message.kind === "repeat" ? repeatIntroduction : introductionFor(lead);
+    return message.body === quoteBody(introduction, message.id, date, agreement.text) ? agreement.amountCents : 0;
   }
   return orderHistory(db, message.leadId).find(row => row.orderId === message.orderId)?.amountCents ?? 0;
 }
@@ -285,14 +352,6 @@ export function salesMailThread(id: string) {
   });
 }
 
-function commercialMailAddressKey(email: string) {
-  const [local, domain] = email.toLowerCase().split("@");
-  if (!local || !domain) return email.toLowerCase();
-  const untagged = local.split("+")[0];
-  return domain === "gmail.com" || domain === "googlemail.com"
-    ? `${untagged.replace(/\./g, "")}@gmail.com` : `${untagged}@${domain}`;
-}
-
 function reportMailReference(recipient: string, content: string) {
   for (const id of agentIds({ order: "filesystem" })) {
     const file = path.join(agentDirectory(id), "bank-orders.db");
@@ -313,15 +372,22 @@ function reportMailReference(recipient: string, content: string) {
 }
 
 export function commercialThreads(mailbox: string, ids: string[]) {
-  return readSales(db => new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
+  return readSales(db => {
+    const known = new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
     SELECT threadId FROM sales_messages WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
     UNION SELECT threadId FROM sales_inbound WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
-  `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId)));
+    `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId));
+    if (hasRemovedContactAddresses(db)) {
+      const removed = db.prepare("SELECT 1 FROM sales_removed_threads WHERE threadHash=?");
+      for (const id of ids) if (removed.get(threadHash(mailbox, id))) known.add(id);
+    }
+    return known;
+  });
 }
 
 export function canPreviewUnidentifiedMail() {
   // Gmail search results omit the sender, so a new thread cannot be checked against known customers.
-  if (readSales(db => db.prepare(`
+  if (readSales(db => hasRemovedContactAddresses(db) || db.prepare(`
     SELECT 1 FROM sales_leads WHERE email IS NOT NULL OR sourceUrl LIKE 'mailto:%'
     UNION ALL SELECT 1 FROM sales_suppressed
     UNION ALL SELECT 1 FROM sales_inbound
@@ -334,8 +400,9 @@ export function requiresCommercialMailReview(mailbox: string, recipient: string,
   if (threadId && commercialThreads(mailbox, [threadId])?.has(threadId)) return true;
   if (reportMailReference(recipient, content.toLowerCase())) return true;
   if (!fs.existsSync(path.join(fleetDirectory(), "sales.db"))) return false;
-  return withSales(db => Boolean(db.prepare(`
+  return withSales(db => removedAddress(db, recipient, content) || Boolean(db.prepare(`
     SELECT 1 FROM sales_leads WHERE lower(email)=@recipient OR lower(sourceUrl)='mailto:'||@recipient
+    UNION ALL SELECT 1 FROM sales_removals WHERE instr(@content,lower(leadId))>0
     UNION ALL SELECT 1 FROM sales_suppressed WHERE lower(email)=@recipient
     UNION ALL SELECT 1 FROM sales_inbound WHERE lower("from")=@recipient
     UNION ALL SELECT 1 FROM sales_replies WHERE lower("from")=@recipient
@@ -358,7 +425,9 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
   try { email = salesEmail(message.from); } catch { return; }
   if (email === account) return;
   const target = withSales(db => db.transaction(() => {
-    if (db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
+    const optOut = /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text);
+    if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
+        db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
         db.prepare("SELECT 1 FROM sales_replies WHERE id=?").get(message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
       SELECT m.leadId, MIN(m.sentAt) AS sentAt FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
@@ -366,12 +435,12 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     `).get(account, message.threadId, email);
     if (sent && message.receivedAt >= sent.sentAt) return { leadId: sent.leadId, reply: true };
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE email=?").get(email);
-    if (/\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(message.text)) {
+    if (optOut) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(email, message.receivedAt);
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?").run(email, `mailto:${email}`);
       return null;
     }
-    if (existing?.stage === "declined") return null;
+    if (existing?.stage === "declined" || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(email)) return null;
     const existingThread = db.prepare<[string, string, string], { leadId: string }>("SELECT leadId FROM sales_inbound WHERE account=? AND threadId=? AND \"from\"=? LIMIT 1")
       .get(account, message.threadId, email);
     if (existingThread) {
@@ -384,7 +453,8 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       return { leadId: lead.id, reply: lead.stage !== "found" };
     }
     if (existing) return null;
-    const id = `enquiry-${digest(email)}`;
+    const prior = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`);
+    const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
     db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
       .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
     if (requireLead(db, id).stage === "declined") return null;
@@ -411,9 +481,14 @@ export function releaseUndispatchedMail(id: string) {
 
 export function finishSalesMail(id: string, receipt?: { id: string; threadId: string }) {
   return withSales(db => db.transaction(() => {
-    if (receipt) db.prepare("UPDATE sales_messages SET state = 'sent', providerId = ?, threadId = ?, sentAt = COALESCE(sentAt, ?) WHERE id = ? AND state IN ('sending','unconfirmed')")
-      .run(receipt.id, receipt.threadId, Date.now(), id);
-    else db.prepare("UPDATE sales_messages SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'").run(id);
+    if (receipt) {
+      db.prepare("UPDATE sales_messages SET state = 'sent', providerId = ?, threadId = ?, sentAt = COALESCE(sentAt, ?) WHERE id = ? AND state IN ('sending','unconfirmed')")
+        .run(receipt.id, receipt.threadId, Date.now(), id);
+      const replies = db.prepare<[string], Reply>(`SELECT r.* FROM sales_replies r
+        JOIN sales_messages m ON m.leadId=r.leadId AND r.text='I accept quote ' || m.id
+        WHERE m.id=?`).all(id);
+      for (const reply of replies) bindReplyQuote(db, reply);
+    } else db.prepare("UPDATE sales_messages SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'").run(id);
     demandStore(db).closeIfBlocked();
   }).immediate());
 }
@@ -443,11 +518,13 @@ export function noteSalesThreadCheck(threadId: string) {
 export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId">) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
+    if (removedMessage(db, reply)) return false;
     if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || salesEmail(reply.from) !== lead.email ||
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const content = salesText(reply.text.length > 7900 ? `${reply.text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : reply.text, "reply", 8000);
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
       .run(reply.id, leadId, reply.from, content, reply.receivedAt).changes;
+    if (inserted) bindReplyQuote(db, { ...reply, leadId, text: content });
     // A clear opt-out closes the contact immediately. No automated sends follow.
     if (inserted && /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(content)) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(lead.email, reply.receivedAt);
@@ -576,6 +653,9 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
     }
     if ((kind === "conversation" || kind === "loss") && !leadId) throw new Error("Choose the corresponding buyer.");
     const sourceUrl = input.sourceUrl ? publicSource(input.sourceUrl) : null;
+    if (sourceUrl && removedEvidence(db, sourceUrl, evidence)) {
+      throw new Error("This evidence was removed.");
+    }
     if ((kind === "research" || kind === "buyer-request") && !sourceUrl) throw new Error("Record the original public source.");
     let details: string | undefined;
     if (kind === "research") {
@@ -676,6 +756,7 @@ export async function discoverSalesLeads(lease: SalesLease) {
         const sourceUrl = publicSource(result.url);
         const title = "title" in result && typeof result.title === "string" ? result.title.trim().slice(0, 200) : new URL(sourceUrl).hostname;
         const snippet = "description" in result && typeof result.description === "string" ? result.description.trim().slice(0, 1200) : "";
+        if (withSales(db => removedEvidence(db, sourceUrl, snippet))) continue;
         try {
           withSales(db => db.prepare("INSERT OR IGNORE INTO sales_search_sources(day,url,title,snippet) VALUES (?,?,?,?)")
             .run(day, sourceUrl, title, snippet));

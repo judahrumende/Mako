@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { closeSalesLead, salesOrderHistory } from "../sales.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
@@ -58,8 +59,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     from: customer, to: [email], subject: "Request a supplier audit",
     extracted_text: "Please send us information about the AUD $299 audit.", timestamp: firstAt,
   });
+  let acceptedQuote = "";
   const acceptance = () => ({ ...inbound(), message_id: "<acceptance@example.net>",
-    extracted_text: "We accept the AUD $299 audit and the scope.", timestamp: acceptanceAt });
+    extracted_text: `I accept quote ${acceptedQuote}`, timestamp: acceptanceAt });
   const repeatReplies: ReturnType<typeof acceptance>[] = [];
   const receivedMessages = () => received ? [inbound(), ...(accepted ? [acceptance()] : []), ...repeatReplies] : [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -323,6 +325,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect(JSON.stringify(final)).not.toContain(signedId);
     expect(fs.statSync(path.join(home, "business-mcp.json")).mode & 0o077).toBe(0);
     uncertain = false;
+    acceptedQuote = draft.id;
     accepted = true;
     acceptanceAt = new Date().toISOString();
     await post({ action: "check-replies" });
@@ -424,7 +427,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       return;
     }
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
-    await appendReply("<repeat-accept@example.net>", "We accept one prepaid December comparison for AUD 249.");
+    await appendReply("<repeat-accept@example.net>", `I accept quote ${offerDraft.id}`);
     const monitoring = { ...initialTerms, offer: "monitoring", period: "2026-12", replyId: "<repeat-accept@example.net>" };
     expect((await post(monitoring)).status).toBe(400);
     const freshMonitoring = { ...monitoring, before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.50" };
@@ -496,6 +499,46 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
     expect(unverifiedCorrection.status).toBe(400);
     expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    const priorOrder = await buyer.order({ leadId: lead.id, orderId: second.id });
+    const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
+    const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
+    const oldTerms = `Terms revision ${oldRevision}\n${oldPolicy}`;
+    let renewalSessions = 0;
+    revokeOnSend = () => {
+      if (++renewalSessions !== 2) return;
+      revokeOnSend = undefined;
+      const archived = new Database(path.join(home, "sales.db"));
+      try {
+        archived.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(oldTerms, second.id);
+        archived.prepare("UPDATE sales_messages SET body=replace(body,?,?) WHERE id=? OR id=?")
+          .run(priorOrder.agreement.text, oldTerms, offerDraft.id, secondInvoiceDraft.id);
+      } finally { archived.close(); }
+    };
+    const sendsBeforeRenewal = sends;
+    const held = await post({ action: "send", id: corrected.id, approved: true });
+    expect(await held.text()).toMatch(/renewed agreement/);
+    expect(sends).toBe(sendsBeforeRenewal);
+    const anotherCorrection = { ...correctionRequest, after: "sku,unit_price\nABC,13.30" };
+    expect((await post(anotherCorrection)).status).toBe(400);
+    await page.goto(`${origin}/work?view=sales`);
+    await card.locator(":scope > summary").click();
+    const renewal = card.locator(".sales-message").filter({ hasText: second.id }).filter({ hasText: "Terms changed." });
+    await renewal.getByRole("button", { name: "Prepare updated terms" }).press("Enter");
+    await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).id).toMatch(/^renew-/);
+    const renewalQuote = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    expect(renewalQuote.body).toContain("Monitoring (2026-12, UTC)");
+    expect((await post({ action: "send", id: renewalQuote.id, approved: true })).status).toBe(200);
+    await appendReply("<renewal@example.net>", `I accept quote ${renewalQuote.id}`);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await renewal.getByLabel("The buyer accepted these updated terms for this order.").check();
+    await renewal.getByRole("button", { name: "Record renewed agreement" }).click();
+    await expect.poll(async () => (await buyer.order({ leadId: lead.id, orderId: second.id })).renewals).toMatchObject([
+      { agreementText: priorOrder.agreement.text, replyId: "<renewal@example.net>" },
+    ]);
+    await expect(buyer.order({ leadId: lead.id, orderId: second.id })).resolves.toMatchObject({
+      agreement: { status: "revised", text: oldTerms }, acceptance: priorOrder.acceptance, state: "delivered",
+    });
+    expect(salesOrderHistory()).toHaveLength(2);
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
       evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
@@ -512,19 +555,30 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await growth({ ...expense, sourceId: "fixture-overallocated", amountCents: 1001 })).status).toBe(400);
     expect((await (await growth()).json()).economics.find((row: { reference: string }) => row.reference === invoice.invoiceId))
       .toMatchObject({ acceptedCents: 29900, directCostCents: 1000, contributionBeforeSharedCostsCents: 28900 });
-    await page.reload();
+    await page.goto(`${origin}/finance?tab=growth`);
     await page.getByRole("heading", { name: "Repeat paid work", exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/work?view=sales`);
-    await appendReply("<third-accept@example.net>", "We accept a new AUD 299 comparison with fresh AUD price lists.");
+    const quoteAudit = async (name: string) => {
+      await appendReply(`<${name}-request@example.net>`, "Please quote another comparison of AUD price lists.");
+      const quote = await (await post({ action: "draft-repeat", id: lead.id, offer: "audit", currency: "AUD", approved: true })).json();
+      expect(quote.body).toContain("Terms revision");
+      expect((await post({ action: "send", id: quote.id, approved: true })).status).toBe(200);
+      return quote.id;
+    };
+    const thirdQuote = await quoteAudit("third");
+    await appendReply("<third-accept@example.net>", `I accept quote ${thirdQuote}`);
     expect((await post({ ...freshMonitoring, replyId: "<third-accept@example.net>", after: "sku,unit_price\nABC,15.00" })).status).toBe(400);
     const contract = { version: 2, supplier: "Fixture supplier", unit: "each", currency: "AUD", rowLimit: 1000,
       before: { sku: "code", price: "price" }, after: { sku: "item", price: "each" } };
     const third = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<third-accept@example.net>", before: "price,code\n13.50,ABC", after: "item,each\nABC,15.00" })).json();
     expect(third).toMatchObject({ amountCents: 29900, catalog: { currency: "AUD", contract } });
+    const thirdInvoice = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    expect((await post({ action: "send", id: thirdInvoice.id, approved: true })).status).toBe(200);
     expect((await payment({ action: "confirm", id: third.id, statementId: "third-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
+    const fourthQuote = await quoteAudit("fourth");
     const thirdDelivery = await (await post({ action: "draft-delivery", id: lead.id, orderId: third.id })).json();
     expect(thirdDelivery.body).toContain("sku,old_aud_unit_price,new_aud_unit_price");
     expect(thirdDelivery.body).toContain("ABC,13.50,15.00");
@@ -596,7 +650,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(beforeReversalSends);
-    await appendReply("<fourth-accept@example.net>", "We accept another AUD 299 comparison.");
+    await appendReply("<fourth-accept@example.net>", `I accept quote ${fourthQuote}`);
     const fourth = await (await post({ ...initialTerms, currency: "AUD", contract, replyId: "<fourth-accept@example.net>",
       before: "price,code\n15.00,ABC", after: "item,each\nABC,16.00" })).json();
     expect(fourth).toMatchObject({ amountCents: 29900 });
