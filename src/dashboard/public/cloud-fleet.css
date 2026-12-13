@@ -187,7 +187,7 @@ body.workspace-ui.ws-agents-workspace dialog.agents-context-drawer {
   -webkit-backdrop-filter: none;
 }
 
-#ws-agent-tree .agents-bot-row[aria-current] { border-color: transparent; background: #ffffff1a; }
+#ws-agent-tree .agents-bot-row[aria-current] { border-color: transparent; background: var(--ac-selected); }
 #ws-agent-tree .agents-filter-fields { max-width: calc(100vw - 48px); background: #191b1e; }
 #ws-agent-tree .agents-tree-heading { flex-wrap: wrap; }
 #ws-agent-tree .agents-worker { border-color: #ffffff26; }

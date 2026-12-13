@@ -130,6 +130,9 @@ try {
       series4: roleFill(":root", "--ac-series-4"),
       workingRole: roleFill(".agents-inspector", "--ac-working"),
       attentionRole: roleFill(".agents-inspector", "--ac-attention"),
+      selectedAgentRole: roleFill('.agents-bot-row[aria-current="true"]', "--ac-selected"),
+      selectedAgentFill: fill('.agents-bot-row[aria-current="true"]'),
+      unselectedAgentFill: fill(".agents-bot-row:not([aria-current])"),
       composerFill: fill("#chief-composer .mp-composer"),
       sendFill: fill("#chief-send"),
       activeTabAccentRole: roleFill('.agents-work-tab[aria-selected="true"]', "--ac-accent"),
@@ -199,6 +202,8 @@ try {
   assert.equal(cloudRoles.inspectorInk, cloudRoles.inkRole, "Agents inspector text uses the shared Cloud ink role");
   assert.equal(cloudRoles.workingRole, cloudRoles.series4, "working status on a Cloud surface uses the shared Files color role");
   assert.equal(cloudRoles.attentionRole, cloudRoles.series4, "attention status on a Cloud surface uses the shared Files color role");
+  assert.equal(cloudRoles.selectedAgentFill, cloudRoles.selectedAgentRole, "selected agent row uses the shared Cloud selected role");
+  assert.notEqual(cloudRoles.selectedAgentFill, cloudRoles.unselectedAgentFill, "selected agent row differs from unselected agent rows");
   assert.equal(cloudRoles.activeTabAccent, cloudRoles.activeTabAccentRole, "active work tab uses the shared Cloud accent role");
   const reference = await context.newPage();
   const cloudReference = pathToFileURL(resolve("design-reference/cloud-library/index.html")).href;
@@ -366,6 +371,8 @@ try {
   assert.equal(lightCloudRoles.inspectorInk, lightCloudRoles.inkRole, "light Agents inspector text uses the shared Cloud ink role");
   assert.equal(lightCloudRoles.workingRole, lightCloudRoles.series4, "light working status uses the shared Files color role");
   assert.equal(lightCloudRoles.attentionRole, lightCloudRoles.series4, "light attention status uses the shared Files color role");
+  assert.equal(lightCloudRoles.selectedAgentFill, lightCloudRoles.selectedAgentRole, "light selected agent row uses the shared Cloud selected role");
+  assert.notEqual(lightCloudRoles.selectedAgentFill, lightCloudRoles.unselectedAgentFill, "light selected agent row differs from unselected agent rows");
   assert.equal(lightCloudRoles.activeTabAccent, lightCloudRoles.activeTabAccentRole, "light active work tab uses the shared Cloud accent role");
   assert.deepEqual([lightCloudRoles.composerFill, lightCloudRoles.sendFill], fills, "light composer and send match the approved Cloud reference");
   await capture("agents-light");
