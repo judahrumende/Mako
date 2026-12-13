@@ -37,6 +37,10 @@ it("checks the original supplier files again when the pilot CLI reopens a saved 
       pilot.record("fixture", { kind: "payment", ref: "fixture:payment", cents: 29900 });
       const prepared = runCommercialPilot(["prepare", "fixture"]);
       expect(prepared).not.toHaveProperty("sources");
+      ledger.prepare("UPDATE pilot_orders SET result=json_remove(result,'$.sources') WHERE id='fixture'").run();
+      expect(() => runCommercialPilot(["prepare", "fixture"])).toThrow(/source/i);
+      open();
+      expect(runCommercialPilot(["prepare", "fixture"])).toEqual(prepared);
       ledger.prepare("UPDATE pilot_orders SET result=json_set(result,'$.changes',json('[]')) WHERE id='fixture'").run();
       expect(() => runCommercialPilot(["prepare", "fixture"])).toThrow(/rows/i);
       expect(() => pilot.record("fixture", { kind: "delivery", ref: "fixture-delivery", fingerprint: prepared.fingerprint })).toThrow(/rows/i);

@@ -170,6 +170,10 @@ export function commercialPilot(db: Database.Database) {
       if (existing.terms !== terms || (order.kind === "audit" && !sameResult(original, result))) {
         throw new Error("The order ID already exists with different terms or inputs.");
       }
+      if (order.kind === "audit" && !original?.sources && result?.sources) {
+        releaseComparison(result);
+        db.prepare("UPDATE pilot_orders SET result=? WHERE id=?").run(suppliedResult, order.id);
+      }
       return show(order.id);
     }
     if (expectedDraftRevision !== undefined) {
@@ -217,6 +221,10 @@ export function commercialPilot(db: Database.Database) {
       if (candidate && !sameResult(state.result, candidate)) {
         throw new Error("The implementation already has different approved inputs.");
       }
+      if (!state.result.sources && candidate?.sources && !state.revision) {
+        db.prepare("UPDATE pilot_orders SET result=? WHERE id=?").run(JSON.stringify(candidate), id);
+        return releaseComparison(candidate);
+      }
       return releaseComparison(state.result);
     }
     if (!candidate) throw new Error("Provide the two approved CSV exports for the implementation.");
@@ -231,6 +239,10 @@ export function commercialPilot(db: Database.Database) {
       const result = makeResult();
       if (!state.result || state.revision.approval_ref !== approvalRef || !sameResult(state.result, result)) {
         throw new Error("The order already has different correction terms.");
+      }
+      if (!state.result.sources && result.sources) {
+        db.prepare("UPDATE pilot_revisions SET result=? WHERE order_id=?").run(JSON.stringify(result), id);
+        return releaseComparison(result);
       }
       return releaseComparison(state.result);
     }
