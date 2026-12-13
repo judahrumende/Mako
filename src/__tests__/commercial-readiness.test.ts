@@ -117,6 +117,7 @@ it("rechecks Chief research authority, allowance, runtime and access independent
     scopes: ["chatgpt.tokens.use.direct"], checkedAt: now, refreshedAt: now,
   }));
   await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Research", provider: "openai" });
+  const worker = await createConfiguredAgent({ id: "analyst", name: "Analyst", instructions: "Review", openRouterKey: "fixture-secret" });
   provider.mockResolvedValueOnce(Response.json({ id: "gpt-6-luna" }));
   await saveOpenAiKey("fixture-secret");
   provider.mockResolvedValueOnce(Response.json({ type: "search" }));
@@ -142,15 +143,17 @@ it("rechecks Chief research authority, allowance, runtime and access independent
   expect((await capabilities()).research.state).toBe("blocked");
   await manualPayments(null, budget);
   expect((await capabilities()).research.state).toBe("ready");
-  const worker = await createConfiguredAgent({ id: "analyst", name: "Analyst", instructions: "Review", openRouterKey: "fixture-secret" });
   const db = new Database(stateFile(worker));
   try {
     const ledger = new ProviderUsageLedger(db);
-    ledger.reserve(() => ({ reservation: { id: "held", startedAt: new Date(now).toISOString(), purpose: "review",
-      provider: "openrouter", model: "fixture", reservedCostNanos: 5_000_000_000, reservedTokens: null }, value: null }), false);
+    ledger.reserve(() => ({ reservation: { id: "held", startedAt: new Date(now - 32 * day).toISOString(), purpose: "review",
+      provider: "openrouter", model: "fixture", reservedCostNanos: 5_000_000_000, reservedTokens: null }, value: null }), true);
     expect(await capabilities()).toMatchObject({ research: { state: "blocked", checks: expect.arrayContaining([
       expect.objectContaining({ source: "Fleet USD allowance", reason: expect.stringContaining("exhausted") }),
     ]) }, settlement: { state: "manual" } });
+    expect(() => ledger.reserve(() => ({ reservation: { id: "extra", startedAt: new Date(now).toISOString(), purpose: "review",
+      provider: "openrouter", model: "fixture", reservedCostNanos: 1_000_000, reservedTokens: null }, value: null }), false))
+      .toThrow(/revision 3.*USD/);
     ledger.reject("held");
     expect((await capabilities()).research.state).toBe("ready");
     ledger.reserve(() => ({ reservation: { id: "spent", startedAt: new Date(now).toISOString(), purpose: "review",

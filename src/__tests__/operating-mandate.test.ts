@@ -6,7 +6,13 @@ import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentDirectory } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { work } from "../agent/worker.js";
+import { JobStore } from "../state/jobs.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { growthAccounting } from "../growth-accounting.js";
+import { growthCostFingerprint } from "../growth-cost-sources.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, qualifySalesLead } from "../sales.js";
 
 let home: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -122,7 +128,7 @@ const post = (input: unknown, source = origin) => fetch(`${origin}/api/operating
 });
 
 const first = {
-  confirm: true, expectedRevision: 0, policyVersion: 2,
+  confirm: true, expectedRevision: 0, policyVersion: 3,
   terms: {
     research: true, supplierAudits: false, manageTeams: false, customerReplies: false,
     openAi: true, tavily: false, agentMail: false, inboundOnly: true,
@@ -142,10 +148,79 @@ function installLegacyDecision({ version = 1, terms = JSON.stringify(first.terms
   }
 }
 
+it("does not treat a Chief's freeform or conflicting price as the approved AUD 299 offer", async () => {
+  const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  const customer = (name: string) => {
+    const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    return lead.id;
+  };
+  const valid = defaultSalesDraft(customer("approved"));
+  const cheaper = draftSalesMail(customer("cheaper"), "Audit", "We can do this audit for AUD $99.");
+  const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const conflicting = draftSalesMail(customer("conflict"), "Supplier price-change audit",
+    `${valid.body.replace("with approved.", "with conflict.")}\nActually AUD $99.`, undefined,
+    { currency: "USD", version: "standard", expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
+  for (const draft of [cheaper, conflicting]) {
+    expect(() => claimSalesMail(draft.id, "owner@example.org", true)).toThrow(/revision 1.*AUD 299/);
+  }
+  expect(claimSalesMail(valid.id, "owner@example.org", true).body).toBe(valid.body);
+});
+
+it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i percent", async (growthPercent, expected) => {
+  expect((await post({ ...first, terms: { ...first.terms, growthPercent } })).status).toBe(200);
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget({ seedCents: 1000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    finance.confirm({ reference: "audit", agent: "chief-of-staff", statementId: "bank", amountCents: 10000, receivedAt: Date.now() - 1000 });
+    const growth = growthAccounting(db);
+    growth.accept({ reference: "audit", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Accepted report", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 0 });
+    const sourceFingerprint = growthCostFingerprint();
+    if (!sourceFingerprint) throw new Error("Expected verified costs.");
+    growth.reconcile({ evidence: "Verified statement", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
+      otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: 160 });
+    expect(finance.cashCapital().capital).toMatchObject({ growthAllocationCents: expected, growthAvailableCents: expected });
+  });
+});
+
+it("counts prior approvals and payments across agents and mandate revisions", async () => {
+  expect((await post(first)).status).toBe(200);
+  withFinance(finance => {
+    finance.saveBudget({ seedCents: 5000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    for (const agent of ["alpha", "beta"]) finance.propose({ id: agent, agent, merchant: "Data shop",
+      checkout: "https://example.com/checkout", reason: "Data for an audit", amountCents: 800, expectedRevenueCents: 2000 });
+    finance.decide("alpha", "approved");
+    expect(() => finance.decide("beta", "approved")).toThrow(/revision 1.*monthly ceiling/i);
+    finance.decide("alpha", "paid", 800);
+  });
+  expect((await post({ ...first, expectedRevision: 1 })).status).toBe(200);
+  expect(() => withFinance(finance => finance.decide("beta", "approved"))).toThrow(/revision 2.*monthly ceiling/i);
+  expect(withFinance(finance => finance.budget()).committedCents).toBe(800);
+});
+
+it("keeps recorded-only authority until adoption and applies narrower limits to pending purchases", async () => {
+  installLegacyDecision({ version: 2, terms: JSON.stringify({ ...first.terms, monthlyAudCents: 0 }) });
+  withFinance(finance => {
+    finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    for (const id of ["earlier", "pending"]) finance.propose({ id, agent: "alpha", merchant: "Data shop",
+      checkout: "https://example.com/checkout", reason: "Data for an audit", amountCents: 500, expectedRevenueCents: 1200 });
+    expect(finance.decide("earlier", "approved").status).toBe("approved");
+  });
+  expect((await post({ ...first, expectedRevision: 1, terms: { ...first.terms, monthlyAudCents: 0 } })).status).toBe(200);
+  const approve = () => withFinance(finance => finance.decide("pending", "approved"));
+  expect(approve).toThrow(/mandate revision 2.*monthly ceiling/i);
+  expect((await post({ ...first, expectedRevision: 2, terms: { ...first.terms, reserveAudCents: 2000 } })).status).toBe(200);
+  expect(approve).toThrow(/mandate revision 3.*reserve/i);
+  expect(withFinance(finance => finance.budget()).committedCents).toBe(500);
+  expect((await post({ ...first, expectedRevision: 3 })).status).toBe(200);
+  expect(approve().status).toBe("approved");
+});
+
 it("keeps the original policy until the Owner confirms the replacement and retains both after restart", async () => {
   installLegacyDecision();
   const before = await (await read()).json();
-  expect(before.policyVersion).toBe(2);
+  expect(before.policyVersion).toBe(3);
   expect(before.current).toMatchObject({
     revision: 1, confirmedAt: 1700000000000, policyVersion: 1, terms: first.terms,
     fields: { manageTeams: { label: "Organise exclusive Teams and manage Businesses" } },
@@ -159,7 +234,7 @@ it("keeps the original policy until the Owner confirms the replacement and retai
   await stop();
   await start();
   const restored = await (await read()).json();
-  expect(restored.current).toMatchObject({ revision: 2, policyVersion: 2, terms: first.terms });
+  expect(restored.current).toMatchObject({ revision: 2, policyVersion: 3, terms: first.terms });
   expect(restored.previous).toEqual([before.current]);
 });
 
@@ -232,7 +307,7 @@ it("rejects unconfirmed, invalid and foreign requests and resolves a lost respon
 it("returns the exact confirmed terms, including zeros, and prior decisions after restart", async () => {
   expect((await post(first)).status).toBe(200);
   const saved = await (await read()).json();
-  expect(saved.current).toMatchObject({ revision: 1, policyVersion: 2, confirmedAt: expect.any(Number) });
+  expect(saved.current).toMatchObject({ revision: 1, policyVersion: 3, confirmedAt: expect.any(Number) });
   expect(saved.current.terms).toEqual(first.terms);
   const second = { ...first, expectedRevision: 1, terms: { ...first.terms, monthlyAudCents: 0, reserveAudCents: 1000 } };
   expect((await post(second)).status).toBe(200);
@@ -256,4 +331,29 @@ it("keeps an existing Chief's approvals without adopting a mandate on upgrade", 
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ current: null, previous: [] });
   expect(fs.readFileSync(path.join(dir, "agent.json"), "utf8")).toBe(profile);
+});
+
+it("blocks a real queued Job for a newly created agent after the Owner removes the fleet allowance", async () => {
+  const terms = { ...first.terms, manageTeams: true, monthlyUsdCents: 500 };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  const directory = await createConfiguredAgent({ id: "new-team", name: "New Team",
+    instructions: "The original Chief approved this work.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  const jobId = new JobStore(db).enqueue("Continue the approved research.");
+  db.close();
+  expect((await post({ ...first, expectedRevision: 1 })).status).toBe(200);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin);
+  const dispatched: string[] = [];
+  vi.stubGlobal("fetch", async (input: URL | string) => {
+    dispatched.push(String(input));
+    return new Response(null, { status: 403 });
+  });
+  try {
+    expect(await work("new-team")).toMatchObject({ jobId, error: expect.stringMatching(/mandate revision 2.*USD/) });
+    expect(dispatched).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const job = await (await fetch(`${origin}/api/jobs/new-team/${jobId}`)).json();
+  expect(job.attempts).toEqual([]);
 });

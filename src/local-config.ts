@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
 import { agentDirectory, fleetDirectory, isAgentId } from "./fleet-paths.js";
+import { requireMandate } from "./operating-mandate.js";
 import { parseBusinessAssignment, type BusinessAssignment } from "./business-playbook.js";
 import { approvedModelSpending, openAiLimits } from "./inference/approved-model-spending.js";
 
@@ -229,6 +230,7 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     }
     fs.chmodSync(stateFile(temporary), 0o600);
     if (fs.existsSync(directory)) throw new Error("Agent already exists.");
+    if (id !== "chief-of-staff" && !from) requireMandate("manageTeams");
     fs.renameSync(temporary, directory);
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

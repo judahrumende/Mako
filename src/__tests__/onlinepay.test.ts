@@ -12,6 +12,7 @@ import { chromium, webkit } from "playwright";
 import { createConfiguredAgent } from "../local-config.js";
 import { addSalesLead, claimSalesMail, qualifySalesLead, recordSalesReply, salesLead, setSalesCardInvoice } from "../sales.js";
 import { runOrders } from "../order-operations.js";
+import { privateWrite } from "../private-storage.js";
 
 describe("OnlinePay checkout", () => {
   let home: string;
@@ -415,7 +416,32 @@ describe("OnlinePay checkout", () => {
     expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "queued", jobState: "succeeded" });
     const prepared = await runOrders("chief-of-staff", ["prepare-delivery", order.id]);
     expect(prepared).toMatchObject({ recipient: "buyer@example.net" });
-    await runOrders("chief-of-staff", ["record-delivery", order.id, "fixture-delivery"]);
+    const delivery = await (await api("/api/sales", { action: "draft-delivery", id: lead.id })).json();
+    privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "fixture", clientSecret: "fixture",
+      email: "sales@example.net", accessToken: "old", refreshToken: "fixture", expiresAt: Date.now() }));
+    const merchantFetch = globalThis.fetch;
+    let sends = 0;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.href === "https://oauth2.googleapis.com/token") {
+        vi.setSystemTime(Date.now() + 6 * 60_000);
+        return Promise.resolve(Response.json({ access_token: "new", expires_in: 3600, token_type: "Bearer" }));
+      }
+      if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {
+        sends++;
+        return Promise.resolve(Response.json({ id: "fixture-delivery", threadId: "fixture-thread" }));
+      }
+      return merchantFetch(input, init);
+    });
+    const send = () => api("/api/sales", { action: "send", id: delivery.id, approved: true });
+    const expired = await send();
+    expect(sends).toBe(0);
+    expect(await expired.text()).toMatch(/payment/i);
+    expect(salesLead(lead.id).messages).toContainEqual(expect.objectContaining({ id: delivery.id, state: "draft" }));
+    expect((await post({ action: "check", reference })).status).toBe(200);
+    expect((await send()).status).toBe(200);
+    expect(sends).toBe(1);
     expect((await api("/api/growth", { action: "accept", id: order.id, customerId: "fixture-independent",
       evidence: "Buyer confirmed delivery.", deliveryCostCents: 0, approved: true })).status).toBe(200);
     const growth = await (await fetch(`${origin}/api/growth`)).json();

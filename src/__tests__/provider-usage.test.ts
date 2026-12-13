@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { jobAttempts, readUsage, reconcileUsage, usageToReview } from "../state/
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { connectionHealth } from "../dashboard/connection-health.js";
 
 let home: string;
@@ -27,6 +28,62 @@ afterEach(() => {
 });
 
 const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
+
+it("shares pending USD reservations across agents and releases a definitive rejection", async () => {
+  confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 } });
+  const calls: string[] = [];
+  const agents = ["alpha", "beta"].map(id => {
+    const directory = path.join(home, "agents", id);
+    mkdirSync(directory, { recursive: true });
+    const db = createDatabase(path.join(directory, "state.db"));
+    const inference = createOpenRouter({ db: db.raw, apiKey: "fixture", dailyLimitNanos: 5_000_000_000,
+      lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 3_000_000_000, boundRequestCost: true,
+      transport: async () => {
+        calls.push(id);
+        return new Response(null, { status: 429 });
+      } });
+    return { db, inference };
+  });
+  try {
+    const results = await Promise.allSettled(agents.map(agent => agent.inference.chat(messages)));
+    expect(calls).toEqual(["alpha"]);
+    expect(results[1]).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/revision 1.*USD/) } });
+    await expect(agents[1].inference.chat(messages)).rejects.toThrow(/429/);
+    expect(calls).toEqual(["alpha", "beta"]);
+  } finally {
+    for (const agent of agents) agent.db.close();
+  }
+});
+
+it("rechecks the fleet mandate after token counting and before a new agent spends", async () => {
+  const terms = { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+    openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+    monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 };
+  const confirm = (expectedRevision: number, changes = {}) => confirmOperatingMandate({
+    confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision, terms: { ...terms, ...changes },
+  });
+  confirm(0);
+  const requests: string[] = [];
+  const transport: typeof fetch = async url => {
+    requests.push(String(url));
+    if (requests.length === 1) confirm(1, { openAi: false });
+    return Response.json({ input_tokens: 40 });
+  };
+  for (const revision of [2, 3]) {
+    const db = createDatabase(":memory:");
+    try {
+      const jobId = new JobStore(db.raw).enqueue("Continue the previous Chief's approved work.");
+      const inference = createOpenAi({ db: db.raw, jobId, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 });
+      if (revision === 3) confirm(2, { monthlyUsdCents: 0 });
+      await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining(`mandate revision ${revision}`) });
+      expect(jobAttempts(db.raw, jobId)).toEqual([]);
+    } finally { db.close(); }
+  }
+  expect(requests).toEqual(["https://api.openai.com/v1/responses/input_tokens"]);
+});
 
 it.each(["incomplete", "completed"])("keeps a valid %s response verified when a limit stops the Job", async status => {
   const db = createDatabase(":memory:");
