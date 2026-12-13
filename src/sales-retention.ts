@@ -51,24 +51,27 @@ export function removedAddress(db: Database.Database, email: string, content = "
   const match = db.prepare(`SELECT 1 FROM sales_removals WHERE addressHash=? OR (addressHash=? AND ${legacyReceipt})`);
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
   if (known(email)) return true;
-  const text = content.replaceAll("\\|", "|");
-  const addresses = text.matchAll(/([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,})([*_`~]*\|)?/gi);
+  const addresses = content.matchAll(/((?:\\\||[a-z0-9.!#$%&'*+/=?^_`{|}~-])+@[a-z0-9.-]+\.[a-z]{2,})([*_`~]*\|)?/gi);
   for (const token of addresses) {
     const [, address, delimiter] = token;
-    const after = text.slice(token.index + address.length);
+    const after = content.slice(token.index + address.length);
     const matches = (cell: string) => {
       if (known(cell)) return true;
       if (!/^[*_`~]/.test(cell)) return false;
-      for (const [closing] of after.matchAll(/(?<!\s)[*_`~]+(?![\w`*~])/g)) {
+      for (const [closing] of after.matchAll(/(?<![\s*_`~])[*_`~]+(?![\w`*~])/g)) {
         const opening = [...closing].reverse().join("");
         if (cell.startsWith(opening)) return known(cell.slice(opening.length));
       }
       return false;
     };
-    if (matches(address)) return true;
+    const cells = address.split(/(?<!\\)\|/).map(cell => cell.replaceAll("\\|", "|"));
+    if (matches(cells.join("|"))) return true;
     if (!delimiter && !address.startsWith("|")) continue;
-    for (let i = Math.max(0, address.length - 255); i < address.length; i++) {
-      if (address[i] === "|" && matches(address.slice(i + 1))) return true;
+    let candidate = "";
+    for (let i = cells.length - 1; i > 0; i--) {
+      candidate = candidate ? `${cells[i]}|${candidate}` : cells[i];
+      if (matches(candidate)) return true;
+      if (candidate.indexOf("@") >= 64) break;
     }
   }
   return false;
