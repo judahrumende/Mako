@@ -413,6 +413,11 @@ export function salesDraftContext(db: Database.Database, id: string) {
   return { latest, reply, blocker };
 }
 
+export function latestEnquiry(db: Database.Database, leadId: string) {
+  return db.prepare<[string], Inbound>(`SELECT id,account,threadId,"from",subject,text,receivedAt
+    FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC, rowid DESC LIMIT 1`).get(leadId);
+}
+
 export function leadView(db: Database.Database, lead: Lead): SalesLead {
   const permissions = db.prepare<[string], ResponsePermission>(`SELECT p.* FROM sales_response_permissions p
     JOIN sales_messages m ON m.id=p.messageId WHERE m.leadId=?`).all(lead.id);
@@ -422,7 +427,7 @@ export function leadView(db: Database.Database, lead: Lead): SalesLead {
     messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id)
       .map(message => ({ ...message, permission: byMessage.get(message.id) ?? null })),
     replies: db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt, rowid").all(lead.id),
-    enquiry: db.prepare<[string], Inbound>("SELECT id,account,threadId,\"from\",subject,text,receivedAt FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id) ?? null,
+    enquiry: latestEnquiry(db, lead.id) ?? null,
     orderHistory: orderHistory(db, lead.id),
   };
 }

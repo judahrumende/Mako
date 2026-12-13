@@ -10,7 +10,7 @@ import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, sea
 import { MandateError, requireChiefDispatch, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
-import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
+import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash, webEnquiryId } from "./sales-retention.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandReads, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
@@ -22,7 +22,7 @@ import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quo
 import {
   incomingReview,
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
-  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
+  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, latestEnquiry, type Lead, type Message, type Reply,
   type OfferTerms, type SalesLead, type ResponsePermission,
 } from "./sales-store.js";
 export {
@@ -57,10 +57,11 @@ export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
 }
 
 export function salesSummary() {
-  return withSales(db => db.prepare<[], { total: number; qualified: number; drafts: number }>(`
+  return withSales(db => db.prepare<[], { total: number; webRequests: number; qualified: number; drafts: number }>(`
     SELECT COUNT(*) AS total, COUNT(CASE WHEN stage IN ('qualified','invoiced') THEN 1 END) AS qualified,
+      COUNT(CASE WHEN id LIKE 'web-%' THEN 1 END) AS webRequests,
       COUNT(CASE WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=sales_leads.id AND m.state='draft') THEN 1 END) AS drafts
-    FROM sales_leads`).get() ?? { total: 0, qualified: 0, drafts: 0 });
+    FROM sales_leads`).get() ?? { total: 0, webRequests: 0, qualified: 0, drafts: 0 });
 }
 
 export function salesAttention(limit = 20) {
@@ -111,7 +112,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, s
   const { requestedAt: requestTime, expiresAt } = permissionTiming(requestedAt, expiry);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
-    const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
+    const enquiry = latestEnquiry(db, id);
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     const previous = lastSentMail(db, id);
     const sender = salesEmail(mailbox);
@@ -178,7 +179,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     if (blocker === "reply") throw new Error("Wait for a new reply before preparing a follow-up.");
     const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
     const content = salesText(quoteBody(introduction, messageId, expiresOn, agreement.text), "the message including its terms", 3000);
-    const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
+    const enquiry = latestEnquiry(db, id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
     const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
@@ -270,6 +271,33 @@ function lastSentMail(db: Database.Database, leadId: string) {
   return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1").get(leadId);
 }
 
+function threadOwner(db: Database.Database, account: string, threadId: string) {
+  type Evidence = { leadId: string; email: string | null; receivedAt: number | null; sentAt: number | null };
+  const rows = db.prepare<{ account: string; threadId: string }, Evidence>(`
+    SELECT leadId, "from" AS email, MAX(receivedAt) AS receivedAt, NULL AS sentAt FROM sales_inbound
+    WHERE lower(account)=lower(@account) AND threadId=@threadId GROUP BY leadId, "from"
+    UNION ALL
+    SELECT m.leadId, l.email, NULL, MIN(CASE WHEN m.state='sent' THEN m.sentAt END)
+    FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
+    WHERE lower(m.account)=lower(@account) AND m.threadId=@threadId GROUP BY m.leadId
+    ORDER BY receivedAt DESC`).all({ account, threadId });
+  if (!rows.length) return { kind: "unused" } as const;
+  const first = rows[0];
+  if (!first.email) return { kind: "ambiguous" } as const;
+  const key = commercialMailAddressKey(first.email);
+  if (rows.some(row => row.leadId !== first.leadId || !row.email || commercialMailAddressKey(row.email) !== key)) {
+    return { kind: "ambiguous" } as const;
+  }
+  const sent = rows.find(row => row.sentAt !== null);
+  return { kind: "owned", leadId: first.leadId, key, receivedAt: first.receivedAt, sent } as const;
+}
+
+function requireOwnedThread(db: Database.Database, lead: Lead, account: string | null, threadId: string) {
+  const owner = account && threadOwner(db, account, threadId);
+  if (!owner || owner.kind !== "owned" || owner.leadId !== lead.id || !lead.email ||
+      owner.key !== commercialMailAddressKey(lead.email)) throw new Error("Review the conflicting sales thread before sending.");
+}
+
 function responsePermission(db: Database.Database, lead: Lead, message: Exclude<Message, { kind: "unknown" }>, sender: string, request?: Record<string, unknown>): ResponsePermission {
   if (!lead.email || !lead.consent || !lead.consentAt) throw new Error("Record current permission for this offer.");
   if ((lead.consentSender ?? request?.sender) !== sender) throw new Error("Use the approved sender mailbox.");
@@ -316,8 +344,10 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if ((lead.stage !== "qualified" && !orderDraft) || !lead.email || !lead.consentAt) throw new Error("The recipient is no longer approved.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) throw new Error("This recipient has opted out.");
     const prior = lastSentMail(db, lead.id);
-    const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
+    const enquiry = latestEnquiry(db, lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
+    const threadId = prior?.threadId ?? enquiry?.threadId;
+    if (threadId) requireOwnedThread(db, lead, account, threadId);
     const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, lead, message) };
     requireSalesContact(contact);
     const permission = responsePermission(db, lead, message, account, request);
@@ -368,6 +398,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
             sending.body !== message.body || sending.subject !== message.subject || sending.replyId !== message.replyId ||
             salesMessagePrice(db, current, sending) !== contact.auditCents) return false;
         requireMailAgreement(db, sending);
+        if (threadId) requireOwnedThread(db, current, account, threadId);
         if (sending.kind === "repeat") {
           const reply = db.prepare("SELECT 1 FROM sales_replies WHERE id=? AND leadId=? AND receivedAt=? AND lower(\"from\")=?")
             .get(permission.proof, lead.id, permission.requestedAt, permission.recipient);
@@ -378,7 +409,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
       if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
       requireSalesContact(contact);
     };
-    return { ...message, to: lead.email, beforeSend, threadId: prior?.threadId ?? enquiry?.threadId,
+    return { ...message, to: lead.email, beforeSend, threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
 }
@@ -409,7 +440,7 @@ export function salesMailAccount(id: string) {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
     if (!message) throw new Error("Message not found.");
     return message.account ?? requireLead(db, message.leadId).consentSender ?? db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND account IS NOT NULL ORDER BY createdAt DESC LIMIT 1").get(message.leadId)?.account
-      ?? db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(message.leadId)?.account ?? null;
+      ?? latestEnquiry(db, message.leadId)?.account ?? null;
   });
 }
 
@@ -417,8 +448,13 @@ export function salesMailThread(id: string) {
   return withSales(db => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
     if (!message) throw new Error("Message not found.");
-    return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(message.leadId)?.threadId
-      ?? db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(message.leadId)?.threadId ?? null;
+    const prior = lastSentMail(db, message.leadId);
+    const enquiry = latestEnquiry(db, message.leadId);
+    const threadId = message.threadId ?? prior?.threadId ?? enquiry?.threadId;
+    if (!threadId) return null;
+    const lead = requireLead(db, message.leadId);
+    requireOwnedThread(db, lead, message.account ?? lead.consentSender ?? prior?.account ?? enquiry?.account ?? null, threadId);
+    return threadId;
   });
 }
 
@@ -514,38 +550,50 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     const optOut = withdrawn(message.text) || withdrawn(message.subject);
     if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
         replayInbound(db, message.id)) return null;
-    const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
-      SELECT m.leadId, MIN(m.sentAt) AS sentAt FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
-      WHERE m.account=? AND m.threadId=? AND l.email=? AND m.state='sent' GROUP BY m.leadId
-    `).get(account, message.threadId, email);
+    const owner = threadOwner(db, account, message.threadId);
+    const sent = owner.kind === "owned" && owner.sent?.email === email && owner.sent.sentAt !== null &&
+      message.receivedAt >= owner.sent.sentAt;
     if (optOut) {
-      if (sent && message.receivedAt >= sent.sentAt) {
+      if (sent) {
         db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
-          .run(message.id, sent.leadId, email, message.text || message.subject, message.receivedAt);
+          .run(message.id, owner.leadId, email, message.text || message.subject, message.receivedAt);
       }
       suppressContact(db, email, message.receivedAt);
       return null;
     }
-    if (sent && message.receivedAt >= sent.sentAt) return { leadId: sent.leadId, reply: true };
+    if (sent) return { leadId: owner.leadId, reply: true };
+    if (owner.kind === "ambiguous" || suppressed(db, email)) return null;
     const existing = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE email=?").get(email);
-    if (existing?.stage === "declined" || suppressed(db, email)) return null;
-    const existingThread = db.prepare<[string, string, string], { leadId: string }>("SELECT leadId FROM sales_inbound WHERE account=? AND threadId=? AND \"from\"=? LIMIT 1")
-      .get(account, message.threadId, email);
-    if (existingThread) {
-      const lead = requireLead(db, existingThread.leadId);
+    if (existing?.stage === "declined") return null;
+    if (owner.kind === "owned") {
+      if (owner.receivedAt === null || owner.key !== commercialMailAddressKey(email) ||
+          existing && existing.id !== owner.leadId) return null;
+      const lead = requireLead(db, owner.leadId);
       if (lead.stage === "declined") return null;
       if (lead.stage === "found") {
+        if (lead.id === webEnquiryId(email) && message.receivedAt >= owner.receivedAt) {
+          db.prepare("UPDATE sales_leads SET organization=?, email=?, sourceUrl=? WHERE id=?")
+            .run(email, email, `mailto:${email}`, lead.id);
+        }
         db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
           .run(message.id, lead.id, account, message.threadId, email, message.subject, message.text, message.receivedAt);
       }
       return { leadId: lead.id, reply: lead.stage !== "found" };
     }
-    if (existing) return null;
-    const prior = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`);
+    const webId = webEnquiryId(email);
+    if (existing && existing.id !== webId) return null;
+    const prior = existing ?? db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`)
+      ?? db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE id=?").get(webId);
+    if (prior?.stage === "declined") return null;
     const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
-    db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
-      .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
-    if (requireLead(db, id).stage === "declined") return null;
+    if (prior?.id === webId) {
+      if (prior.stage !== "found" || db.prepare("SELECT 1 FROM sales_inbound WHERE leadId=?").get(id)) return null;
+      db.prepare("UPDATE sales_leads SET organization=?, email=?, sourceUrl=? WHERE id=?")
+        .run(email, email, `mailto:${email}`, id);
+    } else if (!prior) {
+      db.prepare("INSERT INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
+        .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
+    }
     db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
       .run(message.id, id, account, message.threadId, email, message.subject, message.text, message.receivedAt);
     return { leadId: id, reply: false };
@@ -617,6 +665,10 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & 
     if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;
     if (replayInbound(db, reply.id, gmail && optOut ? { ...gmail, ...reply, from, leadId } : undefined)) return false;
     if (gmail?.mode === "withdrawals" && !optOut) return false;
+    if (gmail && !optOut) {
+      const owner = threadOwner(db, gmail.account, gmail.threadId);
+      if (owner.kind !== "owned" || owner.leadId !== leadId || owner.key !== commercialMailAddressKey(from)) return false;
+    }
     const text = reply.text.trim() || (optOut ? reply.subject : "");
     const content = salesText(text && text.length > 7900 ? `${text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : text, "reply", 8000);
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
