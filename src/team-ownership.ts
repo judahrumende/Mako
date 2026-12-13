@@ -341,7 +341,9 @@ export function transferWorker({ expected, managerId }: { expected: Responsibili
       throw new Error("A second Team requires promotion of the original Chief.");
     }
     const moved = recordTransfer(db, current, managerId, Date.now());
-    db.prepare("INSERT OR REPLACE INTO sole_manager VALUES (1,?,?)").run(managerId, moved.revision);
+    if (initialResponsibility(workerId, db).managerId !== managerId) {
+      db.prepare("INSERT OR REPLACE INTO sole_manager VALUES (1,?,?)").run(managerId, moved.revision);
+    }
     return moved;
   });
 }
