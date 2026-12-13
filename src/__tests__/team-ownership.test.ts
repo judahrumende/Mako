@@ -401,7 +401,9 @@ it("cites the original Chief's proposal only while the strategy has valid confir
     expect(result).not.toMatch(/Private|workerCapUsdCents|fixture-beta/);
     const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
     try {
-      for (const timestamp of [null, "invalid", 0, -1, 0.5, Date.now() + 86_400_000, undefined]) {
+      const { createdAt } = loadAgent(agentDirectory("beta"));
+      if (!createdAt) throw new Error("Expected a dated Worker profile.");
+      for (const timestamp of [null, "invalid", 0, -1, createdAt - 1, createdAt + 0.5, Date.now() + 86_400_000, undefined]) {
         if (timestamp === undefined) ledger.exec("ALTER TABLE worker_approvals DROP COLUMN confirmedAt");
         else ledger.prepare("UPDATE worker_approvals SET confirmedAt=? WHERE jobId=?").run(timestamp, jobId);
         const handover = read();
