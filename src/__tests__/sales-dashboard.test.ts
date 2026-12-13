@@ -441,9 +441,29 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.setViewportSize({ width: 390, height: 800 });
     await checkDownloads(page);
     expect((await post("/api/sales", { action: "record-outcome", id: lead.id, orderId: invoice.id,
-      kind: "correction", requestId: "fixture-correction", minutes: 5, approved: true, evidence: "Replacement files approved." })).status).toBe(200);
+      kind: "correction", requestId: "fixture-correction", minutes: 5, approved: true, evidence: "Replacement files approved.",
+      correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      agreementEvidence: "Buyer agreed to the original report scope and correction deadline." })).status).toBe(200);
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Prepare verified correction", { exact: true }).click();
+    const correctionPreparation = page.locator(".sales-lead details")
+      .filter({ hasText: "Prepare verified correction" }).last();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => Reflect.get(window, "archipelagoTheme").setPreference(value), theme);
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+      expect(await page.getByText(/Agreed correction deadline \d{4}-\d{2}-\d{2}/).isVisible()).toBe(true);
+      expect(await page.getByText("Agreement evidence · Buyer agreed to the original report scope and correction deadline.",
+        { exact: true }).isVisible()).toBe(true);
+      expect(await correctionPreparation.getByText(/^Recorded correction deadline: \d{4}-\d{2}-\d{2}$/).isVisible()).toBe(true);
+      expect(await correctionPreparation.getByText(
+        "Recorded buyer agreement evidence: Buyer agreed to the original report scope and correction deadline.",
+        { exact: true }).isVisible()).toBe(true);
+      expect(await correctionPreparation.getByLabel("Agreed correction deadline", { exact: true }).count()).toBe(0);
+      expect(await correctionPreparation.getByLabel("Buyer evidence agreeing to this deadline and original scope",
+        { exact: true }).count()).toBe(0);
+      expect(await page.getByLabel("Agreed correction deadline", { exact: true }).count()).toBe(1);
+      expect(await page.getByLabel("Buyer evidence agreeing to deadline and original scope", { exact: true }).count()).toBe(1);
+    }
     const prices = (price: number) => Buffer.from("sku,unit_price\n" + Array.from({ length: 950 }, (_, index) => `SKU${index},${price}`).join("\n"));
     await page.getByLabel("Corrected old price list").setInputFiles({ ...before, buffer: prices(10) });
     await page.getByLabel("Corrected new price list").setInputFiles({ ...after, buffer: prices(11) });
