@@ -48,7 +48,11 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
-  let malformedSearch = false;
+  let searchResponse: unknown = { results: [
+    { title: "Example distributor", url: "https://example.org/business", content: "Public business evidence." },
+    { title: "Another source", url: "https://example.net/source" },
+    { title: "Duplicate result", url: "https://example.net/source" },
+  ] };
   let threadOffline = false;
   let inboxes = 0;
   let sends = 0;
@@ -105,12 +109,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     if (name === "TAVILY_SEARCH") {
       searches++;
       expect(args.max_results).toBe(8);
-      if (malformedSearch) return result({}, "0.008");
-      return result({ results: [
-        { title: "Example distributor", url: "https://example.org/business", content: "Public business evidence." },
-        { title: "Another source", url: "https://example.net/source" },
-        { title: "Duplicate result", url: "https://example.net/source" },
-      ] }, "0.008");
+      return result(searchResponse, "0.008");
     }
     if (name === "AGENT_MAIL_CREATE_INBOX") {
       inboxes++;
@@ -548,17 +547,29 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    const beforeMalformed = (await state()).business;
-    const priorSearch = (await health()).search;
-    malformedSearch = true;
     const search = () => withSalesLock(home, lease => searchBusiness(lease, "Australia"));
-    await expect(search()).rejects.toThrow("Invalid business search results");
-    expect.soft((await health()).search).toMatchObject({ state: "unavailable", lastSuccessAt: priorSearch.lastSuccessAt });
-    await expect(search()).rejects.toThrow("unresolved");
-    expect(searches).toBe(2);
-    expect((await state()).business).toMatchObject({ pending: { operation: "Search", mills: 8 },
-      reservedMills: beforeMalformed.reservedMills + 8, reportedMills: beforeMalformed.reportedMills + 8 });
-    expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    searchResponse = { results: [] };
+    await expect(search()).resolves.toEqual([]);
+    const priorSearch = (await health()).search;
+    expect(priorSearch.state).toBe("verified");
+    const source = { title: "Distributor", url: "https://example.org/business" };
+    for (searchResponse of [
+      {},
+      { results: [{}] },
+      { results: [source, { ...source, url: "not a URL" }] },
+      { results: [{ ...source, title: " " }] },
+      { results: [{ ...source, content: 42 }] },
+    ]) {
+      const beforeMalformed = (await state()).business;
+      const priorCalls = searches;
+      await expect(search()).rejects.toThrow();
+      expect((await health()).search).toMatchObject({ state: "unavailable", lastSuccessAt: priorSearch.lastSuccessAt });
+      await expect(search()).rejects.toThrow("unresolved");
+      expect(searches).toBe(priorCalls + 1);
+      expect((await state()).business).toMatchObject({ pending: { operation: "Search", mills: 8 },
+        reservedMills: beforeMalformed.reservedMills + 8, reportedMills: beforeMalformed.reportedMills + 8 });
+      expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    }
     const beforeReconnect = (await state()).business;
     rejectProject = true;
     expect((await post({ action: "connect-business", key })).status).toBe(400);

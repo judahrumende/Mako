@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { publicSource } from "../sales-store.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
@@ -307,10 +308,14 @@ export async function searchBusiness(lease: SalesLease, query: string) {
     include_answer: false, include_raw_content: false, include_images: false }, { kind: "search", query, mills: costs.search }, data => {
     try {
       const result = object(data);
-      if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
-      const items = result.results.slice(0, 8).map(value => {
+      if (!Array.isArray(result.results) || result.results.length > 8) throw new Error("Invalid business search results.");
+      const items = result.results.map(value => {
         const item = object(value);
-        return { title: item.title, url: item.url, description: item.content };
+        return {
+          title: text(item.title, 240),
+          url: publicSource(item.url),
+          description: item.content === undefined ? undefined : text(item.content, 1200),
+        };
       });
       evidence?.record("verified");
       return items;
