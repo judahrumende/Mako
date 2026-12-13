@@ -93,7 +93,20 @@ it("keeps commercial mail isolated and prevents a mailbox replay from restoring 
   expect(canPreviewUnidentifiedMail()).toBe(false);
   expect(commercialThreads(mailbox, ["thread-a", "thread-b"])).toEqual(new Set(["thread-a"]));
   expect(requiresCommercialMailReview(mailbox, "alpha+alias@example.org", null)).toBe(false);
-  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "Copy **alpha@example.org**")).toBe(true);
+  for (const copy of [
+    "Copy **alpha@example.org**",
+    "**alpha@example.org,**",
+    "**alpha@example.org and Bob**",
+    "(__alpha@example.org; please reply__)",
+    "|buyer|~~alpha@example.org!~~|",
+    "`alpha@example.org: buyer`",
+    "***alpha@example.org.***",
+  ]) {
+    expect.soft(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(true);
+  }
+  for (const copy of ["**alpha+alias@example.org,**", "**otheralpha@example.org and Bob**", "_alpha@example.org"]) {
+    expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(false);
+  }
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|alpha@example.org|")).toBe(true);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|buyer|alpha@example.org|")).toBe(true);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "Copy alpha@example.org today")).toBe(true);
