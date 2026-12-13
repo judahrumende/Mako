@@ -8,6 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, loadAgent, readProviderCredential, setUnattended } from "../local-config.js";
 import { orderOperations } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { reviewWorkerProposal } from "../commerce/business-review.js";
+import { createWorkerFromApproval } from "../worker-approval.js";
 import { submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
 import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
@@ -276,6 +278,150 @@ it("preserves the promotion receipt and prevents execution on backup and restore
       }
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it("gives a new Chief the original playbook and current mandate without private instructions or proposal authority", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  setUnattended(agentDirectory("north"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 1_000_000 });
+  mandate();
+  teams.promoteChief(split);
+  const id = randomUUID();
+  submitAutomaticAgentMessage("north", { id, text: "Review the operating strategy.", workMode: "files" });
+  mandate(1000);
+  let request = "";
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    request = String(init.body);
+    return Response.json({ id: "strategy", model: "z-ai/glm-5.3-flash-20260826",
+      usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0000014 },
+      choices: [{ finish_reason: "stop", message: { content: "Reviewed." } }] });
+  });
+  expect(await dispatchAgentMessage("north")).toBe(true);
+  const job = withConversationAgent("north", db => new JobStore(db).get(`worker-chat-${id}`));
+  expect(job?.state, job?.error).toBe("succeeded");
+  expect(request).toContain("Prioritize paid supplier audits");
+  expect(request).toContain("chief-of-staff playbook 2026-12-05.1");
+  expect(request).toContain("Operating mandate revision 2");
+  expect(request).toContain("monthlyUsdCents\\\":1000");
+  expect(request).not.toMatch(/Private (chief-of-staff|south|beta)|fixture-chief|growth_status|worker-proposal/);
+});
+
+it("continues a Worker order once across promotion, transfer replay and restart without copying private records", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  withFinance(store => store.saveBank({ name: "Private bank", bsb: "032001", accountNumber: "123456" }));
+  const orders = orderOperations("alpha");
+  const input = { id: "stock-count", recipient: "buyer@example.test", optedIn: true, amountAud: "299", prompt: "Private terms" };
+  const { invoiceId } = await orders.issue(input);
+  const sibling = await orderOperations("beta").issue(input);
+  const fleet = await orderOperations(chief).issue(input);
+  teams.promoteChief(split);
+  const expected = teams.workerResponsibility("alpha");
+  const transfer = { expected, managerId: "south" };
+  function inspect(manager: string, check: (read: () => string) => void) {
+    command(manager, (db, scope) => {
+      const tool = delegationTools(db, scope, () => {}).get("read_team_handover");
+      expect(tool?.advertised).toBe(true);
+      check(() => tool!.run('{"workerId":"alpha"}'));
+    });
+  }
+  const blocked = (read: () => string) => expect(JSON.parse(read())).toHaveProperty("error");
+  inspect("south", blocked);
+  inspect("north", read => {
+    expect(JSON.parse(read())).toMatchObject({ responsibility: expected, source: "bank_report_orders",
+      commitments: [{ invoiceId, amountCents: 29900, state: "awaiting_payment" }] });
+    expect(read()).not.toMatch(/Private|buyer@example|032001|123456|fixture-/);
+    expect(read()).not.toContain(sibling.invoiceId);
+    expect(read()).not.toContain(fleet.invoiceId);
+    teams.transferWorker(transfer);
+    blocked(read);
+  });
+  const payment = { statementId: "deposit", amountCents: 29900, receivedAt: Date.now() - 1 };
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {transferWorker} from "./src/team-ownership.ts";
+     import {orderOperations} from "./src/order-operations.ts";
+     transferWorker(${JSON.stringify(transfer)});
+     await orderOperations("alpha").settle("stock-count", ${JSON.stringify(payment)});`]);
+  const moved = teams.transferWorker(transfer);
+  await orders.settle(input.id, payment);
+  inspect("north", blocked);
+  inspect("south", read => {
+    expect(JSON.parse(read())).toMatchObject({ responsibility: moved,
+      commitments: [{ invoiceId, state: "queued", jobId: invoiceId }] });
+  });
+  expect(await orders.list()).toMatchObject([{ invoiceId, jobId: invoiceId }]);
+  expect(withFinance(store => store.budget()).revenueCents).toBe(29900);
+  for (const manager of ["north", "south"]) expect(await orderOperations(manager).list()).toEqual([]);
+  const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
+  try {
+    ledger.exec("ALTER TABLE bank_reversals RENAME TO unavailable_reversals");
+    inspect("south", read => expect(JSON.parse(read())).toEqual({ error: "Report payment evidence unavailable." }));
+    ledger.exec("ALTER TABLE unavailable_reversals RENAME TO bank_reversals");
+  } finally { ledger.close(); }
+  await orders.reverse(input.id, "Deposit corrected");
+  inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
+  mandate(500, false);
+  inspect("south", blocked);
+}, 20_000);
+
+it("does not attribute a strategy to an unverified proposal ID in the Worker profile", async () => {
+  fundChiefs();
+  mandate();
+  await createConfiguredAgent({ id: "beta", name: "beta", instructions: "Private beta", openRouterKey: "fixture-beta",
+    proposalJobId: "chief-chat-design", businessAssignment: { method: 1, plan: 2, revision: "2026-12-05.1",
+      procedure: "Private procedure", workerCapUsdCents: 20, lessons: [] } });
+  teams.promoteChief(split);
+  command("south", (db, scope) => {
+    const result = delegationTools(db, scope, () => {}).get("read_team_handover")!.run('{"workerId":"beta"}');
+    expect(JSON.parse(result)).toMatchObject({ strategy: { method: 1, plan: 2 } });
+    expect(result).not.toMatch(/chief-chat-design|proposalJobId|Private|workerCapUsdCents|fixture-beta/);
+  });
+});
+
+it("cites the original Chief's proposal only while the strategy has valid confirmation evidence", async () => {
+  fundChiefs();
+  mandate();
+  const jobId = "chief-chat-design";
+  const proposal = { name: "beta", instructions: "Private beta", business: {
+    availableBudget: 100, maxLoss: 200, candidates: [{ method: 1, plan: 2, evidence: "funded",
+      evidenceRef: "fixture-buyer", assessedOn: new Date().toISOString().slice(0, 10),
+      expectedReceipts: 1000, downsideReceipts: 0, maxSpend: 100, workerCap: 20, daysToCash: 14,
+      costs: { workerOpenRouter: 20, managementOpenRouter: 0, acquisition: 0, tools: 0, fees: 0,
+        refunds: 0, laborAndSupport: 0, other: 0 } }],
+  } };
+  withConversationAgent(chief, db => {
+    new JobStore(db).enqueueOnce(jobId, "Plan funded work.", `\`\`\`worker-proposal\n${JSON.stringify(proposal)}\n\`\`\``);
+    db.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,model,status,answered,cost_nanos)
+      VALUES ('proposal-cost',?,?, 'agent_turn','fixture','actual',1,0)`).run(new Date().toISOString(), jobId);
+  });
+  const review = reviewWorkerProposal(jobId);
+  if (review?.kind !== "business") throw new Error("Expected a business proposal.");
+  await createWorkerFromApproval({ id: "beta", name: proposal.name, instructions: proposal.instructions, openRouterKey: "fixture-beta" },
+    { jobId, fingerprint: review.fingerprint, method: 1, plan: 2, lessonIds: [] });
+  teams.promoteChief(split);
+  command("south", (db, scope) => {
+    const tool = delegationTools(db, scope, () => {}).get("read_team_handover")!;
+    const read = () => tool.run('{"workerId":"beta"}');
+    const result = read();
+    expect(JSON.parse(result)).toMatchObject({ strategy: {
+      proposalJobId: "chief-chat-design", revision: "2026-12-05.1", method: 1, plan: 2,
+      title: "Deliver one paid design-partner integration",
+    } });
+    expect(result).not.toMatch(/Private|workerCapUsdCents|fixture-beta/);
+    const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
+    try {
+      const { createdAt } = loadAgent(agentDirectory("beta"));
+      if (!createdAt) throw new Error("Expected a dated Worker profile.");
+      for (const timestamp of [null, "invalid", 0, -1, createdAt - 1, createdAt + 0.5, Date.now() + 86_400_000, undefined]) {
+        if (timestamp === undefined) ledger.exec("ALTER TABLE worker_approvals DROP COLUMN confirmedAt");
+        else ledger.prepare("UPDATE worker_approvals SET confirmedAt=? WHERE jobId=?").run(timestamp, jobId);
+        const handover = read();
+        expect(JSON.parse(handover)).toMatchObject({ strategy: { method: 1, plan: 2 } });
+        expect.soft(handover, `confirmedAt=${timestamp}`).not.toMatch(/chief-chat-design|proposalJobId|Private|workerCapUsdCents|fixture-beta/);
+      }
+    } finally { ledger.close(); }
+  });
 });
 
 it("promotes the original Chief during work and delivers the same commitment to only its Team", async () => {

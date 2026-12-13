@@ -237,6 +237,7 @@ export function requireManager(db: Database.Database, managerId: string, jobId: 
   if (!currentManagerTurn(db, managerId, jobId, current)) {
     throw new Error(`Only the responsible Chief (${current.managerId}) may direct this Worker in a current conversation turn.`);
   }
+  return current;
 }
 
 export function withTeamLock<T>(action: (teams: Database.Database) => T) {
