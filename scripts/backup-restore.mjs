@@ -108,25 +108,27 @@ const requiredTables = {
   "teams.db": ["transfers", "handovers"],
 };
 
-async function verifyFleetDatabases(root, entries) {
-  let agents;
+async function verifyFleetDatabases(root, entries, restoring) {
+  const { tsImport } = await import("tsx/esm/api");
+  let agents, orders;
   for (const entry of entries) {
     if (entry.kind !== "sqlite") continue;
     const file = path.join(root, entry.path);
+    const name = path.basename(file);
+    if (!restoring && name !== "bank-orders.db") continue;
     const db = openVerified(file);
     try {
-      const name = path.basename(file);
       const tables = requiredTables[name];
       const hasTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
       if (!tables || tables.some(table => !hasTable.get(table)) || db.pragma("foreign_key_check", { simple: true })) {
         throw new Error(`Incompatible database or broken references in ${entry.path}.`);
       }
       if (name === "state.db") {
-        if (!agents) {
-          const { tsImport } = await import("tsx/esm/api");
-          agents = await tsImport("../src/state/restore-agent.ts", import.meta.url);
-        }
+        agents ??= await tsImport("../src/state/restore-agent.ts", import.meta.url);
         agents.verifyRestoredAgent(path.dirname(file), db);
+      } else if (name === "bank-orders.db") {
+        orders ??= await tsImport("../src/orders.ts", import.meta.url);
+        orders.verifyOrderOwnership(db, path.basename(path.dirname(file)));
       }
     } finally {
       db.close();
@@ -240,9 +242,9 @@ async function copyFleet(command, source, target, evidence) {
       }
     }
     const manifest = await fleetManifest(temporary, entries);
+    if (restoring && !isDeepStrictEqual(expectedManifest, manifest)) throw new Error("Fleet backup does not match its manifest.");
+    await verifyFleetDatabases(temporary, entries, restoring);
     if (restoring) {
-      if (!isDeepStrictEqual(expectedManifest, manifest)) throw new Error("Fleet backup does not match its manifest.");
-      await verifyFleetDatabases(temporary, entries);
       await verifySalesRetention(path.join(temporary, "sales.db"), path.join(root, "sales.db"), evidence);
     }
     fs.writeFileSync(fence, JSON.stringify(manifest, null, 2) + "\n", { flush: true });
