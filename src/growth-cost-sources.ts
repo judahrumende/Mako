@@ -11,11 +11,12 @@ type ProviderCost = {
 };
 
 export function growthCostSources() {
+  const rejections = new Map<string, ProviderCost[]>();
   const usage = agentIds({ order: "locale" }).flatMap(agent => {
     const file = path.join(agentDirectory(agent), "state.db");
     const db = new Database(file, { readonly: true, fileMustExist: true });
     try {
-      const charges = db.prepare<[], ProviderCost>(`
+      const attempts = db.prepare<[], ProviderCost>(`
         SELECT *, actualNanos - creditNanos AS costNanos FROM (
           SELECT u.attempt_id AS attemptId, started_at AS startedAt, job_id AS jobId, provider, status, reserved_cost_nanos AS reservedNanos,
             CASE WHEN provider='openai' AND r.attempt_id IS NULL THEN u.cost_nanos ELSE estimated_nanos END AS estimatedNanos,
@@ -25,8 +26,12 @@ export function growthCostSources() {
               AND u.cost_nanos>0 AND r.attempt_id IS NULL THEN 1 ELSE 0 END AS creditable,
             COALESCE(credit_nanos, 0) AS creditNanos
           FROM provider_usage u LEFT JOIN usage_reconciliations r USING(attempt_id)
-          WHERE status <> 'rejected'
+          WHERE status <> 'rejected' OR (u.cost_nanos IS NULL AND r.attempt_id IS NULL
+            AND request_id IS NULL AND reported_request_id IS NULL AND answered=0)
         ) ORDER BY attemptId`).all();
+      const rejected = attempts.filter(row => row.status === "rejected");
+      if (rejected.length) rejections.set(agent, rejected);
+      const charges = attempts.filter(row => row.status !== "rejected");
       return charges.length ? [{ agent, charges }] : [];
     } finally {
       db.close();
@@ -34,7 +39,7 @@ export function growthCostSources() {
   });
   const { reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
     statementMills, creditMills, reportedCharges, unmatchedReservations, research, emailCosts: email, outstandingInboxCharges } = businessSalesStatus();
-  return { usage, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
+  return { usage, rejections, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
     statementMills, creditMills, reportedCharges, unmatchedReservations, research, email, outstandingInboxCharges };
 }
 
@@ -52,7 +57,7 @@ export function readGrowthCostSources() {
 
 export function growthCostFingerprint(source = readGrowthCostSources()): string | null {
   if (!source) return null;
-  const { unreportedReadCalls, ...costs } = source;
+  const { unreportedReadCalls, rejections, ...costs } = source;
   const { pending, usage, reservedMills, unreportedCalls } = costs;
   if (pending || unreportedCalls || unreportedReadCalls || usage.some(agent => agent.charges.some(charge =>
     charge.status !== "actual" || charge.costNanos === null || !Number.isSafeInteger(charge.costNanos) ||

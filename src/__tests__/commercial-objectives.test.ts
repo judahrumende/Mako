@@ -145,6 +145,24 @@ it("turns a real loss into one bounded review across concurrent ticks and restar
   expect(chiefWork()).toMatchObject({ finished: true, outcome: "Demand remains unverified." });
 });
 
+it("schedules an eligible unadmitted objective, but never admits it while the fleet is paused", async () => {
+  await experimentOutcome();
+  const [review] = commercialObjectives();
+  expect(review).toMatchObject({ jobId: null });
+
+  pauseFleet(true);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  expect(commercialObjectives()[0]).toMatchObject({ id: review.id, jobId: null });
+  expect(workspaceJob(chief, `objective-${review.id}`)).toBeNull();
+  expect(requests).toHaveLength(0);
+
+  pauseFleet(false);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+  expect(commercialObjectives()[0]).toMatchObject({ id: review.id, jobId: `objective-${review.id}` });
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId: `objective-${review.id}` });
+  expect(requests).toHaveLength(1);
+});
+
 async function legacyExperiment(queued: boolean) {
   const input = await experimentOutcome();
   const [test] = salesDemandHistory();
