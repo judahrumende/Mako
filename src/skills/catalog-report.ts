@@ -74,6 +74,9 @@ export function compareCatalogs(beforeJson: string, afterJson: string, ordering:
 
 export function compareOrderCatalog(before: string, after: string, currency: CatalogCurrency, contract?: SupplierContract) {
   const result = compareCatalogs(before, after);
+  if (Buffer.byteLength(result.artifact) > 64 * 1024) {
+    throw new Error("The verified catalog report exceeds 64 KiB. Agree on a smaller comparison before proceeding.");
+  }
   if (contract) {
     if (contract.currency !== currency) throw new Error("The comparison currency does not match the approved contract.");
     if ([before, after].some(value => {
