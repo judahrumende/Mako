@@ -29,7 +29,7 @@ export function growthCostFingerprint(source?: ReturnType<typeof growthCostSourc
     const { unreportedReadCalls, ...costs } = source ?? growthCostSources();
     const { pending, usage, reservedMills, unreportedCalls } = costs;
     if (pending || unreportedCalls || unreportedReadCalls || usage.some(agent => agent.charges.some(charge =>
-      charge.status === "pending" || charge.status === "unresolved"))) return null;
+      charge.status !== "actual" || charge.costNanos === null || charge.costNanos < 0))) return null;
     const hash = createHash("sha256").update(JSON.stringify(costs)).digest("hex");
     return `${reservedMills || costs.reportedMills || usage.length ? "activity" : "empty"}:${hash}`;
   } catch {
