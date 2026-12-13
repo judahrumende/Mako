@@ -109,8 +109,19 @@ try {
   await manualPayments(null, bank);
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("Settlement · Manual").waitFor();
+  await bankDetails.getByText(/Receiving bank · manual check · current/).waitFor();
   assert.equal(await settlement.evaluate(item => item === document.activeElement), true);
-  await text("Unattended operation · Blocked").waitFor();
+  const unattended = main.locator("summary").filter({ hasText: "Unattended operation · Blocked" });
+  await unattended.press("Enter");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
+    for (const width of [320, 1268]) {
+      await page.setViewportSize({ width, height: 789 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    }
+  }
+  await unattended.press("Space");
   await commercial.press("Space");
   await connectionSummary.press("Enter");
   await text("OpenAI API · Unverified").waitFor();
