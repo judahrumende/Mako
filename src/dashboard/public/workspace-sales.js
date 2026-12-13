@@ -409,9 +409,13 @@ function contactHistory(contact) {
       item.deadline ? ` · deadline ${item.deadline}` : null)),
     ...contact.quotes.map(quote => el("p", "", `Quote · ${quote.state} · ${localTime(quote.sentAt ?? quote.createdAt)} · ${quote.subject}`,
       quote.quoteExpiresAt ? ` · expires ${localTime(quote.quoteExpiresAt)}` : null)),
-    ...contact.orders.map(order => disclosure(`${order.offer === "audit" ? "Audit" : `Monitoring · ${order.period}`} · ${aud(order.amountCents)}`,
-      meta(`Agreed ${localTime(order.acceptedAt)} · ${order.issuedAt ? "Invoice issued" : "Invoice pending"}`),
-      el("p", "", order.scope), meta(order.orderId))));
+    ...contact.orders.map(order => {
+      const details = disclosure(`${order.offer === "audit" ? "Audit" : `Monitoring · ${order.period}`} · ${aud(order.amountCents)}`,
+        meta(`Agreed ${localTime(order.acceptedAt)} · ${order.issuedAt ? "Invoice issued" : "Invoice pending"}`),
+        el("p", "", order.scope), meta(order.orderId));
+      details.dataset.orderId = order.orderId;
+      return details;
+    }));
 }
 
 const historyReaders = new WeakMap();
@@ -473,7 +477,13 @@ function organizationHistory(lead) {
         const update = current.get(choice.value);
         for (const field of choice.form.querySelectorAll("input, textarea")) field.value = update?.[field.name] ?? "";
       };
+      const openOrders = new Set([...contacts.querySelectorAll("details[open]")].map(node => node.dataset.orderId));
+      const focusedOrder = contacts.querySelector("summary:focus")?.parentElement.dataset.orderId;
       contacts.replaceChildren(el("h3", "", history.organization), ...history.contacts.map(contactHistory));
+      for (const details of contacts.querySelectorAll("details[data-order-id]")) {
+        details.open = openOrders.has(details.dataset.orderId);
+        if (details.dataset.orderId === focusedOrder) details.querySelector("summary").focus({ preventScroll: true });
+      }
       notice.textContent = "";
     } catch (error) {
       if (revision !== currentRevision) return;

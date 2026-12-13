@@ -90,14 +90,13 @@ try {
   await loss.fill("");
   await panel.getByLabel("Opportunity name").fill("May audit");
   const finishOrder = await delaySave();
-  const order = other.locator("details").filter({ has: page.getByText(acceptance.orderId, { exact: true }) })
-    .filter({ has: page.locator("summary", { hasText: /^Audit ·/ }) }).last();
-  const heading = order.locator(":scope > summary");
+  const heading = other.locator("summary", { hasText: /^Audit ·/ });
   await heading.press("Enter");
-  await order.getByText(acceptance.orderId, { exact: true }).waitFor();
+  const orderId = other.getByText(acceptance.orderId, { exact: true });
+  await orderId.waitFor();
   await finishOrder();
   assert.ok(await heading.evaluate(node => node === document.activeElement), "Keep focus on the other order");
-  assert.ok(await order.getByText(acceptance.orderId, { exact: true }).isVisible(), "Keep the other order open");
+  assert.ok(await orderId.isVisible(), "Keep the other order open");
   await page.locator("#sales-reload").click();
   await page.locator('#sales-status:text-is("Saved.")').waitFor();
   assert.equal(await draft.isVisible(), true);
