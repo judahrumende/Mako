@@ -119,23 +119,20 @@ function inventory(db: Database.Database, id: string) {
     UNION ALL SELECT 1 FROM sales_search_sources WHERE url=? LIMIT 1`).get(lead.sourceUrl, lead.sourceUrl)) {
     return { status: "blocked", reason: "ambiguous-source" } as const;
   }
-  const copies = selectors(db).map(([name, selector]) =>
+  const copies = selectors.map(([name, selector]) =>
     [name, db.prepare(`SELECT * FROM ${selector} ORDER BY id`).all(id)] as const);
   const counts = Object.fromEntries(copies.map(([name, rows]) => [name, rows.length]));
   return { status: "eligible", revision: digest(JSON.stringify(copies)), counts } as const;
 }
 
-function selectors(db: Database.Database) {
-  const opportunities = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sales_opportunities'").get();
-  return Object.entries({
-    messages: "sales_messages WHERE leadId=?",
-    replies: "sales_replies WHERE leadId=?",
-    enquiries: "sales_inbound WHERE leadId=?",
-    observations: "demand_observations WHERE leadId=?",
-    ...(opportunities ? { opportunities: "sales_opportunities WHERE leadId=?" } : {}),
-    leads: "sales_leads WHERE id=?",
-  });
-}
+const selectors = Object.entries({
+  messages: "sales_messages WHERE leadId=?",
+  replies: "sales_replies WHERE leadId=?",
+  enquiries: "sales_inbound WHERE leadId=?",
+  observations: "demand_observations WHERE leadId=?",
+  opportunities: "sales_opportunities WHERE leadId=?",
+  leads: "sales_leads WHERE id=?",
+});
 
 export function previewRetention(id: string) {
   return withSales(db => db.transaction(() => inventory(db, id)).immediate());
@@ -175,7 +172,7 @@ function removeConfirmed(id: string, revision: unknown) {
         "SELECT id FROM sales_inbound WHERE leadId=? UNION SELECT id FROM sales_replies WHERE leadId=?").all(id, id);
       const rememberMessage = db.prepare("INSERT OR IGNORE INTO sales_removed_messages VALUES (?)");
       for (const message of messages) rememberMessage.run(digest(message.id));
-      for (const [name, selector] of selectors(db)) {
+      for (const [name, selector] of selectors) {
         const removed = db.prepare(`DELETE FROM ${selector}`).run(id).changes;
         if (removed !== plan.counts[name] || db.prepare(`SELECT 1 FROM ${selector}`).get(id)) {
           throw new Error("Could not verify removal. No records were removed.");

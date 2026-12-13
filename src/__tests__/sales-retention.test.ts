@@ -6,6 +6,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesService } from "../dashboard/sales-service.js";
+import { customerRecords } from "../customer-records.js";
 import { privateWrite } from "../private-storage.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { withWorkerLock } from "../dispatch-lock.js";
@@ -246,29 +247,45 @@ it("blocks removal if unlinked evidence shares the public URL", async () => {
   expect(canPreviewUnidentifiedMail()).toBe(true);
 });
 
-it("includes opportunity history in confirmation and verifies removal before returning a receipt", async () => {
+it("counts and removes opportunity history without changing another contact's opportunity", async () => {
   const { id } = prospect("alpha");
+  const other = prospect("beta");
+  const records = customerRecords({ kind: "agent", agentId: "chief-of-staff" });
+  const offer = { action: "record-opportunity", id, requestId: "offer", opportunity: "Private opportunity",
+    requirement: "Check exports", nextAction: "Review scope", dueOn: "2028-02-29", approved: true };
+  await salesService(offer);
+  const [{ opportunityId }] = records.history(id).contacts[0].opportunities;
+  const loss = { ...offer, opportunityId, requestId: "loss", nextAction: "", dueOn: "", lossReason: "Price" };
+  await salesService(loss);
+  await salesService(loss);
+  await salesService({ ...offer, id: other.id, opportunity: "Other opportunity" });
+  const original = records.history(other.id);
   await salesService({ action: "decline", id });
-  const db = new Database(path.join(home, "sales.db"));
-  try {
-    db.exec(`CREATE TABLE IF NOT EXISTS sales_opportunities (
-      id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id) ON DELETE CASCADE,
-      opportunityId TEXT NOT NULL,
-      opportunity TEXT NOT NULL, requirement TEXT NOT NULL, objection TEXT,
-      nextAction TEXT, dueOn TEXT, lossReason TEXT, recordedAt INTEGER NOT NULL,
-      CHECK ((lossReason IS NULL AND nextAction IS NOT NULL AND dueOn IS NOT NULL)
-        OR (lossReason IS NOT NULL AND nextAction IS NULL AND dueOn IS NULL)))`);
-    db.prepare(`INSERT INTO sales_opportunities
-      (id, leadId, opportunityId, opportunity, requirement, lossReason, recordedAt)
-      VALUES ('one', ?, 'offer', 'Private opportunity', 'audit', 'price', 1)`).run(id);
-    const stale = await review(id);
-    db.exec("UPDATE sales_opportunities SET lossReason='timing'");
-    await expect(remove(id, stale)).rejects.toThrow(/preview/);
-    expect(await preview(id)).toMatchObject({ counts: { opportunities: 1 } });
-    expect(await remove(id, await review(id))).toMatchObject({ counts: { opportunities: 1 } });
-    expect(readFileSync(path.join(home, "sales.db"), "latin1")).not.toContain("Private opportunity");
-  } finally {
-    db.close();
+  expect(await preview(id)).toMatchObject({ status: "eligible", counts: { opportunities: 2 } });
+  const revision = await review(id);
+  const receipt = await remove(id, revision);
+  expect(receipt).toMatchObject({ status: "removed", counts: { opportunities: 2 } });
+  expect(await remove(id, revision)).toEqual(receipt);
+  expect(records.history(other.id)).toEqual(original);
+  expect(readFileSync(path.join(home, "sales.db"), "latin1")).not.toContain("Private opportunity");
+});
+
+it("protects both contacts when an organization link changes after preview", async () => {
+  const a = prospect("alpha");
+  const b = prospect("beta");
+  await salesService({ action: "record-opportunity", id: a.id, requestId: "offer", opportunity: "Audit",
+    requirement: "Check exports", lossReason: "Price", approved: true });
+  for (const { id } of [a, b]) await salesService({ action: "decline", id });
+  const revisions = [await review(a.id), await review(b.id)];
+  await salesService({ action: "link-demand-organization", leadId: a.id, organizationId: b.id,
+    evidence: "Confirmed same buyer", approved: true });
+  const records = customerRecords({ kind: "agent", agentId: "chief-of-staff" });
+  const shared = records.history(b.id);
+  expect(shared.contacts).toHaveLength(2);
+  for (const [index, { id }] of [a, b].entries()) {
+    expect(await preview(id)).toMatchObject({ status: "blocked", reason: "linked-records" });
+    await expect(remove(id, revisions[index])).rejects.toThrow(/preview/);
+    expect(records.history(id)).toEqual(shared);
   }
 });
 
