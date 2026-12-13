@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
@@ -128,6 +129,7 @@ it("returns only the buyer's own sent correspondence without mailbox or draft de
 
 it("rejects unsafe CSV names before accepting a sale or drafting mail", async () => {
   const { lead, invoice } = buyer("alpha");
+  await expect(salesService({ ...invoice, beforeName: undefined, afterName: undefined })).rejects.toThrow(/Old file.*name.*csv/i);
   for (const afterName of ["../new.csv", "C:\\new.csv", "bad\u0000.csv", "prices.xlsx", "report.csv.exe", "", null]) {
     await expect(salesService({ ...invoice, afterName })).rejects.toThrow(/New file.*name.*csv/i);
   }
@@ -144,6 +146,23 @@ it("pins the exact source pair across retries without changing the comparison or
     await expect(salesService({ ...invoice, ...substitution })).rejects.toThrow(/different terms or files/);
   }
   expect(salesLead(lead.id)).toMatchObject({ messages: [{ kind: "invoice", state: "draft" }], orderHistory: [{ sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+});
+
+it("requires review for legacy invoice uploads without losing an unconfirmed send", async () => {
+  const { lead, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const [message] = salesLead(lead.id).messages;
+  claimSalesMail(message.id, "sales@example.net", true);
+  finishSalesMail(message.id);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec("ALTER TABLE sales_orders DROP COLUMN sourceDigest"); }
+  finally { db.close(); }
+  const saved = salesLead(lead.id);
+  await expect(salesService({ ...invoice, before: invoice.before + ".00" })).rejects.toThrow(/review/i);
+  await expect(salesService(invoice)).rejects.toThrow(/review/i);
+  expect(salesLead(lead.id)).toEqual(saved);
+  finishSalesMail(message.id, { id: "original-send", threadId: "original-thread" });
+  expect(salesLead(lead.id).messages).toMatchObject([{ id: message.id, state: "sent" }]);
 });
 
 it("rejects malformed or oversized data without accepting instructions or preparing an order", async () => {

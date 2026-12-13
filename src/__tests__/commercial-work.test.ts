@@ -40,8 +40,10 @@ it("checks the original supplier files again when the pilot CLI reopens a saved 
       db.close();
     }
     fs.writeFileSync(quote, JSON.stringify(legacy));
+    expect(open).toThrow(/review/i);
     fs.writeFileSync(current, after);
-    expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    expect(open).toThrow(/review/i);
+    expect(runCommercialPilot(["show", legacy.id])).toMatchObject({ prepared: true, invoiceRef: null });
   } finally {
     if (oldHome === undefined) delete process.env.ARCHIPELAGO_HOME;
     else process.env.ARCHIPELAGO_HOME = oldHome;
@@ -90,6 +92,12 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByText("View all differences", { exact: true }).click();
       expect(await page.getByRole("row").filter({ hasText: "ABC-1" }).textContent()).toContain("$12.50");
       expect(fs.readdirSync(home, { recursive: true })).not.toContain("commercial-pilot.db");
+      const unnamed = await api({ kind: "open", draftRevision: 0, approvedFiles: true, before, after,
+        quote: { id: "unnamed", kind: "audit", buyer: "Buyer", source: "Referral", mappingId: "sku",
+          scope: "Compare", rail: "bank", priceCents: 29900, maxCostCents: 1000 } });
+      expect(unnamed.status).toBe(400);
+      expect(await unnamed.json()).toMatchObject({ error: expect.stringMatching(/Old file.*name/) });
+      expect((await (await fetch(`${origin}/api/work`)).json()).orders).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
       await page.goto(`${origin}/#revenue-goals`);

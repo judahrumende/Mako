@@ -51,7 +51,8 @@ form.addEventListener("submit", event => {
 });
 
 byId("sandbox-example").addEventListener("click", event => void click(event.currentTarget, () =>
-  upload({ before: "sku,unit_price\nABC-1,10.00\nOLD,4.00", after: "sku,unit_price\nABC-1,12.50\nNEW,9.00" })));
+  upload({ beforeName: "example-old.csv", afterName: "example-new.csv",
+    before: "sku,unit_price\nABC-1,10.00\nOLD,4.00", after: "sku,unit_price\nABC-1,12.50\nNEW,9.00" })));
 
 byId("sandbox-pay").addEventListener("click", event => void click(event.currentTarget, async () => {
   const { report } = await post({ action: "pay" });

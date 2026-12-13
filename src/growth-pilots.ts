@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { financeStore } from "./manual-finance.js";
-import { compareSupplierExports, supplierFiles } from "./skills/supplier-export.js";
+import { compareSupplierExports, sameSupplierSource, supplierFiles } from "./skills/supplier-export.js";
 
 const agent = "chief-of-staff";
 const productPriceCents = 3_900;
@@ -213,8 +213,10 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
     `SELECT fingerprint, inputEvidence, resultJson, sourceDigest
       FROM growth_pilot_usage_requests JOIN growth_pilot_usage USING (orderId, fingerprint)
       WHERE orderId = ? AND requestId = ?`);
-  const findFingerprint = db.prepare<[string, string], { resultJson: string }>(
-    "SELECT resultJson FROM growth_pilot_usage WHERE orderId = ? AND fingerprint = ?");
+  const findFingerprint = db.prepare<[string, string], Pick<UsageRow, "resultJson" | "sourceDigest">>(
+    `SELECT resultJson, sourceDigest FROM growth_pilot_usage
+      LEFT JOIN growth_pilot_usage_requests r USING (orderId, fingerprint)
+      WHERE orderId = ? AND fingerprint = ? ORDER BY r.rowid LIMIT 1`);
 
   function get(id: string) {
     const row = find.get(id);
@@ -313,23 +315,24 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
       }
       const requestId = identifier(value.requestId, "request ID");
       const inputEvidence = text(value.inputEvidence, "customer input approval evidence");
-      const { before, after, sourceDigest } = supplierFiles(value);
-      const result = compareSupplierExports(before, after);
+      const files = supplierFiles(value);
+      const result = compareSupplierExports(files.before, files.after);
       const existing = findUsage.get(id, requestId);
       if (existing) {
-        if ((existing.sourceDigest !== null && existing.sourceDigest !== sourceDigest) ||
+        if (!sameSupplierSource(existing, files) ||
             existing.fingerprint !== result.fingerprint || existing.inputEvidence !== inputEvidence ||
             existing.resultJson !== JSON.stringify(result)) throw new Error("This request ID already has different inputs or output.");
         return { order: orderView(row), requestId, result, duplicate: true };
       }
       const duplicate = findFingerprint.get(id, result.fingerprint);
       if (duplicate) {
+        if (!sameSupplierSource(duplicate, files)) throw new Error("This comparison already has different inputs.");
         if (duplicate.resultJson !== JSON.stringify(result)) throw new Error("The deterministic output changed for these inputs.");
       } else {
         if (row.usageCount >= monitoringLimit) throw new Error("The four-comparison quota for this period is exhausted.");
         db.prepare("INSERT INTO growth_pilot_usage VALUES (?, ?, ?)").run(id, result.fingerprint, JSON.stringify(result));
       }
-      db.prepare("INSERT INTO growth_pilot_usage_requests VALUES (?, ?, ?, ?, ?)").run(id, requestId, result.fingerprint, inputEvidence, sourceDigest);
+      db.prepare("INSERT INTO growth_pilot_usage_requests VALUES (?, ?, ?, ?, ?)").run(id, requestId, result.fingerprint, inputEvidence, files.sourceDigest);
       return { order: orderView(get(id)), requestId, result, duplicate: Boolean(duplicate) };
     }).immediate,
     cancel: db.transaction((id: string, approval: boolean) => {

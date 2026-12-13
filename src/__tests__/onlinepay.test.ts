@@ -170,7 +170,7 @@ describe("OnlinePay checkout", () => {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const order = await (await api("/api/sales", { action: "invoice", id: lead.id, replyId: "fixture-accepted",
-      approved: true, approvedFiles: true, before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
+      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
     const sales = await (await fetch(`${origin}/api/sales`)).json();
     const draft = sales.leads[0].messages.find((message: { orderId: string }) => message.orderId === order.id);
     expect((await post({ ...connection, mode: "live" })).status).toBe(200);

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { sameSupplierSource } from "./skills/supplier-export.js";
 import { parsePilotEvent, type PilotEvent, type PilotQuote, type SupplierResult } from "./commercial-pilot-input.js";
 
 type OrderRow = { terms: string; result: string | null };
@@ -7,8 +8,7 @@ type RevisionRow = { approval_ref: string; result: string };
 
 function sameResult(saved: SupplierResult | null, candidate: SupplierResult | null) {
   if (!saved || !candidate) return saved === candidate;
-  if (saved.sourceDigest !== undefined && saved.sourceDigest !== candidate.sourceDigest) return false;
-  return saved.fingerprint === candidate.fingerprint && saved.format === candidate.format &&
+  return sameSupplierSource(saved, candidate) && saved.fingerprint === candidate.fingerprint && saved.format === candidate.format &&
     JSON.stringify(saved.changes) === JSON.stringify(candidate.changes);
 }
 

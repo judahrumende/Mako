@@ -2,10 +2,9 @@ import { createHash } from "node:crypto";
 import { compareCatalogs, compareOrderCatalog, type CatalogCurrency, type SupplierContract, type SupplierMapping } from "./catalog-report.js";
 
 export function supplierFiles(input: Record<string, unknown>) {
-  const inline = input.beforeName === undefined && input.afterName === undefined;
   function document(side: "before" | "after", label: string) {
     const name = input[`${side}Name`];
-    if (!inline && (typeof name !== "string" || name.length > 128 || !/^[a-z0-9][a-z0-9 _()-]*\.csv$/i.test(name))) {
+    if (typeof name !== "string" || name.length > 128 || !/^[a-z0-9][a-z0-9 _()-]*\.csv$/i.test(name)) {
       throw new Error(`${label}: use a name like prices.csv with letters, numbers, spaces, underscores, parentheses or hyphens. Start with a letter or number and use at most 128 characters.`);
     }
     const text = input[side];
@@ -17,6 +16,15 @@ export function supplierFiles(input: Record<string, unknown>) {
   const after = document("after", "New file");
   const sourceDigest = createHash("sha256").update(JSON.stringify([before, after])).digest("hex");
   return { before: before.text, after: after.text, sourceDigest };
+}
+
+type SupplierSource = { sourceDigest?: string | null };
+
+export function sameSupplierSource(saved: SupplierSource, candidate: SupplierSource) {
+  if (!saved.sourceDigest) {
+    throw new Error("The original CSV files cannot be verified. Review the saved record and buyer approval before retrying.");
+  }
+  return saved.sourceDigest === candidate.sourceDigest;
 }
 
 export function compareWorkFiles(input: Record<string, unknown>) {

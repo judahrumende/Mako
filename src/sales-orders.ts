@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { ReportOrder } from "./orders.js";
+import { sameSupplierSource } from "./skills/supplier-export.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { withFinance } from "./manual-finance.js";
@@ -11,7 +12,7 @@ import {
 export function approvedSalesOrder(input: {
   id: string; replyId: string; approved: boolean; terms: OfferTerms;
   inputFingerprint: string; priorFingerprints: ReadonlyMap<string, string>;
-  sourceDigest?: string;
+  sourceDigest: string;
   currency?: CatalogCurrency;
   contract?: SupplierContract;
   version?: AuditVersion;
@@ -34,10 +35,10 @@ export function approvedSalesOrder(input: {
     const existing = history.find(order => order.replyId === replyId);
     if (existing) {
       if (existing.offer !== terms.offer || existing.period !== terms.period ||
-          (existing.sourceDigest != null && existing.sourceDigest !== input.sourceDigest) ||
+          !sameSupplierSource(existing, input) ||
           existing.amountCents !== offer.amountCents || existing.currency !== (input.currency ?? "USD") || existing.version !== version ||
           JSON.stringify(supplierContract(existing.contractJson ? JSON.parse(existing.contractJson) : undefined)) !== JSON.stringify(contract) ||
-          (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId) ?? inputFingerprint) !== inputFingerprint) {
+          (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId)) !== inputFingerprint) {
         throw new Error("This reply already accepted an order with different terms or files.");
       }
       return { lead, acceptance: existing };
@@ -73,7 +74,7 @@ export function approvedSalesOrder(input: {
     const orderId = `sale-${digest(key).slice(0, 24)}`;
     const acceptance = { ...terms, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
-      contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest ?? null };
+      contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest };
     db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest)
       VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest)`).run(acceptance);
     const demand = demandStore(db);
@@ -233,8 +234,9 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string; sourceDigest: string | null }>(
       "SELECT messageId,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
     if (existing) {
-      if (existing.artifact !== input.artifact || existing.evidence !== input.evidence ||
-          (existing.sourceDigest !== null && existing.sourceDigest !== input.sourceDigest)) throw new Error("This correction already has different approved evidence.");
+      if (!sameSupplierSource(existing, input) || existing.artifact !== input.artifact || existing.evidence !== input.evidence) {
+        throw new Error("This correction already has different approved evidence.");
+      }
       return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(existing.messageId);
     }
     if (db.prepare(`SELECT 1 FROM sales_messages WHERE orderId=? AND kind='correction' AND state IN ('draft','sending','unconfirmed')`).get(order.orderId)) {
