@@ -1,8 +1,11 @@
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { acknowledgeBusinessCost, businessSalesStatus, provisionBusinessInbox, reconcileInboxCost, recoverBusinessInbox } from "../integrations/business-sales.js";
+import { acknowledgeBusinessCost, businessSalesStatus, matchBusinessCost, provisionBusinessInbox, readBusinessThread,
+  reconcileInboxCost, recoverBusinessInbox, searchBusiness } from "../integrations/business-sales.js";
 import { tools } from "./fixtures/business-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -78,6 +81,55 @@ const february = Date.parse("2026-02-01T00:00:00Z");
 const sessionId = "trs_fixture";
 const purchase = { sessionId, logId: "log_create", started, finished: started, reserved: 2000, actual: null, recovered: false };
 const renewal = { ...purchase, logId: "log_renew", started: february, finished: february };
+
+it.each([
+  { interruption: "before reservation" },
+  { interruption: "after reservation" },
+  { interruption: "before report" },
+  { interruption: "after report" },
+  { interruption: "after report", logId: "log_read" },
+  { interruption: "after settings" },
+  { interruption: "after settings", logId: "log_read" },
+])("preserves the inbox hold across a process exit $interruption with log $logId", async ({ interruption, logId }) => {
+  const requests = inboxProvider([]);
+  save({ reservedMills: 8, reportedMills: 8, research: { reservedMills: 8, reportedMills: 8 } });
+  const fixture = fileURLToPath(new URL("./fixtures/interrupted-inbox-read.ts", import.meta.url));
+  const child = spawnSync(process.execPath, ["--import", "tsx", fixture, interruption, ...(logId ? [logId] : [])],
+    { encoding: "utf8", env: { ...process.env, ARCHIPELAGO_HOME: home } });
+  expect(child.status, child.stderr).toBe(79);
+  const beforeCall = interruption.endsWith("reservation");
+  expect(child.stdout).toBe(beforeCall ? "" : "AGENT_MAIL_GET_THREAD");
+  const status = businessSalesStatus(february);
+  if (interruption === "before reservation") {
+    expect(status).toMatchObject({ reservedMills: 8, unreportedReadCalls: 0, reportedCharges: [] });
+    return;
+  }
+  await expect(withSalesLock(home, lease => readBusinessThread(lease, "thread", () => {}))).rejects.toThrow();
+  await expect(withSalesLock(home, lease => searchBusiness(lease, "fixture"))).rejects.toThrow();
+  expect(requests).toEqual([]);
+  const unknown = beforeCall || interruption === "before report";
+  const proof = unknown ? status.unmatchedReservations[0] : status.reportedCharges[0];
+  const match = (actualMills: number) => withSalesLock(home, async lease => matchBusinessCost(lease, {
+    reference: proof.reference, currency: "USD", approved: true, statementLine: "fixture-read", actualMills, creditMills: 3,
+  }));
+  if (unknown) {
+    expect(status).toMatchObject({ unreportedReadCalls: 1, reportedCharges: [], creditMills: 0,
+      unmatchedReservations: [{ category: "email", started, reservedMills: 0 }] });
+    if (beforeCall) return;
+  } else {
+    expect(status).toMatchObject({ enabled: false, pending: { mills: 5 }, reservedMills: 13, monthlyMills: 13,
+      reportedMills: 13, emailCosts: { reportedMills: 5 }, reportedCharges: [{ actualMills: 5, started }] });
+    await expect(match(5)).rejects.toThrow();
+    await withSalesLock(home, async lease => acknowledgeBusinessCost(lease, true));
+    await expect(match(4)).rejects.toThrow();
+  }
+  await match(5);
+  await expect(match(5)).rejects.toThrow();
+  expect(businessSalesStatus(started)).toMatchObject({ monthlyMills: 13, reservedMills: 13, reportedMills: unknown ? 8 : 13,
+    creditMills: 3, unreportedReadCalls: 0, emailCosts: { statementMills: unknown ? 5 : 0, creditMills: 3 },
+    research: { reportedMills: 8, creditMills: 0 } });
+  expect(businessSalesStatus(february)).toMatchObject({ monthlyMills: 8, undatedMills: 8 });
+});
 
 function inboxProvider(logs: typeof purchase[]) {
   privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",

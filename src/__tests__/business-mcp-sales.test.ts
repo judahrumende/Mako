@@ -357,16 +357,21 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     const thread = () => withSalesLock(home, lease => readBusinessThread(lease, "first-thread", () => {}));
-    const outage = async () => {
+    const outage = async (statementLine: string) => {
       threadOffline = true;
       await expect(thread()).rejects.toThrow();
       threadOffline = false;
       expect((await health()).mailbox.state).toBe("unavailable");
+      const interrupted = (await state()).business.unmatchedReservations.at(-1);
+      expect(interrupted).toMatchObject({ category: "email", reservedMills: 0 });
+      await expect(thread()).rejects.toThrow();
+      expect((await post({ action: "match-business-cost", approved: true, currency: "USD",
+        reference: interrupted.reference, actualMills: 0, statementLine })).status).toBe(200);
     };
-    await outage();
+    await outage("fixture-outage-1");
     await thread();
     expect.soft((await health()).mailbox.state).toBe("verified");
-    await outage();
+    await outage("fixture-outage-2");
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
     expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail send" });
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);

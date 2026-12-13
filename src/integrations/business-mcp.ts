@@ -184,7 +184,7 @@ async function withSession<T>(
 
 export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: { id: string } | { name: string };
-  beforeDispatch: () => void;
+  beforeDispatch: (reference: string, started: number) => void;
   accountRead: (billing: ReadBilling) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
@@ -229,7 +229,7 @@ export async function connectBusinessMcp(key: string, verification?: {
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
         const started = Date.now(), reference = randomUUID();
-        verification.beforeDispatch();
+        verification.beforeDispatch(reference, started);
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;
@@ -336,7 +336,8 @@ export async function recoverBusinessKey(key: string, execution: Execution, auth
   privateWrite(storage, JSON.stringify(replacement));
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: (account: string) => void, inboxId?: string) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>,
+  beforeDispatch: (account: string, reference: string, started: number) => void, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   let saved: Connection | undefined;
   let rejected = false;
@@ -351,8 +352,8 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
           (selected.inputSchema.required ?? []).some(key => !Object.hasOwn(args, key))) {
         throw new Error("Invalid business MCP arguments.");
       }
-      beforeDispatch(project(current));
       const started = Date.now(), reference = randomUUID();
+      beforeDispatch(project(current), reference, started);
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
       return { ...providerData(result, current, started), account: project(current), started, reference };
     }, () => { rejected = true; });
