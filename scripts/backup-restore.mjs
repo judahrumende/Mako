@@ -25,7 +25,7 @@ async function snapshotDatabase(source, target) {
   const snapshot = new Database(target, { fileMustExist: true });
   try {
     snapshot.pragma("journal_mode = DELETE");
-    redactTeamRequests(snapshot);
+    if (["teams.db", "state.db"].includes(path.basename(source))) redactTeamRequests(snapshot);
   } finally {
     snapshot.close();
   }
