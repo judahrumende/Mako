@@ -357,6 +357,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
           DROP TABLE old_corrections;
         `);
       }
+      db.exec(`CREATE TABLE IF NOT EXISTS sales_correction_sources (
+        messageId TEXT PRIMARY KEY REFERENCES sales_messages(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        revision TEXT NOT NULL, beforePrices TEXT NOT NULL, afterPrices TEXT NOT NULL
+      )`);
       if (!orderColumns.some(column => column.name === "invoiceIdentity")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceIdentity TEXT");
       if (!orderColumns.some(column => column.name === "gstCents")) db.exec("ALTER TABLE sales_orders ADD COLUMN gstCents INTEGER");
       if (!orderColumns.some(column => column.name === "contractJson")) db.exec("ALTER TABLE sales_orders ADD COLUMN contractJson TEXT");

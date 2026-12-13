@@ -435,6 +435,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     uncertain = false;
     expect(sends).toBe(3);
     expect(await deliveryReady()).toBe(false);
+    const [approved] = (await state()).leads.find((item: { id: string }) => item.id === lead.id).orderHistory;
     const mismatched = new Database(path.join(home, "sales.db"));
     try {
       mismatched.prepare("UPDATE sales_orders SET inputFingerprint=? WHERE orderId=?").run("other-approved-inputs", invoice.id);
@@ -449,6 +450,16 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     const buyer = customerRecords({ kind: "customer", leadId: lead.id, email: customer });
     const keyForBuyer = { leadId: lead.id, orderId: invoice.id };
     await expect(buyer.order(keyForBuyer)).rejects.toThrow("Record unavailable");
+    expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
+    const unverified = await post({ ...initialTerms, before: "sku,unit_price\nABC,10" });
+    expect(unverified.status).toBe(400);
+    expect(await unverified.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    expect((await post(initialTerms)).status).toBe(400);
+    const restored = new Database(path.join(home, "sales.db"));
+    try {
+      restored.prepare("UPDATE sales_orders SET inputFingerprint=?,contractJson=?,sourceDigest=? WHERE orderId=?")
+        .run(approved.inputFingerprint, approved.contractJson, approved.sourceDigest, invoice.id);
+    } finally { restored.close(); }
     const reconcile = await post({ action: "check-sent", id: delivery.id });
     expect(reconcile.status, await reconcile.text()).toBe(200);
     await expect(buyer.order(keyForBuyer)).resolves.toMatchObject({ state: "delivered", inputFingerprint: invoice.catalog.inputFingerprint });
@@ -456,11 +467,6 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(3);
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
-    expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
-    const unverified = await post({ ...initialTerms, before: "sku,unit_price\nABC,10" });
-    expect(unverified.status).toBe(400);
-    expect(await unverified.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
-    expect((await post(initialTerms)).status).toBe(400);
     expect((await state()).orders).toMatchObject([{ id: invoice.id, state: "delivered" }]);
     const appendReply = async (id: string, text: string) => {
       await new Promise(resolve => setTimeout(resolve, 10));
@@ -577,16 +583,30 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     const correctionRequest = { action: "draft-correction", id: lead.id, orderId: second.id,
       evidence: "Buyer approved the corrected price list.", approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.25" };
-    const corrected = await (await post(correctionRequest)).json();
-    expect(corrected.body).toContain("ABC,12.50,13.25");
-    expect((await (await post(correctionRequest)).json()).id).toBe(corrected.id);
+    const originalCorrection = await (await post(correctionRequest)).json();
+    expect(originalCorrection.body).toContain("ABC,12.50,13.25");
+    expect((await (await post(correctionRequest)).json()).id).toBe(originalCorrection.id);
     expect((await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" })).status).toBe(400);
     const oldCorrections = new Database(path.join(home, "sales.db"));
-    try { oldCorrections.exec("ALTER TABLE sales_corrections DROP COLUMN sourceDigest"); }
-    finally { oldCorrections.close(); }
-    const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
-    expect(unverifiedCorrection.status).toBe(400);
-    expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    try {
+      oldCorrections.exec(`CREATE TEMP TABLE original AS SELECT messageId,sourceDigest FROM sales_corrections;
+        ALTER TABLE sales_corrections DROP COLUMN sourceDigest`);
+      const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
+      expect(unverifiedCorrection.status).toBe(400);
+      expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+      expect((await post(correctionRequest)).status).toBe(400);
+      oldCorrections.exec(`UPDATE sales_corrections SET sourceDigest=original.sourceDigest FROM original
+        WHERE sales_corrections.messageId=original.messageId`);
+      oldCorrections.prepare("DELETE FROM sales_correction_sources WHERE messageId=?").run(originalCorrection.id);
+    } finally { oldCorrections.close(); }
+    await page.goto(`${origin}/work?view=sales`);
+    await card.locator(":scope > summary").press("Enter");
+    const damaged = card.locator(".sales-message").filter({ hasText: "ABC,12.50,13.25" });
+    expect(await damaged.innerText()).toContain("Prepare verified correction");
+    expect(await damaged.getByRole("button", { name: "Approve and send email" }).count()).toBe(0);
+    const corrected = await (await post(correctionRequest)).json();
+    expect(corrected.id).not.toBe(originalCorrection.id);
+    expect(corrected.body).toBe(originalCorrection.body);
     const priorOrder = await buyer.order({ leadId: lead.id, orderId: second.id });
     const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
     const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
@@ -887,4 +907,4 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
-  }, 30_000);
+});

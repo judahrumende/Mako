@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -138,6 +139,182 @@ it("regenerates only unclaimed legacy report drafts and invalidates old approval
   }
 });
 
+it("rechecks pinned rows and source fingerprints before recording manual release", async () => {
+  const { key, fingerprint } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const prepared = await reports.prepareDelivery(key.orderId);
+  const db = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    db.prepare("UPDATE bank_report_orders SET catalogArtifact=NULL").run();
+    await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/missing|incomplete/i);
+    await expect(reports.recordDelivery(key.orderId, "fixture")).rejects.toThrow(/missing|incomplete/i);
+    db.prepare("UPDATE bank_report_orders SET catalogArtifact='[]',artifact='[]'").run();
+    await expect(reports.recordDelivery(key.orderId, "fixture")).rejects.toThrow(/row/i);
+    db.prepare("UPDATE bank_report_orders SET catalogArtifact=?,artifact=?,catalogAfter=?")
+      .run(prepared.artifact, prepared.artifact, '{"alpha":1201}');
+    await expect(reports.recordDelivery(key.orderId, "fixture")).rejects.toThrow(/source/i);
+    expect((await reports.show(key.orderId)).state).toBe("delivering");
+    db.prepare("UPDATE bank_report_orders SET catalogAfter=?").run('{"alpha":1200}');
+    expect((await reports.recordDelivery(key.orderId, "fixture")).state).toBe("delivered");
+    db.prepare("UPDATE bank_report_orders SET catalogBefore=NULL,catalogAfter=NULL,deliveryDigest=NULL").run();
+    await expect(reports.recordDelivery(key.orderId, "fixture")).resolves.toMatchObject({ state: "delivered" });
+    await expect(customerRecords({ kind: "agent", agentId: "chief-of-staff" })
+      .exportReport({ ...key, inputFingerprint: fingerprint })).rejects.toThrow();
+  } finally { db.close(); }
+});
+
+it("shows exact unit price checksums above the safe integer range without estimating savings", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const before = ["sku,unit_price", ...Array.from({ length: 100 }, (_, i) => `P${i},999999999999.99`)].join("\n");
+  await salesService({ ...invoice, before, after: before.replace(".99", ".98") });
+  const [{ orderId, inputFingerprint }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const prepared = await reports.prepareDelivery(orderId);
+  expect(prepared.accuracy).toEqual({ state: "verified", inputFingerprint, currency: "USD",
+    unitPriceChecksumsCents: { before: "9999999999999900", after: "9999999999999899" } });
+  expect(prepared.audit?.printable).not.toMatch(/savings|profit/i);
+  expect(await reports.prepareDelivery(orderId)).toEqual(prepared);
+});
+
+it("holds delivery if the agreed upload fingerprint changes even when normalized prices are identical", async () => {
+  const { key } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.prepare("UPDATE sales_orders SET sourceDigest=?").run("a".repeat(64));
+  } finally { db.close(); }
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/source|input/i);
+  expect((await reports.show(key.orderId)).state).toBe("queued");
+});
+
+it("requires the original CSV pair to restore a missing bank fingerprint before release", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const { id: orderId } = await salesService(invoice);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    db.exec("UPDATE bank_report_orders SET catalogSourceDigest=NULL");
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/input/i);
+    const request = { ...invoice, action: "draft-delivery", orderId, restoreFiles: true };
+    await expect(salesService({ ...request, before: invoice.before + ".00" })).rejects.toThrow(/different terms or files/);
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/input/i);
+    await salesService(request);
+    db.prepare("UPDATE bank_report_orders SET catalogAfter=?").run('{"alpha":1201}');
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/source/i);
+    await salesService(request);
+    expect(await sendReport(lead.id, "delivery")).toContain("alpha,10.00,12.00,Changed");
+  } finally { db.close(); }
+});
+
+it("does not round corrupted fractional cents back to the agreed source price", async () => {
+  const { key } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    db.prepare("UPDATE bank_report_orders SET catalogAfter=?").run('{"alpha":1200.00000000000001}');
+  } finally { db.close(); }
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/integer cents/);
+  expect((await reports.show(key.orderId)).state).toBe("queued");
+});
+
+it.each([
+  ["Original items: 1.", "Original items: 9.", /total/i],
+  ["alpha | Changed | 10.00 | 12.00", "", /printable/i],
+  ["alpha,10.00,12.00,Changed", "alpha,10.01,12.00,Changed", /CSV/],
+  ['"afterCents":1200', '"afterCents":1201', /JSON/],
+  ["No purchase quantities were verified.", "Guaranteed profit.", /conclusion/i],
+] as const)("withholds a wrong %s even when the email checksum matches", async (original, replacement, failure) => {
+  const { key, actor } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const draft = await salesService({ action: "draft-delivery", id: key.leadId, orderId: key.orderId });
+  const body = draft.body.replace(original, replacement);
+  expect(body).not.toBe(draft.body);
+  const digest = createHash("sha256").update(JSON.stringify([key.orderId, actor.email, draft.subject, body])).digest("hex").slice(0, 32);
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.prepare("UPDATE sales_messages SET body=?,reportDigest=? WHERE id=?").run(body, digest, draft.id);
+  } finally { db.close(); }
+  const requests = vi.fn().mockRejectedValue(new Error("Unexpected mailbox request"));
+  vi.stubGlobal("fetch", requests);
+  try {
+    await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow(failure);
+    expect(requests).not.toHaveBeenCalled();
+    expect((await reports.show(key.orderId)).state).toBe("delivering");
+  } finally { vi.unstubAllGlobals(); }
+  const request = { action: "draft-delivery", id: key.leadId, orderId: key.orderId };
+  const repaired = await salesService(request);
+  expect(repaired.id).not.toBe(draft.id);
+  await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow();
+  await expect(salesService(request)).resolves.toMatchObject({ id: repaired.id, state: "draft" });
+  expect(await sendReport(key.leadId, "delivery")).toContain("alpha,10.00,12.00,Changed");
+});
+
+it("checks corrections against the approved replacement sources before sending after restart", async () => {
+  const { lead, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(orderId);
+  await reports.recordDelivery(orderId, "original");
+  await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
+    kind: "correction", evidence: "Requested correction", minutes: 5, approved: true });
+  const request = { ...invoice, orderId, action: "draft-correction", after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
+  const draft = await salesService(request);
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  const db = new Database(path.join(home, "sales.db"));
+  const requests = vi.fn().mockRejectedValue(new Error("Unexpected mailbox request"));
+  vi.stubGlobal("fetch", requests);
+  try {
+    db.prepare("UPDATE sales_corrections SET artifact='[]' WHERE messageId=?").run(draft.id);
+    await expect(reopened({ action: "send", id: draft.id, approved: true })).rejects.toThrow(/correction|rows/i);
+    expect(requests).not.toHaveBeenCalled();
+    expect(salesLead(lead.id).messages.find(message => message.id === draft.id)?.state).toBe("draft");
+    expect((await reopened()).leads[0].messages.at(-1)).toMatchObject({ id: draft.id, reportNeedsReview: true });
+  } finally { vi.unstubAllGlobals(); db.close(); }
+  await expect(reopened({ ...request, after: request.after + ".00" })).rejects.toThrow(/different approved evidence/);
+  await expect(reopened({ ...request, evidence: "Different approval" })).rejects.toThrow(/different approved evidence/);
+  const replacement = await reopened(request);
+  expect(replacement.id).not.toBe(draft.id);
+  await expect(reopened({ action: "send", id: draft.id, approved: true })).rejects.toThrow();
+  await expect(reopened(request)).resolves.toMatchObject({ id: replacement.id, state: "draft" });
+  const bank = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    bank.exec("UPDATE bank_report_orders SET catalogSourceDigest=NULL");
+    expect(() => claimSalesMail(replacement.id, "sales@example.net", true)).toThrow(/input/i);
+  } finally { bank.close(); }
+  await reopened(invoice);
+  expect(await sendReport(lead.id, "correction")).toContain("alpha,10.00,11.00,Changed");
+});
+
+it("requires fresh correction approval when a buyer resolves and reopens a request", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const { id: orderId } = await salesService(invoice);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(orderId);
+  await reports.recordDelivery(orderId, "original");
+  const outcome = { action: "record-outcome", id: lead.id, orderId, kind: "correction",
+    evidence: "Buyer requested correction", minutes: 5, approved: true };
+  await salesService({ ...outcome, requestId: "first" });
+  const request = { ...invoice, orderId, action: "draft-correction", after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
+  const draft = await salesService(request);
+  await salesService({ ...outcome, requestId: "resolved", kind: "resolved", evidence: "Buyer cancelled the request" });
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/correction/i);
+  await salesService({ ...outcome, requestId: "second" });
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/correction/i);
+  const replacement = await salesService(request);
+  expect(replacement.id).not.toBe(draft.id);
+  expect(await sendReport(lead.id, "correction")).toContain("alpha,10.00,11.00,Changed");
+});
+
 it("rejects an altered report before contacting the mailbox", async () => {
   const { key } = await issue("alpha");
   const reports = orderOperations("chief-of-staff");
@@ -188,12 +365,28 @@ it("keeps the full manual report when the combined formats exceed the email limi
   await expect(reopened({ ...file, id: buyer("beta").lead.id })).rejects.toThrow();
   const db = new Database(path.join(home, "sales.db"));
   try {
+    db.prepare("UPDATE sales_corrections SET afterPrices=replace(afterPrices,'\"SKU949\":1100','\"SKU949\":1101') WHERE revision=?").run(prepared.revision);
+    for (const format of ["printable", "csv", "json"]) {
+      await expect(reopened({ ...file, format })).rejects.toThrow(/source fingerprint/);
+    }
+    db.prepare("UPDATE sales_corrections SET artifact='[]' WHERE revision=?").run(prepared.revision);
+    await expect(reopened(file)).rejects.toThrow();
+    await expect(reopened(correction)).resolves.toEqual(prepared);
+    await expect(reopened(file)).resolves.toEqual({ content: expect.stringContaining("SKU949 | Changed | 10.00 | 11.00") });
     db.prepare("UPDATE sales_leads SET email='other@example.org' WHERE id=?").run(lead.id);
     await expect(reopened(file)).rejects.toThrow();
     db.prepare("UPDATE sales_leads SET email='alpha@example.org' WHERE id=?").run(lead.id);
   } finally { db.close(); }
+  await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "recheck",
+    kind: "correction", evidence: "Buyer requested another check.", minutes: 5, approved: true });
+  await expect(reopened(file)).rejects.toThrow(/correction/);
+  const refreshed = await reopened(correction);
+  expect(refreshed.revision).not.toBe(prepared.revision);
+  await expect(reopened({ ...file, revision: refreshed.revision })).resolves.toEqual({
+    content: expect.stringContaining("SKU949 | Changed | 10.00 | 11.00"),
+  });
   await reports.reverse(orderId, "Bank reversal");
-  await expect(reopened(file)).rejects.toThrow();
+  await expect(reopened({ ...file, revision: refreshed.revision })).rejects.toThrow();
   await expect(reopened(correction)).rejects.toThrow();
 });
 
@@ -308,6 +501,20 @@ it("checks the remaining metadata when the two exports map different headers to 
   await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Other,each" })).rejects.toThrow(/New file.*row 2.*supplier/);
   await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Fixture supplier,box" })).rejects.toThrow(/New file.*row 2.*unit/);
   await expect(salesService(request)).resolves.toMatchObject({ state: "awaiting_payment" });
+});
+
+it("checks original CSV cell boundaries independently before accepting mapped prices", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const contract = { ...fixtureContract, supplier: '"Fixtures' };
+  const malformed = { ...invoice, contract, before: 'supplier,sku,unit_price\n"Fixtures,007,1.25' };
+  await expect(salesService(malformed)).rejects.toThrow(/Old file.*row 2.*quot/i);
+  expect(salesLead(lead.id).orderHistory).toHaveLength(0);
+  const valid = { ...invoice, contract: { ...contract, supplier: "Fixtures" },
+    before: '\uFEFFsupplier,"sku",unit_price\r\n"Fixtures","007","1.25"\r\n', after: 'unit_price,sku\n"2.5",007' };
+  const { id } = await salesService(valid);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(id, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  expect((await reports.prepareDelivery(id)).audit?.csv).toContain("007,1.25,2.50,Changed");
 });
 
 it("identifies the file, row and required correction without consuming the accepted quote", async () => {
