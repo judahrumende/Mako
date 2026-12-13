@@ -10,7 +10,7 @@ import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, sea
 import { MandateError, requireChiefDispatch, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
-import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
+import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash, webEnquiryId } from "./sales-retention.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
@@ -535,12 +535,20 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       }
       return { leadId: lead.id, reply: lead.stage !== "found" };
     }
-    if (existing) return null;
-    const prior = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`);
+    const webId = webEnquiryId(email);
+    if (existing && existing.id !== webId) return null;
+    const prior = existing ?? db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`)
+      ?? db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE id=?").get(webId);
+    if (prior?.stage === "declined") return null;
     const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
-    db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
-      .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
-    if (requireLead(db, id).stage === "declined") return null;
+    if (prior?.id === webId) {
+      if (prior.stage !== "found" || db.prepare("SELECT 1 FROM sales_inbound WHERE leadId=?").get(id)) return null;
+      db.prepare("UPDATE sales_leads SET organization=?, email=?, sourceUrl=? WHERE id=?")
+        .run(email, email, `mailto:${email}`, id);
+    } else if (!prior) {
+      db.prepare("INSERT INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
+        .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
+    }
     db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
       .run(message.id, id, account, message.threadId, email, message.subject, message.text, message.receivedAt);
     return { leadId: id, reply: false };

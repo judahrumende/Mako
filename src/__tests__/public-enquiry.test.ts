@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesService } from "../dashboard/sales-service.js";
-import { createConfiguredAgent } from "../local-config.js";
+import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { readFinanceRecords, withFinance } from "../manual-finance.js";
 import { previewEnquiries } from "../public-enquiry.js";
 import { withdrawPermission } from "../sales-permission.js";
@@ -18,7 +18,8 @@ beforeEach(async () => {
   home = mkdtempSync(path.join(tmpdir(), "public-enquiry-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
-  await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  const chief = await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  setUnattended(chief, { dailyLimitNanos: 1, lifetimeLimitNanos: 1, maxRequestNanos: 1 });
   withFinance(finance => finance.saveBusinessIdentity({
     name: "Private Fixture", abn: "51824753556", contact: "billing@example.net", gst: "not-registered", approved: true,
   }));
@@ -82,7 +83,8 @@ it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enq
       enquiry: { ...message, account: mailbox }, messages: [], replies: [] }],
     orders: [], customers: 0, summary: { qualified: 0, drafts: 0 },
   });
-  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent())).toHaveLength(1);
+  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent()))
+    .toMatchObject([{ prompt: expect.stringContaining("Review the incoming enquiry") }]);
   expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
 });
 

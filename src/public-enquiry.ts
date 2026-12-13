@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { fleetDirectory } from "./fleet-paths.js";
 import { supplierAuditOffer } from "./supplier-audit-offer.js";
-import { digest, salesEmail, salesText, withSales } from "./sales-store.js";
-import { commercialMailAddressKey, removedAddress } from "./sales-retention.js";
+import { salesEmail, salesText, withSales } from "./sales-store.js";
+import { removedAddress, webEnquiryId } from "./sales-retention.js";
 import { suppressed, withdrawn } from "./sales-permission.js";
 
 function receive(body: unknown, identity: number | null) {
@@ -21,7 +21,7 @@ function receive(body: unknown, identity: number | null) {
   if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &.,'’()/+-]*$/u.test(organization) || withdrawn(organization)) return 400;
   const { revision, identityRevision } = supplierAuditOffer("USD");
   if (fields.get("revision") !== revision || identityRevision !== identity) return 409;
-  const id = `web-${digest(commercialMailAddressKey(email))}`;
+  const id = webEnquiryId(email);
   withSales(db => db.transaction(() => {
     if (suppressed(db, email) || removedAddress(db, email) ||
         db.prepare("SELECT 1 FROM sales_leads WHERE email=?").get(email)) return;
