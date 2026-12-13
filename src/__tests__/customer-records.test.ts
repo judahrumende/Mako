@@ -96,6 +96,15 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   const revised = defaultSalesDraft(lead.id, "AUD");
   claimSalesMail(revised.id, "sales@example.net", true);
   finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  for (const [currency, quote] of [["USD", draft], ["AUD", revised]] as const) {
+    const offer = await reopened(undefined, undefined, new URLSearchParams({ offer: "audit", currency }));
+    expect(offer).toMatchObject({ sourceCurrency: currency, billingCurrency: "AUD", amountCents: 29900 });
+    if (!("text" in offer)) throw new Error("Missing offer terms");
+    expect(quote.body).toContain(offer.text);
+  }
+  expect(salesLead(lead.id).messages.map(message => message.body)).toEqual([draft.body, revised.body]);
   for (const text of ["I accept", `I accept quote ${draft.id}`]) {
     recordSalesReply(lead.id, { id: text, from: email, receivedAt: Date.now(), text });
     await expect(salesService({ ...invoice, replyId: text, currency: "AUD" })).rejects.toThrow(/quote/);

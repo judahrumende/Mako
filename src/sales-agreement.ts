@@ -3,12 +3,26 @@ import { auditOfferVersions, digest, isSalesOrderId, orderHistory, readSales, re
 import type { AuditVersion } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 
+const quoteDays = 14;
+
+export function quoteExpiryDate() {
+  return new Date(Date.now() + quoteDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+const standardAuditDetails = [
+  "Files: UTF-8 CSV, up to 256 KiB each. Use sku,unit_price or agreed two-column mappings. Use unique SKUs and nonnegative prices with up to two decimal places.",
+  "Report: JSON with old and new unit prices in cents. A missing value marks an added or removed SKU.",
+  "Exclusions: No currency or unit conversions, spreadsheets, PDFs, savings estimates or purchasing advice.",
+  `Turnaround: Allow two business days after settlement and file checks. This is an estimate, not a guaranteed deadline. Quotes expire at the end of the stated UTC date, ${quoteDays} days after preparation.`,
+];
+
 export function offeredAgreement(terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
   const offer = terms.offer === "audit" ? auditOfferVersions[version] : salesOffers.monitoring;
   const service = terms.offer === "audit" ? `Supplier audit (${version})` : `Monitoring (${terms.period}, UTC)`;
   const scope = salesScope(terms.offer, currency, version);
   const text = [
     `Service: ${service}. AUD $${offer.amountAud}. ${scope}`,
+    ...(terms.offer === "audit" && version === "standard" ? standardAuditDetails : []),
     "Privacy: Provide only approved supplier data. We keep order, payment and correspondence records for fulfilment and review. Email and payment providers process their parts of the transaction. Ask us about retention or removal before sharing files.",
     "Corrections: Reply with the invoice reference and the discrepancy. We review the agreed scope and approved files and keep a record of corrections.",
     "Refunds: Reply with the invoice reference and reason for review. Refunds require verified payment and eligibility. These terms do not limit your statutory rights.",
@@ -132,7 +146,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
         throw new Error("Check the original mailbox before preparing another message.");
       }
       const id = `renew-${digest(JSON.stringify([orderId, terms.revision, previousId]))}`;
-      const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+      const expiresOn = quoteExpiryDate();
       const subject = `Updated terms for order ${orderId}`;
       const body = renewalBody(orderId, id, expiresOn, terms.text);
       db.prepare(`INSERT INTO sales_messages (id,leadId,orderId,subject,body,state,createdAt,kind,quoteCurrency,quoteVersion,quoteExpiresAt)
