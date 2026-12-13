@@ -10,6 +10,7 @@ import { draftMessages, jobInstructions } from "../agent/draft-context.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { ProviderUsageLedger, remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { connectivity } from "../state/connectivity.js";
 import { activeMandate } from "../operating-mandate.js";
 
 const chief = "chief-of-staff";
@@ -92,6 +93,7 @@ export function setObjectiveStatus(id: string, status: Objective["status"]) {
 function allowance(db: Database.Database, config: LoadedAgentConfig) {
   const jobs = new JobStore(db, false);
   if (fleetPaused() || jobs.pauseReason() || jobs.reviews().length) return "paused";
+  if (connectivity()) return "online work paused";
   const { monetary } = approvedModelSpending(config);
   if (monetary?.provider !== "openai" || !monetary.automatic || !openAiStatus().connected) return "provider unavailable";
   const terms = activeMandate()?.terms;
@@ -162,7 +164,11 @@ export function requireObjectiveReview(db: Database.Database, agentId: string, j
   const plan = db.prepare<[string], Objective>("SELECT * FROM commercial_objectives WHERE jobId=?").get(jobId);
   if (!plan || agentId !== chief) throw new InferenceStop("limit", "Unknown Chief objective.");
   if (plan.status === "paused") throw new ObjectivePaused("limit", "Objective paused.");
-  const result = eligibility(db, plan, allowance(db, loadAgent(agentDirectory(chief))));
+  const available = allowance(db, loadAgent(agentDirectory(chief)));
+  if (available === "online work paused") {
+    throw new ObjectivePaused("limit", "Online work is paused.");
+  }
+  const result = eligibility(db, plan, available);
   if (typeof result === "string") throw new InferenceStop("limit", `Objective blocked: ${result}.`);
   return result.limit;
 }

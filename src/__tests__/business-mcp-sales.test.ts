@@ -360,16 +360,21 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     const thread = () => withSalesLock(home, lease => readBusinessThread(lease, "first-thread", () => {}));
-    const outage = async () => {
+    const outage = async (statementLine: string) => {
       threadOffline = true;
       await expect(thread()).rejects.toThrow();
       threadOffline = false;
       expect((await health()).mailbox.state).toBe("unavailable");
+      const interrupted = (await state()).business.unmatchedReservations.at(-1);
+      expect(interrupted).toMatchObject({ category: "email", reservedMills: 0 });
+      await expect(thread()).rejects.toThrow();
+      expect((await post({ action: "match-business-cost", approved: true, currency: "USD",
+        reference: interrupted.reference, actualMills: 0, statementLine })).status).toBe(200);
     };
-    await outage();
+    await outage("fixture-outage-1");
     await thread();
     expect.soft((await health()).mailbox.state).toBe("verified");
-    await outage();
+    await outage("fixture-outage-2");
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
     expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail send" });
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
@@ -497,8 +502,23 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(400);
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
-    expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
+    const reviewCharges = () => growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true });
+    expect((await reviewCharges()).status).toBe(400);
+    const unmatched = (await state()).business.unmatchedReservations;
+    expect(unmatched).toMatchObject([{ category: "email", reservedMills: 2 }, { category: "email", reservedMills: 2 }]);
+    const charge = { action: "match-business-cost", approved: true, reference: unmatched[0].reference,
+      statementLine: "fixture-1", currency: "USD", actualMills: 2, creditMills: 1 };
+    expect((await post({ ...charge, approved: false })).status).toBe(400);
+    expect((await post({ ...charge, currency: "AUD" })).status).toBe(400);
+    expect((await post(charge)).status).toBe(200);
+    expect((await post(charge)).status).toBe(400);
+    expect((await post({ ...charge, reference: unmatched[1].reference })).status).toBe(400);
+    expect((await reviewCharges()).status).toBe(400);
+    expect((await post({ ...charge, reference: unmatched[1].reference, statementLine: "fixture-2" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ unreportedCalls: 0, statementMills: 4, creditMills: 2,
+      emailCosts: { statementMills: 4, creditMills: 2 }, research: { statementMills: 0, creditMills: 0 } });
+    expect((await reviewCharges()).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
@@ -778,6 +798,24 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect(connections).toBe(beforeBlockedReconnect);
     expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    const read = (await state()).business.reportedCharges.at(-1);
+    expect(read).toMatchObject({ category: "email", actualMills: 5 });
+    const refund = { ...charge, reference: read.reference, actualMills: 5, statementLine: "read-refund" };
+    expect((await post({ ...refund, actualMills: 4 })).status).toBe(400);
+    expect((await post({ ...refund, statementLine: "fixture-1" })).status).toBe(400);
+    await page.goto(`${origin}/finance#provider-expenses`);
+    await page.getByText("Credits on reported charges").press("Enter");
+    await page.getByText(`Credit email · ${read.reference.slice(0, 8)}`).press("Enter");
+    const creditForm = page.locator("form:visible").filter({ hasText: "Statement line ID" });
+    expect(await creditForm.getByLabel("Gross charge (USD)").inputValue()).toBe("0.005");
+    await creditForm.getByLabel("Statement line ID").fill(refund.statementLine);
+    await creditForm.getByLabel("Credit (USD)").fill("0.001");
+    await creditForm.getByRole("checkbox").check();
+    await creditForm.getByRole("button", { name: "Confirm charge" }).press("Enter");
+    await page.getByText("Charge saved.", { exact: true }).waitFor();
+    expect((await post(refund)).status).toBe(400);
+    expect((await state()).business).toMatchObject({ creditMills: 3, emailCosts: { creditMills: 3 },
+      reportedMills: beforeReconnect.reportedMills + 5 });
     replacementCharge = "0";
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
     expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);

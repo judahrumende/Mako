@@ -194,7 +194,7 @@ try {
     assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "waiting");
     assert.equal(await work("alpha"), "succeeded");
     const [usage] = JSON.parse(await cli("spend", "beta")).review;
-    await cli("reconcile-usage", "beta", usage.attemptId, "0");
+    await cli("reconcile-usage", "beta", usage.attemptId, "0", "fixture-no-charge");
     await cli("review", "beta", (await jobs("beta"))[0].id, "failed");
     await cli("resume", "beta");
     const baseline = requests;

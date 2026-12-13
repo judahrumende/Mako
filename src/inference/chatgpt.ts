@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requireOnline } from "../state/connectivity.js";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus, textEvidence } from "./chatgpt-session.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
@@ -125,6 +126,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       reservation: "token-count",
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
+      requireOnline();
       ledger.assertResolved();
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
@@ -151,6 +153,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         // generation. It does not run a model completion.
         const timeout = AbortSignal.timeout(15_000);
         const countSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        requireOnline();
         const estimate = await transport("https://api.openai.com/v1/responses/input_tokens", {
           method: "POST", redirect: "error", headers, body: JSON.stringify(input),
           signal: countSignal,
@@ -177,6 +180,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {
+        requireOnline();
         options.beforeDispatch?.();
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
@@ -200,6 +204,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           }
         }
         return { value: { outputLimit, reserved }, reservation: { id: attempt, startedAt: new Date().toISOString(), jobId, purpose, provider, model,
+          account: "subject" in credential ? credential.subject : accessToken,
           reservedCostNanos: reserved, reservedTokens: paid ? estimatedInput + outputLimit : null, fallbackReason } };
       }, Boolean(paid));
       const timeout = AbortSignal.timeout(90_000);

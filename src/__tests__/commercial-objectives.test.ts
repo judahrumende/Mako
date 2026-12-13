@@ -5,11 +5,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { work } from "../agent/worker.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
-import { createConfiguredAgent } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
 import { admitObjective, commercialObjectives, recordObjective, setObjectiveStatus } from "../commerce/objectives.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { pauseFleet } from "../state/fleet-state.js";
+import { connectivity, continueOnline, observePath } from "../state/connectivity.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { readFinanceOverview } from "../manual-finance.js";
 import { agentIds } from "../fleet-paths.js";
@@ -124,6 +125,19 @@ it("limits the actual request to the tighter objective ceiling", async () => {
   expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 1_000_000 }]);
 });
 
+it("spends only the balance after an unmatched OpenAI reservation, not the smaller estimate", async () => {
+  const initial = workspaceJob(chief, "initial-review")?.attempts[0];
+  expect(initial).toMatchObject({ reservedCostNanos: 1_029_000, costNanos: 7_500 });
+  setUnattended(agentDirectory(chief), { monthlyLimitNanos: 2_029_000, maxRequestNanos: 2_000_000 });
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 1_000_000 }]);
+  recordObjective({ ...plan, id: "later" });
+  expect(() => admitObjective("later")).toThrow(/unaffordable/);
+  expect(requests).toMatchObject([{ max_output_tokens: 1990 }]);
+});
+
 it("records a local target without inventing receipts, staffing or operating authority", async () => {
   pauseFleet(true);
   const server = createDashboardServer();
@@ -199,6 +213,35 @@ it("holds a review paused during token counting until the Owner resumes it", asy
   expect(requests).toHaveLength(0);
   setObjectiveStatus(plan.id, "active");
   expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(requests).toHaveLength(1);
+});
+
+it("holds a disconnected review and fences new admission until Continue", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    observePath(false);
+    return Response.json({ input_tokens: 40 });
+  });
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "queued" });
+  recordObjective({ ...plan, id: "later" });
+  for (const online of [false, true]) {
+    observePath(online);
+    expect(commercialObjectives().find(row => row.id === "later")).toMatchObject({ nextEligibleAction: null });
+    expect(() => admitObjective("later")).toThrow();
+    expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  }
+  expect(requests).toHaveLength(0);
+  const saved = connectivity();
+  if (saved?.state !== "awaiting") throw new Error("Missing outage");
+  setObjectiveStatus(plan.id, "paused");
+  const resume = () => continueOnline(saved.outage, () => ({}), () => true);
+  expect(resume()).toEqual({});
+  expect(resume()).toBe(false);
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  setObjectiveStatus(plan.id, "active");
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
   expect(requests).toHaveLength(1);
 });
 

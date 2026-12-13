@@ -21,7 +21,7 @@ it("installs every agent domain once and upgrades a version 11 subset without lo
     const initial = schema();
     expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
     expect(initial.map(row => row.name)).toEqual(expect.arrayContaining([
-      "agent_jobs", "provider_usage", "chief_conversations", "work_sessions", "chief_delegations",
+      "agent_jobs", "provider_usage", "chief_conversations", "work_sessions", "chief_delegations", "commercial_objectives",
       "conversation_file_operations", "conversation_mail_operations", "conversation_subagents", "learned_workflows",
     ]));
     initializeAgentDomains(db);
@@ -37,6 +37,53 @@ it("installs every agent domain once and upgrades a version 11 subset without lo
   } finally {
     connection.close();
   }
+});
+
+it.each([
+  { version: 12, teams: false, billing: false },
+  { version: 13, teams: true, billing: false },
+  { version: 14, teams: false, billing: true },
+  { version: 14, teams: true, billing: false },
+  { version: 15, teams: true, billing: false },
+  { version: 15, teams: true, billing: true },
+])("retains delegation and charge evidence across repeated v$version upgrades", ({ version, teams, billing }) => {
+  const connection = createDatabase(":memory:");
+  try {
+    const db = connection.raw;
+    db.prepare("DELETE FROM schema_version WHERE version>?").run(version);
+    const objectives = version >= 14 && !billing;
+    if (objectives) {
+      const jobs = new JobStore(db, false);
+      jobs.enqueueOnce("evidence", "Check", "Result");
+      jobs.enqueueOnce("objective-review", "Review");
+      db.exec(`INSERT INTO commercial_objectives VALUES
+        ('review','evidence','Outcome',1,100,5000,'Review','Stop','paused','objective-review')`);
+    } else db.exec("DROP TABLE IF EXISTS commercial_objectives");
+    db.exec(`INSERT INTO chief_conversations(id,title,updatedAt) VALUES ('conversation','Fixture',1);
+      INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,delegationId,managerId,teamRevision)
+        VALUES ('message','conversation','Review','Review',1,'assignment','north',4);
+      INSERT INTO provider_usage(attempt_id,started_at,purpose,model,status,cost_nanos,request_id,billing_account)
+        VALUES ('attempt','2026-01-01','review','fixture','actual',4000,'request',printf('%064d',1));
+      INSERT INTO usage_reconciliations(attempt_id,reconciled_at,cost_nanos,estimated_nanos,credit_nanos)
+        VALUES ('attempt','2026-01-02',4000,5000,1000);`);
+    if (!teams) db.exec(`ALTER TABLE chief_messages DROP COLUMN managerId;
+      ALTER TABLE chief_messages DROP COLUMN teamRevision;`);
+    if (!billing && version < 15) db.exec("ALTER TABLE provider_usage DROP COLUMN billing_account");
+    if (!billing) db.exec(`ALTER TABLE usage_reconciliations DROP COLUMN estimated_nanos;
+      ALTER TABLE usage_reconciliations DROP COLUMN credit_nanos;`);
+    ensureAgentSchema(db);
+    ensureAgentSchema(db);
+    expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+    expect(db.prepare("SELECT status,jobId FROM commercial_objectives").all())
+      .toEqual(objectives ? [{ status: "paused", jobId: "objective-review" }] : []);
+    expect(db.prepare("SELECT delegationId,managerId,teamRevision FROM chief_messages").get())
+      .toEqual({ delegationId: "assignment", managerId: teams ? "north" : null, teamRevision: teams ? 4 : 0 });
+    expect(db.prepare(`SELECT request_id,billing_account,u.cost_nanos,estimated_nanos,credit_nanos
+      FROM provider_usage u JOIN usage_reconciliations USING(attempt_id)`).get()).toEqual({
+      request_id: "request", billing_account: billing || version === 15 ? "1".padStart(64, "0") : null,
+      cost_nanos: 4000, estimated_nanos: billing ? 5000 : null, credit_nanos: billing ? 1000 : 0,
+    });
+  } finally { connection.close(); }
 });
 
 it("does not publish a successful version after an unexpected migration error", () => {

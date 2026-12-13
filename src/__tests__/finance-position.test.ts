@@ -1,3 +1,9 @@
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
+import { getAgentDetail } from "../dashboard/agent-service.js";
+import { upgradeExistingAgents } from "../state/agent-snapshot.js";
+import { createOpenAi } from "../inference/chatgpt.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,13 +13,14 @@ import { growthService, growthSnapshot } from "../commerce/growth-service.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { tools } from "./fixtures/business-tools.js";
+import { spendingTools } from "./fixtures/spending-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
-import { checkBusinessMail } from "../integrations/business-sales.js";
+import { businessSalesStatus, checkBusinessMail, searchBusiness, sendBusinessMail } from "../integrations/business-sales.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
-import { reconcileUsage } from "../state/provider-usage.js";
+import { reconcileUsage, remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 
@@ -95,7 +102,7 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   const db = new Database(stateFile(agentDirectory(agent)));
-  try { reconcileUsage(db, "charge", 1_000_000_000); } finally { db.close(); }
+  try { reconcileUsage(db, "charge", 1_000_000_000, 0, "fixture-charge"); } finally { db.close(); }
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
@@ -147,6 +154,81 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
   await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
   await salesService({ action: "acknowledge-business-cost", approved: true });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
+});
+
+it("keeps aggregate statement totals without inventing historical category amounts", async () => {
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 10, reportedMills: 2,
+    statementMills: 6, creditMills: 1, research: { reservedMills: 8, reportedMills: 0 }, email: { reservedMills: 2, reportedMills: 2 },
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+  }));
+  expect((await position()).providerExpenses.tools).toMatchObject({
+    statementMills: 6, creditMills: 1, research: { statementMills: null, creditMills: null },
+    email: { reportedMills: 2, statementMills: null, creditMills: null },
+  });
+});
+
+function restoreBillingRecords(sql: string) {
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec(sql); } finally { db.close(); }
+  fs.chmodSync(path.join(home, "sales.db"), 0o600);
+}
+
+it("keeps the legacy hold when a scoped statement from 0346ac9 cannot be excluded", async () => {
+  await stopDashboard();
+  restoreBillingRecords(`CREATE TABLE sales_billing_statements (
+      digest TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, actualMills INTEGER NOT NULL, creditMills INTEGER NOT NULL
+    );
+    INSERT INTO sales_billing_statements VALUES
+      ('d59afd76357ba546bfa7820e059924ed627b08fa52f7ac6c48991879e96f4fd9','591a5739-2a6a-4989-8e38-51f390b73a37',6,1)`);
+  const reference = "376828ed-508b-41c8-b330-6158ff3de53d";
+  const totals = { reservedMills: 16, reportedMills: 0, statementMills: 6, creditMills: 1 };
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, ...totals, research: totals,
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+    unmatchedReservations: [{ reference, category: "research", started: 1777863722123, reservedMills: 8 }],
+  }));
+  await startDashboard();
+  await expect(salesService({ action: "match-business-cost", approved: true, currency: "USD", actualMills: 6,
+    creditMills: 1, reference, statementLine: "original-line", statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow(/already have been used/);
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, tools: {
+    ...totals, research: totals, unmatchedReservations: [{ reference, reservedMills: 8 }],
+  } });
+});
+
+it("matches legacy reservations only to a unique statement time and protects the line after restart", async () => {
+  const started = Date.parse("2026-05-04T03:02:01.123Z");
+  const unmatchedReservations = [0, 1000, 1200, 2000, 3000, 4000].map((offset, index) => ({
+    reference: crypto.randomUUID(), started: started + offset, category: "research", reservedMills: 8,
+    account: index === 3 ? "a".repeat(64) : index === 5 ? "b".repeat(64) : undefined,
+  }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 48, reportedMills: 0,
+    pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+    research: { reservedMills: 48, reportedMills: 0 }, unmatchedReservations,
+  }));
+  const [first, ambiguous, , modern, last, separate] = (await position()).providerExpenses.tools.unmatchedReservations;
+  const match = { action: "match-business-cost", approved: true, currency: "USD", actualMills: 6, creditMills: 1,
+    reference: first.reference, statementLine: "original-line" };
+  await expect(salesService(match)).rejects.toThrow();
+  await expect(salesService({ ...match, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
+  await expect(salesService({ ...match, reference: ambiguous.reference, statementTime: "2026-05-04T03:02:02Z" })).rejects.toThrow();
+  expect((await position()).providerExpenses.unmatched).toBe(6);
+  await salesService({ ...match, statementTime: "2026-05-04T03:02:01Z" });
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService({ ...match, reference: modern.reference })).rejects.toThrow();
+  await salesService({ ...match, reference: modern.reference, statementLine: "modern-line" });
+  await stopDashboard();
+  await startDashboard();
+  await salesService({ ...match, reference: separate.reference, statementLine: "modern-line" });
+  await expect(salesService({ ...match, reference: last.reference, statementLine: "modern-line",
+    statementTime: "2026-05-04T03:02:04Z" })).rejects.toThrow();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 3, tools: {
+    reservedMills: 48, statementMills: 18, creditMills: 3, research: { statementMills: 18, creditMills: 3 },
+  } });
 });
 
 it.each(["fleet", "Chief"])("respects a %s pause when recovering a project key from an outstanding read", async scope => {
@@ -545,4 +627,365 @@ it("shows capital separately from settled revenue, paid costs and outstanding ob
   expect(JSON.stringify(result)).not.toContain("private-transfer");
   withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
   expect(await position()).toMatchObject({ receiptsCents: 0, cashCents: 10400, availableCents: 7800 });
+});
+
+it("holds estimated model work until its scoped USD charge and credit are confirmed once", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  await modelCall(agent, "fixture-api", "private-request");
+  const review = { action: "reconcile", approved: true, evidence: "Statement", cashExpensesCents: 120,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 };
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  const held = await position();
+  expect(held.providerExpenses).toMatchObject({ currency: "USD", unmatched: 1, models: [{ agent, provider: "openai",
+    reservedNanos: 20_000, estimatedNanos: 7_500, actualNanos: null, creditNanos: 0 }] });
+  expect(JSON.stringify(held)).not.toContain("private-request");
+  const bill = { statementLine: "private-line", attemptId: held.providerExpenses.models[0].attemptId, currency: "USD", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
+  const confirm = (payload: unknown) => agentOperation(agent, "reconcile", payload);
+  await expect(confirm({ ...bill, currency: "AUD" })).rejects.toThrow();
+  await expect(confirm({ ...bill, creditNanos: 1_000_000_001 })).rejects.toThrow();
+  expect((await getAgentDetail(agent))?.usageReviews).toMatchObject([{ attemptId: bill.attemptId }]);
+  await confirm(bill);
+  expect((await getAgentDetail(agent))?.usageReviews).toEqual([]);
+  await stopDashboard();
+  await startDashboard();
+  await expect(confirm(bill)).rejects.toThrow();
+  growthService({ ...review, usdRateCents: null });
+  expect(await position()).toMatchObject({ availableCents: null, providerExpenses: { audCents: null } });
+  growthService(review);
+  expect(await position()).toMatchObject({ expensesCents: 120, availableCents: 8880,
+    providerExpenses: { unmatched: 0, audCents: 120, models: [{ estimatedNanos: 7_500, reservedNanos: 20_000,
+      actualNanos: 1_000_000_000, creditNanos: 200_000_000 }] } });
+});
+
+it.each([
+  { interruption: "before", creditMills: 0, actualMills: 8 },
+  { interruption: "after", creditMills: 0, actualMills: 8 },
+  { interruption: "after", creditMills: 1, actualMills: 8 },
+  { interruption: "before", creditMills: 1, actualMills: 12 },
+  { interruption: "after", creditMills: 1, actualMills: 12 },
+])("recovers a $actualMills mill search interrupted $interruption its report with $creditMills mills credited", async ({ interruption, creditMills, actualMills }) => {
+  privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture-secret", url: "https://backend.composio.dev/fixture" }));
+  await salesService({ action: "configure-business", market: "Australia", enabled: false, approved: true, allowance: "2.50" });
+  const requests: string[] = [];
+  const rename = fs.renameSync;
+  function interruptSave() {
+    return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === path.join(home, "business-sales.json")) throw new Error("Interrupted settings write");
+      rename(from, to);
+    });
+  }
+  let fault: ReturnType<typeof interruptSave> | undefined;
+  vi.stubGlobal("fetch", spendingTools(name => {
+    requests.push(name);
+    if (interruption === "before") throw new Error("Interrupted search");
+    fault = interruptSave();
+  }, actualMills === 8 ? "0.008" : "0.012"));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-31T23:59:59Z"));
+  try {
+    await expect(withSalesLock(home, lease => searchBusiness(lease, "fixture"))).rejects.toThrow();
+  } finally {
+    clock.mockRestore();
+    fault?.mockRestore();
+    vi.unstubAllGlobals();
+  }
+  await stopDashboard();
+  await startDashboard();
+  const [hold] = businessSalesStatus().unmatchedReservations;
+  const nextMonth = Date.parse("2026-02-01T00:00:00Z");
+  if (interruption === "after") expect(businessSalesStatus(nextMonth)).toMatchObject({ monthlyMills: actualMills, reservedMills: actualMills });
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  const match = { action: "match-business-cost", approved: true, currency: "USD", reference: hold.reference,
+    statementLine: "search-8", actualMills, creditMills };
+  if (interruption === "after") await expect(salesService({ ...match, actualMills: 7 })).rejects.toThrow();
+  const write = interruptSave();
+  try {
+    await expect(salesService(match)).rejects.toThrow("Interrupted settings write");
+  } finally { write.mockRestore(); }
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService({ ...match, statementLine: "other" })).rejects.toThrow();
+  expect(businessSalesStatus(nextMonth)).toMatchObject({ reservedMills: actualMills, monthlyMills: actualMills,
+    unreportedCalls: 1, creditMills: 0, unmatchedReservations: [hold] });
+  await salesService(match);
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService(match)).rejects.toThrow();
+  const reportedMills = interruption === "after" ? actualMills : 0;
+  const amounts = { reportedMills, statementMills: actualMills - reportedMills, creditMills };
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 0, tools: {
+    ...amounts, reservedMills: actualMills, research: { ...amounts, reservedMills: 8 }, reportedCharges: [], unmatchedReservations: [],
+  } });
+  expect(businessSalesStatus(hold.started)).toMatchObject({ monthlyMills: actualMills, undatedMills: 0 });
+  expect(businessSalesStatus(nextMonth)).toMatchObject({ monthlyMills: 0, reservedMills: actualMills });
+  expect(requests).toEqual(["TAVILY_SEARCH"]);
+});
+
+it("recovers research and email costs by execution without repeating a search or send", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  const email = "fixture@composio.agentmail.to";
+  const sessionId = "trs_original";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture", sessionId,
+    url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: false, allowanceMills: 2000,
+    reservedMills: 0, pending: null, mailbox: { id: `${email}.fixture`, email, expiresAt: Date.now() + 86400000 },
+    mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+  const requests: string[] = [];
+  const logs = new Map<string, string>();
+  const localFetch = fetch;
+  let currency = "AUD";
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return localFetch(input, init);
+    if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      const id = path.basename(target.pathname);
+      return Response.json({ id, timestamp: logs.get(id), type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: sessionId, currency,
+          instant_charge: id === "log_search" ? "0.006" : "0.001" } });
+    }
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    requests.push(request.params.name);
+    const search = request.params.name === "TAVILY_SEARCH";
+    const id = search ? "log_search" : "log_email";
+    logs.set(id, new Date().toISOString());
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: id,
+      data: search ? { results: [] } : { message_id: "sent", thread_id: "thread" },
+    }) }] });
+  });
+  const search = () => withSalesLock(home, lease => searchBusiness(lease, "fixture"));
+  await search();
+  await withSalesLock(home, lease => sendBusinessMail(lease, { beforeSend() {}, messageId: "fixture", subject: "Reply", body: "Done", to: "buyer@example.net" }));
+  const held = (await position()).providerExpenses;
+  expect(held).toMatchObject({ unmatched: 2, tools: { reservedMills: 10, reportedMills: 0,
+    outstanding: [{ category: "research", reservedMills: 8 }, { category: "email", reservedMills: 2 }] } });
+  expect(JSON.stringify(held)).not.toMatch(/log_search|log_email|trs_original|buyer@/);
+  const check = (reference: string) => salesService({ action: "reconcile-inbox-cost", reference });
+  const [research, mail] = held.tools.outstanding;
+  await expect(check(mail.reference)).rejects.toThrow();
+  currency = "USD";
+  const rename = fs.renameSync;
+  const fault = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === path.join(home, "business-sales.json")) throw new Error("Interrupted settings write");
+    rename(from, to);
+  });
+  try {
+    await expect(check(mail.reference)).rejects.toThrow("Interrupted settings write");
+  } finally { fault.mockRestore(); }
+  await stopDashboard();
+  await startDashboard();
+  expect(businessSalesStatus()).toMatchObject({ reportedMills: 1, unreportedCalls: 1,
+    emailCosts: { reportedMills: 1 }, outstandingInboxCharges: [research] });
+  await expect(check(mail.reference)).rejects.toThrow();
+  await check(research.reference);
+  expect(requests).toEqual(["TAVILY_SEARCH", "AGENT_MAIL_SEND_MESSAGE"]);
+  growthService({ action: "reconcile", approved: true, evidence: "Statement", cashExpensesCents: 2,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 });
+  expect(await position()).toMatchObject({ availableCents: 8998, providerExpenses: { unmatched: 0, audCents: 2,
+    tools: { reservedMills: 10, reportedMills: 7, research: { reservedMills: 8, reportedMills: 6 },
+      email: { reservedMills: 2, reportedMills: 1 } } } });
+  const reported = (await position()).providerExpenses.tools.reportedCharges;
+  expect(reported).toMatchObject([{ category: "email", actualMills: 1 }, { category: "research", actualMills: 6 }]);
+  const credit = { action: "match-business-cost", approved: true, currency: "USD", reference: reported[1].reference,
+    statementLine: "private-refund", actualMills: 6, creditMills: 3 };
+  await salesService(credit);
+  await expect(salesService(credit)).rejects.toThrow();
+  growthService({ action: "reconcile", approved: true, evidence: "Net expense", cashExpensesCents: 1,
+    laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0, usdRateCents: 150 });
+  expect(await position()).toMatchObject({ availableCents: 8999, providerExpenses: { audCents: 1,
+    tools: { reportedMills: 7, statementMills: 0, creditMills: 3, research: { reportedMills: 6, statementMills: 0, creditMills: 3 } } } });
+  await expect(search()).rejects.toThrow();
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  expect(await position()).toMatchObject({ availableCents: null, providerExpenses: { unmatched: 1, tools: { reportedMills: 7 } } });
+});
+
+async function modelCall(id: string, key: string, request: string) {
+  privateWrite("openai-connection.json", JSON.stringify({ key, checkedAt: Date.now() }));
+  const db = new Database(stateFile(agentDirectory(id)));
+  try {
+    const transport: typeof fetch = async input => String(input).endsWith("/input_tokens")
+      ? Response.json({ input_tokens: 40 })
+      : new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+        id: request, model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+        output: [{ type: "message", content: [{ type: "output_text", text: "Done." }] }],
+      } })}\n\n`);
+    await createOpenAi({ db, transport }, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 })
+      .chat([{ role: "user", content: "Draft the local fixture." }]);
+    expect(remainingMonthlyAllowance(db, { monthlyLimitNanos: 20_000, maxRequestNanos: 20_000 })).toBe(0);
+  } finally { db.close(); }
+}
+
+it("rejects a replayed model statement or request across agents but separates billing accounts", async () => {
+  for (const [id, key, request] of [
+    ["alpha", "first-api", "private-1"], ["beta", "first-api", "private-2"],
+    ["gamma", "first-api", "private-1"], ["delta", "second-api", "private-2"],
+  ] as const) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    await modelCall(id, key, request);
+  }
+  const match = async (id: string, statementLine: string) => {
+    const attemptId = (await getAgentDetail(id))?.usageReviews[0]?.attemptId;
+    return agentOperation(id, "reconcile", { attemptId, statementLine, currency: "USD", costNanos: 10000 });
+  };
+  await match("alpha", "private-line");
+  await stopDashboard();
+  await startDashboard();
+  await expect(match("beta", "private-line")).rejects.toThrow();
+  await expect(match("gamma", "other-line")).rejects.toThrow();
+  await match("beta", "other-line");
+  await match("delta", "private-line");
+  const result = await position();
+  expect(result.providerExpenses.unmatched).toBe(1);
+  expect(JSON.stringify(result)).not.toMatch(/private-|first-api|second-api/);
+});
+
+it("recovers the exact interrupted model match from 0346ac9 without releasing an ambiguous hold", async () => {
+  await stopDashboard();
+  restoreBillingRecords(`CREATE TABLE model_billing_claims (digest TEXT PRIMARY KEY, reference TEXT NOT NULL);
+    INSERT INTO model_billing_claims VALUES
+      ('636002e3c7ba9dce38635f06e09f30a777a12c3d159bc78290a50892c36cde8c',
+       '7ec48cfd65f97258e3813ce1251601e538d527a53733c7c0bee277b0804e97b0'),
+      ('3be8426ac70b1f050414548fa686ccf024794ab442249b489c29dc8cce3dd8d5',
+       'a6422b0b521673ee715512736f318dcba1b295117ab6f32c58a77bb46691c9fc')`);
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  try {
+    db.exec(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos,request_id,billing_account)
+      VALUES ('current','2026-01-01','review','openai','fixture','actual',7500,20000,'private-1','${"a".repeat(64)}'),
+             ('old','2026-01-02','review','openai','fixture','actual',7500,20000,NULL,NULL)`);
+  } finally { db.close(); }
+  await startDashboard();
+  const bill = { statementLine: "private-line", currency: "USD", costNanos: 10000, creditNanos: 1000 };
+  const replay = () => agentOperation("alpha", "reconcile", { ...bill, attemptId: "old" });
+  await expect(replay()).rejects.toThrow(/already have been used/);
+  await expect(agentOperation("alpha", "reconcile", { ...bill, attemptId: "current", creditNanos: 0 })).rejects.toThrow();
+  await agentOperation("alpha", "reconcile", { ...bill, attemptId: "current" });
+  await expect(replay()).rejects.toThrow(/already have been used/);
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { attemptId: "current", actualNanos: 10000, creditNanos: 1000 },
+    { attemptId: "old", actualNanos: null, reservedNanos: 20000 },
+  ] });
+});
+
+it.each(["legacy", "current"])("rejects statement and request reuse after a %s model match", async first => {
+  const legacy = await createConfiguredAgent({ id: "legacy", name: "Legacy", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(legacy));
+  try {
+    db.exec(`ALTER TABLE provider_usage DROP COLUMN billing_account;
+      ALTER TABLE usage_reconciliations DROP COLUMN estimated_nanos;
+      ALTER TABLE usage_reconciliations DROP COLUMN credit_nanos;
+      DELETE FROM schema_version WHERE version>12;
+      INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos,request_id)
+      VALUES ('old','2026-01-01','review','openai','fixture','actual',7500,20000,'private-1'),
+             ('other','2026-01-02','review','openai','fixture','actual',7500,20000,'private-2')`);
+  } finally { db.close(); }
+  expect(upgradeExistingAgents()).toEqual([]);
+  for (const [id, request] of [["alpha", "private-1"], ["beta", "private-2"]] as const) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    await modelCall(id, "first-api", request);
+  }
+  const match = async (id: string, statementLine: string, attemptId?: string) => agentOperation(id, "reconcile", {
+    attemptId: attemptId ?? (await getAgentDetail(id))?.usageReviews[0]?.attemptId,
+    statementLine, currency: "USD", costNanos: 10000, creditNanos: 1000,
+  });
+  const legacyFirst = first === "legacy";
+  const original = (line: string) => legacyFirst ? match("legacy", line, "old") : match("alpha", line);
+  const sameRequest = (line: string) => legacyFirst ? match("alpha", line) : match("legacy", line, "old");
+  const otherRequest = (line: string) => legacyFirst ? match("beta", line) : match("legacy", line, "other");
+  await original("private-line");
+  await stopDashboard();
+  await startDashboard();
+  await expect(otherRequest("private-line")).rejects.toThrow(/already have been used/);
+  await expect(sameRequest("different")).rejects.toThrow(/already have been used/);
+  await otherRequest("different");
+  expect((await position()).providerExpenses.unmatched).toBe(2);
+});
+
+it("upgrades a v12 ledger without inventing an estimate or confirming unbilled work", async () => {
+  const directory = await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  try {
+    db.exec(`ALTER TABLE provider_usage DROP COLUMN billing_account;
+      ALTER TABLE usage_reconciliations DROP COLUMN estimated_nanos;
+      ALTER TABLE usage_reconciliations DROP COLUMN credit_nanos;
+      DELETE FROM schema_version WHERE version>12;
+      INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,cost_nanos,reserved_cost_nanos) VALUES
+        ('a','2026-01-01','review','openai','fixture','actual',4000,20000),
+        ('b','2026-01-01','review','openai','fixture','actual',7500,20000);
+      INSERT INTO usage_reconciliations VALUES ('a','2026-01-02',4000)`);
+  } finally { db.close(); }
+  expect(upgradeExistingAgents()).toEqual([]);
+  expect(upgradeExistingAgents()).toEqual([]);
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { attemptId: "a", estimatedNanos: null, actualNanos: 4000, creditNanos: 0 },
+    { attemptId: "b", estimatedNanos: 7500, actualNanos: null },
+  ] });
+  expect((await getAgentDetail(agent))?.usageReviews).toMatchObject([{ attemptId: "b" }]);
+  const upgraded = new Database(stateFile(directory));
+  try {
+    expect(() => reconcileUsage(upgraded, "b", 0)).toThrow();
+    expect(() => reconcileUsage(upgraded, "b", 7500, 0, " ")).toThrow();
+    expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+      { attemptId: "a" }, { attemptId: "b", reservedNanos: 20000, actualNanos: null },
+    ] });
+    reconcileUsage(upgraded, "b", 0, 0, "provider-zero-line");
+    expect((await position()).providerExpenses).toMatchObject({ unmatched: 0, models: [
+      { attemptId: "a" }, { attemptId: "b", actualNanos: 0 },
+    ] });
+  } finally { upgraded.close(); }
+});
+
+it("holds the higher OpenAI reservation against a second agent until the Owner matches the bill", async () => {
+  confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 } });
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  await modelCall(agent, "fixture-api", "fixture-request");
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  let requests = 0;
+  try {
+    const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 5_000_000_000,
+      lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 4_999_990_000, boundRequestCost: true,
+      transport: async () => { requests++; return new Response(null, { status: 429 }); } });
+    const dispatch = () => model.chat([{ role: "user", content: "Review locally." }]);
+    await expect(dispatch()).rejects.toThrow(/mandate/);
+    expect(requests).toBe(0);
+    const attemptId = (await getAgentDetail(agent))?.usageReviews[0]?.attemptId;
+    await agentOperation(agent, "reconcile", { attemptId, statementLine: "line", currency: "USD", costNanos: 7500 });
+    await expect(dispatch()).rejects.toThrow(/429/);
+    expect(requests).toBe(1);
+  } finally { db.close(); }
+});
+
+it("credits a reported model charge once and keeps a duplicate callback unconfirmed", async () => {
+  for (const id of ["alpha", "beta"]) {
+    const directory = await createConfiguredAgent({ id, name: id, instructions: "Review.", openRouterKey: "fixture" });
+    const db = new Database(stateFile(directory));
+    try {
+      const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 2_000_000_000, lifetimeLimitNanos: 2_000_000_000,
+        transport: async () => Response.json({ id: "shared-charge", model: OPENROUTER_MODEL,
+          usage: { prompt_tokens: 40, completion_tokens: 5, cost: 1 }, choices: [{ message: { content: "Done." } }] }) });
+      const result = model.chat([{ role: "user", content: "Review locally." }]);
+      if (id === "alpha") await result;
+      else await expect(result).rejects.toMatchObject({ kind: "usage" });
+    } finally { db.close(); }
+  }
+  const [first, replay] = (await position()).providerExpenses.models;
+  const bill = { attemptId: first.attemptId, currency: "USD", statementLine: "refund", costNanos: 1_000_000_000, creditNanos: 200_000_000 };
+  await expect(agentOperation("alpha", "reconcile", { ...bill, costNanos: 900_000_000 })).rejects.toThrow();
+  await agentOperation("alpha", "reconcile", bill);
+  await expect(agentOperation("alpha", "reconcile", bill)).rejects.toThrow();
+  await expect(agentOperation("beta", "reconcile", { ...bill, attemptId: replay.attemptId, statementLine: "other" })).rejects.toThrow();
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 1, models: [
+    { actualNanos: 1_000_000_000, creditNanos: 200_000_000, costNanos: 800_000_000 }, { actualNanos: null },
+  ] });
 });

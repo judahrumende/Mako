@@ -8,10 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent } from "../local-config.js";
 import { manages, transferWorker, workerResponsibility } from "../team-ownership.js";
 import { JobStore } from "../state/jobs.js";
+import { readAgentSnapshot } from "../state/agent-snapshot.js";
+import { ProviderUsageLedger, spendingTotals, usageToReview } from "../state/provider-usage.js";
 import { withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
 import { privateWrite } from "../private-storage.js";
-import { businessSalesStatus, searchBusiness } from "../integrations/business-sales.js";
+import { businessSalesStatus, matchBusinessCost, searchBusiness } from "../integrations/business-sales.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { work } from "../agent/worker.js";
@@ -72,6 +74,44 @@ it("never treats unreadable private costs as an unused allowance", () => {
   privateWrite("business-sales.json", "private-canary");
   expect(snapshot).toThrow(/invalid private Business tools costs/i);
   expect(existsSync(backup)).toBe(false);
+});
+
+it("restores unmatched reservations, an interrupted read and a matched credit without billing credentials", async () => {
+  const db = new Database(join(home, "agents/alpha/state.db"), { fileMustExist: true });
+  try {
+    new ProviderUsageLedger(db).reserve(() => ({ reservation: {
+      id: "interrupted", startedAt: new Date().toISOString(), purpose: "agent_turn",
+      provider: "openai", model: "gpt-6-luna", reservedCostNanos: 800_000, reservedTokens: 100,
+    }, value: null }), false);
+  } finally { db.close(); }
+  const account = "f".repeat(64);
+  const matched = { reference: crypto.randomUUID(), category: "research", started: 1000, reservedMills: 8, account };
+  const open = { ...matched, reference: crypto.randomUUID(), started: 2000 };
+  const read = { ...open, reference: crypto.randomUUID(), category: "email", started: 3000, reservedMills: 0 };
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "private-market", enabled: true, allowanceMills: 5000, reservedMills: 16, pending: null,
+    research: { reservedMills: 16, reportedMills: 0 }, unmatchedReservations: [matched, open, read],
+    mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+  }));
+  await withSalesLock(home, async lease => matchBusinessCost(lease, {
+    reference: matched.reference, actualMills: 7, creditMills: 2, currency: "USD", approved: true, statementLine: "private-line",
+  }));
+  snapshot();
+  restore();
+  for (const copy of [backup, restored]) {
+    vi.stubEnv("ARCHIPELAGO_HOME", copy);
+    readAgentSnapshot("alpha", ledger => {
+      expect(usageToReview(ledger)).toMatchObject([{ attemptId: "interrupted", status: "pending" }]);
+      expect(spendingTotals(ledger, 1_000_000).lifetime).toBe(800_000);
+    });
+    expect(readFileSync(join(copy, "business-costs.json"), "utf8")).not.toMatch(/private-|f{64}/);
+    expect(businessSalesStatus()).toMatchObject({
+      connected: false, enabled: false, reservedMills: 16, undatedMills: 8, unreportedReadCalls: 1, unreportedCalls: 1,
+      creditMills: 2, statementMills: 7, research: { creditMills: 2, statementMills: 7 },
+      unmatchedReservations: [{ reference: open.reference, reservedMills: 8 }, { reference: read.reference, reservedMills: 0 }],
+    });
+    await expect(withSalesLock(copy, lease => searchBusiness(lease, "fixture"))).rejects.toThrow(/dispatch disabled/i);
+  }
 });
 
 it("retains Business tools holds without connection data or dispatch after restart", async () => {
@@ -229,7 +269,12 @@ it("explains the missing credentials and next steps without leaking secrets, the
 
 it.each([
   "DROP TABLE provider_usage",
+  "DROP TABLE commercial_objectives",
+  "ALTER TABLE commercial_objectives RENAME COLUMN jobId TO lost_job",
   "DROP TABLE usage_reconciliations",
+  "ALTER TABLE provider_usage RENAME COLUMN billing_account TO lost_account",
+  "ALTER TABLE usage_reconciliations RENAME COLUMN credit_nanos TO lost_credit",
+  "ALTER TABLE chief_messages RENAME COLUMN teamRevision TO lost_revision",
   "DROP TABLE job_evidence_gaps",
   "ALTER TABLE recurring_jobs RENAME COLUMN next_due_at TO lost_due",
 ])("rejects current-version state missing required evidence: %s", sql => {

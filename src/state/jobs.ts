@@ -382,6 +382,18 @@ export class JobStore {
     return job ? { kind: "fresh", job } : { kind: "blocked" };
   }
 
+  nextLocalReview(prompt: string) {
+    return this.db.prepare<[string], { id: string; dueAt: number }>(`SELECT id, due_at AS dueAt FROM agent_jobs
+      WHERE state='queued' AND id GLOB 'sales-*' AND prompt=? AND effect_started=0
+      ORDER BY due_at, id LIMIT 1`).get(prompt);
+  }
+
+  claimLocalReview(prompt: string, now: number, leaseUntil: number): ClaimResult {
+    const local = this.nextLocalReview(prompt);
+    const job = local && this.claim(now, leaseUntil, true, local.id);
+    return job ? { kind: "fresh", job } : { kind: "blocked" };
+  }
+
   claimDashboardJob(requestId: string, prompt: string, now: number, leaseUntil: number, kind: SupervisedJobKind = "dashboard",
     policy: SupervisedClaimPolicy = { kind: "direct" }): ClaimResult {
     return this.db.transaction((): ClaimResult => {
