@@ -1,5 +1,7 @@
 import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { publicSource, salesEmail } from "../sales-store.js";
@@ -7,6 +9,8 @@ import { withdrawn } from "../sales-permission.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
+import { fleetDirectory } from "../fleet-paths.js";
+import { fleetCopyMarker, requireExecutionHost } from "../state/fleet-state.js";
 
 const storage = "business-sales.json";
 const costs = { search: 8, inbox: 2000, send: 2 };
@@ -57,16 +61,10 @@ function nonnegative(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function pendingLabel(pending: Pending) {
-  switch (pending.kind) {
-    case "create": return "Create inbox";
-    case "renew": return "Renew inbox";
-    case "search": return "Search";
-    case "send": return `Send email ${pending.messageId}`;
-    case "read-charge": return "Unexpected charge for inbox read";
-    case "inbox-overrun": return "Inbox charge above reservation";
-  }
-}
+const operationLabels = {
+  create: "Create inbox", renew: "Renew inbox", search: "Search", send: "Send email",
+  "read-charge": "Unexpected charge for inbox read", "inbox-overrun": "Inbox charge above reservation",
+} satisfies Record<Pending["kind"], string>;
 
 function parsePending(value: unknown, mailbox: Mailbox | null, mailboxName: string | null): Pending | null {
   if (value === null) return null;
@@ -144,8 +142,12 @@ function confirmCost(s: Settings, started: number, mills: number) {
 }
 
 function read(): Settings {
-  const raw = privateRead(storage);
-  if (raw) {
+  requireExecutionHost();
+  return parseSettings(privateRead(storage));
+}
+
+function parseSettings(raw: string | undefined): Settings {
+  if (raw !== undefined) {
     const s = object(JSON.parse(raw));
     if (typeof s.market !== "string" || typeof s.enabled !== "boolean" ||
         !nonnegative(s.allowanceMills) || !nonnegative(s.reservedMills) ||
@@ -216,28 +218,99 @@ function inboxChargeReference({ sessionId, logId, started, finished }: Execution
   return createHash("sha256").update(JSON.stringify([sessionId, logId, started, finished])).digest("hex");
 }
 
-export function businessSalesStatus(now = Date.now()) {
-  const s = read();
-  const current = new Date(now).toISOString().slice(0, 7);
-  let monthlyMills = Math.max(s.reservedMills, s.reportedMills ?? 0);
-  let undatedMills = monthlyMills;
-  for (const [month, mills] of Object.entries(s.confirmedByMonth)) {
-    undatedMills -= mills;
-    if (month < current) monthlyMills -= mills;
-  }
+function financialEvidence(s: Settings) {
   const missing = s.inboxBills.filter(bill => bill.actual === null);
   const recovered = s.inboxBills.filter(bill => bill.recovered);
-  const connected = businessMcpConnected();
-  const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
-  return { connected, monthlyMills, undatedMills, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
+  return {
+    confirmedByMonth: s.confirmedByMonth,
     reservedMills: s.reservedMills, reportedMills: s.reportedMills ?? 0,
     outstandingInboxCharges: missing.map(bill => ({
       reference: inboxChargeReference(bill), started: bill.started, reservedMills: bill.reserved,
     })),
-    inboxReview: recovered.length ? createHash("sha256").update(JSON.stringify(recovered)).digest("hex") : undefined,
+    inboxReview: recovered.length ? createHash("sha256").update(JSON.stringify(recovered)).digest("hex") : null,
     unreportedCalls: (s.unreportedCalls ?? 0) + missing.filter(bill => bill.reserved > 0).length,
-    pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
+    pending: s.pending ? { operation: operationLabels[s.pending.kind], mills: s.pending.mills } : null,
     unreportedReadCalls: (s.unreportedReadCalls ?? 0) + missing.filter(bill => !bill.reserved).length,
+  };
+}
+
+export const businessCostsFile = "business-costs.json";
+
+function parseBusinessCosts(value: unknown): ReturnType<typeof financialEvidence> {
+  const { reservedMills, reportedMills, unreportedCalls, unreportedReadCalls, inboxReview, outstandingInboxCharges,
+    confirmedByMonth, pending } = object(value);
+  const digest = (hash: unknown): hash is string => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash);
+  if (!nonnegative(reservedMills) || !nonnegative(reportedMills) || !nonnegative(unreportedCalls) ||
+      !nonnegative(unreportedReadCalls) || !Array.isArray(outstandingInboxCharges) ||
+      (inboxReview !== null && !digest(inboxReview))) throw new Error("Invalid costs.");
+  const references = new Set<string>();
+  const charges = outstandingInboxCharges.map(item => {
+    const { reference, started, reservedMills: held } = object(item);
+    if (!digest(reference) || references.has(reference) || !nonnegative(started) ||
+        (held !== 0 && held !== costs.inbox)) throw new Error("Invalid charge.");
+    references.add(reference);
+    return { reference, started, reservedMills: held };
+  });
+  const reads = charges.filter(charge => !charge.reservedMills).length;
+  if (reads > unreportedReadCalls || charges.length - reads > unreportedCalls) throw new Error("Missing charges.");
+  let hold = null;
+  if (pending !== null) {
+    const { operation, mills } = object(pending);
+    if (typeof operation !== "string" || !Object.values(operationLabels).includes(operation) ||
+        !nonnegative(mills) || !mills || mills > reservedMills) throw new Error("Invalid operation.");
+    hold = { operation, mills };
+  }
+  return { confirmedByMonth: confirmedCosts(confirmedByMonth, reservedMills - (hold?.mills ?? 0)),
+    reservedMills, reportedMills, outstandingInboxCharges: charges, inboxReview, unreportedCalls,
+    pending: hold, unreportedReadCalls };
+}
+
+export function backupBusinessCosts(directory: string) {
+  const marker = fleetCopyMarker(directory);
+  if (marker) return readBusinessCosts(directory, marker);
+  try {
+    return parseBusinessCosts(financialEvidence(parseSettings(privateRead(storage, directory))));
+  } catch {
+    throw new Error("Invalid private Business tools costs. Check the original fleet.");
+  }
+}
+
+function readBusinessCosts(directory: string, marker: string): ReturnType<typeof financialEvidence> {
+  const raw = privateRead(businessCostsFile, directory);
+  if (!raw) throw new Error("Missing Business tools costs.");
+  try {
+    const file = join(directory, marker);
+    if (!lstatSync(file).isFile()) throw new Error("Invalid fleet manifest.");
+    const { entries, version } = object(JSON.parse(readFileSync(file, "utf8")));
+    const hash = createHash("sha256").update(raw).digest("hex");
+    if (version !== 2 || !Array.isArray(entries) ||
+        !entries.some(entry => entry.path === businessCostsFile && entry.kind === "file" && entry.sha256 === hash)) {
+      throw new Error("Missing or mismatched cost digest.");
+    }
+    const evidence = parseBusinessCosts(JSON.parse(raw));
+    if (JSON.stringify(evidence) !== raw) throw new Error("Noncanonical costs.");
+    return evidence;
+  } catch {
+    throw new Error("Invalid Business tools costs.");
+  }
+}
+
+export function businessSalesStatus(now = Date.now()) {
+  const copy = fleetCopyMarker();
+  const s = copy ? parseSettings(undefined) : read();
+  const { confirmedByMonth, inboxReview, ...evidence } = copy ? readBusinessCosts(fleetDirectory(), copy) : financialEvidence(s);
+  const current = new Date(now).toISOString().slice(0, 7);
+  let monthlyMills = Math.max(evidence.reservedMills, evidence.reportedMills);
+  let undatedMills = monthlyMills;
+  for (const [month, mills] of Object.entries(confirmedByMonth)) {
+    undatedMills -= mills;
+    if (month < current) monthlyMills -= mills;
+  }
+  const connected = !copy && businessMcpConnected();
+  const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
+  return { connected, monthlyMills, undatedMills, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
+    ...evidence, inboxReview: inboxReview ?? undefined,
+    pending: s.pending?.kind === "send" ? { operation: `Send email ${s.pending.messageId}`, mills: s.pending.mills } : evidence.pending,
     email: s.mailbox?.email ?? null,
     expiresAt: s.mailbox?.expiresAt ?? null, mailboxActive: connected && active, mailboxPending: !!s.mailboxName && !s.mailbox,
     costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false };
