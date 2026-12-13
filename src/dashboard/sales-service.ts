@@ -221,8 +221,8 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
   }
   const { currency, contract } = order;
   const files = supplierFiles(input);
-  const { fingerprint, artifact } = compareOrderExports(files, currency, contract);
-  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, sourceDigest: files.sourceDigest,
+  const { fingerprint, artifact, before, after } = compareOrderExports(files, currency, contract);
+  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, before, after, sourceDigest: files.sourceDigest,
     evidence: salesText(input.evidence, "buyer correction evidence", 1200), contract });
 }
 
@@ -293,7 +293,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       orderHistory: lead.orderHistory.map(order => {
         const history = agreementHistory(db, order);
         const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
-        return { ...order, ...history, agreementStatus: acceptedAgreement(order).status,
+        const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
+          SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
+        return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
           renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
       }),
     }))) ?? [];
@@ -377,6 +379,14 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "card-checkout") return linkCardCheckout(input);
     if (input.action === "send") return sendApprovedDraft(input, lease);
     const id = salesText(input.id, "lead ID", 80);
+    if (input.action === "export-report") {
+      const { format } = input;
+      if (format !== "printable" && format !== "csv" && format !== "json") throw new Error("Choose a report format.");
+      const orderId = salesText(input.orderId, "order ID", 64);
+      const inputFingerprint = salesText(input.inputFingerprint, "approved inputs", 64);
+      const revision = input.revision === undefined ? undefined : salesText(input.revision, "correction revision", 32);
+      return { content: await records.exportReport({ leadId: id, orderId, inputFingerprint, revision }, format) };
+    }
     if (input.action === "preview-retention") return previewRetention(id);
     if (input.action === "remove-records") return removeSalesRecords(lease, id, input);
     if (input.action === "qualify") {
@@ -407,9 +417,16 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);
-      await records.order({ leadId: id, orderId });
+      const order = await records.order({ leadId: id, orderId });
+      if (input.restoreFiles === true) {
+        const accepted = salesLead(id).orderHistory.find(entry => entry.orderId === orderId);
+        if (!accepted || !["queued", "delivering"].includes(order.state)) throw new Error("Choose an active paid report.");
+        await issueAcceptedInvoice(id, { ...input, replyId: order.acceptance.id, offer: accepted.offer,
+          period: accepted.period, offerVersion: order.version, currency: order.currency, contract: order.contract });
+      }
       const report = await reports.prepareDelivery(orderId);
-      return draftSalesDelivery(id, orderId, report.recipient, report.artifact, report.contract);
+      if (!report.audit) throw new Error("Review the original approved exports before drafting the report.");
+      return draftSalesDelivery(id, orderId, report.recipient, report.audit, report.artifact);
     }
     if (input.action === "record-outcome") {
       const orderId = salesText(input.orderId, "order ID", 64);

@@ -1,4 +1,5 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
+import { downloadJob, reportFormats } from "./job-export.js";
 import { action as button, disclosure, field as inputField, label, row as inline, status as badge } from "./workspace-library.js";
 
 const $ = selector => document.querySelector(selector);
@@ -171,12 +172,29 @@ function invoiceRow(invoice) {
       const trigger = event.currentTarget;
       trigger.disabled = true;
       try {
-        const { recipient, artifact } = await request({ action: "prepare-delivery", id: invoice.id });
+        const prepare = () => request({ action: "prepare-delivery", id: invoice.id });
+        const { recipient, artifact, audit } = await prepare();
         const form = element("form");
         form.append(formField("Sent message ID or delivery reference", "receipt", { maxLength: 512 }),
           control("Record delivery", null, true));
         onForm(form, "record-delivery", "Delivery recorded.", values => ({ ...values, id: invoice.id }));
-        delivery.replaceChildren(element("p", `Review the report and send it to ${recipient}.`), element("pre", artifact), form);
+        delivery.replaceChildren(element("p", `Review the report and send it to ${recipient}.`), element("pre", audit?.printable ?? artifact));
+        if (audit) {
+          delivery.append(element("p", "Send all three files. Import the CSV’s SKU column as text to keep leading zeros."));
+          for (const { label, format, extension, type } of reportFormats) {
+            delivery.append(control(label, async () => {
+              try {
+                const current = await prepare();
+                const content = format === "json" ? current.artifact : current.audit?.[format];
+                if (!content || current.recipient !== recipient || current.artifact !== artifact || current.audit?.printable !== audit.printable) {
+                  throw new Error("The report changed. Refresh and review the invoice.");
+                }
+                downloadJob(content, `${invoice.id}.${extension}`, type);
+              } catch (error) { status.textContent = error.message; }
+            }));
+          }
+        }
+        delivery.append(form);
         form.elements.receipt.focus();
       } catch (error) {
         status.textContent = error.message;

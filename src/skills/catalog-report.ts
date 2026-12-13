@@ -69,7 +69,8 @@ export function compareCatalogs(beforeJson: string, afterJson: string, ordering:
     const afterCents = after.get(sku) ?? null;
     if (beforeCents !== afterCents) expected.set(sku, { beforeCents, afterCents });
   }
-  return { fingerprint, expected, artifact: JSON.stringify([...expected].map(([sku, change]) => ({ sku, ...change }))) };
+  const unchanged = [...before].filter(([sku, cents]) => after.get(sku) === cents);
+  return { fingerprint, expected, unchanged, artifact: JSON.stringify([...expected].map(([sku, change]) => ({ sku, ...change }))) };
 }
 
 export function compareOrderCatalog(before: string, after: string, currency: CatalogCurrency, contract?: SupplierContract) {
