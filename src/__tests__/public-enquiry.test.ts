@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesService } from "../dashboard/sales-service.js";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
@@ -8,7 +9,7 @@ import { readFinanceRecords, withFinance } from "../manual-finance.js";
 import { previewEnquiries } from "../public-enquiry.js";
 import { withdrawPermission } from "../sales-permission.js";
 import {
-  claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, recordBusinessInbound,
+  approvedSalesOrder, claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, recordBusinessInbound,
   recordSalesReply, salesLeads, salesMailThread,
 } from "../sales.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
@@ -132,6 +133,48 @@ it("shows the latest inbox sender in customer history when enquiry timestamps ti
   expect(() => qualifySalesLead(lead.id, first.from, "Stale sender", { requestedAt: Date.now() }, mailbox))
     .toThrow(/sender of the recorded enquiry/);
   expect(salesLeads()).toMatchObject([{ enquiry: latest, consent: null, messages: [] }]);
+});
+
+it.each(["private", "web"])("limits a saved two-thread %s lead to the quoted conversation after restart", async source => {
+  const from = "person@gmail.com";
+  if (source === "web") await submit({ ...await form(), email: from });
+  const first = enquiry(from);
+  recordBusinessInbound(mailbox, first);
+  const [lead] = salesLeads();
+  const second = { ...first, id: "second", threadId: "second-thread" };
+  recordBusinessInbound(mailbox, second);
+  expect(salesLeads()[0].enquiry).toMatchObject(first);
+
+  // Older fleets could save both enquiries on the same lead.
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
+      .run(second.id, lead.id, mailbox, second.threadId, from, second.subject, second.text, second.receivedAt);
+  } finally { db.close(); }
+  qualifySalesLead(lead.id, from, "Requested audit", { requestedAt: Date.now() }, mailbox);
+  const draft = defaultSalesDraft(lead.id);
+  expect(salesMailThread(draft.id)).toBe(second.threadId);
+  claimSalesMail(draft.id, mailbox, true).beforeSend();
+  finishSalesMail(draft.id, { id: "sent", threadId: second.threadId });
+  const reply = { ...first, id: "wrong", text: `I accept quote ${draft.id}`, receivedAt: Date.now() };
+  recordBusinessInbound(mailbox, reply);
+  await site.close();
+  site = await previewEnquiries();
+  recordBusinessInbound(mailbox, { ...reply, threadId: second.threadId });
+  const accept = (replyId: string) => approvedSalesOrder({ id: lead.id, replyId, approved: true,
+    terms: { offer: "audit", period: null }, inputFingerprint: "files", sourceDigest: "source", priorFingerprints: new Map() });
+  expect(() => accept(reply.id)).toThrow();
+  const right = { ...reply, id: "right", threadId: second.threadId };
+  recordBusinessInbound(mailbox, { ...right, id: "alias", from: "per.son+tag@googlemail.com" });
+  expect(() => accept("alias")).toThrow();
+  expect(salesLeads()[0].orderHistory).toEqual([]);
+  recordBusinessInbound(mailbox, right);
+  recordBusinessInbound(mailbox, right);
+  expect(accept(right.id).acceptance.quoteId).toBe(draft.id);
+  expect(accept(right.id).acceptance.orderId).toBe(salesLeads()[0].orderHistory[0].orderId);
+  expect(salesLeads()[0].orderHistory).toHaveLength(1);
+  recordBusinessInbound(mailbox, { ...reply, id: "withdraw", text: "STOP" });
+  expect(salesLeads()[0].stage).toBe("declined");
 });
 
 it("keeps a complaint on the verified mailbox when a web buyer uses two aliases on one thread", async () => {
