@@ -187,6 +187,10 @@ it("keeps the selected Team for a newly recruited Worker when promotion competes
   expect(teams.workerResponsibility("alpha").managerId).toBe("north");
   expect(teams.workerResponsibility("beta").managerId).toBe("south");
   expect(teams.promoteChief(choice)).toEqual(teams.chiefPromotion());
+  expect(() => teams.transferWorker({ expected, managerId: "north" })).toThrow(/changed/);
+  const refreshed = teams.workerResponsibility("beta");
+  expect(teams.transferWorker({ expected: refreshed, managerId: "north" }).managerId).toBe("north");
+  expect(teams.workerResponsibility("beta").managerId).toBe("north");
 });
 
 it("preserves the promotion receipt and prevents execution on backup and restored fleets", async () => {

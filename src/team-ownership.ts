@@ -14,7 +14,7 @@ import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { conversationMessageId } from "./state/jobs.js";
 
 const original = "chief-of-staff";
-type Responsibility = { workerId: string; managerId: string; revision: number };
+type Responsibility = { workerId: string; managerId: string; revision: number; promotionRevision?: number };
 type Team = { managerId: string; workers: readonly string[] };
 type Promotion = { firstChief: string; secondChief: string; revision: number; promotedAt: number };
 
@@ -44,6 +44,7 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
     CREATE TABLE IF NOT EXISTS sole_manager (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), managerId TEXT NOT NULL, revision INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS retained_workers (workerId TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS chief_promotion (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), requestHash TEXT NOT NULL,
       firstChief TEXT NOT NULL, secondChief TEXT NOT NULL, revision INTEGER NOT NULL, promotedAt INTEGER NOT NULL
@@ -77,7 +78,14 @@ function latest(db: Database.Database, workerId: string) {
 function initialResponsibility(workerId: string, db?: Database.Database): Responsibility {
   if (isChief(workerId)) throw new Error("Select a Worker, not a Chief.");
   const split = db && promotion(db);
-  if (split) return { workerId, managerId: split.firstChief, revision: split.revision };
+  if (split) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='retained_workers'").get()) {
+      const retained = db.prepare<[string], Responsibility>(`SELECT workerId,managerId,revision
+        FROM retained_workers CROSS JOIN sole_manager WHERE workerId=?`).get(workerId);
+      if (retained) return { ...retained, promotionRevision: split.revision };
+    }
+    return { workerId, managerId: split.firstChief, revision: split.revision };
+  }
   if (db?.prepare("SELECT 1 FROM sqlite_master WHERE name='sole_manager'").get()) {
     const sole = db.prepare<[], Pick<Responsibility, "managerId" | "revision">>("SELECT managerId,revision FROM sole_manager").get();
     if (sole) return { workerId, ...sole };
@@ -177,9 +185,12 @@ export function promoteChief(input: unknown) {
       for (const workerId of workers) {
         if (!remaining.delete(workerId)) throw new Error("Assign each current Worker exactly once.");
         requireDispatch(workerId, "manageTeams");
-        const current = latest(db, workerId);
-        if (current?.managerId !== managerId) {
-          recordTransfer(db, current ?? initialResponsibility(workerId, db), managerId, promotedAt);
+        const explicit = latest(db, workerId);
+        const current = explicit ?? initialResponsibility(workerId, db);
+        if (current.managerId !== managerId) {
+          recordTransfer(db, current, managerId, promotedAt);
+        } else if (!explicit) {
+          db.prepare("INSERT INTO retained_workers VALUES (?)").run(workerId);
         }
       }
     }
@@ -310,7 +321,8 @@ export function transferWorker({ expected, managerId }: { expected: Responsibili
     const current = responsibility(db, workerId);
     const split = promotion(db);
     if (managerId === original && split) throw new Error("The Principal directs Chiefs, not Workers.");
-    if (current.revision !== expected.revision || current.managerId !== expected.managerId) {
+    if (current.revision !== expected.revision || current.managerId !== expected.managerId ||
+        current.promotionRevision !== expected.promotionRevision) {
       if (current.managerId === managerId && db.prepare("SELECT 1 FROM transfers WHERE workerId=? AND revision=? AND previousRevision=?")
         .get(workerId, current.revision, expected.revision)) return current;
       throw new Error("Worker responsibility changed. Reload the Team.");
