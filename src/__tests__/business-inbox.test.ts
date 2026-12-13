@@ -65,7 +65,7 @@ beforeEach(() => {
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
       const threadId = thread.find(item => item.message_id === args.message_id)?.thread_id ?? "original";
       sent.push({ message_id: sent.length ? `receipt-${sent.length}` : "receipt", thread_id: threadId, labels: ["sent", ...args.labels], timestamp: new Date().toISOString(),
-        from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text });
+        from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text, in_reply_to: args.message_id });
       if (receipt) return result({ ...sent.at(-1), ...receipt });
       throw new Error("Timeout after acceptance");
     }
@@ -244,6 +244,41 @@ it("blocks an approved reply when the provider no longer verifies the original b
     await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
     expect(sent).toEqual([]);
   }
+});
+
+it("sends the first quote in reply to the latest verified buyer email when the enquiry is no longer returned", async () => {
+  await check();
+  const [{ id }] = salesLeads();
+  await salesService({ action: "qualify", id, email: buyer, sender: email, approved: true,
+    requestedAt: Date.parse(enquiry.timestamp), consent: "Buyer requested this quote." });
+  vi.setSystemTime(Date.now() + 60_000);
+  const latest = { ...enquiry, message_id: "latest", timestamp: new Date(Date.now() - 1000).toISOString() };
+  const earlier = { ...latest, message_id: "earlier", timestamp: new Date(Date.now() - 2000).toISOString() };
+  received.push(earlier, latest, { ...latest, message_id: "elsewhere", thread_id: "another", timestamp: new Date().toISOString() },
+    { ...latest, message_id: "stranger", from: "stranger@example.net", timestamp: new Date().toISOString() });
+  await check();
+  await check();
+  expect(salesLeads()[0].replies.map(reply => reply.id)).toEqual(["earlier", "latest"]);
+  await salesService({ action: "draft", id });
+  const [quote] = salesLeads()[0].messages;
+  const send = () => salesService({ action: "send", id: quote.id, approved: true });
+  await expect(salesService({ action: "send", id: quote.id })).rejects.toThrow(/Approve/);
+  thread = [earlier, { ...latest, from: "stranger@example.net" }];
+  await expect(send()).rejects.toThrow(/verified/);
+  expect(sent).toEqual([]);
+  thread = [earlier, latest];
+  receipt = {};
+  await expect(send()).resolves.toMatchObject({ id: "receipt", threadId: "original" });
+  await expect(send()).rejects.toThrow();
+  expect(sent).toMatchObject([{ thread_id: "original", to: [buyer], text: quote.body, in_reply_to: "latest" }]);
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { salesLeads } from "./src/sales.ts";
+    process.stdout.write(JSON.stringify(salesLeads()[0]));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toMatchObject({
+    enquiry: { id: "question", threadId: "original" },
+    messages: [{ id: quote.id, state: "sent", account: email, threadId: "original", replyId: "latest" }],
+  });
 });
 
 it("honours a buyer withdrawal beyond the stored preview even on another thread", async () => {
