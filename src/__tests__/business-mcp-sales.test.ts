@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { closeSalesLead, salesOrderHistory } from "../sales.js";
+import { fixtureContract } from "./fixtures/supplier-contract.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
@@ -351,8 +352,10 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     acceptanceAt = new Date().toISOString();
     await post({ action: "check-replies" });
     expect((await state()).leads.find((item: { id: string }) => item.id === lead.id).replies).toHaveLength(1);
-    const invoice = await (await post({ action: "invoice", id: lead.id, replyId: acceptance().message_id,
-      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" })).json();
+    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, contract: fixtureContract,
+      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
+      before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
+    const invoice = await (await post(initialTerms)).json();
     expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
@@ -402,8 +405,6 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(3);
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
-    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
-      before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
     const unverified = await post({ ...initialTerms, before: "sku,unit_price\nABC,10" });
     expect(unverified.status).toBe(400);
