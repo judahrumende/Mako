@@ -179,10 +179,10 @@ function readOrdersDb<T>(file: string, read: (db: Database.Database) => T) {
   return readLocalDb(file, read);
 }
 
-export function reservedSalesReport(id: string, recipient: string, fingerprint: string | null) {
+export function verifiedSalesReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered") {
   const agent = "chief-of-staff";
   return readOrdersDb(path.join(agentDirectory(agent), "bank-orders.db"),
-    db => readOrderStore(db, agent).reservedReport(id, recipient, fingerprint));
+    db => readOrderStore(db, agent).verifiedReport(id, recipient, fingerprint, state));
 }
 
 function readLocalDb<T>(file: string, read: (db: Database.Database) => T) {

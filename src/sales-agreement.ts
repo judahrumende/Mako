@@ -189,7 +189,7 @@ function checkReportEvidence(agent: string, report: ReportEvidence, currentTerms
     if (!order) return false;
     if (currentTerms) requireCurrentAgreement(db, order);
     return order.inputFingerprint && order.inputFingerprint === report.catalogFingerprint &&
-      !!order.sourceDigest && (!report.catalogSourceDigest || order.sourceDigest === report.catalogSourceDigest) &&
+      !!order.sourceDigest && order.sourceDigest === report.catalogSourceDigest &&
       order.amountCents === report.amountCents && order.currency === report.catalogCurrency &&
       order.contractJson === report.catalogContract;
   });

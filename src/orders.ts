@@ -181,11 +181,11 @@ export function readOrderStore(db: Database.Database, agent: string) {
     return rows.map(order => orderView(order, payment?.(order) ?? { state: "awaiting" }));
   }
   return {
-    reservedReport(id: string, recipient: string, fingerprint: string | null) {
+    verifiedReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered") {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
-      if (!row || row.connectorId !== manualConnectorId || row.recipient !== recipient ||
+      if (!row || (state === "delivering" && row.connectorId !== manualConnectorId) || row.recipient !== recipient ||
           !fingerprint || row.catalogFingerprint !== fingerprint ||
-          project([row])[0].state !== "delivering") throw new Error("Review the reserved report and active payment.");
+          project([row])[0].state !== state) throw new Error("Review the reserved report and active payment.");
       requireReportSources(agent, row);
       return pinnedReport(row);
     },
@@ -397,9 +397,12 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract) {
         throw new Error("Report order ID already exists with different terms.");
       }
-      if (catalog && order.catalogBefore === null && order.catalogAfter === null) {
-        db.prepare(`UPDATE bank_report_orders SET catalogBefore=?, catalogAfter=?
-          WHERE id=? AND catalogBefore IS NULL AND catalogAfter IS NULL`).run(catalog.before, catalog.after, terms.id);
+      if (catalog && (order.catalogBefore !== catalog.before || order.catalogAfter !== catalog.after ||
+          order.catalogSourceDigest !== (catalog.sourceDigest ?? null))) {
+        const source = catalog.sourceDigest ?? null;
+        requireReportSources(agent, { ...order, catalogSourceDigest: source });
+        db.prepare(`UPDATE bank_report_orders SET catalogBefore=?, catalogAfter=?, catalogSourceDigest=?
+          WHERE id=?`).run(catalog.before, catalog.after, source, terms.id);
       }
       return orderView(order, paymentState(order));
     },

@@ -190,6 +190,26 @@ it("holds delivery if the agreed upload fingerprint changes even when normalized
   expect((await reports.show(key.orderId)).state).toBe("queued");
 });
 
+it("requires the original CSV pair to restore a missing bank fingerprint before release", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const { id: orderId } = await salesService(invoice);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    db.exec("UPDATE bank_report_orders SET catalogSourceDigest=NULL");
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/input/i);
+    const request = { ...invoice, action: "draft-delivery", orderId, restoreFiles: true };
+    await expect(salesService({ ...request, before: invoice.before + ".00" })).rejects.toThrow(/different terms or files/);
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/input/i);
+    await salesService(request);
+    db.prepare("UPDATE bank_report_orders SET catalogAfter=?").run('{"alpha":1201}');
+    await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/source/i);
+    await salesService(request);
+    expect(await sendReport(lead.id, "delivery")).toContain("alpha,10.00,12.00,Changed");
+  } finally { db.close(); }
+});
+
 it("does not round corrupted fractional cents back to the agreed source price", async () => {
   const { key } = await issue("alpha");
   const reports = orderOperations("chief-of-staff");
@@ -227,6 +247,12 @@ it.each([
     expect(requests).not.toHaveBeenCalled();
     expect((await reports.show(key.orderId)).state).toBe("delivering");
   } finally { vi.unstubAllGlobals(); }
+  const request = { action: "draft-delivery", id: key.leadId, orderId: key.orderId };
+  const repaired = await salesService(request);
+  expect(repaired.id).not.toBe(draft.id);
+  await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow();
+  await expect(salesService(request)).resolves.toMatchObject({ id: repaired.id, state: "draft" });
+  expect(await sendReport(key.leadId, "delivery")).toContain("alpha,10.00,12.00,Changed");
 });
 
 it("checks corrections against the approved replacement sources before sending after restart", async () => {
@@ -251,7 +277,21 @@ it("checks corrections against the approved replacement sources before sending a
     await expect(reopened({ action: "send", id: draft.id, approved: true })).rejects.toThrow(/correction|rows/i);
     expect(requests).not.toHaveBeenCalled();
     expect(salesLead(lead.id).messages.find(message => message.id === draft.id)?.state).toBe("draft");
+    expect((await reopened()).leads[0].messages.at(-1)).toMatchObject({ id: draft.id, reportNeedsReview: true });
   } finally { vi.unstubAllGlobals(); db.close(); }
+  await expect(reopened({ ...request, after: request.after + ".00" })).rejects.toThrow(/different approved evidence/);
+  await expect(reopened({ ...request, evidence: "Different approval" })).rejects.toThrow(/different approved evidence/);
+  const replacement = await reopened(request);
+  expect(replacement.id).not.toBe(draft.id);
+  await expect(reopened({ action: "send", id: draft.id, approved: true })).rejects.toThrow();
+  await expect(reopened(request)).resolves.toMatchObject({ id: replacement.id, state: "draft" });
+  const bank = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    bank.exec("UPDATE bank_report_orders SET catalogSourceDigest=NULL");
+    expect(() => claimSalesMail(replacement.id, "sales@example.net", true)).toThrow(/input/i);
+  } finally { bank.close(); }
+  await reopened(invoice);
+  expect(await sendReport(lead.id, "correction")).toContain("alpha,10.00,11.00,Changed");
 });
 
 it("rejects an altered report before contacting the mailbox", async () => {
@@ -308,7 +348,10 @@ it("keeps the full manual report when the combined formats exceed the email limi
     for (const format of ["printable", "csv", "json"]) {
       await expect(reopened({ ...file, format })).rejects.toThrow(/source fingerprint/);
     }
-    db.prepare("UPDATE sales_corrections SET afterPrices=replace(afterPrices,'\"SKU949\":1101','\"SKU949\":1100') WHERE revision=?").run(prepared.revision);
+    db.prepare("UPDATE sales_corrections SET artifact='[]' WHERE revision=?").run(prepared.revision);
+    await expect(reopened(file)).rejects.toThrow();
+    await expect(reopened(correction)).resolves.toEqual(prepared);
+    await expect(reopened(file)).resolves.toEqual({ content: expect.stringContaining("SKU949 | Changed | 10.00 | 11.00") });
     db.prepare("UPDATE sales_leads SET email='other@example.org' WHERE id=?").run(lead.id);
     await expect(reopened(file)).rejects.toThrow();
     db.prepare("UPDATE sales_leads SET email='alpha@example.org' WHERE id=?").run(lead.id);
@@ -429,6 +472,20 @@ it("checks the remaining metadata when the two exports map different headers to 
   await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Other,each" })).rejects.toThrow(/New file.*row 2.*supplier/);
   await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Fixture supplier,box" })).rejects.toThrow(/New file.*row 2.*unit/);
   await expect(salesService(request)).resolves.toMatchObject({ state: "awaiting_payment" });
+});
+
+it("checks original CSV cell boundaries independently before accepting mapped prices", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const contract = { ...fixtureContract, supplier: '"Fixtures' };
+  const malformed = { ...invoice, contract, before: 'supplier,sku,unit_price\n"Fixtures,007,1.25' };
+  await expect(salesService(malformed)).rejects.toThrow(/Old file.*row 2.*quot/i);
+  expect(salesLead(lead.id).orderHistory).toHaveLength(0);
+  const valid = { ...invoice, contract: { ...contract, supplier: "Fixtures" },
+    before: '\uFEFFsupplier,"sku",unit_price\r\n"Fixtures","007","1.25"\r\n', after: 'unit_price,sku\n"2.5",007' };
+  const { id } = await salesService(valid);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(id, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  expect((await reports.prepareDelivery(id)).audit?.csv).toContain("007,1.25,2.50,Changed");
 });
 
 it("identifies the file, row and required correction without consuming the accepted quote", async () => {

@@ -5,6 +5,7 @@ import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
+import { verifyReportMail } from "../sales-orders.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
@@ -288,8 +289,20 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const page = salesLeads(offset, query?.get("lead") ?? undefined);
     const leads = readSales(db => page.map(lead => ({
-      ...lead, messages: lead.messages.map(message => message.state === "draft" && staleOffer(message)
-        ? { ...message, staleOffer: true } : message),
+      ...lead, messages: lead.messages.map(message => {
+        if (message.state !== "draft") return message;
+        if (message.kind !== "delivery" && message.kind !== "correction") {
+          return staleOffer(message) ? { ...message, staleOffer: true } : message;
+        }
+        const order = lead.orderHistory.find(row => row.orderId === message.orderId);
+        if (!order || !order.issuedAt) return { ...message, reportNeedsReview: true };
+        try {
+          verifyReportMail(db, order, lead.email, message);
+          return message;
+        } catch {
+          return { ...message, reportNeedsReview: true };
+        }
+      }),
       orderHistory: lead.orderHistory.map(order => {
         const history = agreementHistory(db, order);
         const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));

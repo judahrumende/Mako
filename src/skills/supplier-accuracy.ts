@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { catalogSources, orderFingerprint, type CatalogCurrency, type SupplierContract } from "./catalog-report.js";
 
 export type ReportInput = {
@@ -8,6 +9,51 @@ export type SupplierReport = { summary: string; printable: string; csv: string }
 
 function mismatch(section: string): never {
   throw new Error(`Review the ${section}. It does not match the approved source files.`);
+}
+
+export function verifyOriginalExports(files: { before: string; after: string }, fingerprint: string,
+  currency: CatalogCurrency, contract?: SupplierContract, ordering: "stable" | "legacy" = "legacy") {
+  function prices(side: "before" | "after") {
+    const label = side === "before" ? "Old file" : "New file";
+    const lines = files[side].replace(/^\uFEFF/, "").split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+    if (lines.length < 2 || lines.length > (contract?.rowLimit ?? 1000) + 1) mismatch(`${label} row count`);
+    const [headers, ...rows] = lines.map((line, index) => {
+      const cells = [];
+      const field = /(?:"([^"\r\n]*)"|([^,"\r\n]*)),/y;
+      const record = `${line},`;
+      while (field.lastIndex < record.length) {
+        const match = field.exec(record);
+        if (!match) throw new Error(`${label}: CSV row ${index + 1}: check the quotation marks around each field.`);
+        cells.push(match[1] ?? match[2]);
+      }
+      return cells;
+    });
+    const mapping = contract?.[side] ?? { sku: "sku", price: "unit_price" };
+    if (new Set(headers).size !== headers.length || !headers.includes(mapping.sku) || !headers.includes(mapping.price)) {
+      mismatch(`${label} column mapping`);
+    }
+    const entries = new Map<string, number>();
+    for (const row of rows) {
+      if (row.length !== headers.length) mismatch(`${label} columns`);
+      const cells = new Map(headers.map((header, index) => [header, row[index]]));
+      const sku = cells.get(mapping.sku);
+      const price = cells.get(mapping.price);
+      if (!sku || entries.has(sku) || !price || !/^\d{1,12}(\.\d\d?)?$/.test(price)) mismatch(`${label} item`);
+      cells.delete(mapping.sku);
+      cells.delete(mapping.price);
+      for (const [name, value] of cells) {
+        if (!contract || (name !== "unit" && name !== "currency" && name !== "supplier") || contract[name] !== value) {
+          mismatch(`${label} scope`);
+        }
+      }
+      const [whole, fraction = ""] = price.split(".");
+      entries.set(sku, Number(BigInt(whole + fraction.padEnd(2, "0"))));
+    }
+    return [...entries].sort(([a], [b]) => ordering === "legacy" ? a.localeCompare(b) : a < b ? -1 : a > b ? 1 : 0);
+  }
+  const original = createHash("sha256").update(JSON.stringify([prices("before"), prices("after")])).digest("hex");
+  if (orderFingerprint(original, currency, contract) !== fingerprint) mismatch("original CSV prices and approved mapping");
 }
 
 function total(prices: Map<string, number>) {
