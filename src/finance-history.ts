@@ -53,6 +53,16 @@ function cardEvents(db: Database.Database, events: Posting[], sql: (query: strin
 
 export type FinanceHistory = ReturnType<typeof financeHistory>;
 
+export function checkedFinancePostings(db: Database.Database, now: number) {
+  const history = financeHistory(now, read => read(db));
+  const consistent = db.prepare(`SELECT COUNT(*) FROM bank_receipts HAVING
+    COUNT(*)=COUNT(DISTINCT upper(trim(statementId))) AND COUNT(*)=COUNT(DISTINCT reference)
+    AND COUNT(*)=COUNT(CASE WHEN amountCents>0 AND length(trim(statementId))>0 THEN 1 END)`).get();
+  const workers = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='growth_worker_commitments'").get();
+  if (!history.opening || !consistent || !workers) throw new Error("Incomplete finance records.");
+  return history.ordered;
+}
+
 export function availableHistory(now: number, read = readFinanceDatabase) {
   try { return financeHistory(now, read); }
   catch { return null; }

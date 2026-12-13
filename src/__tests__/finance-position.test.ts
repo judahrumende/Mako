@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { growthService } from "../commerce/growth-service.js";
+import { growthService, growthSnapshot } from "../commerce/growth-service.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
@@ -57,28 +58,61 @@ it("traces a card deposit and partial refund without counting the settlement or 
   });
 });
 
+function recordDollarCharge(id: string) {
+  const db = new Database(stateFile(agentDirectory(id)));
+  try {
+    db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
+      VALUES (?,?,'agent_turn','fixture','actual',?)`).run("charge", new Date().toISOString(), 1_000_000_000);
+  } finally { db.close(); }
+}
+
 it("requires current converted provider costs and never adds the same expense twice", async () => {
   await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
   withFinance(finance => finance.saveBudget(policy));
   const review = { action: "reconcile", approved: true, evidence: "Fixture statement",
     cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
   growthService(review);
-  const file = stateFile(agentDirectory(agent));
-  const db = new Database(file);
-  try {
-    db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
-      VALUES (?,?,'agent_turn','fixture','actual',?)`).run("charge", new Date().toISOString(), 1_000_000_000);
-  } finally { db.close(); }
+  recordDollarCharge(agent);
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  withFinanceDatabase(db => {
+    const accounting = growthAccounting(db);
+    accounting.reserveWorker("job", "worker", "AP1", 150);
+    accounting.recordWorkerCost("worker", 150, "Worker expense unrelated to Chief usage");
+  });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
-  expect(await position()).toMatchObject({ status: "ready", availableCents: 8850, expensesCents: 150 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  recordDollarCharge("worker");
+  growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  const file = stateFile(agentDirectory(agent));
   fs.renameSync(file, `${file}.unavailable`);
   expect((await fetch(url)).status).toBe(503);
   expect(fs.existsSync(file)).toBe(false);
+});
+
+it("invalidates a review on unreported inbox reads until charges are known and reconciled", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  const review = { action: "reconcile", approved: true, evidence: "Fixture statement", usdRateCents: 150,
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
+  const inbox = { market: "Australia", enabled: false, allowanceMills: 2000, pending: null,
+    mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() };
+  growthService(review);
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 9000 });
+  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 0, unreportedReadCalls: 1 }));
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(growthSnapshot().reconciled).toBe(false);
+  growthService(review);
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 1000, reportedMills: 1000 }));
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  growthService({ ...review, cashExpensesCents: 150 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8850, expensesCents: 150 });
 });
 
 it("withholds availability until reconciliation, and rejects incomplete or duplicate evidence", async () => {
