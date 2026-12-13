@@ -19,6 +19,7 @@ export type Lead = {
 };
 type MessageFields = {
   id: string; leadId: string; subject: string; body: string; state: SalesMessageState;
+  reportDigest: string | null;
   createdAt: number; sentAt: number | null; providerId: string | null; threadId: string | null;
   account: string | null; replyId: string | null;
   paymentRoute: "bank" | "card" | null;
@@ -48,6 +49,7 @@ export type SalesOutcome = {
 };
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+export const maxOutgoingText = 90_000;
 export const salesOffer = {
   amountAud: "299.00",
   amountCents: 29_900,
@@ -308,6 +310,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
             ORDER BY recordedAt, rowid LIMIT 1)`);
       }
       const columns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_messages)").all();
+      if (!columns.some(column => column.name === "reportDigest")) db.exec("ALTER TABLE sales_messages ADD COLUMN reportDigest TEXT");
       if (!db.prepare<[], { name: string }>("PRAGMA table_info(sales_search_runs)").all().some(column => column.name === "startedAt")) {
         db.exec("ALTER TABLE sales_search_runs ADD COLUMN startedAt INTEGER");
       }
@@ -336,6 +339,23 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='revision'").get()) {
+        db.exec(`
+          ALTER TABLE sales_corrections RENAME TO old_corrections;
+          CREATE TABLE sales_corrections (
+            orderId TEXT NOT NULL REFERENCES sales_orders(orderId), inputFingerprint TEXT NOT NULL,
+            artifact TEXT NOT NULL, evidence TEXT NOT NULL, createdAt INTEGER NOT NULL, sourceDigest TEXT,
+            messageId TEXT UNIQUE REFERENCES sales_messages(id) ON UPDATE CASCADE,
+            revision TEXT UNIQUE, beforePrices TEXT, afterPrices TEXT,
+            PRIMARY KEY(orderId,inputFingerprint),
+            CHECK ((messageId IS NOT NULL AND revision IS NULL AND beforePrices IS NULL AND afterPrices IS NULL)
+              OR (messageId IS NULL AND revision IS NOT NULL AND beforePrices IS NOT NULL AND afterPrices IS NOT NULL))
+          );
+          INSERT INTO sales_corrections (messageId,orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest)
+            SELECT messageId,orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest FROM old_corrections;
+          DROP TABLE old_corrections;
+        `);
       }
       if (!orderColumns.some(column => column.name === "invoiceIdentity")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceIdentity TEXT");
       if (!orderColumns.some(column => column.name === "gstCents")) db.exec("ALTER TABLE sales_orders ADD COLUMN gstCents INTEGER");
