@@ -294,6 +294,27 @@ it("checks corrections against the approved replacement sources before sending a
   expect(await sendReport(lead.id, "correction")).toContain("alpha,10.00,11.00,Changed");
 });
 
+it("requires fresh correction approval when a buyer resolves and reopens a request", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const { id: orderId } = await salesService(invoice);
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(orderId);
+  await reports.recordDelivery(orderId, "original");
+  const outcome = { action: "record-outcome", id: lead.id, orderId, kind: "correction",
+    evidence: "Buyer requested correction", minutes: 5, approved: true };
+  await salesService({ ...outcome, requestId: "first" });
+  const request = { ...invoice, orderId, action: "draft-correction", after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
+  const draft = await salesService(request);
+  await salesService({ ...outcome, requestId: "resolved", kind: "resolved", evidence: "Buyer cancelled the request" });
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/correction/i);
+  await salesService({ ...outcome, requestId: "second" });
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/correction/i);
+  const replacement = await salesService(request);
+  expect(replacement.id).not.toBe(draft.id);
+  expect(await sendReport(lead.id, "correction")).toContain("alpha,10.00,11.00,Changed");
+});
+
 it("rejects an altered report before contacting the mailbox", async () => {
   const { key } = await issue("alpha");
   const reports = orderOperations("chief-of-staff");
@@ -356,8 +377,16 @@ it("keeps the full manual report when the combined formats exceed the email limi
     await expect(reopened(file)).rejects.toThrow();
     db.prepare("UPDATE sales_leads SET email='alpha@example.org' WHERE id=?").run(lead.id);
   } finally { db.close(); }
+  await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "recheck",
+    kind: "correction", evidence: "Buyer requested another check.", minutes: 5, approved: true });
+  await expect(reopened(file)).rejects.toThrow(/correction/);
+  const refreshed = await reopened(correction);
+  expect(refreshed.revision).not.toBe(prepared.revision);
+  await expect(reopened({ ...file, revision: refreshed.revision })).resolves.toEqual({
+    content: expect.stringContaining("SKU949 | Changed | 10.00 | 11.00"),
+  });
   await reports.reverse(orderId, "Bank reversal");
-  await expect(reopened(file)).rejects.toThrow();
+  await expect(reopened({ ...file, revision: refreshed.revision })).rejects.toThrow();
   await expect(reopened(correction)).rejects.toThrow();
 });
 

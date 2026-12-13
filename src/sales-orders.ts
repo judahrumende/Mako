@@ -314,8 +314,12 @@ type Correction = OrderKey & {
   inputFingerprint: string; sourceDigest: string; artifact: string; before: string; after: string; evidence: string; contract?: SupplierContract;
 };
 
-function correctionRevision(input: Correction, recipient: string) {
-  return digest(JSON.stringify([input.leadId, input.orderId, recipient, input.inputFingerprint, input.sourceDigest, input.artifact, input.evidence]));
+function correctionRevision(db: Database.Database, input: Correction, recipient: string) {
+  const request = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes
+    WHERE orderId=? AND kind IN ('correction','resolved') ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(input.orderId);
+  if (request?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
+  return digest(JSON.stringify([input.leadId, input.orderId, recipient, input.inputFingerprint, input.sourceDigest,
+    input.artifact, input.evidence, request.id, request.evidence, request.recordedAt]));
 }
 
 function correctionBody(audit: SupplierReport, artifact: string) {
@@ -327,7 +331,7 @@ function checkCorrectionBody(db: Database.Database, order: SalesAcceptance, reci
     SELECT c.orderId,c.inputFingerprint,c.sourceDigest,c.artifact,c.evidence,s.revision,s.beforePrices AS "before",s.afterPrices AS "after"
     FROM sales_corrections c JOIN sales_correction_sources s ON c.messageId=s.messageId
     WHERE c.messageId=? AND c.orderId=? AND c.sourceDigest IS NOT NULL`).get(message.id, order.orderId);
-  if (!saved || correctionRevision({ ...saved, leadId: order.leadId }, recipient) !== saved.revision) {
+  if (!saved || correctionRevision(db, { ...saved, leadId: order.leadId }, recipient) !== saved.revision) {
     throw new Error("Review the approved correction and resubmit the original correction files.");
   }
   const contract = supplierContract(order.contractJson ? JSON.parse(order.contractJson) : undefined);
@@ -346,7 +350,7 @@ export function manualCorrection(input: OrderKey & { revision: string; recipient
     const saved = db.prepare<[string, string], Omit<Correction, "leadId" | "orderId" | "contract">>(`
       SELECT inputFingerprint,sourceDigest,artifact,evidence,beforePrices AS "before",afterPrices AS "after"
       FROM sales_corrections WHERE orderId=? AND revision=? AND sourceDigest IS NOT NULL`).get(input.orderId, input.revision);
-    if (!saved || correctionRevision({ ...input, ...saved }, lead.email) !== input.revision) {
+    if (!saved || correctionRevision(db, { ...input, ...saved }, lead.email) !== input.revision) {
       throw new Error("Review the approved correction and recipient.");
     }
     const { audit } = supplierReport({ ...input, ...saved, currency: acceptedCurrency(order), fingerprint: saved.inputFingerprint });
@@ -360,22 +364,18 @@ export function draftSalesCorrection(input: Correction) {
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
     if (!order || lead.stage !== "invoiced" || !lead.email) throw new Error("Choose the original paid customer order.");
     requireCurrentAgreement(db, order);
-    const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
-      ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
-    if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
+    const revision = correctionRevision(db, input, lead.email);
     const existing = db.prepare<[string, string], { messageId: string | null; revision: string | null; artifact: string; evidence: string; sourceDigest: string | null }>(
       "SELECT messageId,revision,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
-    const revision = correctionRevision(input, lead.email);
     let previous;
     if (existing) {
       if (!sameSupplierSource(existing, input) || existing.evidence !== input.evidence) {
         throw new Error("This correction already has different approved evidence.");
       }
       if (existing.revision) {
-        if (existing.revision !== revision) throw new Error("Review the approved correction.");
-        db.prepare("UPDATE sales_corrections SET artifact=?,beforePrices=?,afterPrices=? WHERE revision=?")
-          .run(input.artifact, input.before, input.after, revision);
-        return { state: "manual", revision: existing.revision };
+        db.prepare("UPDATE sales_corrections SET revision=?,artifact=?,beforePrices=?,afterPrices=? WHERE revision=?")
+          .run(revision, input.artifact, input.before, input.after, existing.revision);
+        return { state: "manual", revision };
       }
       if (!existing.messageId) throw new Error("Review the original correction message.");
       previous = db.prepare<[string, string, string], Message>(

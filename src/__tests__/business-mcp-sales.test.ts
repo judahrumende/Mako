@@ -907,4 +907,4 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
-  }, 30_000);
+});
