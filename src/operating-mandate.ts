@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds, fleetDirectory, stateFile } from "./fleet-paths.js";
 import { monthlyCommitments } from "./state/provider-commitments.js";
+import { priorityHeadroom, runningPriority } from "./state/dispatch-priority.js";
 import { agentPauses, fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
@@ -71,6 +72,10 @@ export type MandateTerms = { [K in keyof Fields]: Fields[K]["options"][number] }
 type Decision = { revision: number; confirmedAt: number; policyVersion: number; terms: MandateTerms };
 export class MandateError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
+}
+
+export class InsufficientHeadroom extends MandateError {
+  constructor(message: string, readonly requiredNanos: number) { super(message, 403); }
 }
 
 function validTerms(input: unknown, definitions: Fields): input is MandateTerms {
@@ -179,16 +184,24 @@ export function requireMandate(...requirements: Requirement[]) {
 
 type BusinessCosts = { monthlyMills: number; unreportedReadCalls: number };
 
-export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database) {
-  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  let nanos = business.monthlyMills * 1_000_000;
+export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database, priority?: number) {
+  let nanos = 0;
   if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
     const file = stateFile(agentDirectory(id));
     if (current?.name === file) continue;
     const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-    try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
+    try {
+      nanos += monthlyCommitments(db, now);
+      if (priority && priority > 1) nanos += priorityHeadroom(db, priority);
+    } finally { db.close(); }
   }
+  return remainingAfterCommitments(terms, business, nanos);
+}
+
+export function remainingAfterCommitments(terms: MandateTerms, business: BusinessCosts, modelNanos: number) {
+  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
+  const nanos = modelNanos + business.monthlyMills * 1_000_000;
   if (!Number.isSafeInteger(nanos) || nanos < 0) throw new Error("Unverified USD commitments.");
   return Math.max(0, terms.monthlyUsdCents * 10_000_000 - nanos);
 }
@@ -205,12 +218,14 @@ export function withUsdReservation<T>(business: (now: number) => BusinessCosts, 
         try {
           if (nanos !== "mailbox-read" && (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0)) throw new Error("Unverified reservation.");
           const now = Date.now();
-          remaining = remainingFleetUsdNanos(decision.terms, business(now), now, current);
+          remaining = remainingFleetUsdNanos(decision.terms, business(now), now, current, current && runningPriority(current));
         } catch {
           throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
         }
         if (nanos === "mailbox-read" ? !remaining : nanos > remaining) {
-          throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
+          const message = `The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`;
+          if (typeof nanos === "number") throw new InsufficientHeadroom(message, nanos);
+          throw new MandateError(message, 403);
         }
       });
     }).immediate();
