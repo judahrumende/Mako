@@ -234,7 +234,8 @@ export async function connectBusinessMcp(key: string, verification?: {
       }
     }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));
-  } catch {
+  } catch (error) {
+    if (error instanceof MandateError) throw error;
     const expected = verification?.expectedInbox;
     if (previous?.key === key) projectFailure(previous, expected && ("id" in expected ? expected.id : expected.name), rejected);
     throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");

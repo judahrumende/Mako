@@ -250,7 +250,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect(inboxes).toBe(1);
     const previousLists = inboxLists;
     revokeOnSend = () => pauseFleet(true);
-    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(403);
     expect(inboxLists).toBe(previousLists);
     revokeOnSend = undefined;
     pauseFleet(false);

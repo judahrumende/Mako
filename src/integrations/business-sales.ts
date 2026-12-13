@@ -1,4 +1,4 @@
-import { requireChiefDispatch, withUsdReservation } from "../operating-mandate.js";
+import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -299,13 +299,16 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null, execut
   throw new Error("The provider charged for an inbox read. Review business tool costs.");
 }
 
-async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
+type MailRead = "AGENT_MAIL_GET_THREAD" | "AGENT_MAIL_LIST_MESSAGES" | "AGENT_MAIL_GET_MESSAGE" | "AGENT_MAIL_LIST_POD_INBOXES";
+
+async function readTool(lease: SalesLease, tool: MailRead, args: Record<string, unknown>, purpose: "work" | "reconcile" = "work") {
   assertSalesLease(lease);
-  requireChiefDispatch("agentMail");
+  const authorize = purpose === "reconcile" ? requireMandate : requireChiefDispatch;
+  authorize("agentMail");
   const s = read();
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   requireBillingSpace(s);
-  const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => requireChiefDispatch("agentMail"), s.mailbox?.id);
+  const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => authorize("agentMail"), s.mailbox?.id);
   accountReadCharge(lease, chargeMills, execution);
   return data;
 }
@@ -387,7 +390,7 @@ export async function recoverBusinessInbox(lease: SalesLease) {
     save(lease, { ...s, mailboxName: null });
     return businessSalesStatus();
   }
-  const result = object(await readTool(lease, "AGENT_MAIL_LIST_POD_INBOXES", { limit: 100 }));
+  const result = object(await readTool(lease, "AGENT_MAIL_LIST_POD_INBOXES", { limit: 100 }, "reconcile"));
   if (!Array.isArray(result.inboxes)) throw new Error("Invalid inbox list.");
   for (const value of result.inboxes) {
     const candidate = object(value);
