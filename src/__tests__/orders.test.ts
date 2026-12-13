@@ -184,6 +184,11 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   });
   expect([...delivered.values()]).toEqual([{
     idempotencyKey: expect.any(String), recipient: terms.recipient, artifact: catalogArtifact,
+    audit: {
+      summary: expect.stringContaining("1 changed, 0 added, 0 removed, 0 unchanged"),
+      printable: expect.stringContaining("SKU-1 | Changed | 1.00 | 1.25"),
+      csv: expect.stringContaining("SKU-1,1.00,1.25,Changed"),
+    },
   }]);
   reopen();
   const attemptsBeforeReplay = attempts.length;

@@ -53,13 +53,18 @@ export function suppressed(db: Database.Database, email: string) {
   ).all().some(row => commercialMailAddressKey(row.email) === key);
 }
 
+export function recipientAddresses(db: Database.Database, email: string) {
+  const key = commercialMailAddressKey(email);
+  return db.prepare<[], { email: string }>(`SELECT email FROM sales_leads WHERE email IS NOT NULL
+    UNION SELECT "from" AS email FROM sales_inbound`).all()
+    .filter(row => commercialMailAddressKey(row.email) === key);
+}
+
 export function suppressContact(db: Database.Database, email: string, receivedAt: number) {
   const key = commercialMailAddressKey(email);
   const addresses = new Set([email, key]);
   if (key.endsWith("@gmail.com")) {
-    const contacts = db.prepare<[], { email: string }>(`SELECT email FROM sales_leads WHERE email IS NOT NULL
-      UNION SELECT "from" AS email FROM sales_inbound`).all();
-    for (const row of contacts) if (commercialMailAddressKey(row.email) === key) addresses.add(row.email);
+    for (const row of recipientAddresses(db, email)) addresses.add(row.email);
   }
   const suppress = db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)");
   const decline = db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?");

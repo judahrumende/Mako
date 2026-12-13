@@ -1,6 +1,6 @@
 import { orderOperations } from "./order-operations.js";
 import { acceptedAgreement, agreementHistory } from "./sales-agreement.js";
-import { markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
+import { manualCorrection, markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
 import { demandStore } from "./sales-demand.js";
 import { withdrawPermission } from "./sales-permission.js";
 import {
@@ -74,12 +74,17 @@ export function customerRecords(actor: Actor) {
     if (!sent || (sent.kind !== "invoice" && source.state !== "delivered")) unavailable();
     return sent;
   }
-  async function exportReport(file: OrderKey & { inputFingerprint: string }) {
+  async function exportReport(file: OrderKey & { inputFingerprint: string; revision?: string }, format: "json" | "csv" | "printable" = "json") {
     const source = await order(file);
     if (source.state !== "delivered" || file.inputFingerprint !== source.inputFingerprint) unavailable();
-    return await orderOperations(chief).deliveredCatalog({
+    const original = await orderOperations(chief).deliveredCatalog({
       orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint,
+      format: file.revision === undefined ? format : "json",
     }) ?? unavailable();
+    if (file.revision === undefined) return original;
+    if (!isFleetChief) unavailable();
+    return manualCorrection({ ...file, revision: file.revision, recipient: source.acceptance.from.toLowerCase(),
+      contract: source.contract })?.[format] ?? unavailable();
   }
   async function recordOutcome(key: OrderKey, input: Record<string, unknown>) {
     if (!isFleetChief) unavailable();
@@ -124,7 +129,7 @@ export function customerRecords(actor: Actor) {
       type Contact = Pick<Lead, "id" | "organization" | "email" | "stage" | "evidence" | "discoveredAt">;
       const contacts = db.prepare<[string], Contact>(`
         SELECT l.id, l.organization, COALESCE(l.email, (SELECT "from" FROM sales_inbound
-          WHERE leadId=l.id ORDER BY receivedAt DESC LIMIT 1)) AS email, l.stage, l.evidence, l.discoveredAt
+          WHERE leadId=l.id ORDER BY receivedAt DESC, rowid DESC LIMIT 1)) AS email, l.stage, l.evidence, l.discoveredAt
         FROM sales_leads l LEFT JOIN demand_organizations a ON a.leadId=l.id
         WHERE COALESCE(a.organizationId,l.id)=? ORDER BY l.discoveredAt,l.rowid
       `).all(organizationId);

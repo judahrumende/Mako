@@ -4,6 +4,7 @@ import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
 import { commercialMailAddressKey } from "./sales-retention.js";
 import { mailNotice } from "./sales-permission.js";
+import { maxOutgoingText } from "./sales-store.js";
 import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
@@ -16,7 +17,6 @@ const destinations = {
   setup: "/agents/new/chief-of-staff",
 };
 const maxText = 24_000;
-const maxOutgoingText = 90_000;
 
 interface Client {
   clientId: string;

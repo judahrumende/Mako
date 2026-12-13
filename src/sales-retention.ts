@@ -13,6 +13,10 @@ export function commercialMailAddressKey(email: string) {
     ? `${local.split("+")[0].replace(/\./g, "")}@gmail.com` : `${local}@${domain}`;
 }
 
+export function webEnquiryId(email: string) {
+  return `web-${digest(commercialMailAddressKey(email))}`;
+}
+
 export function threadHash(account: string, thread: string) {
   return digest(JSON.stringify([account.toLowerCase(), thread]));
 }
