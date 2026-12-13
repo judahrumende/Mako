@@ -312,6 +312,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       expect((await send()).status).toBe(400);
       expect(backlogPages).toEqual(["first"]);
       expect(sends).toBe(0);
+      expect((await post({ action: "match-business-cost", approved: true, currency: "USD",
+        reference: interrupted[0].reference, actualMills: 0, statementLine: "fixture-backlog-outage" })).status).toBe(200);
       expect((await send()).status).toBe(400);
       expect(backlogPages).toEqual(["first", "first"]);
       expect(sends).toBe(0);
@@ -323,8 +325,9 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       incomplete = false;
       expect((await send()).status).toBe(400);
       expect(sends).toBe(0);
+      expect(backlogPages).toEqual(["first", "first", "older", "older"]);
       expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)).toMatchObject({ stage: "declined" });
-      expect((await state()).business).toMatchObject({ reservedMills: 2008, pending: null });
+      expect((await state()).business).toMatchObject({ reservedMills: 2008, pending: null, unmatchedReservations: [] });
       return;
     }
     if (mode === "withdrawal" || mode === "opt-out") {
