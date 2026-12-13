@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const heldWorkerLock = Symbol("held worker lock");
@@ -42,11 +43,57 @@ export function withWorkerLock<T>(directory: string, action: (lease: WorkerLease
 
 export const maxConcurrentWorkers = 4;
 
+export function executionCapacity(directory: string) {
+  const MiB = 1024 ** 2;
+  try {
+    const disk = fs.statfsSync(directory);
+    const space = disk.bavail * disk.bsize;
+    const memory = os.freemem();
+    if (space < 128 * MiB) return { limit: 0, reason: "Waiting for free storage." };
+    if (memory < 64 * MiB) return { limit: 0, reason: "Waiting for free memory." };
+    if (space < 1024 * MiB) return { limit: 1, reason: "Low storage limits dispatch to one job." };
+    if (memory < 512 * MiB) return { limit: 1, reason: "Low memory limits dispatch to one job." };
+    if (os.loadavg()[0] >= 2 * os.availableParallelism()) return { limit: 1, reason: "High CPU load limits dispatch to one job." };
+    return { limit: maxConcurrentWorkers, reason: null };
+  } catch {
+    return { limit: 0, reason: "Waiting for a host capacity check." };
+  }
+}
+
 export async function withExecutionSlot<T>(directory: string, action: () => Promise<T>): Promise<T | undefined> {
+  const { limit } = executionCapacity(directory);
+  if (!limit) return;
+  if (limit === 1) {
+    // A job admitted before pressure rose may still own any of the four slots.
+    const exclusive = (slot: number): Promise<T | undefined> => slot === maxConcurrentWorkers
+      ? action() : withFleetLock(directory, `execution-${slot}`, () => exclusive(slot + 1));
+    return exclusive(0);
+  }
   for (let slot = 0; slot < maxConcurrentWorkers; slot++) {
     const result = await withFleetLock(directory, `execution-${slot}`, async () => ({ value: await action() }));
     if (result) return result.value;
   }
+}
+
+// The parent already holds one fleet slot. Lend it while waiting for helpers;
+// only work that actually overlaps needs a second fleet slot.
+export function shareExecutionSlot(directory: string) {
+  let borrowed: Promise<void> | undefined;
+  return async function run<T>(action: () => Promise<T>): Promise<T> {
+    if (borrowed) {
+      const parallel = await withExecutionSlot(directory, async () => ({ value: await action() }));
+      if (parallel) return parallel.value;
+      while (borrowed) await borrowed;
+    }
+    let release!: () => void;
+    borrowed = new Promise(resolve => { release = resolve; });
+    try {
+      return await action();
+    } finally {
+      borrowed = undefined;
+      release();
+    }
+  };
 }
 
 export function withProviderAccount<T>(directory: string, mode: "read" | "write", action: () => Promise<T>): Promise<T | undefined> {
