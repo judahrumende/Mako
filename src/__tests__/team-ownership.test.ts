@@ -257,6 +257,52 @@ it("rejects former manager commands and replay, while the successor can assign u
   expect(agentConversations("beta").conversations).toHaveLength(0);
 });
 
+it("backs up the original Team ledger before migration without deleted requests or lost transfer history", async () => {
+  const source = path.join(home, "teams.db");
+  const secret = "deleted-request@example.test";
+  const ledger = new Database(source);
+  try {
+    ledger.exec(`PRAGMA secure_delete=OFF;
+      CREATE TABLE transfers (
+        revision INTEGER PRIMARY KEY, workerId TEXT NOT NULL, managerId TEXT NOT NULL,
+        previousRevision INTEGER NOT NULL, transferredAt INTEGER NOT NULL,
+        UNIQUE(workerId, previousRevision)
+      );
+      CREATE INDEX team_history ON transfers(workerId,revision);
+      CREATE TABLE help_requests (
+        id TEXT PRIMARY KEY, requester TEXT NOT NULL, managerId TEXT NOT NULL,
+        workerId TEXT NOT NULL, revision INTEGER NOT NULL, task TEXT NOT NULL
+      );
+      INSERT INTO transfers VALUES (1,'alpha','north',0,100), (2,'alpha','south',1,200)`);
+    ledger.prepare("INSERT INTO help_requests VALUES ('request','north','south','alpha',2,?)").run(secret.repeat(800));
+    ledger.exec("DROP TABLE help_requests");
+  } finally { ledger.close(); }
+  expect(readFileSync(source).includes(secret)).toBe(true);
+  const unrelated = new Database(path.join(home, "research.db"));
+  try {
+    unrelated.exec("CREATE TABLE help_requests(task TEXT); INSERT INTO help_requests VALUES ('keep')");
+  } finally { unrelated.close(); }
+
+  const root = mkdtempSync(path.join(tmpdir(), "original-team-ledger-"));
+  try {
+    const backup = path.join(root, "backup");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    expect.soft(readFileSync(path.join(backup, "teams.db")).includes(secret)).toBe(false);
+    expect(readFileSync(source).includes(secret)).toBe(true);
+    const copy = new Database(path.join(backup, "teams.db"), { readonly: true });
+    try {
+      expect(copy.prepare("SELECT * FROM transfers ORDER BY revision").all()).toEqual([
+        { revision: 1, workerId: "alpha", managerId: "north", previousRevision: 0, transferredAt: 100 },
+        { revision: 2, workerId: "alpha", managerId: "south", previousRevision: 1, transferredAt: 200 },
+      ]);
+    } finally { copy.close(); }
+    const research = new Database(path.join(backup, "research.db"), { readonly: true });
+    try {
+      expect(research.prepare("SELECT task FROM help_requests").pluck().get()).toBe("keep");
+    } finally { research.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 it.each(["empty", "dropped"])("purges deleted Team requests from migration and backup bytes with a previously %s table", async legacy => {
   const assignment = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
   const owner = "Keep the Owner suffix.\r\nPreserve this note.  ";
