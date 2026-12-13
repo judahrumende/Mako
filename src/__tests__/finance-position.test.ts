@@ -794,7 +794,8 @@ it("recovers research and email costs by execution without repeating a search or
   });
   const search = () => withSalesLock(home, lease => searchBusiness(lease, "fixture"));
   await search();
-  await withSalesLock(home, lease => sendBusinessMail(lease, { beforeSend() {}, messageId: "fixture", subject: "Reply", body: "Done", to: "buyer@example.net" }));
+  await withSalesLock(home, lease => sendBusinessMail(lease, { sender: email, beforeSend() {}, messageId: "fixture",
+    subject: "Reply", body: "Done", to: "buyer@example.net" }));
   const held = (await position()).providerExpenses;
   expect(held).toMatchObject({ unmatched: 2, tools: { reservedMills: 10, reportedMills: 0,
     outstanding: [{ category: "research", reservedMills: 8 }, { category: "email", reservedMills: 2 }] } });
