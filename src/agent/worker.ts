@@ -5,6 +5,7 @@ import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLeas
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
+import { RequestCeilingExceeded } from "../inference/chatgpt.js";
 import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
@@ -21,8 +22,10 @@ import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobExecutionBlock } from "../order-operations.js";
-import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
+import { chiefPlaybookInstructions } from "../business-playbook.js";
+import { jobInstructions } from "./draft-context.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
+import { ObjectivePaused, requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
@@ -137,6 +140,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
       const { job } = claim;
+      const objective = job.id.startsWith("objective-");
       let activity: JobActivity | undefined;
       try {
         observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
@@ -193,7 +197,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
-        const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const reviewLimit = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
+        const beforeDispatch = () => {
+          active();
+          if (reviewLimit !== undefined && requireObjectiveReview(db.raw, id, job.id) < reviewLimit) {
+            throw new InferenceStop("limit", "Objective allowance changed before dispatch.");
+          }
+        };
+        const jobBudget = { maxCalls: objective ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         if (delegatedTask !== undefined) {
@@ -202,8 +213,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         const mode = executionMode(dispatch, fileWork);
         const jobActivity = activity = new JobActivity(db.raw, job.id);
-        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch: active,
+        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, reviewLimit,
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch,
             onText: jobActivity.textStream(supervised) } });
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
@@ -228,14 +239,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
-        const execute = mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = mode.kind === "text" || objective ? runTextDraft : runLocalAutomaton;
         await execute({
           ...config,
-          instructions: [
-            config.instructions,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
-            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
-          ].filter(Boolean).join("\n\n"),
+          instructions: jobInstructions(id, config, policy.monetary?.provider ?? policy.preferred),
           db, inference, prompt: job.prompt, workspace, skillTask,
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
@@ -260,8 +267,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop || error instanceof OnlineWorkPaused ? error.message : "Worker stopped on a local error.";
         const lostConnection = error instanceof OnlineWorkPaused || kind === "transport" && connectivity();
-        const action = kind === "auth" || kind === "budget" || kind === "usage"
-          ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
+        const action = objective && error instanceof RequestCeilingExceeded ? "fail"
+          : kind === "auth" || kind === "budget" || kind === "usage"
+          ? "pause" : error instanceof ObjectivePaused || fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },
           lostConnection && dispatch.kind !== "dashboard" ? "hold" : supervised ? "fail" : action, config.maxJobRetries);
