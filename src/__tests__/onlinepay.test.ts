@@ -298,7 +298,7 @@ describe("OnlinePay checkout", () => {
     withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" }));
     await post({ ...identity, gst: "registered-taxable" });
     const { id } = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested an offer." }).lead;
-    qualifySalesLead(id, "buyer@example.net", "Requested this offer.");
+    qualifySalesLead(id, "buyer@example.net", "Requested this offer.", { requestedAt: Date.now() }, "mail@example.net");
     const quote = defaultSalesDraft(id);
     claimSalesMail(quote.id, "mail@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
@@ -422,7 +422,7 @@ describe("OnlinePay checkout", () => {
     expect((await post({ action: "save-business-identity", name: "Fixture Business", abn: "51824753556",
       contact: "fixture@example.net", gst: "not-registered", approved: true })).status).toBe(200);
     const lead = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested a quote." }).lead;
-    qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.");
+    qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.", { requestedAt: Date.now() }, "sales@example.net");
     const quote = defaultSalesDraft(lead.id);
     claimSalesMail(quote.id, "sales@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
@@ -476,7 +476,9 @@ describe("OnlinePay checkout", () => {
       }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/threads/thread")) {
         return Promise.resolve(Response.json({ id: "thread", messages: [
-          { payload: { headers: [{ name: "Message-ID", value: "<sent-quote@example.net>" }] } },
+          { id: "sent-quote", internalDate: String(Date.now()), payload: {
+            headers: [{ name: "From", value: "sales@example.net" }, { name: "Message-ID", value: "<sent-quote@example.net>" }],
+          } },
         ] }));
       }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {

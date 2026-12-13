@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { JobStore, conversationJobPrefix } from "../state/jobs.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { isChief, workerResponsibility } from "../team-ownership.js";
+import { chiefPromotion, isChief, workerResponsibility } from "../team-ownership.js";
 import { readWorkerProposal } from "../business-playbook.js";
 import { workerApprovalStatuses, workerProposalPending } from "../worker-approval.js";
 import { jobExecutionEvidence, type EvidenceAvailability } from "../jobs/job-execution-evidence.js";
@@ -77,6 +77,7 @@ export function conversationLists(agentId: string, db: Database.Database, before
   const active = conversationPage(rows, false, before);
   const archived = conversationPage(rows, true, archivedBefore);
   return { conversations: active.rows, archivedConversations: archived.rows,
+    ...(agentId === chief && { promotion: chiefPromotion() }),
     conversationsNext: active.next, archivedConversationsNext: archived.next };
 }
 
