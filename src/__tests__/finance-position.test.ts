@@ -181,6 +181,27 @@ it("rejects aggregate substitutions and corrects a net charge once after restart
     corrections: [{ previousCents: 150, previousTarget: "AP1" }] });
 });
 
+it("requires the verified Worker credit before reducing a cumulative payment", async () => {
+  const { review } = await chargedOrder("worker");
+  review(0);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Net Worker statement" });
+  expect(() => adjust(120)).toThrow();
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0);
+  expect((await position()).results.profitCents).toBeNull();
+  expect(() => adjust(119)).toThrow();
+  adjust(120);
+  adjust(120);
+  await stopDashboard();
+  await startDashboard();
+  expect(await position()).toMatchObject({ expensesCents: 120, commitmentsCents: 80,
+    results: { profitCents: 4880, orders: [{ contributionCents: 4880, workerCents: 120 }] } });
+  withFinance(finance => finance.reverse("AP1", agent, "Refund"));
+  expect((await position()).results).toMatchObject({ profitCents: -120, orders: [{ contributionCents: -120 }] });
+});
+
 it("keeps separate fractional charges and never substitutes an unrelated receipt", async () => {
   const { allocate, review } = await chargedOrder(agent, 1);
   const usage = new Database(stateFile(agentDirectory(agent)));
