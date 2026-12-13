@@ -1,40 +1,78 @@
 import { conversationJobId } from "./conversations/conversation-records.js";
 import { readDelegationAgent, type Delegation } from "./conversations/delegation-records.js";
+import { privateRead } from "./private-storage.js";
 import { conversationJobPrefix, jobResolvedByOwner, JobStore, type Job } from "./state/jobs.js";
 import { isChief, teamRevision, workerResponsibility } from "./team-ownership.js";
 
 const resources = ["funding", "provider", "network", "hardware"] as const;
-export interface ReviewEvidence {
-  source: string;
-  role: string;
-  workload: string;
-  reviewDeadline: number | null;
-  quality: "accepted" | "correction" | null;
-  resources: Record<typeof resources[number], "clear" | "constrained" | "unknown">;
-}
-
 interface Comparison {
   managerId: string;
   periodMs: number;
-  evidence: ReadonlyMap<string, ReviewEvidence>;
 }
 
-type Assignment = Pick<Delegation, "id" | "workerId" | "createdAt" | "resultMessageId" | "originJobId" | "state" | "resolution"> & {
+type Assignment = Pick<Delegation, "id" | "workerId" | "createdAt" | "updatedAt" | "workerJobId" |
+  "resultMessageId" | "originJobId" | "state" | "resolution" | "error" | "failureKind"> & {
   requestedAt: number | null;
   readyAt: number | null;
   revision: number | null;
+  correctionId: string | null;
 };
 
 function completed(job: Job | undefined) {
-  return job && job.attempts === 1 && job.state === "succeeded" && !jobResolvedByOwner(job);
+  return job && job.attempts === 1 && job.state === "succeeded" && job.failureKind == null && !jobResolvedByOwner(job);
 }
 
-function observations({ managerId, evidence }: Comparison, start: number, end: number) {
+function scopedSource(name: string, managerId: string, row: Assignment) {
+  const raw = privateRead(name);
+  if (!raw) return;
+  const record: unknown = JSON.parse(raw);
+  if (!record || typeof record !== "object" ||
+      !("managerId" in record && record.managerId === managerId) ||
+      !("workerId" in record && record.workerId === row.workerId) ||
+      !("originJobId" in record && record.originJobId === row.originJobId) ||
+      !("delegationId" in record && record.delegationId === row.id)) return;
+  return record;
+}
+
+function reviewTerms(managerId: string, row: Assignment) {
+  const source = `review-terms-${row.id}.json`;
+  const terms = scopedSource(source, managerId, row);
+  if (!terms || !("setAt" in terms && terms.setAt === row.createdAt) ||
+      !("allowanceMs" in terms && typeof terms.allowanceMs === "number" &&
+        Number.isSafeInteger(terms.allowanceMs) && terms.allowanceMs > 0) ||
+      !("role" in terms && typeof terms.role === "string" && terms.role.trim()) ||
+      !("workload" in terms && typeof terms.workload === "string" && terms.workload.trim())) {
+    throw new Error("Missing assignment terms.");
+  }
+  return { source, role: terms.role, workload: terms.workload, allowanceMs: terms.allowanceMs };
+}
+
+function capacity(managerId: string, row: Assignment, until: number) {
+  const source = `dispatch-delays-${row.id}.json`;
+  const sample = scopedSource(source, managerId, row);
+  if (!sample || row.requestedAt === null || !("from" in sample && sample.from === row.requestedAt) ||
+      !("until" in sample && typeof sample.until === "number" && Number.isSafeInteger(sample.until) &&
+        sample.until >= row.createdAt && sample.until <= until) ||
+      !("blockedMs" in sample && sample.blockedMs && typeof sample.blockedMs === "object")) return;
+  const delays = [];
+  for (const resource of resources) {
+    const ms: unknown = Reflect.get(sample.blockedMs, resource);
+    if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms < 0 || ms > sample.until - sample.from) return;
+    delays.push({ resource, ms });
+  }
+  return { source, from: sample.from, until: sample.until, delays };
+}
+
+function observations({ managerId }: Comparison, start: number, end: number) {
   return readDelegationAgent(managerId, db => db.transaction(() => {
     const jobs = new JobStore(db, false);
     const prefix = conversationJobPrefix(managerId);
-    const assignments = db.prepare<[number, string, number, number], Assignment>(`
-      SELECT d.id,d.workerId,d.createdAt,d.resultMessageId,d.originJobId,d.state,d.resolution,
+    const assignments = db.prepare<[string, number, number, string, number, number], Assignment>(`
+      SELECT d.id,d.workerId,d.createdAt,d.updatedAt,d.workerJobId,d.resultMessageId,d.originJobId,
+        d.state,d.resolution,d.error,d.failureKind,
+        (SELECT c.id FROM chief_delegations c WHERE c.parentId=d.id AND c.workerId=d.workerId
+          AND c.workIdentity=d.workIdentity AND c.requestedBy='chief' AND c.originJobId=? || d.resultMessageId
+          AND c.createdAt BETWEEN result.createdAt AND ?) AS correctionId,
         origin.createdAt AS requestedAt,origin.teamRevision AS revision,result.createdAt AS readyAt
       FROM chief_delegations d
       LEFT JOIN chief_messages origin ON origin.id=substr(d.originJobId,?)
@@ -42,38 +80,46 @@ function observations({ managerId, evidence }: Comparison, start: number, end: n
       LEFT JOIN chief_messages result ON result.id=d.resultMessageId AND result.delegationId=d.id
         AND result.conversationId=d.originConversationId
       WHERE d.parentId IS NULL AND d.requestedBy='chief' AND d.createdAt>=? AND d.createdAt<?
-      ORDER BY d.createdAt,d.id`).all(prefix.length + 1, prefix, start, end);
-    const scoped = assignments.filter(row => {
+      ORDER BY d.createdAt,d.id`).all(prefix, end, prefix.length + 1, prefix, start, end);
+    for (const row of assignments) {
       const current = workerResponsibility(row.workerId);
-      if (row.revision === null) throw new Error("Unknown assignment lineage.");
-      return current.managerId === managerId && row.revision >= current.revision;
-    });
-    const constraints = scoped.flatMap(({ id: delegationId }) => {
-      const observation = evidence.get(delegationId);
-      if (!observation?.source.trim()) return [];
-      return resources.filter(resource => observation.resources[resource] === "constrained")
-        .map(resource => ({ resource, delegationId, source: observation.source }));
-    });
-    if (constraints.length) return { kind: "resource-constrained", constraints } as const;
-    const records = scoped.map(row => {
-      const observation = evidence.get(row.id);
-      const origin = jobs.get(row.originJobId);
+      if (!/^[0-9a-f-]{36}$/.test(row.id) || row.revision === null || current.managerId !== managerId || row.revision < current.revision) {
+        throw new Error("Assignment responsibility changed.");
+      }
+    }
+    const history = assignments.map(row => {
       const review = jobs.get(conversationJobId(managerId, row.resultMessageId));
-      if (!completed(origin) || !review || !completed(review) || row.state !== "succeeded" || row.resolution ||
+      const origin = jobs.get(row.originJobId);
+      return { row, origin, review, sample: capacity(managerId, row, Math.min(review?.finishedAt ?? end, end)) };
+    });
+    const throttles = history.flatMap(({ row, origin, review }) => {
+      const worker = { id: row.workerJobId, failureKind: row.failureKind, lastEventAt: row.updatedAt };
+      return [origin, worker, review].flatMap(job =>
+        job?.failureKind === "definitive-throttle" && job.lastEventAt !== null &&
+        job.lastEventAt >= row.createdAt && job.lastEventAt <= end
+          ? [{ resource: "provider" as const, delegationId: row.id, source: job.id, observedAt: job.lastEventAt }] : []);
+    });
+    const delays = history.flatMap(({ row, sample }) => sample
+      ? sample.delays.filter(delay => delay.ms > 0).map(delay => ({
+        ...delay, delegationId: row.id, source: sample.source, from: sample.from, until: sample.until,
+      })) : []);
+    const constraints = [...throttles, ...delays];
+    if (constraints.length) return { kind: "resource-constrained", constraints } as const;
+    const records = history.map(({ row, origin, review, sample }) => {
+      if (!completed(origin) || !review || !completed(review) || row.state !== "succeeded" || row.failureKind != null ||
+          jobResolvedByOwner({ ...row, state: row.state }) ||
           row.readyAt === null || row.requestedAt === null || review.startedAt === null || review.finishedAt === null) {
         throw new Error("Incomplete supervision history.");
       }
       if (row.requestedAt > row.createdAt || row.createdAt > row.readyAt || row.readyAt > review.startedAt ||
           review.startedAt > review.finishedAt || review.finishedAt > end) throw new Error("Invalid review chronology.");
-      if (!observation?.source.trim() || observation.reviewDeadline === null ||
-          !Number.isSafeInteger(observation.reviewDeadline) || observation.reviewDeadline < row.readyAt ||
-          (observation.quality !== "accepted" && observation.quality !== "correction")) {
-        throw new Error("Missing independent review evidence.");
-      }
+      if (!sample || sample.until !== review.finishedAt) throw new Error("Incomplete capacity history.");
+      const terms = reviewTerms(managerId, row);
+      const reviewDeadline = row.readyAt + terms.allowanceMs;
+      if (!Number.isSafeInteger(reviewDeadline)) throw new Error("Invalid deadline.");
       return {
-        source: observation.source, role: observation.role, workload: observation.workload,
-        quality: observation.quality, reviewDeadline: observation.reviewDeadline,
-        resources: { ...observation.resources }, delegationId: row.id,
+        ...terms, reviewDeadline, correctionId: row.correctionId,
+        capacity: sample, delegationId: row.id,
         workerId: row.workerId, originJobId: row.originJobId, reviewJobId: review.id,
         assignedAt: row.createdAt, assignmentWaitMs: row.createdAt - row.requestedAt,
         reviewWaitMs: review.startedAt - row.readyAt, reviewedAt: review.finishedAt,
@@ -99,12 +145,11 @@ function summarize(records: Records, from: number, until: number) {
     reports: new Set(assignments.map(row => row.workerId)).size,
     assignmentWaitMs: median(assignments.map(row => row.assignmentWaitMs)),
     reviewWaitMs: median(assignments.map(row => row.reviewWaitMs)),
-    corrections: assignments.filter(row => row.quality === "correction").length,
+    corrections: assignments.filter(row => row.correctionId !== null).length,
     missedDeadlines: assignments.filter(row => row.reviewedAt > row.reviewDeadline).length,
   };
 }
 
-/** Diagnostic only. Quality, review deadlines and resource conditions require separate evidence keyed by Delegation. */
 export function assessChiefSupervision(input: Comparison) {
   const end = Date.now();
   const start = end - 3 * input.periodMs;
@@ -125,13 +170,10 @@ export function assessChiefSupervision(input: Comparison) {
   const recent = [summarize(records, start + input.periodMs, end - input.periodMs),
     summarize(records, end - input.periodMs, end)];
   const periods = [baseline, ...recent];
-  if (records.some(row => resources.some(resource => row.resources[resource] !== "clear"))) {
-    return insufficient("Resource conditions are unknown.");
-  }
   const first = records[0];
-  if (!first?.role.trim() || !first.workload.trim() ||
-      records.some(row => row.role !== first.role || row.workload !== first.workload)) {
-    return insufficient("Compare the same role and workload.");
+  if (!first ||
+      records.some(row => row.role !== first.role || row.workload !== first.workload || row.allowanceMs !== first.allowanceMs)) {
+    return insufficient("Compare the same role, workload and review allowance.");
   }
   if (baseline.assignments.length < 3 || recent.some(period => period.assignments.length !== baseline.assignments.length) ||
       new Set(records.map(row => row.originJobId)).size !== records.length) {
