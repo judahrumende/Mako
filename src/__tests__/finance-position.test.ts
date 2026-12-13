@@ -146,6 +146,43 @@ it("requires the exact net conversion on the recorded order, including after rev
   expect((await position()).results).toMatchObject({ profitCents: -150, orders: [{ contributionCents: -150 }] });
 });
 
+it("excludes Worker charges from additional costs and withholds legacy duplicates", async () => {
+  const { allocate, review } = await chargedOrder("worker");
+  expect(() => allocate(150)).toThrow();
+  withFinanceDatabase(db => growthAccounting(db).allocateCost({ sourceId: "PROVIDER:WORKER:CHARGE",
+    category: "cash", amountCents: 150, target: "AP1", evidence: "Legacy duplicate" }));
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  review(0);
+  expect((await position()).results).toMatchObject({ profitCents: 4850, orders: [{ contributionCents: 4850 }] });
+});
+
+it("rejects aggregate substitutions and corrects a net charge once after restart", async () => {
+  const { allocate, review } = await chargedOrder();
+  allocate(150);
+  withFinanceDatabase(db => db.exec("UPDATE growth_cost_allocations SET target='shared' WHERE amountCents=150"));
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  withFinanceDatabase(db => db.exec("UPDATE growth_cost_allocations SET target='AP1' WHERE amountCents=150"));
+  await agentOperation(agent, "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).results.profitCents).toBeNull();
+  review(120);
+  review(120);
+  expect(() => allocate(150)).toThrow();
+  allocate(120);
+  allocate(120);
+  expect((await position()).results).toMatchObject({ profitCents: 4880, orders: [{ contributionCents: 4880 }],
+    corrections: [{ previousCents: 150, previousTarget: "AP1" }] });
+});
+
+it.each([[0, 0], [1, 1], [10_000_000, 2]])("rounds %i net nanos up once per charge", async (nanos, cents) => {
+  const { allocate, review } = await chargedOrder(agent, nanos);
+  review(cents);
+  allocate(cents);
+  expect((await position()).results).toMatchObject({ profitCents: 5000 - cents, orders: [{ contributionCents: 5000 - cents }] });
+});
+
 function recordCharge(id: string, costNanos: number | null) {
   const db = new Database(stateFile(agentDirectory(id)));
   try {
