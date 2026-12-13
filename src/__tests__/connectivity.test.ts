@@ -307,11 +307,8 @@ it.each(["none", "cleared", "awaiting"])("fences a restored host with outage his
   execFileSync(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", path.join(home, "fleet"), backup]);
   execFileSync(process.execPath, ["scripts/backup-restore.mjs", "restore-fleet", backup, restored]);
   vi.stubEnv("ARCHIPELAGO_HOME", restored);
-  const copy = await network.start();
-  network.change(false);
-  network.change(true);
-  expect((await copy.status()).state).toBe("inactive");
-  expect((await copy.resume(outage)).status).toBe(409);
+  await expect(network.start()).rejects.toThrow(/no execution authority/);
+  network.alerts.at(-1)?.();
   await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
 });
 

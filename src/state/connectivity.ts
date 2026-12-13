@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import { privateRead, privateWrite } from "../private-storage.js";
+import { fleetCopyMarker } from "./fleet-state.js";
 
 const file = () => path.join(fleetDirectory(), "connectivity.db");
 const identity = "connectivity-host";
@@ -25,7 +26,7 @@ type ConnectivityStatus = { state: "online"; review?: unknown } | { state: "inac
   { state: "awaiting"; outage: string };
 
 export function connectivityStatus(): ConnectivityStatus {
-  if (fs.lstatSync(path.join(fleetDirectory(), "restored-host.pending"), { throwIfNoEntry: false })) return { state: "inactive" };
+  if (fleetCopyMarker()) return { state: "inactive" };
   if (!fs.lstatSync(file(), { throwIfNoEntry: false })) return { state: "online" };
   const db = new Database(file(), { readonly: true, fileMustExist: true });
   try {

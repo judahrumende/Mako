@@ -6,9 +6,9 @@ import { OPENROUTER_MODEL } from "./inference/openrouter.js";
 import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
-import { fleetPaused, pauseFleet } from "./state/fleet-state.js";
 import { observePath } from "./state/connectivity.js";
 import { systemNetwork } from "./network-path.js";
+import { fleetPaused, pauseFleet, requireExecutionHost } from "./state/fleet-state.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
@@ -41,12 +41,20 @@ function inspect(id: string) {
 }
 
 async function main(args: string[]): Promise<void> {
+  const [command, id, value] = args;
+  const inspection = !command || ["--help", "-h", "--version", "-v", "list", "inspect", "jobs", "job", "schedules", "spend", "revenue"].includes(command)
+    || (command === "skills" && !value)
+    || (command === "orders" && (value === "list" || value === "show"))
+    || (command === "pilot" && (["list", "show", "compare", "due"].includes(id) || (id === "prepare" && args.length === 3)));
+  requireExecutionHost({ inspection });
+  if (inspection || process.env.ARCHIPELAGO_FIXTURE_URL || !["work", "supervise", "orders"].includes(command)) return run(args);
+  observePath(systemNetwork.online());
+  const stop = systemNetwork.watch(observePath);
+  try { await run(args); } finally { stop(); }
+}
+
+async function run(args: string[]): Promise<void> {
   const [command, id, value, source, file] = args;
-  if (!process.env.ARCHIPELAGO_FIXTURE_URL && ["work", "supervise", "orders"].includes(command)) {
-    const observe = () => observePath(systemNetwork.online());
-    observe();
-    systemNetwork.watch(observe);
-  }
   if (command === "pilot") {
     const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
     console.log(JSON.stringify(runCommercialPilot(args.slice(1)), null, 2));

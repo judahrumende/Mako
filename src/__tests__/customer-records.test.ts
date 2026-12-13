@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -190,6 +191,20 @@ it("keeps an older agreement visible but holds replay, invoice send and fulfilme
     agreement: { status: "revised", text: prior }, acceptance: before.acceptance,
     renewals: [{ replyId: "renewed", agreementText: before.agreement.text }],
   });
+  const accepted = await records.order(key);
+  const root = mkdtempSync(path.join(tmpdir(), "agreement-restore-"));
+  try {
+    const backup = path.join(root, "backup"), restored = path.join(root, "restored");
+    execFileSync(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    execFileSync(process.execPath, ["scripts/backup-restore.mjs", "restore-fleet", backup, restored]);
+    vi.stubEnv("ARCHIPELAGO_HOME", restored);
+    await expect(records.order(key)).resolves.toEqual(accepted);
+    await expect(reports.retry(key.orderId)).rejects.toThrow(/dispatch disabled/i);
+    await expect(reports.show(key.orderId)).resolves.toMatchObject({ state: "paid" });
+  } finally {
+    vi.stubEnv("ARCHIPELAGO_HOME", home);
+    rmSync(root, { recursive: true, force: true });
+  }
   await reports.retry(key.orderId);
   await expect(reports.prepareDelivery(key.orderId)).resolves.toMatchObject({ recipient: email });
   expect(await reports.list()).toHaveLength(1);
