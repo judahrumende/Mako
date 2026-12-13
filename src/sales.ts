@@ -136,7 +136,6 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
   const version = quote?.version ?? "standard";
   const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
   const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version);
-  const content = salesText(`${introduction}\n\nQuote valid until ${expiresOn} (UTC). Please reply to confirm the scope, price and terms below if you wish to proceed.\n\n${agreement.text}`, "the message including its terms", 3000);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
@@ -161,6 +160,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     if (blocker === "draft") throw new Error("Review the existing draft first.");
     if (blocker === "reply") throw new Error("Wait for a new reply before preparing a follow-up.");
     const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
+    const content = salesText(`${introduction}\n\nQuote valid until ${expiresOn} (UTC). To accept the scope, price and terms below, reply with only this line:\nI accept quote ${messageId}\n\n${agreement.text}`, "the message including its terms", 3000);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
     const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;

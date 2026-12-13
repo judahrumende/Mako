@@ -22,9 +22,16 @@ function evidence(quote: Message, reply: Reply) {
     reply.id, reply.from, reply.text, reply.receivedAt]));
 }
 
+function identifiedQuote(db: Database.Database, reply: Reply) {
+  const quotes = db.prepare<[string, number], Message>(`SELECT * FROM sales_messages WHERE leadId=? AND kind IN ('quote','repeat')
+    AND state='sent' AND sentAt<=?`).all(reply.leadId, reply.receivedAt);
+  const acceptance = /^I accept quote (\S+)$/i.exec(reply.text.trim());
+  if (acceptance) return quotes.find(quote => quote.id === acceptance[1]);
+  if (quotes.length === 1 && !/accept quote |Terms revision /i.test(reply.text)) return quotes[0];
+}
+
 export function bindReplyQuote(db: Database.Database, reply: Reply) {
-  const quote = db.prepare<[string, number], Message>(`SELECT * FROM sales_messages WHERE leadId=? AND kind IN ('quote','repeat')
-    AND state='sent' AND sentAt<=? ORDER BY rowid DESC LIMIT 1`).get(reply.leadId, reply.receivedAt);
+  const quote = identifiedQuote(db, reply);
   if (quote) db.prepare("INSERT INTO sales_reply_quotes (replyId,quoteId,evidence) VALUES (?,?,?)")
     .run(reply.id, quote.id, evidence(quote, reply));
 }
@@ -33,7 +40,7 @@ function originalQuote(db: Database.Database, reply: Reply) {
   const quote = db.prepare<[string, string], Message & { evidence: string }>(`SELECT m.*,link.evidence FROM sales_reply_quotes link
     JOIN sales_messages m ON m.id=link.quoteId AND m.state='sent'
     WHERE link.replyId=? AND m.leadId=?`).get(reply.id, reply.leadId);
-  return quote && evidence(quote, reply) === quote.evidence ? quote : undefined;
+  return quote && evidence(quote, reply) === quote.evidence && identifiedQuote(db, reply)?.id === quote.id ? quote : undefined;
 }
 
 export function agreementForReply(db: Database.Database, reply: Reply, terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
