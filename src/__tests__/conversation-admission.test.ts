@@ -142,7 +142,7 @@ it("retains legacy pending messages and separately records blocked delegated ins
   const legacy = { conversationId: randomUUID(), id: randomUUID(), text: "Historic bookkeeping instructions." };
   const db = new Database(stateFile(agentDirectory(agentId)));
   try {
-    db.exec(`DELETE FROM schema_version WHERE version=12;
+    db.exec(`DELETE FROM schema_version WHERE version>=12;
     DROP TABLE chief_messages;
     DROP TABLE chief_conversations;
     CREATE TABLE chief_conversations (

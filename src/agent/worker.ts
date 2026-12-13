@@ -14,6 +14,7 @@ import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
@@ -122,7 +123,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const deadline = job.leaseUntil ?? now;
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       db.setAgentState("running");
-      let delegatedTask: string | undefined;
+      let delegatedTask: ReturnType<typeof delegatedWorkerTask>;
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         try {
@@ -136,7 +137,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
         }
         if (delegatedTask !== undefined) {
-          const reason = delegatedPaymentBlock(id, delegatedTask);
+          if (delegatedTask.sender === "Chief of Staff") {
+            const current = workerResponsibility(id);
+            if (delegatedTask.teamRevision !== current.revision || (delegatedTask.managerId ?? "chief-of-staff") !== current.managerId) {
+              throw new InferenceStop("auth", "Worker responsibility changed. The current Chief must review the assignment.");
+            }
+          }
+          const reason = delegatedPaymentBlock(id, delegatedTask.text);
           if (reason) throw new InferenceStop("limit", reason);
         }
         if (abort.signal.aborted || jobs.pauseReason() || ((unattended || supervised) && fleetPaused())) {
@@ -162,9 +169,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
-        delegatedTask = dispatch.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
+        delegatedTask = dispatch.kind === "worker-chat" && !config.teamChief ? delegatedWorkerTask(db.raw, job.id) : undefined;
         if (delegatedTask !== undefined) {
-          const reason = delegatedExecutionBlock(id, db.raw, delegatedTask);
+          active();
+          const reason = delegatedExecutionBlock(id, db.raw, delegatedTask.text);
           if (reason) throw new InferenceStop("budget", reason);
         }
         const mode = executionMode(dispatch, fileWork);

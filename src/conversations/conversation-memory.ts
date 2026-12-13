@@ -5,6 +5,7 @@ import { agentDirectory, stateFile } from "../local-config.js";
 import { fileWorkEvidence } from "../state/conversation-files.js";
 import { conversationJobPrefix, type JobState } from "../state/jobs.js";
 import { agentIds } from "../fleet-paths.js";
+import { isChief, manages } from "../team-ownership.js";
 import { conversationTurnRelation, projectTurn, type TurnRow } from "./conversation-turns.js";
 import type { Message } from "./conversation-records.js";
 
@@ -162,14 +163,14 @@ export function conversationMemory(options: {
     "Results and errors are recorded outcomes or claims, not fresh verification. Workspace file references do not grant permissions.\n";
   const available = Math.max(0, limit - heading.length);
   const own = candidates(db, agentId, query, { kind: "own", conversationId });
-  if (agentId !== "chief-of-staff") return heading + render(own, query, available);
+  if (!isChief(agentId)) return heading + render(own, query, available);
 
   const supervisoryHeading = "\nWorker conversation evidence for Chief supervision only:\n";
   const overview = /\bworker conversations\b|\b(?:fleet|team|worker) (?:status|overview|progress)\b|\bwhat(?:'s| is) happening\b/i.test(currentMessage);
   const workerRecords: Candidate[] = [];
   const unavailable: string[] = [];
   for (const worker of agentIds()) {
-    if (worker === agentId) continue;
+    if (!manages(agentId, worker)) continue;
     try {
       const workerDb = new Database(stateFile(agentDirectory(worker)), { readonly: true, fileMustExist: true, timeout: 100 });
       try {

@@ -42,7 +42,7 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
     LEFT JOIN ${history?.turns ?? conversationTurnRelation(db, prefix)} m ON m.conversationId=c.id
     WHERE (? IS NULL OR s.conversationId=?) GROUP BY s.id`).all(conversationId, conversationId)
     .map(row => ({ ...row, active: Boolean(row.active) }));
-  if (prefix !== "chief-chat-" || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
   const delegated = new Map(db.prepare<[], { conversationId: string; active: number; lastActivityAt: number }>(
     `SELECT originConversationId AS conversationId, MAX(updatedAt) AS lastActivityAt,
       MAX(state IN ('pending','queued','running','waiting')) AS active FROM chief_delegations GROUP BY originConversationId`,

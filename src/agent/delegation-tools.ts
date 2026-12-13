@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
-import { delegationContext } from "../conversations/delegation-records.js";
+import { delegationContext, stableDelegationId } from "../conversations/delegation-records.js";
 import { agentIds } from "../fleet-paths.js";
+import { requestTeamHelp, requireManager } from "../team-ownership.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
@@ -58,6 +59,17 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     return entries;
   }
   if (context.kind !== "assignment") return entries;
+  register(definition("request_team_help",
+    "Ask another Worker's responsible Chief to consider a request in their next conversation. This never directs the Worker. " +
+    "Provide only a public summary. Do not include private data, credentials, approvals or customer records.",
+    ["workerId", "task"], { workerId: worker, task: { type: "string", description: "Public request up to 300 characters." } }), raw => {
+    const value = argumentsFor(raw);
+    if (!("task" in value) || typeof value.task !== "string" || !value.task.trim() || value.task.length > 300) {
+      throw new Error("Provide a public request up to 300 characters.");
+    }
+    const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, value.task]);
+    return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, task: value.task }, beforeEffect));
+  });
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +
@@ -75,6 +87,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     ["workerId"], { workerId: worker, archive: { type: "boolean" }, before: cursor }), raw => {
     const value = argumentsFor(raw);
     if (!agentIds().includes(value.workerId)) throw new Error("Selected Worker is unavailable.");
+    requireManager(db, scope.agentId, scope.jobId, value.workerId);
     const archive = "archive" in value && value.archive === true;
     const before = "before" in value && typeof value.before === "string" ? value.before : undefined;
     const page = agentConversations(value.workerId, archive ? undefined : before, archive ? before : undefined);
@@ -88,6 +101,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     ["workerId", "conversationId"], { workerId: worker, conversationId: conversation, before: cursor }), raw => {
     const value = argumentsFor(raw);
     if (!agentIds().includes(value.workerId)) throw new Error("Selected Worker is unavailable.");
+    requireManager(db, scope.agentId, scope.jobId, value.workerId);
     if (!("conversationId" in value) || typeof value.conversationId !== "string") throw new Error("Choose an exact Worker conversation.");
     const page = agentConversation(value.workerId, value.conversationId, "before" in value && typeof value.before === "string" ? value.before : undefined, 3);
     const rows = page.messages.map(message => ({
