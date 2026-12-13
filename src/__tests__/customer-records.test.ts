@@ -73,6 +73,49 @@ it("resumes a previously approved two-column pair only with the original files",
   await expect(salesService(request)).resolves.toMatchObject({ id: acceptance.orderId, state: "awaiting_payment" });
 });
 
+it("recovers a pending order and drafts its correction with the original mapped unit prices", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const contract = { ...fixtureContract, before: { sku: "code", price: "unit" }, after: { sku: "sku", price: "unit" } };
+  const request = { ...invoice, contract, before: "code,unit\nalpha,10", after: "sku,unit\nalpha,12" };
+  const { acceptance: { orderId } } = approvedSalesOrder({
+    id: lead.id, replyId: invoice.replyId, approved: true, terms: salesOfferTerms("audit", null), contract,
+    sourceDigest: "414deba319a7aa83629e11be31e43bc374504b1b3f250fffafe97c10ff479dcb",
+    inputFingerprint: "e436f679cd60032a97d208b2f31dbb296e7edc9bfa676e74ea038bebf80e89e0",
+    priorFingerprints: new Map(),
+  });
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  const reports = orderOperations("chief-of-staff");
+  expect(await reports.list()).toEqual([]);
+  await expect(reopened(request)).resolves.toMatchObject({ id: orderId, state: "awaiting_payment" });
+  await expect(reopened({ ...request, after: request.after + ".00" })).rejects.toThrow(/different terms or files/);
+  await expect(reopened(request)).resolves.toMatchObject({ id: orderId });
+  expect(await reports.list()).toHaveLength(1);
+  expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
+
+  const correction = { ...request, action: "draft-correction", orderId, evidence: "Buyer confirmed the original prices." };
+  await expect(reopened(correction)).rejects.toThrow(/paid and delivered/);
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(orderId);
+  await reports.recordDelivery(orderId, "fixture-receipt");
+  await reopened({ action: "record-outcome", id: lead.id, orderId, requestId: "fixture-correction",
+    kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true });
+  await expect(reopened(correction)).resolves.toMatchObject({
+    kind: "correction", state: "draft", body: expect.stringContaining("alpha,10.00,12.00"),
+  });
+});
+
+it("checks the remaining metadata when the two exports map different headers to SKU", async () => {
+  const { invoice } = buyer("alpha");
+  const contract = { ...fixtureContract, before: { sku: "supplier", price: "unit" }, after: { sku: "currency", price: "cost" } };
+  const request = { ...invoice, contract, before: "supplier,unit,currency\nalpha,10,USD",
+    after: "currency,cost,supplier,unit\nalpha,12,Fixture supplier,each" };
+  await expect(salesService({ ...request, before: "supplier,unit,currency\nalpha,10,AUD" })).rejects.toThrow(/Old file.*row 2.*currency/);
+  await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Other,each" })).rejects.toThrow(/New file.*row 2.*supplier/);
+  await expect(salesService({ ...request, after: "currency,cost,supplier,unit\nalpha,12,Fixture supplier,box" })).rejects.toThrow(/New file.*row 2.*unit/);
+  await expect(salesService(request)).resolves.toMatchObject({ state: "awaiting_payment" });
+});
+
 it("identifies the file, row and required correction without consuming the accepted quote", async () => {
   const { lead, invoice } = buyer("alpha");
   for (const [row, reason] of [

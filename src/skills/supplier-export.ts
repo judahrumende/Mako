@@ -55,6 +55,7 @@ function normalizeExport(csv: string, side: "before" | "after", currency: Catalo
   if (contract) {
     for (const field of ["supplier", "unit", "currency"] as const) {
       const column = columns.indexOf(field);
+      if (column === skuColumn || column === priceColumn) continue;
       if (column >= 0) checks.push({ column, field, expected: contract[field] });
     }
     const mapped = [skuColumn, priceColumn, ...checks.map(check => check.column)];
