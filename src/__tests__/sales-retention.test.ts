@@ -130,7 +130,12 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
   ];
   for (const newline of ["\n", "\r\n"]) {
     for (const marker of ["**", "_", "~~", "`"]) {
+      for (const prefix of ["| ", "  |", "| home | ", "| home \\| ", ":", "— ", "+1 ", "#"]) {
+        examples.push([`${marker}${from}${newline}${prefix}backup: Bob${marker}`, true]);
+      }
       examples.push(
+        [`${marker}${from}${newline}| backup: Bob${marker} |  `, false],
+        [`${marker}${from}${newline}| buyer | Bob${marker}${newline}| --- | ---`, false],
         [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
         [`Copy (${marker}alpha@example.org,${newline}please reply${marker}) today.`, true],
         [`${marker}alpha@example.org and${newline}Bob${marker}s`, marker !== "_"],
