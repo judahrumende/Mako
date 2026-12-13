@@ -14,27 +14,27 @@ import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
 
+const recoverFirst = -1;
+const noDeadline = Infinity;
 const queueIndex = agentSummaryIndex(id => readAgentSnapshot(id, (db, config) => {
   const jobs = new JobStore(db, false);
   const monetary = approvedModelSpending(config).monetary;
   const paused = !!jobs.pauseReason();
   const running = !!jobs.running();
-  const dueAt = running ? -1 : paused ? Infinity : Math.min(jobs.next(false)?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
+  const dueAt = running ? recoverFirst : paused ? noDeadline : Math.min(jobs.next(false)?.dueAt ?? noDeadline, jobs.nextSchedule() ?? noDeadline);
   const chatAt = hasConversationMessages(db) ? db.prepare<{ blocked: number }, { at: number | null }>(`
-    SELECT MIN(CASE WHEN jobState='running' THEN -1 WHEN @blocked THEN NULL ELSE COALESCE(dueAt,0) END) AS at
+    SELECT MIN(CASE WHEN jobState='running' THEN ${recoverFirst} WHEN @blocked THEN NULL ELSE COALESCE(dueAt,0) END) AS at
     FROM ${conversationTurnRelation(db, conversationJobPrefix(id))} WHERE ${outstandingTurn}
   `).get({ blocked: Number(paused || jobs.reviews().length > 0) })?.at : null;
   return { expiresAt: Infinity, value: { dueAt, running, chatAt, provider: monetary?.automatic ? monetary.provider : null } };
 }));
 
 export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor") {
-  const now = Date.now();
-  const read = queueIndex(ids, now);
-  const chatIds: string[] = [];
+  const read = queueIndex(ids, Date.now());
+  const chats: { id: string; at: number }[] = [];
+  const candidates: { id: string; at: number }[] = [];
   const unavailable: string[] = [];
   let connected: boolean | undefined;
-  let delayMs = 15_000;
-  const due: { id: string; at: number }[] = [];
   let deadline = performance.now() + 10;
   for (const id of ids) {
     if (performance.now() >= deadline) {
@@ -43,16 +43,19 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     }
     try {
       const { dueAt, provider, running, chatAt } = read(id);
-      if (mode === "dashboard" && chatAt != null && chatAt <= now) chatIds.push(id);
+      if (mode === "dashboard" && chatAt != null) chats.push({ id, at: chatAt });
       if (!provider || (mode === "dashboard" && provider !== "openai")) continue;
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
-      if (dueAt <= now) due.push({ id, at: dueAt });
-      else delayMs = Math.min(delayMs, dueAt - now);
+      if (dueAt !== noDeadline) candidates.push({ id, at: dueAt });
     } catch {
       unavailable.push(id);
     }
   }
-  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), chatIds, unavailable, delayMs: due.length ? 1000 : delayMs };
+  const now = Date.now();
+  const chatIds = chats.filter(chat => chat.at <= now).map(chat => chat.id);
+  const due = candidates.filter(job => job.at <= now).sort((a, b) => a.at - b.at);
+  const delayMs = due.length ? 1000 : candidates.reduce((delay, job) => Math.min(delay, job.at - now), 15_000);
+  return { ids: due.map(entry => entry.id), chatIds, unavailable, delayMs };
 }
 
 export async function dispatchDashboardWork(active: Set<string>, candidates?: string[]) {
