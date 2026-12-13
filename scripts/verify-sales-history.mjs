@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import Database from "better-sqlite3";
+import { join } from "node:path";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
 
@@ -137,6 +139,44 @@ try {
   await page.locator('#sales-status:text-is("Saved.")').waitFor();
   await toggle.press("Enter");
   await panel.getByText("referral98@example.org", { exact: true }).waitFor();
+  const db = new Database(join(fixture.fleet, "sales.db"));
+  try {
+    const oldDraft = defaultSalesDraft(a);
+    db.prepare("UPDATE sales_messages SET body='Legacy quote' WHERE id=?").run(oldDraft.id);
+    await page.goto(`${origin}/work?view=sales&lead=${a}`);
+    await panel.getByRole("button", { name: "Replace outdated draft" }).press("Enter");
+    await panel.getByText(/Terms revision/).waitFor();
+    assert.equal(await panel.getByText("Legacy quote").count(), 0);
+    db.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(acceptance.orderId);
+    await page.goto(`${origin}/work?view=sales&lead=${b}`);
+    const prepare = other.getByRole("button", { name: "Prepare updated terms" });
+    const confirm = other.getByRole("button", { name: "Record renewed agreement" });
+    for (const change of ["revision", "expiry", "current"]) {
+      const posted = page.waitForResponse(r => r.request().method() === "POST" && r.url() === `${origin}/api/sales`);
+      await prepare.press("Enter");
+      const { id } = await (await posted).json();
+      claimSalesMail(id, "sales@example.org", true);
+      finishSalesMail(id, { id: `sent-${change}`, threadId: "fixture-thread" });
+      recordSalesReply(b, { id: change, from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${id}` });
+      if (change === "revision") db.prepare("UPDATE sales_messages SET body=body || ' Old policy.' WHERE id=?").run(id);
+      if (change === "expiry") db.prepare("UPDATE sales_messages SET quoteExpiresAt=? WHERE id=?").run(Date.now(), id);
+      await page.reload();
+      if (change === "current") {
+        await other.getByLabel("The buyer accepted these updated terms for this order.").check();
+        await confirm.press("Enter");
+        await other.getByText(/Renewed terms ·/).waitFor();
+      } else {
+        await prepare.waitFor();
+        assert.equal(await confirm.count(), 0);
+        const rejected = await page.request.post(`${origin}/api/sales`, {
+          headers: { Origin: origin },
+          data: { action: "renew-agreement", id: b, orderId: acceptance.orderId, replyId: change, approved: true },
+        });
+        assert.equal(rejected.status(), 400);
+        assert.match(await rejected.text(), /current renewal quote/);
+      }
+    }
+  } finally { db.close(); }
   assert.deepEqual(errors, []);
   console.log(engine.name(), "Sales history passed");
 } finally {

@@ -67,6 +67,21 @@ it("does not treat a generic reply as acceptance of even the only quote", async 
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
 });
 
+it("attributes only an exact reply received after dispatch when a quote send is confirmed", async () => {
+  const { lead, email, invoice } = buyer("alpha", false);
+  const draft = defaultSalesDraft(lead.id);
+  const text = `I accept quote ${draft.id}`;
+  recordSalesReply(lead.id, { id: "early", from: email, receivedAt: 1, text });
+  claimSalesMail(draft.id, "sales@example.net", true);
+  finishSalesMail(draft.id);
+  recordSalesReply(lead.id, { id: "buyer", from: email, receivedAt: Date.now(), text });
+  await expect(salesService({ ...invoice, replyId: "buyer" })).rejects.toThrow(/quote/);
+  finishSalesMail(draft.id, { id: "receipt", threadId: "thread-alpha" });
+  await expect(salesService({ ...invoice, replyId: "early" })).rejects.toThrow(/quote/);
+  expect(salesLead(lead.id).orderHistory).toEqual([]);
+  await expect(salesService({ ...invoice, replyId: "buyer" })).resolves.toMatchObject({ state: "awaiting_payment" });
+});
+
 it("requires a fresh reply to the current sent terms, even outside a demand experiment", async () => {
   const { lead, email, invoice } = buyer("alpha", false);
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
@@ -98,10 +113,22 @@ async function renew(leadId: string, orderId: string, email: string) {
   expect(draft.body).toContain(`I accept quote ${draft.id}`);
   expect(draft.body).toContain(orderId);
   claimSalesMail(draft.id, "sales@example.net", true);
-  finishSalesMail(draft.id, { id: `sent-${draft.id}`, threadId: "thread-alpha" });
+  finishSalesMail(draft.id);
   const confirm = { action: "renew-agreement", id: leadId, orderId, approved: true, replyId: "renewed" };
   await expect(salesService({ ...confirm, replyId: "reply-alpha" })).rejects.toThrow(/quote/);
-  recordSalesReply(leadId, { id: confirm.replyId, from: email, receivedAt: Date.now(), text: `I accept quote ${draft.id}` });
+  const reply = { id: confirm.replyId, from: email, receivedAt: Date.now(), text: `I accept quote ${draft.id}` };
+  expect(recordSalesReply(leadId, reply)).toBe(true);
+  await expect(salesService(confirm)).rejects.toThrow(/quote/);
+  const receipt = { id: `sent-${draft.id}`, threadId: "thread-alpha" };
+  finishSalesMail(draft.id, receipt);
+  finishSalesMail(draft.id, receipt);
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("DELETE FROM sales_reply_quotes WHERE replyId=?").run(reply.id); }
+  finally { db.close(); }
+  const dashboard = await salesService();
+  expect(dashboard).toMatchObject({ leads: [{ orderHistory: [{ renewalReplyId: reply.id, renewals: [] }] }] });
+  expect(recordSalesReply(leadId, reply)).toBe(false);
+  await expect(salesService({ ...confirm, approved: false })).rejects.toThrow();
   await salesService(confirm);
   await salesService(confirm);
 }

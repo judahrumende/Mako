@@ -2,14 +2,14 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { acceptedAgreement, agreementHistory, AgreementReview, renewAgreement } from "../sales-agreement.js";
+import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, releaseUndispatchedMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
-  salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, recordDemandEvidence,
+  salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, replaceSalesDraft, staleOffer, recordDemandEvidence,
   salesDemandHistory, salesDemandAttribution, salesOutcomes,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
@@ -259,9 +259,14 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const page = salesLeads(offset, query?.get("lead") ?? undefined);
     const leads = readSales(db => page.map(lead => ({
-      ...lead, orderHistory: lead.orderHistory.map(order => ({
-        ...order, ...agreementHistory(db, order), agreementStatus: acceptedAgreement(order).status,
-      })),
+      ...lead, messages: lead.messages.map(message => message.state === "draft" && staleOffer(message)
+        ? { ...message, staleOffer: true } : message),
+      orderHistory: lead.orderHistory.map(order => {
+        const history = agreementHistory(db, order);
+        const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
+        return { ...order, ...history, agreementStatus: acceptedAgreement(order).status,
+          renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
+      }),
     }))) ?? [];
     const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
     const orders = history.size ? (await reports.list()).flatMap(order => {
@@ -350,6 +355,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
+    if (input.action === "replace-draft") return replaceSalesDraft(id, salesText(input.draftId, "draft ID", 80));
     if (input.action === "draft-renewal" || input.action === "renew-agreement") {
       const orderId = salesText(input.orderId, "order ID", 64);
       if (input.action === "draft-renewal") return renewAgreement(id, orderId);

@@ -15,10 +15,10 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
-import { bindReplyQuote, offeredAgreement, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
-  salesScope, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
+  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
 export {
@@ -188,7 +188,52 @@ export function repeatSalesDraft(id: string, terms: OfferTerms, currency: Catalo
   return draftSalesMail(id, "Repeat supplier comparison", repeatIntroduction, currency === "AUD" ? { ...terms, currency } : terms);
 }
 
+export function staleOffer(message: Message) {
+  if (message.orderId || (message.kind !== "quote" && message.kind !== "repeat")) return;
+  const currency = message.quoteCurrency ?? "USD";
+  const version = message.quoteVersion ?? "standard";
+  const terms: OfferTerms | null = message.kind === "repeat" ? savedRepeatTerms(message.repeatOffer, currency) : { offer: "audit", period: null };
+  if (!terms) return null;
+  const { text } = offeredAgreement(terms, currency, version);
+  if (message.quoteCurrency && message.quoteVersion && message.quoteExpiresAt && message.quoteExpiresAt > Date.now() &&
+      message.body.endsWith(quoteBody("", message.id, new Date(message.quoteExpiresAt).toISOString().slice(0, 10), text))) return;
+  return { currency, version, text };
+}
+
+export function replaceSalesDraft(leadId: string, draftId: string) {
+  return withSales(db => db.transaction(() => {
+    const lead = requireLead(db, leadId);
+    const { latest } = salesDraftContext(db, leadId);
+    if (!latest || latest.id !== draftId || latest.state !== "draft" || latest.account || latest.sentAt !== null ||
+        latest.providerId || latest.threadId || db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('sending','unconfirmed')").get(leadId)) {
+      throw new Error("Only an undispatched draft can be replaced.");
+    }
+    const offer = staleOffer(latest);
+    if (!offer || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") || !liveQuotePermission(lead) ||
+        !lead.email || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+      throw new Error("Check the draft and current recipient permission.");
+    }
+    const id = `mail-${digest(draftId)}`;
+    const date = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const body = quoteBody(latest.kind === "repeat" ? repeatIntroduction : introductionFor(lead), id, date, offer.text);
+    db.prepare(`UPDATE sales_messages SET id=?,body=?,createdAt=?,quoteCurrency=?,quoteVersion=?,quoteExpiresAt=?
+      WHERE id=? AND state='draft'`).run(id, body, Date.now(), offer.currency, offer.version, Date.parse(date) + 86_400_000 - 1, draftId);
+    return { id, body };
+  }).immediate());
+}
+
 function requireMailAgreement(db: Database.Database, message: Message) {
+  const stale = staleOffer(message);
+  if (stale === null) throw new Error("Review the original repeat offer.");
+  if (stale) throw new Error("Replace the outdated offer and approve the new draft before sending.");
+  if (message.kind === "quote" && message.orderId) {
+    const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId);
+    if (!order) throw new Error("Review the original order.");
+    const history = agreementHistory(db, order);
+    if (history.activeTerms || pendingRenewal(db, order, history.renewals.at(-1)).quote?.id !== message.id) {
+      throw new Error("Prepare updated terms before sending.");
+    }
+  }
   if (message.kind === "invoice") requireInvoiceIdentity(db, message);
   if (message.kind === "delivery" || message.kind === "correction") {
     const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId && row.issuedAt !== null);
@@ -429,9 +474,14 @@ export function releaseUndispatchedMail(id: string) {
 
 export function finishSalesMail(id: string, receipt?: { id: string; threadId: string }) {
   return withSales(db => db.transaction(() => {
-    if (receipt) db.prepare("UPDATE sales_messages SET state = 'sent', providerId = ?, threadId = ?, sentAt = COALESCE(sentAt, ?) WHERE id = ? AND state IN ('sending','unconfirmed')")
-      .run(receipt.id, receipt.threadId, Date.now(), id);
-    else db.prepare("UPDATE sales_messages SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'").run(id);
+    if (receipt) {
+      db.prepare("UPDATE sales_messages SET state = 'sent', providerId = ?, threadId = ?, sentAt = COALESCE(sentAt, ?) WHERE id = ? AND state IN ('sending','unconfirmed')")
+        .run(receipt.id, receipt.threadId, Date.now(), id);
+      const replies = db.prepare<[string], Reply>(`SELECT r.* FROM sales_replies r
+        JOIN sales_messages m ON m.leadId=r.leadId AND r.text='I accept quote ' || m.id
+        WHERE m.id=?`).all(id);
+      for (const reply of replies) bindReplyQuote(db, reply);
+    } else db.prepare("UPDATE sales_messages SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'").run(id);
     demandStore(db).closeIfBlocked();
   }).immediate());
 }

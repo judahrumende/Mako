@@ -551,15 +551,14 @@ function agreementControls(row, lead, order) {
   const key = { id: lead.id, orderId: order.orderId };
   row.append(el("p", "ws-meta", order.agreementStatus === "revised" ? "Terms changed. Obtain renewed agreement before further work."
     : "Confirm updated terms for this order before further work. The files, price and payment stay the same."));
-  const quote = lead.messages.findLast(message => message.kind === "quote" && message.orderId === order.orderId);
-  const reply = quote?.state === "sent" && lead.replies.find(item => item.text === `I accept quote ${quote.id}` &&
-    item.receivedAt >= quote.sentAt && item.receivedAt <= quote.quoteExpiresAt);
-  if (reply && !order.renewals.some(item => item.quoteId === quote.id)) {
+  const quote = lead.messages.find(message => message.id === order.renewalQuoteId && message.quoteExpiresAt > Date.now());
+  const reply = quote && lead.replies.find(item => item.id === order.renewalReplyId);
+  if (reply) {
     row.append(form("Record renewed agreement", [
       el("p", "sales-message-text", reply.text),
       field("The buyer accepted these updated terms for this order.", "approved", { type: "checkbox" }),
     ], values => post({ action: "renew-agreement", ...key, replyId: reply.id, approved: values.has("approved") })));
-  } else if (quote && quote.quoteExpiresAt > Date.now() && !order.renewals.some(item => item.quoteId === quote.id)) {
+  } else if (quote) {
     row.append(el("p", "ws-meta", quote.state === "sent" ? "Waiting for the buyer to reply with the acceptance line." : "Review the updated terms email above."));
   } else row.append(action("Prepare updated terms", { action: "draft-renewal", ...key }));
 }
@@ -613,7 +612,13 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       (message.kind === "quote" && message.orderId || message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
-    if (message.state === "draft" && connected && allowed) {
+    if (message.staleOffer && allowed) {
+      item.append(el("p", "ws-meta", "These terms are out of date. Review and approve the replacement before sending."),
+        action("Replace outdated draft", { action: "replace-draft", id: lead.id, draftId: message.id }));
+    } else if (message.state === "draft" && message.kind === "quote" && message.orderId &&
+        !history.some(order => order.renewalQuoteId === message.id)) {
+      item.append(el("p", "ws-meta", "These terms are no longer current."));
+    } else if (message.state === "draft" && connected && allowed) {
       item.append(form("Approve and send email", [
         field(`I approve this exact message to ${lead.email}.`, "approved", { type: "checkbox" }),
         ...(demand && !demand.blocker && !message.orderId && !message.repeatOffer ? [

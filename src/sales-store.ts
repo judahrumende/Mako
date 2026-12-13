@@ -102,15 +102,19 @@ export function acceptedCurrency(order: SalesAcceptance) {
   return order.currency;
 }
 
-export function repeatTermsEqual(raw: string, terms: OfferTerms, currency: CatalogCurrency) {
+export function savedRepeatTerms(raw: string, currency: CatalogCurrency) {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object" || !("offer" in value) || !("period" in value) ||
-        Object.keys(value).some(key => !["offer", "period", "currency"].includes(key))) return false;
-    const saved = salesOfferTerms(value.offer, value.period);
-    return saved.offer === terms.offer && saved.period === terms.period &&
-      ("currency" in value ? value.currency : "USD") === currency;
-  } catch { return false; }
+        Object.keys(value).some(key => !["offer", "period", "currency"].includes(key)) ||
+        ("currency" in value ? value.currency : "USD") !== currency) return null;
+    return salesOfferTerms(value.offer, value.period);
+  } catch { return null; }
+}
+
+export function repeatTermsEqual(raw: string, terms: OfferTerms, currency: CatalogCurrency) {
+  const saved = savedRepeatTerms(raw, currency);
+  return saved?.offer === terms.offer && saved.period === terms.period;
 }
 
 export function salesOfferTerms(offer: unknown, period: unknown): OfferTerms {
