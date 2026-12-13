@@ -3,10 +3,42 @@ import { hideNotice, notify } from "./workspace-notices.js";
 import { el, get, link, localTime } from "./workspace-ui.js";
 
 const endpoint = "/api/notifications";
+const briefEndpoint = "/api/notifications/brief";
+const quietKey = "archipelago.notificationQuietHours";
+const deferredKey = "archipelago.deferredNotices";
 const headings = {
   decision: "Decisions", critical: "Critical alerts", payment: "Payments",
   milestone: "Milestones", customer: "New customers",
 };
+
+function readQuietHours() {
+  try {
+    const value = JSON.parse(localStorage.getItem(quietKey) ?? "{}");
+    return {
+      start: typeof value.start === "string" ? value.start : "",
+      end: typeof value.end === "string" ? value.end : "",
+    };
+  } catch { return { start: "", end: "" }; }
+}
+
+function validTime(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function isQuietNow({ start, end }, now = new Date()) {
+  if (!validTime(start) || !validTime(end) || start === end) return false;
+  const current = now.getHours() * 60 + now.getMinutes();
+  const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+  const from = minutes(start), until = minutes(end);
+  return from < until ? current >= from && current < until : current >= from || current < until;
+}
+
+function readDeferred() {
+  try {
+    const value = JSON.parse(localStorage.getItem(deferredKey) ?? "[]");
+    return Array.isArray(value) ? value.filter(id => typeof id === "string") : [];
+  } catch { return []; }
+}
 
 function notificationSounds() {
   const key = "archipelago.notificationSounds";
@@ -68,6 +100,7 @@ async function claimNotices(items) {
 
 export function notificationBell() {
   const sounds = notificationSounds();
+  let quietHours = readQuietHours();
   const bell = iconButton("bell-ringing", "Notifications", open);
   bell.className = "ws-icon-control ws-bell";
   bell.setAttribute("aria-haspopup", "dialog");
@@ -79,6 +112,27 @@ export function notificationBell() {
   input.setAttribute("aria-label", input.placeholder);
   input.autofocus = true;
   const list = el("div", "ws-notification-list");
+  const briefing = el("section", "ws-daily-brief");
+  const period = el("select");
+  period.setAttribute("aria-label", "Briefing period");
+  for (const [value, label] of [["day", "Today"], ["week", "7 days"], ["month", "30 days"]]) {
+    const option = el("option", "", label);
+    option.value = value;
+    period.append(option);
+  }
+  const quietStart = el("input");
+  quietStart.type = "time";
+  quietStart.setAttribute("aria-label", "Quiet hours start");
+  quietStart.value = quietHours.start;
+  const quietEnd = el("input");
+  quietEnd.type = "time";
+  quietEnd.setAttribute("aria-label", "Quiet hours end");
+  quietEnd.value = quietHours.end;
+  const quietControl = el("div", "ws-notification-quiet",
+    el("strong", "", "Quiet hours"),
+    el("label", "", "From ", quietStart),
+    el("label", "", "Until ", quietEnd),
+    meta("Local browser time. In-app notices remain available."));
   const error = el("div");
   error.setAttribute("role", "status");
   const visible = new Set();
@@ -87,7 +141,7 @@ export function notificationBell() {
 
   function open() {
     input.value = "";
-    const modal = dialog("Notifications", input, sounds.control, error, list);
+    const modal = dialog("Notifications", input, sounds.control, quietControl, period, briefing, error, list);
     modal.addEventListener("close", () => bell.focus({ preventScroll: true }));
     input.focus();
     render();
@@ -102,6 +156,58 @@ export function notificationBell() {
     count.textContent = "!";
     bell.title = bell.dataset.label = "Notifications, status unavailable";
     bell.setAttribute("aria-label", bell.title);
+  }
+
+  function saveQuietHours() {
+    quietHours = { start: quietStart.value, end: quietEnd.value };
+    try { localStorage.setItem(quietKey, JSON.stringify(quietHours)); } catch {}
+  }
+
+  function renderBrief(value) {
+    const money = cents => new Intl.NumberFormat("en-AU", {
+      style: "currency", currency: "AUD", currencyDisplay: "code",
+    }).format(cents / 100);
+    if (!value) {
+      briefing.replaceChildren(meta("Daily briefing unavailable."));
+      return;
+    }
+    const count = (label, amount) => el("div", "", `${label} · ${amount}`);
+    const rows = [
+      count("Confirmed receipts", `${money(value.receipts.amountCents)} · ${value.receipts.count}`),
+      count("Recorded costs", `${money(value.costs.amountCents)} · ${value.costs.count}`),
+      count("New leads · replies", `${value.leads.count} · ${value.replies.count}`),
+      count("Delivery messages sent", value.deliveriesSent.count),
+      count("Pending owner decisions", value.commitments.pendingDecisions),
+    ];
+    for (const problem of value.problems) {
+      const item = el("div", "ws-brief-problem",
+        `${problem.label} · ${problem.count} in period · `,
+        link("Review latest", problem.href));
+      rows.push(item);
+    }
+    const priority = link(value.priority.label, value.priority.href, "ws-brief-priority");
+    const periodLabel = { day: "Today", week: "Last 7 days", month: "Last 30 days" }[value.period.id];
+    const firstDate = new Date(value.period.start).toISOString().slice(0, 10);
+    const lastDate = new Date(value.period.end - 1).toISOString().slice(0, 10);
+    const state = value.unavailable.length
+      ? meta(`Some records unavailable: ${value.unavailable.join(", ")}.`)
+      : meta(rows.every(row => row.textContent?.endsWith("· 0") || row.textContent?.endsWith("· 0 · 0"))
+        ? "Nothing recorded in this period." : `Updated ${localTime(value.checkedAt)}.`);
+    briefing.replaceChildren(
+      el("h3", "", `${periodLabel} · UTC`),
+      meta(`${firstDate} to ${lastDate}`),
+      state,
+      ...rows,
+      priority,
+    );
+  }
+
+  function showCritical(item) {
+    const id = `history:${item.id}`;
+    if (visible.has(id)) return;
+    visible.add(id);
+    notify({ ...item, id, kind: "critical",
+      onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
   }
 
   async function update(item, action, navigate = false) {
@@ -183,14 +289,17 @@ export function notificationBell() {
     try {
       const next = await get(endpoint);
       if (current !== revision) return;
+      const brief = await get(`${briefEndpoint}?period=${encodeURIComponent(period.value || "day")}`);
+      if (current !== revision) return;
+      renderBrief(brief);
       error.replaceChildren();
       count.textContent = next.unread ? String(next.unread) : "";
       bell.title = bell.dataset.label = `Notifications, ${next.unread} unread`;
       bell.setAttribute("aria-label", bell.title);
-      if (JSON.stringify(history) === JSON.stringify(next)) return;
       const previous = new Set(history?.items.map(item => item.id));
       const discovered = [];
       const initial = !history;
+      const quiet = isQuietNow(quietHours);
       history = next;
       for (const item of history.items) {
         const id = `history:${item.id}`;
@@ -201,13 +310,26 @@ export function notificationBell() {
         if (item.dismissed || item.resolved) {
           if (visible.delete(id)) hideNotice(id);
         } else if (!visible.has(id)) {
-          visible.add(id);
-          notify({ ...item, id, kind: "critical",
-            onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
+          if (quiet) {
+            if (!initial && !previous.has(item.id)) discovered.push(item);
+            continue;
+          }
+          showCritical(item);
           if (!initial && !previous.has(item.id)) discovered.push(item);
         }
       }
-      void announce(discovered);
+      const active = history.items.filter(item => !item.read && !item.dismissed && !item.resolved);
+      const activeById = new Map(active.map(item => [item.id, item]));
+      const deferred = readDeferred().filter(id => activeById.has(id));
+      if (quiet) {
+        try { localStorage.setItem(deferredKey, JSON.stringify([...new Set([...deferred, ...active.map(item => item.id)])])); } catch {}
+      } else {
+        const candidates = [...new Set([...deferred, ...discovered.map(item => item.id)])]
+          .map(id => activeById.get(id)).filter(Boolean);
+        for (const item of candidates) if (item.kind === "critical" || item.kind === "decision") showCritical(item);
+        if (candidates.length) await announce(candidates);
+        try { localStorage.setItem(deferredKey, "[]"); } catch {}
+      }
       render();
     } catch {
       if (current === revision) unavailable("Couldn’t load notifications.");
@@ -215,6 +337,9 @@ export function notificationBell() {
   }
 
   input.addEventListener("input", render);
+  period.addEventListener("change", () => void refresh());
+  quietStart.addEventListener("change", saveQuietHours);
+  quietEnd.addEventListener("change", saveQuietHours);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
   window.addEventListener("online", refresh);
   setInterval(() => { if (!document.hidden) void refresh(); }, 15000);
