@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
+import { commercialMailAddressKey } from "./sales-retention.js";
 import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
@@ -453,7 +454,8 @@ export async function sendSalesMail(input: OutgoingMail & { sender: string; befo
   let replies: SalesMessage[] = [];
   if (thread && input.threadId) {
     const messages = threadMessages(await requestSalesJson(saved, thread, { headers: authorization }, 4_000_000), input.threadId);
-    replies = messages.map(salesMessage).filter(message => message.from.toLowerCase() === input.to);
+    const recipient = commercialMailAddressKey(input.to);
+    replies = messages.map(salesMessage).filter(message => commercialMailAddressKey(message.from) === recipient);
     if (!messages.length) throw new Error("Cannot identify the prior sales message.");
     const prior = header(object(messages[messages.length - 1].payload), "message-id");
     if (!prior.startsWith("<") || !prior.endsWith(">")) throw new Error("Cannot identify the prior sales message.");

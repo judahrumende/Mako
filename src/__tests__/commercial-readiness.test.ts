@@ -255,7 +255,7 @@ it("offers a qualified quote only when a buyer thread permits another draft", as
   restartSalesDemandTest({ hypothesis: "Fixture demand test", approved: true });
   function buyer(name: string) {
     const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org/`, evidence: "Enquiry" });
-    qualifySalesLead(lead.id, `${name}@example.org`, "Requested the quote");
+    qualifySalesLead(lead.id, `${name}@example.org`, "Requested the quote", { requestedAt: Date.now() }, "owner@example.org");
     recordDemandEvidence({ approved: true, kind: "conversation", leadId: lead.id, evidence: "Buyer described purchasing delays." });
     return lead.id;
   }
@@ -285,7 +285,7 @@ it("withdraws contact readiness immediately on loss of permission without disclo
   await verifiedGmail();
   const { lead } = addSalesLead({ organization: "Fixture", sourceUrl: "https://example.org/", evidence: "Enquiry" });
   expect((await capabilities()).contact.state).toBe("blocked");
-  qualifySalesLead(lead.id, "customer@example.org", "Requested the quote");
+  qualifySalesLead(lead.id, "customer@example.org", "Requested the quote", { requestedAt: Date.now() }, "owner@example.org");
   const ready = await capabilities();
   expect(ready.contact.state).toBe("manual");
   expect(ready.contact.scope).toContain("correspondence");
@@ -321,7 +321,7 @@ it("uses only the original verified mailbox and charges the fleet ceiling only f
     recordBusinessInbound(account, { id: from, threadId: from, from, subject: "Request", text: "Please reply.", receivedAt: Date.now() });
     const lead = salesLeads().find(item => item.organization === from);
     if (!lead) throw new Error("Missing buyer enquiry");
-    qualifySalesLead(lead.id, from, "Requested a response");
+    qualifySalesLead(lead.id, from, "Requested a response", { requestedAt: Date.now() }, account);
     return lead.id;
   }
   const first = enquiry(gmail, "first@example.org");

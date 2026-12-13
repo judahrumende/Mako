@@ -191,8 +191,20 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(lead).toMatchObject({ stage: "found", email: null, sourceUrl: "https://example.net/distribution" });
     await post("/api/sales", { action: "discover" });
     expect(searches).toBe(1);
-    expect((await post("/api/sales", { action: "qualify", id: lead.id, email: customer, consent: "Permission", approved: false })).status).toBe(400);
+    expect((await post("/api/sales", { action: "qualify", requestedAt: Date.now(), id: lead.id, email: customer, consent: "Permission", approved: false })).status).toBe(400);
+    await page.getByLabel("Google OAuth client ID").fill("fixture-client");
+    await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
+    await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
+    await page.getByText("Gmail · Connected", { exact: true }).waitFor();
+    const requestTime = () => {
+      const now = new Date();
+      return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, -1);
+    };
     await prospect.click();
+    const requested = page.getByLabel("Buyer request time (local)");
+    expect(await requested.count()).toBe(1);
+    expect(await requested.inputValue()).toBe("");
+    await requested.fill(requestTime());
     await page.getByLabel("Approved recipient email").fill(customer);
     await page.getByLabel("Evidence of recipient permission").fill("Buyer requested the offer through an introduction.");
     await page.getByLabel("The recipient agreed to receive this offer.").check();
@@ -209,20 +221,20 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(draft.body).toContain("Terms revision");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
-    await page.getByLabel("Google OAuth client ID").fill("fixture-client");
-    await page.getByLabel("Google OAuth client secret").fill("fixture-secret");
-    await page.getByRole("button", { name: "Connect Gmail", exact: true }).click();
-    await page.getByText("Gmail · Connected", { exact: true }).waitFor();
     expect(await (await post("/api/sales", { action: "send", id: draft.id, approved: true })).text()).toMatch(/mandate revision 2.*inbound/);
     expect(sends).toBe(0);
     await revise(2, true, false);
-    await prospect.click();
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages[0].state).toBe("sent");
     expect(sends).toBe(1);
     const gmailStatus = async () => (await (await actualFetch(`${origin}/api/connectors`)).json()).gmail;
     await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
+    await requested.fill(requestTime());
+    await page.getByLabel("Evidence of recipient permission").fill("Buyer requested a revised quote.");
+    await page.getByLabel("The recipient agreed to receive this offer.").press("Space");
+    await page.getByRole("button", { name: "Record revised quote request" }).click();
+    await expect.poll(async () => (await sales()).leads[0].consentAfter).toBe(draft.id);
     threadStatus = 401;
     await page.getByRole("button", { name: "Check replies now" }).click();
     await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor();
@@ -301,11 +313,18 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
     withFinance(finance => finance.saveBusinessIdentity(identity));
     expect((await capabilities()).invoice.state).toBe("manual");
+    const expired = new Database(path.join(home, "sales.db"));
+    try { expired.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(lead.id); }
+    finally { expired.close(); }
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByLabel("Invoice request time (local)").fill(requestTime());
+    await page.getByLabel("Evidence for this invoice email").fill("Please resend my invoice.");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages.at(-1).state).toBe("sent");
     expect(sends).toBe(2);
     expect(sentBodies[1]).toContain(invoice.invoiceId);
+    expect((await sales()).leads[0].messages.at(-1).permission).toMatchObject({ purpose: "invoice", proof: "Please resend my invoice." });
     expect((await post("/api/sales", { action: "draft-delivery", id: lead.id })).status).toBe(400);
     expect((await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id })).status).toBe(400);
     expect((await post("/api/payments/chief-of-staff", {
@@ -328,7 +347,8 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     try {
       duringRead = () => salesDb.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(invoice.id);
       const delivery = (await sales()).leads[0].messages.at(-1);
-      const blocked = await post("/api/sales", { action: "send", id: delivery.id, approved: true });
+      const blocked = await post("/api/sales", { action: "send", id: delivery.id, approved: true,
+        request: { purpose: "delivery", channel: "email", recipient: customer, sender: email, requestedAt: Date.now(), proof: "Send the report" } });
       expect(await blocked.text()).toMatch(/renewed agreement/);
       expect(sends).toBe(2);
       expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
@@ -337,6 +357,8 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       duringRead = undefined;
       salesDb.close();
     }
+    await page.getByLabel("Delivery request time (local)").fill(requestTime());
+    await page.getByLabel("Evidence for this delivery email").fill("Please email my report.");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
@@ -346,7 +368,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const secondLead = await (await post("/api/sales", { action: "add-lead", organization: "Second distributor",
       sourceUrl: "https://example.org/", evidence: "Fixture referral." })).json();
     const secondId = secondLead.lead.id;
-    expect((await post("/api/sales", { action: "qualify", id: secondId, email: "other@example.org",
+    expect((await post("/api/sales", { action: "qualify", requestedAt: Date.now(), id: secondId, email: "other@example.org",
       consent: "Requested our offer.", approved: true })).status).toBe(200);
     const secondDraft = await (await post("/api/sales", { action: "draft", id: secondId })).json();
     expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
@@ -366,7 +388,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const thirdLead = await (await post("/api/sales", { action: "add-lead", organization: "Third distributor",
       sourceUrl: "https://example.com/", evidence: "Fixture referral." })).json();
     const thirdId = thirdLead.lead.id;
-    expect((await post("/api/sales", { action: "qualify", id: thirdId, email: "third@example.com",
+    expect((await post("/api/sales", { action: "qualify", requestedAt: Date.now(), id: thirdId, email: "third@example.com",
       consent: "Requested our offer.", approved: true })).status).toBe(200);
     const thirdDraft = await (await post("/api/sales", { action: "draft", id: thirdId })).json();
     sendStatus = 403;

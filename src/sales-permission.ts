@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { commercialMailAddressKey } from "./sales-retention.js";
-import { withSales } from "./sales-store.js";
+import { salesDate, withSales } from "./sales-store.js";
 
 export function withdrawn(text: string) {
   return /\b(?:unsubscribe|opt[ -]?out|stop (?:emailing|contacting|sending)|(?:do not|don['’]t) (?:contact|email|message)|not interested|remove me|no more emails)\b|^\s*(?:please\s+)?stop[.!\s]*$/im.test(text);
@@ -37,4 +37,18 @@ export function withdrawPermission(contact: { leadId: string; email: string }) {
     }
     suppressContact(db, contact.email, Date.now());
   }).immediate());
+}
+
+export function permissionTiming(requestedAt: unknown, expiry?: unknown) {
+  const now = Date.now();
+  if (typeof requestedAt !== "number" || !Number.isSafeInteger(requestedAt) || requestedAt <= 0 || requestedAt > now) {
+    throw new Error("Record when the buyer gave permission.");
+  }
+  let expiresAt = requestedAt + 30 * 86_400_000;
+  if (expiry !== undefined && expiry !== "") {
+    const value = salesDate(expiry, "permission expiry date");
+    expiresAt = Math.min(expiresAt, Date.parse(value) + 86_400_000);
+  }
+  if (expiresAt <= now) throw new Error("The recipient's permission has expired.");
+  return { requestedAt, expiresAt };
 }

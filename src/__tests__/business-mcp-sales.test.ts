@@ -23,7 +23,7 @@ import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "..
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { tools } from "./fixtures/business-tools.js";
 
-it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
+it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -42,9 +42,11 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     { title: "Duplicate result", url: "https://example.net/source" },
   ] };
   let threadOffline = false;
+  let backlog = false;
   let inboxes = 0;
   let inboxLists = 0;
   let sends = 0;
+  let threadRead = false;
   let revokeOnSend: (() => void) | undefined;
   let email = "";
   let signedId = "";
@@ -88,7 +90,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     });
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
     if (request.method === "tools/list") {
-      revokeOnSend?.();
+      if (threadRead || !received) revokeOnSend?.();
+      threadRead = false;
       return response({ tools });
     }
     expect(request.method).toBe("tools/call");
@@ -122,11 +125,17 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     }
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
+      if (backlog) {
+        if (threadOffline) throw new Error("Inbox offline");
+        if (args.page_token !== "older") return result({ messages: [inbound()], next_page_token: "older" });
+        return result({ messages: repeatReplies });
+      }
       return result({ messages: receivedMessages().slice(-args.limit) });
     }
     if (name === "AGENT_MAIL_GET_THREAD") {
       if (threadOffline) throw new Error("Fixture outage");
-      return result({ messages: receivedMessages().slice(-args.limit) });
+      threadRead = Boolean(revokeOnSend);
+      return result({ messages: receivedMessages().filter(item => item.thread_id === args.thread_id).slice(-args.limit) });
     }
     if (name === "AGENT_MAIL_GET_MESSAGE") return result(args.message_id === inbound().message_id
       ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
@@ -272,8 +281,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     expect(lead.stage).toBe("found");
     expect(lead.enquiry.from).toBe(customer);
     expect(current.leads.filter((item: { enquiry: unknown }) => item.enquiry)).toHaveLength(1);
-    expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
-    expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
+    expect((await post({ action: "qualify", requestedAt: Date.parse(firstAt), id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
+    expect((await post({ action: "qualify", requestedAt: Date.parse(firstAt), id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
     const draft = await (await post({ action: "draft", id: lead.id })).json();
     if (mode !== "legacy") revise({});
     if (mode === "unverified") {
@@ -287,10 +296,22 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
+    if (mode === "recovery") {
+      threadOffline = backlog = true;
+      expect((await post({ action: "check-replies" })).status).toBe(400);
+      threadOffline = false;
+      repeatReplies.push({ ...inbound(), message_id: "<withdraw@example.net>", thread_id: "another-thread", extracted_text: "STOP" });
+      const send = () => post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect((await send()).status).toBe(400);
+      expect(sends).toBe(0);
+      expect((await send()).status).toBe(400);
+      expect(sends).toBe(0);
+      expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)).toMatchObject({ stage: "declined" });
+      expect((await state()).business).toMatchObject({ reservedMills: 2008, pending: null });
+      return;
+    }
     if (mode === "withdrawal" || mode === "opt-out") {
-      let sessions = 0;
       revokeOnSend = () => {
-        if (++sessions !== 2) return;
         if (mode === "withdrawal") closeSalesLead(lead.id);
         else recordBusinessInbound("second-team@example.org", {
           id: "withdrawn", threadId: "another-thread", from: customer,
@@ -316,9 +337,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
       expect((await state()).experiments[0].offers).toBe(0);
       revise({});
       const beforeSend = (await state()).business.reservedMills;
-      let sessions = 0;
       revokeOnSend = () => {
-        if (++sessions !== 2) return;
         revokeOnSend = undefined;
         revise({ agentMail: false });
       };
@@ -532,9 +551,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
     const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
     const oldTerms = `Terms revision ${oldRevision}\n${oldPolicy}`;
-    let renewalSessions = 0;
     revokeOnSend = () => {
-      if (++renewalSessions !== 2) return;
       revokeOnSend = undefined;
       const archived = new Database(path.join(home, "sales.db"));
       try {
@@ -570,7 +587,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
     expect(salesOrderHistory()).toHaveLength(2);
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
-      evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
+      evidence: "Buyer confirmed correction.", nextUpdateOn: new Date().toISOString().slice(0, 10), followUpRequestedAt: Date.now(), followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,
@@ -662,9 +679,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "unverified"])("gates dis
       reference: third.invoiceId, maxSpend: 100 })).toThrow();
     const beforeReversalSends = sends;
     expect(await deliveryReady()).toBe(true);
-    let mailSessions = 0;
     revokeOnSend = () => {
-      if (++mailSessions !== 2) return;
       revokeOnSend = undefined;
       withFinance(finance => finance.reverse(third.invoiceId, "chief-of-staff", "Fixture reversal"));
     };

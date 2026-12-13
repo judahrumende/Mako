@@ -43,6 +43,7 @@ export type ResponsePermission = {
 export type SalesLead = Lead & { messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
 export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
+  followUpRequestedAt: number | null; followUpSender: string | null; followUpRecipient: string | null;
   evidence: string; minutes: number; nextUpdateOn: string | null; followUpPermission: string | null; recordedAt: number;
 };
 
@@ -306,6 +307,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!columns.some(column => column.name === "quoteCurrency")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteCurrency TEXT CHECK(quoteCurrency IN ('USD','AUD'))");
       if (!columns.some(column => column.name === "quoteVersion")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteVersion TEXT CHECK(quoteVersion IN ('standard','small','focused'))");
       if (!columns.some(column => column.name === "quoteExpiresAt")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteExpiresAt INTEGER");
+      const outcomeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_customer_outcomes)").all();
+      for (const [name, type] of [["followUpRequestedAt", "INTEGER"], ["followUpSender", "TEXT"], ["followUpRecipient", "TEXT"]]) {
+        if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
+      }
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
       if (!leadColumns.some(column => column.name === "consentSender")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentSender TEXT");

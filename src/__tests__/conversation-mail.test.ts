@@ -215,7 +215,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     ]));
     expect(requests).toHaveLength(8);
     const { lead } = addSalesLead({ organization: "Fixture customer", sourceUrl: "https://example.com/customer", evidence: "Owner referral." });
-    qualifySalesLead(lead.id, "customer@example.com", "Owner recorded permission.");
+    qualifySalesLead(lead.id, "customer@example.com", "Owner recorded permission.", { requestedAt: Date.now() }, "shared@example.com");
     const salesDraft = defaultSalesDraft(lead.id);
     expect(() => claimSalesMail(salesDraft.id, mailbox, false)).toThrow();
     const commercial = await submit("beta", "commercial");

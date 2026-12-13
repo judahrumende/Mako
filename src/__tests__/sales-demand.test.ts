@@ -22,7 +22,7 @@ afterEach(() => {
 function buyer(index: number) {
   const email = `buyer@buyer${index}.example`;
   const { lead } = addSalesLead({ organization: `Buyer ${index}`, sourceUrl: `https://buyer${index}.example`, evidence: "Requested a review." });
-  qualifySalesLead(lead.id, email, "Buyer requested this specific quote.");
+  qualifySalesLead(lead.id, email, "Buyer requested this specific quote.", { requestedAt: Date.now() }, "fixture-mail@example.net");
   recordDemandEvidence({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
     evidence: "An update is due this week and the buyer requested a priced review.", approved: true });
   return { id: lead.id, email };
@@ -40,7 +40,7 @@ it("does not count a superseded experiment quote as acceptance of a different re
   const { id, email } = buyer(1);
   sendQuote(id, 1);
   recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() });
-  qualifySalesLead(id, email, "Buyer requested a revised quote for AUD files.");
+  qualifySalesLead(id, email, "Buyer requested a revised quote for AUD files.", { requestedAt: Date.now() }, "fixture-mail@example.net");
   const draft = defaultSalesDraft(id, "AUD");
   claimSalesMail(draft.id, "fixture-mail@example.net", true);
   finishSalesMail(draft.id, { id: "sent-revised", threadId: "thread-1" });

@@ -16,7 +16,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
-import { suppressContact, suppressed, withdrawn } from "./sales-permission.js";
+import { permissionTiming, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
@@ -97,33 +97,23 @@ function liveQuotePermission(lead: Lead, now = Date.now()) {
   return Boolean(lead.consentAt && lead.consentAt <= now && (lead.consentExpiresAt ?? lead.consentAt + 30 * 86_400_000) > now);
 }
 
-export function qualifySalesLead(id: string, email: unknown, consent: unknown, expiry?: unknown,
-  scope: Record<string, unknown> = {}, mailbox: string | null = null) {
+export function qualifySalesLead(id: string, email: unknown, consent: unknown, scope: Record<string, unknown>, mailbox: string) {
   const address = salesEmail(email);
   const evidence = salesText(consent, "evidence of the recipient's permission to receive this offer", 600);
   const now = Date.now();
-  const { basis = "request", purpose = "quote", channel = "email", requestedAt = now } = scope;
+  const { basis = "request", purpose = "quote", channel = "email", requestedAt, expiry } = scope;
   if (purpose !== "quote" || channel !== "email" ||
-      (basis !== "request" && !(basis === "referral" && scope.directOptIn === true && scope.requestedAt !== undefined))) {
+      (basis !== "request" && !(basis === "referral" && scope.directOptIn === true))) {
     throw new Error("Confirm the buyer directly requested this quote by email.");
   }
-  if (typeof requestedAt !== "number" || !Number.isSafeInteger(requestedAt) || requestedAt <= 0 || requestedAt > now) {
-    throw new Error("Record when the buyer gave permission.");
-  }
-  let expiresAt = requestedAt + 30 * 86_400_000;
-  if (expiry !== undefined && expiry !== "") {
-    const value = salesDate(expiry, "permission expiry date");
-    expiresAt = Math.min(expiresAt, Date.parse(value) + 86_400_000);
-  }
-  if (expiresAt <= now) throw new Error("The recipient's permission has expired.");
+  const { requestedAt: requestTime, expiresAt } = permissionTiming(requestedAt, expiry);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     const previous = lastSentMail(db, id);
-    const sender = scope.sender === undefined
-      ? enquiry?.account ?? previous?.account ?? lead.consentSender ?? mailbox
-      : salesEmail(scope.sender);
+    const sender = salesEmail(mailbox);
+    if (scope.sender !== undefined && salesEmail(scope.sender) !== sender) throw new Error("Use the connected sender mailbox.");
     if (enquiry && sender !== enquiry.account) throw new Error("Use the original mailbox for this enquiry.");
     if (suppressed(db, address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
@@ -133,13 +123,13 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {
       throw new Error("This recipient is already in the sales pipeline.");
     }
-    if (previous && (previous.account !== sender || requestedAt < (previous.sentAt ?? now) ||
+    if (previous && (previous.account !== sender || requestTime < (previous.sentAt ?? now) ||
         previous.id !== lead.consentAfter && evidence === lead.consent)) {
       throw new Error("Record fresh permission for this quote from the original mailbox.");
     }
     db.prepare(`UPDATE sales_leads SET stage='qualified', email=?, consent=?, consentAt=?, consentExpiresAt=?,
       consentSender=?, consentBasis=?, consentRequestedAt=?, consentAfter=? WHERE id=?`)
-      .run(address, evidence, now, expiresAt, sender, basis, requestedAt, previous?.id ?? null, id);
+      .run(address, evidence, now, expiresAt, sender, basis, requestTime, previous?.id ?? null, id);
     return requireLead(db, id);
   }).immediate());
 }
@@ -270,20 +260,26 @@ function lastSentMail(db: Database.Database, leadId: string) {
   return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1").get(leadId);
 }
 
-function responsePermission(db: Database.Database, lead: Lead, message: Exclude<Message, { kind: "unknown" }>, sender: string): ResponsePermission {
-  if (!lead.email || !lead.consent || !lead.consentAt || !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
-  if (lead.consentSender && lead.consentSender !== sender) throw new Error("Use the approved sender mailbox.");
+function responsePermission(db: Database.Database, lead: Lead, message: Exclude<Message, { kind: "unknown" }>, sender: string, request?: Record<string, unknown>): ResponsePermission {
+  if (!lead.email || !lead.consent || !lead.consentAt) throw new Error("Record current permission for this offer.");
+  if ((lead.consentSender ?? request?.sender) !== sender) throw new Error("Use the approved sender mailbox.");
   if (demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
   const scope = {
     messageId: message.id, sender, recipient: lead.email, channel: "email",
     expiresAt: lead.consentExpiresAt ?? lead.consentAt + 30 * 86_400_000,
   } as const;
+  if (!request && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
   if (message.orderId) {
     const order = orderHistory(db, lead.id).find(row => row.orderId === message.orderId);
     if (!order) throw new Error("Check the buyer's original order.");
-    return { ...scope, purpose: message.kind === "quote" ? "renewal" : message.kind,
-      basis: "order", proof: order.replyId, requestedAt: order.acceptedAt };
+    const purpose = message.kind === "quote" ? "renewal" : message.kind;
+    if (!request) return { ...scope, purpose, basis: "order", proof: order.replyId, requestedAt: order.acceptedAt };
+    const timing = permissionTiming(request.requestedAt, request.expiry);
+    if (timing.requestedAt < order.acceptedAt || request.purpose !== purpose || request.sender !== sender ||
+        request.recipient !== lead.email || request.channel !== "email") throw new Error("Confirm permission for this exact order response.");
+    return { ...scope, ...timing, purpose, basis: "request", proof: salesText(request.proof, "permission evidence", 600) };
   }
+  if (request) throw new Error("Record separate permission for the quote.");
   if (message.kind === "repeat") {
     const reply = db.prepare<[string | null, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?").get(message.replyId, lead.id);
     if (!reply) throw new Error("Check the buyer's repeat request.");
@@ -293,7 +289,7 @@ function responsePermission(db: Database.Database, lead: Lead, message: Exclude<
   return { ...scope, purpose: "quote", basis: lead.consentBasis, proof: lead.consent, requestedAt: lead.consentRequestedAt };
 }
 
-export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
+export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD", request?: Record<string, unknown>) {
   if (!approved) throw new Error("Approve the exact message and recipient before sending.");
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
@@ -308,7 +304,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
     const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, lead, message) };
     requireSalesContact(contact);
-    const permission = responsePermission(db, lead, message, account);
+    const permission = responsePermission(db, lead, message, account, request);
     if (!message.orderId && !message.repeatOffer) {
       if (lead.consentAfter !== (prior?.id ?? null)) throw new Error("Record fresh permission for this quote.");
       const demand = demandStore(db);
@@ -346,7 +342,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
             current.consentAfter !== lead.consentAfter ||
             current.consent !== lead.consent || current.consentSender !== lead.consentSender ||
             current.consentBasis !== lead.consentBasis || current.consentRequestedAt !== lead.consentRequestedAt ||
-            current.consentExpiresAt !== lead.consentExpiresAt || !liveQuotePermission(current) ||
+            current.consentExpiresAt !== lead.consentExpiresAt || permission.requestedAt > Date.now() || permission.expiresAt <= Date.now() ||
             demandStore(db).organizationSuppressed(lead.id)) return false;
         const sending = db.prepare<[string, string, number], Message>(
           "SELECT * FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
@@ -477,6 +473,15 @@ export function requiresCommercialMailReview(mailbox: string, recipient: string,
     `).all().some(row => commercialMailAddressKey(row.email) === commercialMailAddressKey(recipient)));
 }
 
+function replayInbound(db: Database.Database, id: string) {
+  const saved = db.prepare<[string, string], Pick<Inbound, "from" | "text" | "subject" | "receivedAt">>(`
+    SELECT "from",text,subject,receivedAt FROM sales_inbound WHERE id=?
+    UNION ALL SELECT "from",text,'',receivedAt FROM sales_replies WHERE id=? LIMIT 1`).get(id, id);
+  if (!saved) return false;
+  if (withdrawn(saved.text) || withdrawn(saved.subject)) suppressContact(db, salesEmail(saved.from), saved.receivedAt);
+  return true;
+}
+
 export function recordBusinessInbound(account: string, message: BusinessInbound) {
   let email: string;
   try { email = salesEmail(message.from); } catch { return; }
@@ -484,8 +489,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
   const target = withSales(db => db.transaction(() => {
     const optOut = withdrawn(message.text) || withdrawn(message.subject);
     if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
-        db.prepare("SELECT 1 FROM sales_inbound WHERE id=?").get(message.id) ||
-        db.prepare("SELECT 1 FROM sales_replies WHERE id=?").get(message.id)) return null;
+        replayInbound(db, message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
       SELECT m.leadId, MIN(m.sentAt) AS sentAt FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
       WHERE m.account=? AND m.threadId=? AND l.email=? AND m.state='sent' GROUP BY m.leadId
@@ -578,18 +582,21 @@ export function noteSalesThreadCheck(threadId: string) {
   withSales(db => db.prepare("INSERT OR REPLACE INTO sales_thread_checks VALUES (?,?)").run(threadId, Date.now()));
 }
 
-export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string }) {
+export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string }, mode: "all" | "withdrawals" = "all") {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
-    if (removedMessage(db, reply)) return false;
-    if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || salesEmail(reply.from) !== lead.email ||
+    if (removedMessage(db, reply) || replayInbound(db, reply.id)) return false;
+    if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || !reply.from ||
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const optOut = withdrawn(reply.text) || withdrawn(reply.subject ?? "");
+    if (mode === "withdrawals" && !optOut) return false;
+    const from = salesEmail(reply.from);
+    if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;
     const text = reply.text.trim() || (optOut ? reply.subject : "");
     const content = salesText(text && text.length > 7900 ? `${text.slice(0, 7900)}\n[Reply shortened. Review the full email in the original mailbox.]` : text, "reply", 8000);
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
       .run(reply.id, leadId, reply.from, content, reply.receivedAt).changes;
-    if (inserted) bindReplyQuote(db, { ...reply, leadId, text: content });
+    if (inserted && !optOut) bindReplyQuote(db, { ...reply, leadId, text: content });
     if (inserted && optOut) {
       suppressContact(db, lead.email, reply.receivedAt);
     }

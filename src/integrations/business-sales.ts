@@ -578,8 +578,9 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
-    await pollBusinessMail(lease, mailbox, cursor, record);
-    evidence?.record("verified");
+    const complete = await pollBusinessMail(lease, mailbox, cursor, record);
+    if (complete) evidence?.record("verified");
+    return complete && !s.cursor;
   } catch (error) {
     save(lease, { ...read(), pollError: true });
     throw error;
@@ -601,9 +602,10 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
     if (message) record(message);
   }
   const latest = read();
-  const next = typeof result.next_page_token === "string" && result.next_page_token ? text(result.next_page_token, 8192) : null;
+  const next = result.next_page_token == null || result.next_page_token === "" ? null : text(result.next_page_token, 8192);
   save(lease, { ...latest, pollError: false, cursor: next ? { ...cursor, pageToken: next } : null,
     receivedThrough: next ? latest.receivedThrough : new Date(date(cursor.before) - 1000).toISOString() });
+  return !next;
 }
 
 export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
