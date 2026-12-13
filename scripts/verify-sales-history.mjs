@@ -145,7 +145,9 @@ try {
     db.prepare("UPDATE sales_messages SET body='Legacy quote' WHERE id=?").run(oldDraft.id);
     await page.goto(`${origin}/work?view=sales&lead=${a}`);
     await panel.getByRole("button", { name: "Replace outdated draft" }).press("Enter");
-    await panel.getByText(/Terms revision/).waitFor();
+    const replacement = panel.getByText(/Terms revision/);
+    await replacement.waitFor();
+    assert.ok(await replacement.evaluate(node => node === document.activeElement), "Focus the replacement terms");
     assert.equal(await panel.getByText("Legacy quote").count(), 0);
     db.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(acceptance.orderId);
     await page.goto(`${origin}/work?view=sales&lead=${b}`);
