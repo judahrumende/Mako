@@ -155,12 +155,14 @@ try {
       const posted = page.waitForResponse(r => r.request().method() === "POST" && r.url() === `${origin}/api/sales`);
       await prepare.press("Enter");
       const { id } = await (await posted).json();
+      await other.getByText(new RegExp(`I accept quote ${id}`)).waitFor();
       claimSalesMail(id, "sales@example.org", true);
       finishSalesMail(id, { id: `sent-${change}`, threadId: "fixture-thread" });
       recordSalesReply(b, { id: change, from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${id}` });
       if (change === "revision") db.prepare("UPDATE sales_messages SET body=body || ' Old policy.' WHERE id=?").run(id);
       if (change === "expiry") db.prepare("UPDATE sales_messages SET quoteExpiresAt=? WHERE id=?").run(Date.now(), id);
-      await page.reload();
+      await page.locator("#sales-reload").click();
+      await other.getByText(`I accept quote ${id}`, { exact: true }).first().waitFor();
       if (change === "current") {
         await other.getByLabel("The buyer accepted these updated terms for this order.").check();
         await confirm.press("Enter");
