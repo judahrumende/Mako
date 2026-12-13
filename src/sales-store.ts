@@ -411,12 +411,19 @@ export function requireLead(db: Database.Database, id: string): Lead {
   return lead;
 }
 
+export function replyOnThread(db: Database.Database, replyId: string, message: Message) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_reply_threads'").get() &&
+    db.prepare("SELECT 1 FROM sales_reply_threads WHERE replyId=? AND account=? AND threadId=?")
+      .get(replyId, message.account, message.threadId);
+}
+
 export function salesDraftContext(db: Database.Database, id: string) {
   const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
   const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
   let blocker: "draft" | "reply" | null = null;
   if (latest?.state === "draft") blocker = "draft";
-  else if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
+  else if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) ||
+      reply.id === latest.replyId || !replyOnThread(db, reply.id, latest))) {
     blocker = "reply";
   }
   return { latest, reply, blocker };

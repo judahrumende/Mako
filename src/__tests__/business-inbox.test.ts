@@ -261,19 +261,20 @@ it("checks older threads for the buyer before dispatch, even outside the poll wi
   await salesService({ action: "send", id: first.id, approved: true });
   vi.setSystemTime(Date.now() + 60_000);
   await check();
-  const followUp = async (id: string) => {
-    recordSalesReply(first.leadId, { id, from: buyer, text: "Please quote again", receivedAt: Date.now() });
+  const followUp = async (id: string, threadId: string) => {
+    recordSalesReply(first.leadId, { id, from: buyer, text: "Please quote again", receivedAt: Date.now() },
+      { account: email, threadId, mode: "all" });
     await salesService({ action: "qualify", id: first.leadId, email: buyer, sender: email, approved: true,
       requestedAt: Date.now(), consent: `Buyer requested quote ${id}.` });
     await salesService({ action: "draft", id: first.leadId });
     return salesLeads()[0].messages.at(-1)!;
   };
-  const second = await followUp("second");
+  const second = await followUp("second", "original");
   claimSalesMail(second.id, email, true).beforeSend();
   finishSalesMail(second.id, { id: "newer", threadId: "current" });
   sent.push({ ...sent[0], message_id: "newer", thread_id: "current", text: second.body,
     labels: ["sent", `${second.id}@archipelago.local`] });
-  const next = await followUp("third");
+  const next = await followUp("third", "current");
   thread = [{ ...enquiry, thread_id: "current", message_id: "third", timestamp: new Date().toISOString() }];
   sent[0].labels = ["sent", `${first.id}@archipelago.local`, "complained"];
   await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow();

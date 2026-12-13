@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { threadOwner } from "./sales-permission.js";
-import { auditOfferVersions, digest, isSalesOrderId, orderHistory, readSales, requireLead, salesOffers, salesScope, withSales, type Message, type OfferTerms, type Reply, type SalesAcceptance } from "./sales-store.js";
+import { auditOfferVersions, digest, isSalesOrderId, orderHistory, readSales, replyOnThread, requireLead, salesOffers, salesScope, withSales, type Message, type OfferTerms, type Reply, type SalesAcceptance } from "./sales-store.js";
 import type { AuditVersion } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 
@@ -38,23 +38,27 @@ export function renewalBody(orderId: string, id: string, expiresOn: string, text
 
 function evidence(quote: Message, reply: Reply) {
   return digest(JSON.stringify([reply.leadId, quote.id, quote.subject, quote.body, quote.providerId, quote.sentAt,
-    quote.account, quote.threadId, quote.kind, quote.orderId, quote.quoteCurrency, quote.quoteVersion, quote.quoteExpiresAt,
+    quote.account, quote.threadId, quote.kind, quote.orderId,
     reply.id, reply.from, reply.text, reply.receivedAt]));
 }
 
 function deliveredQuote(db: Database.Database, reply: Reply) {
   const quoteId = /^I accept quote (\S+)$/.exec(reply.text)?.[1];
-  if (!quoteId || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_reply_threads'").get()) return;
-  const quote = db.prepare<[string, string, string, string, number], Message>(`
+  if (!quoteId || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_response_permissions'").get()) return;
+  const quote = db.prepare<[string, string, string, number], Message>(`
     SELECT m.* FROM sales_messages m
-    JOIN sales_reply_threads t ON t.replyId=? AND t.account=m.account AND t.threadId=m.threadId
     JOIN sales_response_permissions p ON p.messageId=m.id AND p.sender=m.account
     JOIN sales_leads l ON l.id=m.leadId AND l.email=p.recipient
     WHERE m.leadId=? AND m.id=? AND p.recipient=lower(?) AND m.kind IN ('quote','repeat')
       AND p.purpose=CASE WHEN m.orderId IS NULL THEN m.kind ELSE 'renewal' END
-      AND m.state='sent' AND ? BETWEEN m.sentAt AND m.quoteExpiresAt`)
-    .get(reply.id, reply.leadId, quoteId, reply.from, reply.receivedAt);
-  if (!quote?.account || !quote.threadId || !quote.providerId || quote.replyId === reply.id) return;
+      AND m.state='sent' AND m.sentAt<=?`)
+    .get(reply.leadId, quoteId, reply.from, reply.receivedAt);
+  if (!quote?.account || !quote.threadId || !quote.providerId || quote.replyId === reply.id ||
+      !replyOnThread(db, reply.id, quote)) return;
+  const validity = /\n\nQuote valid until (\d{4}-\d{2}-\d{2}) \(UTC\)\.[^\n]*\nI accept quote (\S+)\n\nTerms revision /.exec(quote.body);
+  if (!validity || validity[2] !== quote.id) return;
+  const expiresAt = Date.parse(validity[1]) + 86_400_000 - 1;
+  if (!(reply.receivedAt <= expiresAt) || quote.quoteExpiresAt !== null && quote.quoteExpiresAt !== expiresAt) return;
   const owner = threadOwner(db, quote.account, quote.threadId);
   if (owner.kind === "owned" && owner.leadId === reply.leadId) return quote;
 }

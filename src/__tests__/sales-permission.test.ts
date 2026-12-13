@@ -107,7 +107,8 @@ it("does not reconcile a Gmail timeout against another thread", async () => {
   const first = defaultSalesDraft(id);
   claimSalesMail(first.id, sender, true).beforeSend();
   finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
-  recordSalesReply(id, { id: "new", from: email, text: "Please quote in AUD", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "new", from: email, text: "Please quote in AUD", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
   await salesService({ ...grant(), id, consent: "Buyer asked for AUD." });
   const next = defaultSalesDraft(id, "AUD");
   claimSalesMail(next.id, sender, true).beforeSend();
@@ -136,7 +137,8 @@ it.each([
   const first = defaultSalesDraft(id);
   claimSalesMail(first.id, sender, true).beforeSend();
   finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
-  recordSalesReply(id, { id: "new", from: recipient, text: "Please quote in AUD", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "new", from: recipient, text: "Please quote in AUD", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
   await salesService({ ...grant(), id, email: recipient, consent: "Buyer asked for AUD." });
   const next = defaultSalesDraft(id, "AUD");
   const receivedAt = Date.now();
@@ -222,7 +224,8 @@ it("requires a fresh quote permission after an unrelated reply and rechecks it d
   const draft = defaultSalesDraft(id);
   claimSalesMail(draft.id, sender, true).beforeSend();
   finishSalesMail(draft.id, { id: "receipt", threadId: "thread" });
-  recordSalesReply(id, { id: "support", from: email, text: "Where is your privacy policy?", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "support", from: email, text: "Where is your privacy policy?", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
   const next = defaultSalesDraft(id);
   expect(() => claimSalesMail(next.id, sender, true)).toThrow(/permission/);
   await salesService({ ...grant(), id, consent: "Buyer requested a new quote by phone." });

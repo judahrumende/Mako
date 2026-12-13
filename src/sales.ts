@@ -21,7 +21,7 @@ import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwne
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
-  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, latestEnquiry, type Lead, type Message, type Reply,
+  salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, latestEnquiry, replyOnThread, type Lead, type Message, type Reply,
   type OfferTerms, type SalesLead, type ResponsePermission, type MailNotice,
 } from "./sales-store.js";
 export {
@@ -290,7 +290,10 @@ function responsePermission(db: Database.Database, lead: Lead, message: Exclude<
   if (message.kind === "repeat") {
     if (request) throw new Error("Use the recorded repeat request.");
     const reply = db.prepare<[string | null, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?").get(message.replyId, lead.id);
-    if (!reply || reply.from.toLowerCase() !== lead.email) throw new Error("Check the buyer's repeat request.");
+    const prior = lastSentMail(db, lead.id);
+    if (!reply || reply.from.toLowerCase() !== lead.email || !prior || !replyOnThread(db, reply.id, prior)) {
+      throw new Error("Check the buyer's repeat request.");
+    }
     return { ...scope, ...permissionTiming(reply.receivedAt), purpose: "repeat", basis: "reply", proof: reply.id };
   }
   if (!request && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
@@ -387,7 +390,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
         if (sending.kind === "repeat") {
           const reply = db.prepare("SELECT 1 FROM sales_replies WHERE id=? AND leadId=? AND receivedAt=? AND lower(\"from\")=?")
             .get(permission.proof, lead.id, permission.requestedAt, permission.recipient);
-          if (!reply) return false;
+          if (!reply || !replyOnThread(db, permission.proof, sending)) return false;
         }
         return true;
       });

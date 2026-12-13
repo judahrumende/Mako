@@ -43,7 +43,7 @@ it("does not count a superseded experiment quote as acceptance of a different re
   restartSalesDemandTest({ hypothesis: "Test an audit", approved: true });
   const { id, email } = buyer(1);
   sendQuote(id, 1);
-  recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() }, conversation("thread-1"));
   qualifySalesLead(id, email, "Buyer requested a revised quote for AUD files.", { requestedAt: Date.now() }, "fixture-mail@example.net");
   const draft = defaultSalesDraft(id, "AUD");
   claimSalesMail(draft.id, "fixture-mail@example.net", true);

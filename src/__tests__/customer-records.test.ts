@@ -1052,7 +1052,7 @@ async function returningBuyer() {
   try { db.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(leadId); }
   finally { db.close(); }
   const reply = { id: "next", from: actor.email, text: "Please email a quote for next month.", receivedAt: Date.now() };
-  recordSalesReply(leadId, reply);
+  recordSalesReply(leadId, reply, conversation("thread-returning"));
   await salesService({ action: "draft-repeat", id: leadId, offer: "audit", approved: true });
   return { actor, leadId, reply, repeat: salesLead(leadId).messages[2] };
 }
