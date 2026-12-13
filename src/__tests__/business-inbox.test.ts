@@ -359,7 +359,7 @@ it.each([{ from: undefined }, { to: undefined }, { text: undefined }, { subject:
     expect(sent).toHaveLength(1);
   });
 
-it.each(["bounced", "complained"])("records an exact %s after an incomplete receipt without confirming delivery", async label => {
+it.each(["bounced", "complained"])("records a %s label after an incomplete receipt without confirming delivery", async label => {
   const { id } = await draft();
   receipt = { to: ["stranger@example.org"] };
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
@@ -369,8 +369,14 @@ it.each(["bounced", "complained"])("records an exact %s after an incomplete rece
   await expect(reconcile()).rejects.toThrow();
   expect(salesLeads()[0].notices).toEqual([]);
   sent[0].to = [buyer];
-  await expect(reconcile()).rejects.toThrow();
-  await expect(reconcile()).rejects.toThrow();
+  if (label === "complained") {
+    vi.setSystemTime(Date.now() + 60_000);
+    await check();
+    await check();
+  } else {
+    await expect(reconcile()).rejects.toThrow();
+    await expect(reconcile()).rejects.toThrow();
+  }
   expect(salesLeads()[0]).toMatchObject({
     stage: label === "complained" ? "declined" : "qualified",
     notices: [{ id: "receipt", kind: label === "complained" ? "complaint" : "bounce" }],
@@ -379,5 +385,6 @@ it.each(["bounced", "complained"])("records an exact %s after an incomplete rece
   await expect(reconcile()).rejects.toThrow();
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
   expect(salesLeads()[0].messages).toMatchObject([{ state: "unconfirmed" }]);
+  expect(await salesService()).toMatchObject({ business: { reservedMills: 2002, pending: { mills: 2 } } });
   expect(sent).toHaveLength(1);
 });

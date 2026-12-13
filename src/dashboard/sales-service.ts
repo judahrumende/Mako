@@ -162,7 +162,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   const participants = new Map<string, string>();
   if (account.kind === "mcp") {
     requireBusinessSendBudget();
-    const current = await checkBusinessMail(lease, true, message => recordBusinessInbound(account.email, message));
+    const current = await checkBusinessMail(lease, true, message => recordBusinessInbound(account.email, message), messageId);
     if (!current) throw new Error("Finish checking the business inbox for withdrawals before sending.");
     const thread = salesMailThread(messageId);
     if (thread) await readBusinessThread(lease, thread, message => {

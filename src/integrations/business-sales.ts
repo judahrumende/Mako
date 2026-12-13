@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { mailNotice, withdrawn } from "../sales-permission.js";
+import { commercialMailAddressKey } from "../sales-retention.js";
 import { billingDigest, checkBillingScope } from "../state/billing-identity.js";
 import { publicSource, readSales, salesEmail, withSales, type Inbound, type MailNotice } from "../sales-store.js";
 import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, currentBusinessExecution, inboxExecutionCharge, recoverBusinessKey,
@@ -928,7 +929,7 @@ function inbound(item: Record<string, unknown>, mailbox: Mailbox): BusinessInbou
     subject: subject.slice(0, 150), text: content.slice(0, 7900), receivedAt: date(item.timestamp) };
 }
 
-export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {
+export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void, draftId?: string) {
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
   requireChiefDispatch("agentMail");
@@ -937,8 +938,8 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
-    const complete = await pollBusinessMail(lease, mailbox, cursor, record);
-    await recheckSentMessage(lease, mailbox, s.lastReceiptCheck, record);
+    const complete = await pollBusinessMail(lease, mailbox, cursor, record)
+      .finally(() => recheckSentMessages(lease, mailbox, s.lastReceiptCheck, record, draftId));
     if (complete) evidence?.record("verified");
     return complete && !s.cursor;
   } catch (error) {
@@ -947,19 +948,43 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   }
 }
 
-async function recheckSentMessage(lease: SalesLease, mailbox: Mailbox, after: string | undefined, record: (message: BusinessInbound) => void) {
-  const sent = readSales(db => db.prepare<[string, string], { id: string; providerId: string; threadId: string }>(`
-    SELECT id,providerId,threadId FROM sales_messages
-    WHERE account=? AND state='sent' AND providerId IS NOT NULL
-    ORDER BY id<=?, id LIMIT 1`).get(mailbox.email, after ?? ""));
-  if (!sent) return;
-  save(lease, { ...read(), lastReceiptCheck: sent.id });
-  const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: sent.providerId }));
-  if (full.message_id !== sent.providerId || full.thread_id !== sent.threadId || !Array.isArray(full.labels) || !full.labels.includes("sent")) {
-    throw new Error("Cannot verify the original business message.");
+type PriorMail = { id: string; providerId: string | null; threadId: string | null; recipient: string; subject: string; body: string };
+
+async function recheckSentMessages(lease: SalesLease, mailbox: Mailbox, after: string | undefined,
+  record: (message: BusinessInbound) => void, draftId?: string) {
+  const limit = 5;
+  const history = readSales(db => {
+    const query = `SELECT m.id,m.providerId,m.threadId,l.email AS recipient,m.subject,m.body
+      FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
+      WHERE m.account=? AND m.state IN ('sent','sending','unconfirmed')`;
+    if (!draftId) return db.prepare<[string, string], PriorMail>(
+      `${query} ORDER BY m.id<=?, m.id LIMIT 1`).all(mailbox.email, after ?? "");
+    const buyer = db.prepare<[string], { email: string }>(`SELECT l.email FROM sales_messages m
+      JOIN sales_leads l ON l.id=m.leadId WHERE m.id=? AND m.state='draft'`).get(draftId);
+    if (!buyer?.email) throw new Error("Review the draft and original recipient before sending.");
+    db.function("mail_key", commercialMailAddressKey);
+    return db.prepare<[string, string, number], PriorMail>(`${query} AND mail_key(l.email)=? LIMIT ?`)
+      .all(mailbox.email, commercialMailAddressKey(buyer.email), limit + 1);
+  }) ?? [];
+  if (history.length > limit) throw new Error("Review the buyer's message history before sending. Too many receipts to verify.");
+  for (const sent of history) {
+    if (!draftId) save(lease, { ...read(), lastReceiptCheck: sent.id });
+    const outgoing = { to: sent.recipient, subject: sent.subject, body: sent.body,
+      messageId: `${sent.id}@archipelago.local`, threadId: sent.threadId ?? undefined };
+    if (!sent.providerId) {
+      if (draftId) throw new Error("Check the unconfirmed message before sending.");
+      await lookupReceipt(lease, mailbox, outgoing, record, "work");
+      continue;
+    }
+    const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: sent.providerId }));
+    if (full.message_id !== sent.providerId || !sent.threadId || full.thread_id !== sent.threadId ||
+        !Array.isArray(full.labels) || !full.labels.includes("sent")) throw new Error("Cannot verify the original business message.");
+    const message = inbound(full, mailbox);
+    if (message) record(message);
+    if (draftId && (message || !matchesReceipt(full, mailbox, outgoing))) {
+      throw new Error("Review the original business message before further contact.");
+    }
   }
-  const message = inbound(full, mailbox);
-  if (message) record(message);
 }
 
 async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: NonNullable<Settings["cursor"]>, record: (message: BusinessInbound) => void) {
@@ -969,18 +994,33 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
   }));
   if (!Array.isArray(result.messages) || result.messages.length > 5) throw new Error("Invalid business inbox page.");
   requireInbox(result, mailbox);
+  let invalid = false;
   for (const value of result.messages) {
-    const item = object(value);
-    requireInbox(item, mailbox);
-    const id = text(item.message_id);
-    const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
-    if (full.message_id !== id || item.thread_id !== undefined && full.thread_id !== item.thread_id ||
-        !Array.isArray(full.labels) || !full.labels.includes("received") && !full.labels.includes("sent")) {
-      throw new Error("Cannot verify the received business message.");
+    let item, id;
+    try {
+      item = object(value);
+      requireInbox(item, mailbox);
+      id = text(item.message_id);
+    } catch {
+      invalid = true;
+      continue;
     }
-    const message = inbound(full, mailbox);
+    const data = await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id });
+    let message;
+    try {
+      const full = object(data);
+      if (full.message_id !== id || item.thread_id !== undefined && full.thread_id !== item.thread_id ||
+          !Array.isArray(full.labels) || !full.labels.includes("received") && !full.labels.includes("sent")) {
+        throw new Error("Cannot verify the received business message.");
+      }
+      message = inbound(full, mailbox);
+    } catch {
+      invalid = true;
+      continue;
+    }
     if (message) record(message);
   }
+  if (invalid) throw new Error("Cannot verify the received business message.");
   const latest = read();
   const next = result.next_page_token == null || result.next_page_token === "" ? null : text(result.next_page_token, 8192);
   save(lease, { ...latest, pollError: false, cursor: next ? { ...cursor, pageToken: next } : null,
@@ -988,18 +1028,17 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
   return !next;
 }
 
-export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, record: (message: BusinessInbound) => void) {
-  const mailbox = activeMailbox();
-  const evidence = businessEvidence(mailbox.id);
+async function lookupReceipt(lease: SalesLease, mailbox: Mailbox, input: Outgoing, record: (message: BusinessInbound) => void,
+  purpose: "work" | "reconcile") {
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
-  }, "reconcile"));
+  }, purpose));
   requireInbox(result, mailbox);
   if (!Array.isArray(result.messages) || result.messages.length !== 1 || result.next_page_token) return null;
   const candidate = object(result.messages[0]);
   requireInbox(candidate, mailbox);
   const id = text(candidate.message_id);
-  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
+  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, purpose));
   const failure = ["complained", "bounced"].find(label => Array.isArray(item.labels) && item.labels.includes(label));
   if (item.message_id !== id || candidate.thread_id !== undefined && candidate.thread_id !== item.thread_id ||
       !matchesReceipt(item, mailbox, input, failure) || !matchesReceipt({ ...item, ...candidate }, mailbox, input, failure)) return null;
@@ -1008,7 +1047,14 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, re
     if (message?.failedRecipient) record({ ...message, failedDraftId: input.messageId.split("@")[0] });
     return null;
   }
-  const receipt = { id, threadId: text(item.thread_id) };
+  return { id, threadId: text(item.thread_id) };
+}
+
+export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, record: (message: BusinessInbound) => void) {
+  const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
+  const receipt = await lookupReceipt(lease, mailbox, input, record, "reconcile");
+  if (!receipt) return null;
   evidence?.record("verified", "Mail request");
   const pending = read().pending;
   if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
