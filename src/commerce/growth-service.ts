@@ -133,6 +133,12 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       verified: prior ? prior.verified && entry.verified : entry.verified,
     });
   }
+  const refundByReference = new Map(orders.map(order => {
+    if (bankReversedReferences.has(order.invoiceId)) return [order.invoiceId, order.amountCents] as const;
+    const refund = cardRefunds.get(order.invoiceId);
+    if (!refund) return [order.invoiceId, 0] as const;
+    return [order.invoiceId, refund.verified ? Math.max(0, -refund.signedCents) : null] as const;
+  }));
   const reconciled = capital.reconciled;
   const outcomes = salesCustomerReview();
   const latestOutcomes = new Map(outcomes.map(outcome => [outcome.orderId, outcome]));
@@ -177,7 +183,13 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     return { sourceId, agentId: agent.agent, jobId: charge.jobId, provider: charge.provider,
       costNanos: charge.costNanos, ...charges?.expected.get(sourceId) };
   }));
-  const acceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
+  const activeAcceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
+  const acceptedHistory = growthAccounting(db).acceptanceHistory().flatMap(sale => {
+    const order = orders.find(candidate => candidate.invoiceId === sale.reference);
+    return order ? [{ ...sale, amountCents: order.amountCents }] : [];
+  });
+  const groupedAcceptedHistory = groupServiceBuyers(acceptedHistory, orders);
+  const acceptedHistoryByReference = new Map(groupedAcceptedHistory.map(sale => [sale.reference, sale]));
   const firstAccepted = new Map<string, string>();
   for (const sale of [...sales].sort((a, b) => a.acceptedAt - b.acceptedAt || a.reference.localeCompare(b.reference))) {
     if (!firstAccepted.has(sale.customerId)) firstAccepted.set(sale.customerId, sale.reference);
@@ -187,22 +199,31 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const dueRenewals = new Map<string, boolean>();
   for (const order of orders) {
     const outcome = latestOutcomes.get(order.id);
-    const acceptance = acceptedByReference.get(order.invoiceId);
+    const acceptance = activeAcceptedByReference.get(order.invoiceId);
     if (!acceptance || !outcome?.nextUpdateOn || outcome.nextUpdateOn > today) continue;
     const key = `${acceptance.customerId}:${outcome.nextUpdateOn.slice(0, 7)}`;
     const renewed = orders.some(other => {
-      const sale = acceptedByReference.get(other.invoiceId);
+      const sale = activeAcceptedByReference.get(other.invoiceId);
       return other.id !== order.id && sale?.customerId === acceptance.customerId && sale.acceptedAt > acceptance.acceptedAt;
     });
     dueRenewals.set(key, Boolean(dueRenewals.get(key) || renewed));
   }
   const economics = orders.map(order => {
-    const sale = acceptedByReference.get(order.invoiceId);
+    const sale = acceptedHistoryByReference.get(order.invoiceId);
+    const activeSale = activeAcceptedByReference.get(order.invoiceId);
     const { directCost = 0, labor = 0, worker } = costs.get(order.invoiceId) ?? {};
-    return { reference: order.invoiceId, agentId: worker?.agentId ?? chief, customerId: sale?.customerId ?? null,
-      experimentId: attribution.get(order.id) ?? null, acceptedCents: sale?.amountCents ?? 0,
+    const recordedRefund = refundByReference.get(order.invoiceId);
+    const refundCents = recordedRefund === undefined ? 0 : recordedRefund;
+    const gstCents = !sale ? 0
+      : capital.missingTax.includes(order.invoiceId) ? null
+      : activeSale ? activeSale.gstCents ?? null
+      : refundCents === order.amountCents ? 0 : null;
+    return { reference: order.invoiceId, agentId: worker?.agentId ?? chief, customerId: activeSale?.customerId ?? null,
+      experimentId: attribution.get(order.id) ?? null, acceptedCents: activeSale?.amountCents ?? 0,
+      hasAcceptedHistory: Boolean(sale), refundCents, gstCents,
       directCostCents: directCost, attributedLaborCents: labor, ownerMinutes: ownerMinutes.get(order.id) ?? 0,
-      contributionBeforeSharedCostsCents: (sale?.amountCents ?? 0) - (sale?.gstCents ?? 0) - directCost - labor };
+      contributionBeforeSharedCostsCents: refundCents === null || gstCents === null ? null
+        : (sale?.amountCents ?? 0) - (sale ? refundCents : 0) - gstCents - directCost - labor };
   });
   const experimentEconomics = experiments.map(test => {
     const records = economics.filter(order => order.experimentId === test.id);
@@ -210,6 +231,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     const acquiredCustomers = new Set(records.flatMap(order =>
       order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : []));
     const acceptedSales = records.filter(order => order.customerId !== null);
+    const hasAcceptedHistory = records.some(order => order.hasAcceptedHistory);
     const repeatCounts = new Map<string, number>();
     for (const order of acceptedSales) {
       if (order.customerId) repeatCounts.set(order.customerId, (repeatCounts.get(order.customerId) ?? 0) + 1);
@@ -217,12 +239,9 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     const experimentOrders = orders.filter(order => attribution.get(order.id) === test.id);
     const refundOrders = experimentOrders.filter(order => bankReversedReferences.has(order.invoiceId) ||
       Boolean(cardRefunds.get(order.invoiceId)?.verified && cardRefunds.get(order.invoiceId)!.signedCents < 0));
-    const refundAmounts = experimentOrders.flatMap(order => {
-      if (bankReversedReferences.has(order.invoiceId)) return [order.amountCents];
-      const refund = cardRefunds.get(order.invoiceId);
-      if (!refund) return [];
-      if (!refund.verified) return [null];
-      return refund.signedCents < 0 ? [-refund.signedCents] : [];
+    const refundAmounts = experimentOrders.map(order => {
+      const recordedRefund = refundByReference.get(order.invoiceId);
+      return recordedRefund === undefined ? 0 : recordedRefund;
     });
     const refundsCents = refundAmounts.some(amount => amount === null) ? null
       : refundAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
@@ -231,13 +250,23 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     const toolFunding = experimentToolFunding(test, source, searchEligible);
     const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`)
       .reduce((sum, row) => sum + row.amountCents, 0);
-    const contributionBeforeSharedCostsCents = records.reduce((sum, row) =>
-      sum + row.contributionBeforeSharedCostsCents, 0) - acquisitionCents;
+    const taxComplete = records.every(row => row.gstCents !== null);
+    const contributionKnown = costsComplete && refundsCents !== null && taxComplete &&
+      records.every(row => row.contributionBeforeSharedCostsCents !== null);
+    const contributionBeforeSharedCostsCents = contributionKnown
+      ? records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) - acquisitionCents
+      : null;
     const recommendation = test.blocker
       ? { action: "stop" as const, reason: test.blocker }
+      : refundsCents === null
+        ? { action: "inconclusive" as const, reason: "Experiment refund evidence is incomplete." }
+        : !taxComplete
+          ? { action: "inconclusive" as const, reason: "Experiment GST allocation is unresolved." }
       : !costsComplete
         ? { action: "inconclusive" as const, reason: "Experiment costs are not fully reconciled." }
-        : acceptedSales.length === 0
+        : contributionBeforeSharedCostsCents === null
+          ? { action: "inconclusive" as const, reason: "Experiment contribution cannot be fully attributed." }
+        : !hasAcceptedHistory
           ? toolFunding === "available" || toolFunding === "free"
             ? { action: "continue" as const, reason: toolFunding === "free"
               ? "Continue the free pilot without paid business-tool spend."
@@ -284,12 +313,14 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const agentEconomics = [...new Set(economics.map(row => row.agentId))].map(agentId => {
     const records = economics.filter(row => row.agentId === agentId);
     return { agentId, acceptedCents: records.reduce((sum, row) => sum + row.acceptedCents, 0),
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) };
+      contributionBeforeSharedCostsCents: records.some(row => row.contributionBeforeSharedCostsCents === null) ? null :
+        records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) };
   });
   const customerEconomics = [...new Set(economics.flatMap(row => row.customerId ? [row.customerId] : []))].map(customerId => {
     const records = economics.filter(row => row.customerId === customerId);
     return { customerId, acceptedCents: records.reduce((sum, row) => sum + row.acceptedCents, 0),
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) };
+      contributionBeforeSharedCostsCents: records.some(row => row.contributionBeforeSharedCostsCents === null) ? null :
+        records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) };
   });
   const demandNextAction = !demand ? "Approve a bounded demand test with a reachable buyer."
     : !demand.conversations ? "Find a willing buyer or an authorized request before preparing a quote."

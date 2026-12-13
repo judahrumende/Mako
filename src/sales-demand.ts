@@ -101,7 +101,7 @@ export function demandReads(db: Database.Database) {
     const observationCounts = Object.fromEntries(db.prepare<[number], { kind: Observation["kind"]; count: number }>(
       "SELECT kind, COUNT(*) AS count FROM demand_observations WHERE experimentId=? GROUP BY kind").all(test.id)
       .map(row => [row.kind, row.count]));
-    const funnel = db.prepare<[number, number, number, number], {
+    const funnel = db.prepare<[number, number, number, number, number], {
       discoveredOrganizations: number; permissionedOrganizations: number; respondedOrganizations: number;
     }>(`
       WITH cohort AS (
@@ -114,12 +114,13 @@ export function demandReads(db: Database.Database) {
         (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN demand_observations d ON d.leadId=c.leadId
           WHERE d.experimentId=? AND d.kind IN ('research','buyer-request')) AS discoveredOrganizations,
         (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_messages m ON m.leadId=c.leadId
+          JOIN demand_quotes q ON q.messageId=m.id AND q.experimentId=?
           JOIN sales_response_permissions p ON p.messageId=m.id
           WHERE m.state='sent' AND m.kind='quote' AND m.orderId IS NULL AND p.purpose='quote'
             AND m.sentAt BETWEEN ? AND ? AND p.requestedAt<=m.sentAt AND p.expiresAt>m.sentAt)
           AS permissionedOrganizations,
         0 AS respondedOrganizations
-    `).get(test.id, test.id, test.startedAt, now);
+    `).get(test.id, test.id, test.id, test.startedAt, now);
     const anchoredReplies = db.prepare<[number, number, number, number], { organizationId: string; replyId: string; quoteId: string }>(`
       WITH cohort AS (
         SELECT DISTINCT d.leadId, COALESCE(a.organizationId,d.leadId) AS organizationId

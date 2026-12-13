@@ -204,16 +204,24 @@ it("counts only acquisition quote permission and replies anchored to a quote in 
       permissionedOrganizations: 2,
       respondedOrganizations: 1,
     });
+
+    recordDemandEvidence({ action: "close-demand-test", evidence: "The quote window ended.", approved: true });
+    restartSalesDemandTest({ hypothesis: "Test a separate quote cohort", channel: "introductions", freeOnly: true, approved: true });
+    withSales(db => db.prepare("UPDATE demand_quotes SET experimentId=2 WHERE messageId=?").run(unanchoredQuote.id));
+    const priorExperiment = growthService().experimentEconomics.find(test => test.id === 1);
+    expect(priorExperiment?.metrics.permissionedOrganizations).toBe(1);
   } finally {
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-it("projects only verified cash refunds linked to an experiment cohort", () => {
+it("projects only verified cash refunds linked to an experiment cohort", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-growth-refunds-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   try {
+    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review growth.", openRouterKey: "fixture-key" });
     restartSalesDemandTest({ hypothesis: "Verify actual refund evidence", channel: "introductions", freeOnly: true, approved: true });
     const customers = ["refund", "fee-only", "stale-refund"].map(name => {
       const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example`, evidence: "Owner verified the organization." });
@@ -269,7 +277,24 @@ it("projects only verified cash refunds linked to an experiment cohort", () => {
       for (const row of refs) finance.bindCardRoute(row);
       finance.settleCardBatch({ batchId: "growth-refund-capture", statementId: "capture-statement", amountCents: 89400,
         receivedAt: Date.now(), rows: refs });
-      finance.recordCardAdjustment({ reference: refs[0].reference, statementId: "verified-refund", refundCents: 5000,
+    });
+    const acceptedOrder = customers[0];
+    const activeOrderDb = new Database(path.join(directory, "bank-orders.db"));
+    try {
+      activeOrderDb.prepare("UPDATE bank_report_orders SET deliveryReceipt='fixture-delivery' WHERE id=?").run(acceptedOrder.orderId);
+    } finally { activeOrderDb.close(); }
+    growthService({ action: "accept", approved: true, id: acceptedOrder.orderId, customerId: "fixture-customer",
+      evidence: "Buyer accepted the verified report.", deliveryCostCents: 0, legacyGstCents: 0,
+      taxEvidence: "Verified GST-free invoice." });
+    growthService({ action: "reconcile", approved: true, evidence: "Verified fixture costs",
+      cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+    expect(growthService().experimentEconomics[0]).toMatchObject({
+      costs: { complete: true, contributionBeforeSharedCostsCents: 29600 },
+      recommendation: { action: "continue" },
+    });
+
+    withFinance(finance => {
+      finance.recordCardAdjustment({ reference: refs[0].reference, statementId: "verified-refund", refundCents: 29900,
         feeCents: 100, receivedAt: Date.now(), evidence: "Verified bank refund" });
       finance.recordCardAdjustment({ reference: refs[1].reference, statementId: "fee-only", refundCents: 0,
         feeCents: 250, receivedAt: Date.now(), evidence: "Verified bank fee adjustment" });
@@ -278,8 +303,25 @@ it("projects only verified cash refunds linked to an experiment cohort", () => {
     });
     expect(growthService().experimentEconomics[0].metrics).toMatchObject({
       refundedOrders: 2,
-      refundsCents: 8000,
+      refundsCents: 32900,
     });
+    expect(growthService().experimentEconomics[0]).toMatchObject({
+      metrics: { acceptedSales: 0, refundedOrders: 2, refundsCents: 32900 },
+      costs: { complete: true, contributionBeforeSharedCostsCents: -650 },
+      contributionBeforeSharedCostsCents: -650,
+      recommendation: { action: "revise" },
+    });
+
+    const pinnedTax = withFinanceDatabase(db => db.prepare<[], { reference: string; gstCents: number; evidence: string }>(
+      "SELECT reference,gstCents,evidence FROM growth_sale_tax WHERE reference=?").get(acceptedOrder.invoiceId));
+    withFinanceDatabase(db => db.prepare("DELETE FROM growth_sale_tax WHERE reference=?").run(acceptedOrder.invoiceId));
+    expect(growthService().experimentEconomics[0]).toMatchObject({
+      contributionBeforeSharedCostsCents: null,
+      recommendation: { action: "inconclusive", reason: "Experiment GST allocation is unresolved." },
+    });
+    if (pinnedTax) withFinanceDatabase(db => db.prepare("INSERT INTO growth_sale_tax (reference,gstCents,evidence) VALUES (?,?,?)")
+      .run(pinnedTax.reference, pinnedTax.gstCents, pinnedTax.evidence));
+
     withFinanceDatabase(db => {
       db.prepare("UPDATE bank_card_allocations SET verifiedAt=? WHERE reference=?")
         .run(Date.now() - 6 * 60_000, refs[2].reference);
@@ -288,6 +330,11 @@ it("projects only verified cash refunds linked to an experiment cohort", () => {
     expect(growthService().experimentEconomics[0].metrics).toMatchObject({
       refundedOrders: 1,
       refundsCents: null,
+    });
+    expect(growthService().experimentEconomics[0]).toMatchObject({
+      costs: { contributionBeforeSharedCostsCents: null },
+      contributionBeforeSharedCostsCents: null,
+      recommendation: { action: "inconclusive", reason: "Experiment refund evidence is incomplete." },
     });
   } finally {
     vi.unstubAllEnvs();
