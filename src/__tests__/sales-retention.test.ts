@@ -133,10 +133,21 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
       for (const prefix of ["| ", "  |", "| home | ", "| home \\| ", ":", "— ", "+1 ", "#"]) {
         examples.push([`${marker}${from}${newline}${prefix}backup: Bob${marker}`, true]);
       }
+      const start = `${marker}${from}${newline}`;
+      for (const cell of ["---", ":---", "---:", ":---:"]) {
+        examples.push([`${start}Reference${marker}${newline}| ${cell} |`, false]);
+        for (const [left, right] of [["| ", " |"], ["| ", ""], ["", " |"], ["", ""]]) {
+          examples.push(
+            [`${start}| Reference${marker}${newline}${left}${cell}${right}${newline}| Bob |`, false],
+            [`${start}Reference${marker} |${newline}${left}${cell}${right}`, false],
+            [`${start}| buyer | Bob${marker}${newline}${left}${cell} | ---${right}`, false],
+            [`${start}buyer | Bob${marker}${newline}${left}${cell} | ---:${right}`, false],
+          );
+        }
+      }
       examples.push(
+        [`${start}Reference${marker}${newline}---`, true],
         [`${marker}${from}${newline}| backup: Bob${marker} |  `, false],
-        [`${marker}${from}${newline}| buyer | Bob${marker}${newline}| --- | ---`, false],
-        [`${marker}${from}${newline}buyer | Bob${marker}${newline}:--- | ---:`, false],
         [`${marker}${from}${newline}| backup: Bob${marker}${newline}| --- | notes`, true],
         [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
         [`Copy (${marker}alpha@example.org,${newline}please reply${marker}) today.`, true],
