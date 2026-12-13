@@ -236,6 +236,13 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       CREATE TABLE IF NOT EXISTS sales_suppressed (
         email TEXT PRIMARY KEY, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_removals (
+        leadId TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, removedAt INTEGER NOT NULL,
+        counts TEXT NOT NULL, sourceHash TEXT NOT NULL, addressHash TEXT
+      );
+      CREATE TABLE IF NOT EXISTS sales_removed_threads (threadHash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sales_removed_messages (messageHash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS sales_removed_evidence (fingerprint TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sales_orders (
         orderId TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id),
         replyId TEXT NOT NULL REFERENCES sales_replies(id), offer TEXT NOT NULL CHECK(offer IN ('audit','monitoring')),
