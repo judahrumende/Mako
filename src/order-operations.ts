@@ -221,6 +221,15 @@ export function orderOperations(agent: string) {
   return {
     issue: (input: ReportOrderInput) => write(({ orders }) => orders.create(input)),
     list: async () => await read(orders => orders.list()) ?? [],
+    deliveredCatalog: (input: { orderId: string; recipient: string; inputFingerprint: string }) =>
+      read((orders, db) => {
+        const order = orders.get(input.orderId);
+        if (order?.state !== "delivered" || order.recipient !== input.recipient ||
+            order.catalog?.inputFingerprint !== input.inputFingerprint) return undefined;
+        return db.prepare<[string], { artifact: string }>(`
+          SELECT artifact FROM bank_report_orders WHERE id=? AND artifact=catalogArtifact
+        `).get(input.orderId)?.artifact;
+      }),
     async invoice(id: string) {
       const order = await read(orders => orders.get(id));
       if (!order) throw new Error("Issue the order before sharing its invoice.");

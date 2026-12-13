@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
+import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
+import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -107,6 +109,15 @@ function session(): Session | undefined {
   return { clientId, clientSecret, accessToken, refreshToken, expiresAt, email, check: observation };
 }
 
+function gmailEvidence(saved: Session) {
+  return connectionEvidence("gmail", saved.email, saved.clientId, saved.clientSecret, saved.accessToken, saved.refreshToken);
+}
+
+export function gmailHealth() {
+  const saved = session();
+  if (saved) return gmailEvidence(saved).status(saved.expiresAt <= Date.now());
+}
+
 export function mailStatus(): { connected: boolean; email: string | null } {
   try {
     const saved = session();
@@ -177,7 +188,7 @@ class GmailRequestError extends Error {
   }
 
   get accessRejected() {
-    return this.status === 401 || this.status === 403 || this.invalidGrant;
+    return accessRejected(this.status) || this.invalidGrant;
   }
 }
 
@@ -267,10 +278,12 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
       if (previous.email && previous.email.toLowerCase() !== profile.emailAddress.toLowerCase()) {
         throw new Error("Reconnect the same Gmail mailbox to keep your sales threads associated.");
       }
-      privateWrite(storage, JSON.stringify({
+      const saved: Session = {
         ...tokens, clientId: attempt.clientId, clientSecret: attempt.clientSecret, email: profile.emailAddress,
         check: { state: "connected", at: Date.now() },
-      } satisfies Session));
+      };
+      privateWrite(storage, JSON.stringify(saved));
+      gmailEvidence(saved).record("verified");
     });
     return finish("connected");
   } catch {
@@ -280,6 +293,7 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
 
 function failedMailCheck(saved: Session, error: unknown) {
   const rejected = error instanceof GmailRequestError && error.accessRejected;
+  gmailEvidence(saved).record(rejected ? "rejected" : "unavailable");
   privateWrite(storage, JSON.stringify({ ...saved, check: {
     state: rejected ? "expired" : "unavailable", at: Date.now(),
   } } satisfies Session));
@@ -307,6 +321,7 @@ export function checkMailConnection() {
         throw new Error("Gmail mailbox identity could not be confirmed.");
       }
       privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session));
+      gmailEvidence(current).record("verified");
     } catch (error) {
       failedMailCheck(current, error);
     }
@@ -333,6 +348,8 @@ async function requestSalesJson(saved: Session, url: string, init: RequestInit, 
   } catch (error) {
     if (error instanceof GmailRequestError && error.accessRejected) {
       await withCurrentMailSession(saved, current => failedMailCheck(current, error)).catch(() => undefined);
+    } else {
+      gmailEvidence(saved).record("unavailable");
     }
     throw error;
   }
@@ -423,6 +440,7 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   if (!gmailId(data.id) || !gmailId(data.threadId) || input.threadId && data.threadId !== input.threadId) {
     throw new Error("Unexpected Gmail send result.");
   }
+  gmailEvidence(saved).record("verified", "Mail send");
   return { id: data.id, threadId: data.threadId };
 }
 
@@ -546,6 +564,7 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
   try {
     const result = await read(saved, { Authorization: `Bearer ${saved.accessToken}` });
+    gmailEvidence(saved).record("verified");
     await withCurrentMailSession(saved, current =>
       privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session)));
     return { mailbox: saved.email.toLowerCase(), ...result };
@@ -557,24 +576,37 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
 }
 
-export function searchOrdinaryMail(query: string) {
+export type ReadPreview = { mailbox: string; historyId: string; from: string; text: string };
+
+export function searchOrdinaryMail(query: string, previews?: ReadonlyMap<string, ReadPreview>) {
   return readOrdinaryMail(async (saved, headers) => {
     const params = new URLSearchParams({ q: query, maxResults: "5" });
     const data = await requestSalesJson(saved, `${gmail}/threads?${params}`, { headers });
     const found = data.threads ?? (data.resultSizeEstimate === 0 ? [] : null);
     if (!Array.isArray(found)) throw new Error("Invalid Gmail search response.");
+    const allowUnidentified = canPreviewUnidentifiedMail();
     const threads = found.slice(0, 5).map(value => {
       const thread = object(value);
       if (!gmailId(thread.id)) throw new Error("Invalid Gmail thread reference.");
-      return { threadId: thread.id, snippet: typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "" };
+      const snippet = typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "";
+      if (allowUnidentified) return { threadId: thread.id, snippet };
+      const read = previews?.get(thread.id);
+      const allowed = read && read.mailbox === saved.email.toLowerCase() &&
+        read.historyId === thread.historyId && read.text.includes(snippet) &&
+        !requiresCommercialMailReview(saved.email, read.from, thread.id, read.text);
+      return { threadId: thread.id, snippet: allowed ? snippet : "" };
     });
-    return { threads, hasMore: typeof data.nextPageToken === "string" || found.length > threads.length };
+    const commercial = commercialThreads(saved.email, threads.map(item => item.threadId));
+    return { threads: threads.filter(item => !commercial?.has(item.threadId)),
+      hasMore: typeof data.nextPageToken === "string" || found.length > threads.length };
   });
 }
 
 export function readOrdinaryThread(threadId: string) {
   const url = threadUrl(threadId, "full");
   return readOrdinaryMail(async (saved, headers) => {
+    const restricted = "Use Sales for commercial correspondence.";
+    if (commercialThreads(saved.email, [threadId])?.has(threadId)) throw new OrdinaryMailAccessError(restricted);
     const data = await requestSalesJson(saved, url, { headers }, 1_000_000);
     const found = threadMessages(data, threadId);
     const messages = found.slice(-5).map(message => {
@@ -582,6 +614,10 @@ export function readOrdinaryThread(threadId: string) {
       const payload = object(message.payload);
       const text = plainText(payload, 1201);
       const preview = typeof message.snippet === "string" ? message.snippet.slice(0, 300) : "";
+      const content = ["to", "cc", "bcc", "subject"].map(name => header(payload, name)).concat(text, preview).join("\n");
+      if (requiresCommercialMailReview(saved.email, fromAddress(payload), threadId, content)) {
+        throw new OrdinaryMailAccessError(restricted);
+      }
       return {
         messageId: message.id, from: fromAddress(payload), subject: header(payload, "subject").slice(0, 300),
         receivedAt: typeof message.internalDate === "string" && /^\d{1,15}$/.test(message.internalDate) ? Number(message.internalDate) : null,
@@ -589,7 +625,12 @@ export function readOrdinaryThread(threadId: string) {
         previewOnly: !text || text.length > 1200,
       };
     });
-    return { threadId, messages, omittedMessages: found.length - messages.length };
+    const latest = messages.at(-1);
+    const preview: ReadPreview | undefined = latest?.from && latest.from.toLowerCase() !== saved.email.toLowerCase() &&
+      typeof data.historyId === "string" && /^\d{1,20}$/.test(data.historyId)
+      ? { mailbox: saved.email.toLowerCase(), historyId: data.historyId, from: latest.from, text: latest.text }
+      : undefined;
+    return { threadId, messages, omittedMessages: found.length - messages.length, preview };
   });
 }
 
@@ -597,7 +638,7 @@ export async function readSalesThread(threadId: string): Promise<SalesMessage[]>
   const url = threadUrl(threadId, "full");
   const saved = await access();
   const data = await requestSalesJson(saved, url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
-  return threadMessages(data, threadId).map(message => {
+  const messages = threadMessages(data, threadId).map(message => {
     const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
       ? Number(message.internalDate) : NaN;
     if (!gmailId(message.id) || !Number.isSafeInteger(receivedAt)) throw new Error("Invalid Gmail sales message.");
@@ -609,6 +650,8 @@ export async function readSalesThread(threadId: string): Promise<SalesMessage[]>
       text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
     };
   });
+  gmailEvidence(saved).record("verified");
+  return messages;
 }
 
 type SentMail = Pick<OutgoingMail, "to" | "subject" | "body" | "messageId">;
@@ -636,6 +679,7 @@ async function confirmMail(input: SentMail, saved: Session, ordinaryThread?: { t
       fromAddress(payload).toLowerCase() !== saved.email.toLowerCase() ||
       header(payload, "subject") !== input.subject ||
       normalize(plainText(payload, maxOutgoingText)) !== normalize(input.body)) return null;
+  gmailEvidence(saved).record("verified", "Mail request");
   return { id: response.id, threadId: response.threadId };
 }
 

@@ -14,7 +14,8 @@
   align-items: center;
   column-gap: 1rem;
 }
-.owner-home-title > :is(.ar-meta, a) { grid-column: 1 / -1; }
+.owner-home-title > :is(.ar-meta, a, .ar-details) { grid-column: 1 / -1; }
+.owner-home-title > .ar-details { max-width: 62ch; }
 .owner-home-operating .ac-status[data-state="unavailable"] .ac-mark { color: var(--ar-series-4); }
 .home-guide {
   display: grid;

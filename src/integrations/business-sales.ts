@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { businessMcpCall, businessMcpConnected, connectBusinessMcp, inboxExecutionCharge,
+import { publicSource } from "../sales-store.js";
+import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, inboxExecutionCharge,
   type BusinessMcpTool, type Execution } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
@@ -178,6 +180,13 @@ export function businessSalesStatus() {
     costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false };
 }
 
+export function businessInboxHealth(): ConnectionStatus | undefined {
+  const { mailbox, pollError } = read();
+  if (!mailbox) return;
+  const result = businessEvidence(mailbox.id)?.status(mailbox.expiresAt <= Date.now());
+  return result && pollError && result.state === "verified" ? { ...result, state: "unavailable" } : result;
+}
+
 export function configureBusinessSales(lease: SalesLease, input: { market: unknown; enabled: unknown; allowance: unknown; approved: unknown }) {
   if (!businessMcpConnected()) throw new Error("Connect business tools first.");
   if (typeof input.market !== "string" || !/^[\p{L}\p{N} .,'-]{1,80}$/u.test(input.market.trim()) ||
@@ -202,7 +211,7 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
     mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
-  const { data, chargeMills, execution } = await businessMcpCall(tool, args);
+  const { data, chargeMills, execution } = await businessMcpCall(tool, args, s.mailbox?.id);
   const latest = read();
   if (execution && (pending.kind === "create" || pending.kind === "renew")) {
     if (latest.inboxBills.some(bill => bill.logId === execution.logId)) {
@@ -264,7 +273,7 @@ async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<s
   const s = read();
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   requireBillingSpace(s);
-  const { data, chargeMills, execution } = await businessMcpCall(tool, args);
+  const { data, chargeMills, execution } = await businessMcpCall(tool, args, s.mailbox?.id);
   accountReadCharge(lease, chargeMills, execution);
   return data;
 }
@@ -365,14 +374,26 @@ export async function renewBusinessInbox(lease: SalesLease, approved: unknown) {
 }
 
 export async function searchBusiness(lease: SalesLease, query: string) {
+  const evidence = businessEvidence();
   return paid(lease, "TAVILY_SEARCH", { query, search_depth: "basic", max_results: 8,
     include_answer: false, include_raw_content: false, include_images: false }, { kind: "search", query, mills: costs.search }, data => {
-    const result = object(data);
-    if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
-    return result.results.slice(0, 8).map(value => {
-      const item = object(value);
-      return { title: item.title, url: item.url, description: item.content };
-    });
+    try {
+      const result = object(data);
+      if (!Array.isArray(result.results) || result.results.length > 8) throw new Error("Invalid business search results.");
+      const items = result.results.map(value => {
+        const item = object(value);
+        return {
+          title: text(item.title, 240),
+          url: publicSource(item.url),
+          description: item.content === undefined ? undefined : text(item.content, 1200),
+        };
+      });
+      evidence?.record("verified");
+      return items;
+    } catch (error) {
+      evidence?.record("unavailable");
+      throw error;
+    }
   });
 }
 
@@ -384,6 +405,7 @@ export function requireBusinessSendBudget() {
 
 export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
   return paid(lease, input.replyId ? "AGENT_MAIL_REPLY_TO_MESSAGE" : "AGENT_MAIL_SEND_MESSAGE", input.replyId ? {
@@ -394,12 +416,14 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
     const response = object(data);
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
+    evidence?.record("verified", "Mail send");
     return receipt;
   });
 }
 
 export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_GET_THREAD", { inbox_id: mailbox.id, thread_id: threadId, limit: 100 }));
   if (!Array.isArray(result.messages) || result.messages.length > 100) throw new Error("Invalid business conversation.");
   for (const value of result.messages) {
@@ -408,6 +432,7 @@ export async function readBusinessThread(lease: SalesLease, threadId: string, re
     const message = inbound(item);
     if (message) record(message);
   }
+  evidence?.record("verified", "Mail request");
 }
 
 function fromAddress(value: unknown) {
@@ -432,10 +457,12 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
     await pollBusinessMail(lease, mailbox, cursor, record);
+    evidence?.record("verified");
   } catch (error) {
     save(lease, { ...read(), pollError: true });
     throw error;
@@ -464,6 +491,7 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
 
 export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
   }));
@@ -477,6 +505,7 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
       item.subject !== input.subject || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
   const receipt = { id, threadId: text(item.thread_id) };
   if (input.threadId && receipt.threadId !== input.threadId) return null;
+  evidence?.record("verified", "Mail request");
   const pending = read().pending;
   if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
   return receipt;

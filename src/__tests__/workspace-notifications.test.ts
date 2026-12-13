@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notificationHistory, recordNotifications, type WorkspaceNotification } from "../dashboard/workspace-notifications.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { getRevenueGoals } from "../dashboard/revenue-goals.js";
-import { createConfiguredAgent } from "../local-config.js";
+import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { JobStore } from "../state/jobs.js";
 import { withFinance } from "../manual-finance.js";
 
 let home: string;
@@ -18,6 +19,37 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
+});
+
+it("opens a charge review when a claim expires and resolves it after fresh evidence", async () => {
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft", openRouterKey: "fixture" });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const db = new Database(stateFile(directory));
+  const server = createDashboardServer();
+  try {
+    const jobs = new JobStore(db);
+    const id = jobs.enqueue("Draft", now);
+    const job = jobs.claim(now, now + 60_000)!;
+    db.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,provider,model,status)
+      VALUES('request',?,?,'reply','openai','fixture','pending')`).run(new Date(now).toISOString(), id);
+    await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const notices = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications`);
+      expect(response.status).toBe(200);
+      return (await response.json()).items;
+    };
+    expect(await notices()).toEqual([]);
+    clock.mockReturnValue(now + 20_000);
+    expect(await notices()).toMatchObject([{ message: "Alpha · Review model charge", resolved: false }]);
+    jobs.observe(job, now + 20_000);
+    expect(await notices()).toMatchObject([{ resolved: true }]);
+  } finally {
+    db.close();
+    await new Promise<void>(done => server.close(() => done()));
+  }
 });
 
 it.each(["tracked-funds", "notifications"])("keeps /api/%s consistent when a reversal commits after its ledger read", async view => {

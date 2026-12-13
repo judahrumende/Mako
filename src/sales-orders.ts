@@ -5,7 +5,7 @@ import { supplierContract, type CatalogCurrency, type SupplierContract } from ".
 import { withFinance } from "./manual-finance.js";
 import {
   withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
-  salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome,
+  salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
 } from "./sales-store.js";
 
 export function approvedSalesOrder(input: {
@@ -129,7 +129,7 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
 }
 
 export function salesMessageOrder(id: string) {
-  return withSales(db => db.prepare<[string], { orderId: string | null; leadId: string; email: string | null }>(`
+  return withSales(db => db.prepare<[string], OrderKey & Pick<Lead, "email">>(`
     SELECT m.orderId, l.id AS leadId, l.email FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
     JOIN sales_orders o ON o.orderId=m.orderId AND o.leadId=l.id
     WHERE m.id=? AND l.stage='invoiced' AND o.issuedAt IS NOT NULL`).get(id));

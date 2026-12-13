@@ -3,6 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { agentIds } from "../fleet-paths.js";
+import { agentSummaryIndex } from "../state/agent-summary.js";
 import { availableHistory, type FinanceHistory } from "../finance-history.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
 
@@ -72,6 +73,10 @@ function readSettings(firstAgentAt: number | null, readOnly: boolean) {
   }
 }
 
+const creationDates = agentSummaryIndex(id => ({
+  value: loadAgent(agentDirectory(id)).createdAt, expiresAt: Infinity,
+}), "profile");
+
 export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = availableHistory(now) }: {
   readOnly?: boolean; ledger?: FinanceHistory | null;
 } = {}) {
@@ -90,12 +95,12 @@ export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = a
   } catch {
     historyComplete = false;
   }
-  const agents = agentIds().map(id => {
-    const directory = agentDirectory(id);
+  const ids = agentIds();
+  const creationDate = creationDates(ids, now);
+  const agents = ids.map(id => {
     const collected: { settledAt: number; amountCents: bigint }[] = [];
     try {
-      const config = loadAgent(directory);
-      const createdAt = config.createdAt ?? Math.floor(fs.statSync(directory).birthtimeMs);
+      const createdAt = creationDate(id) ?? Math.floor(fs.statSync(agentDirectory(id)).birthtimeMs);
       if (createdAt > 0 && createdAt <= now) firstAgentAt = Math.min(firstAgentAt ?? createdAt, createdAt);
       else historyComplete = false;
       for (const sale of sales.values()) {
