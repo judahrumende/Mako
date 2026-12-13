@@ -343,7 +343,9 @@ export function growthService(payload?: unknown) {
       const organizations = new Map(salesOrganizationIds().map(row => [row.leadId, row.organizationId]));
       const priorReferences = new Set(orders.filter(row =>
         row.leadId === order.leadId || organizations.get(row.leadId) === organizations.get(order.leadId)).map(row => row.invoiceId));
-      if (accounting.acceptanceHistory().some(row => priorReferences.has(row.reference) && row.customerId !== customerId)) {
+      const priorIds = new Set(accounting.acceptanceHistory()
+        .filter(row => priorReferences.has(row.reference)).map(row => row.customerId));
+      if (priorIds.size && !priorIds.has(customerId)) {
         throw new Error("Use the same organization identifier for this customer's repeat purchases.");
       }
       const gstCents = order.gstCents ?? cents(input.legacyGstCents, 0);
