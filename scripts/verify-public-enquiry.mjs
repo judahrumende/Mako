@@ -27,8 +27,42 @@ try {
     for (const width of [1440, 1024, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 600 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow at ${width}`);
+      for (const target of await page.locator("a, summary, label:has(input[type=checkbox]), button").all()) {
+        const box = await target.boundingBox();
+        assert(box.width >= 44 && box.height >= 44, `${await target.innerText()} at ${width}: ${box.width} × ${box.height}`);
+      }
     }
     if (colorScheme === "light") await page.setViewportSize({ width: 1440, height: 900 });
+    const details = page.locator("details").last();
+    const summary = details.locator("summary");
+    await summary.press("Enter");
+    assert(await details.evaluate(node => node.open && node.getAnimations({ subtree: true }).length === 0));
+    await summary.press("Space");
+    assert(await details.evaluate(node => !node.open && node.getAnimations({ subtree: true }).length === 0));
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const durations = await details.evaluate(async node => {
+      const trigger = node.querySelector("summary");
+      const toggle = () => {
+        trigger.click();
+        return node.getAnimations({ subtree: true }).find(a => a.transitionProperty === "grid-template-rows");
+      };
+      const expand = toggle();
+      if (!expand) return [];
+      await expand.finished;
+      const collapse = toggle();
+      if (!collapse) return [];
+      collapse.pause();
+      collapse.currentTime = 80;
+      const before = node.offsetHeight;
+      const reverse = toggle();
+      const after = node.offsetHeight;
+      await reverse?.finished;
+      return [expand.effect.getTiming().duration, collapse.effect.getTiming().duration,
+        Math.abs(before - after) <= 1, node.open, node.offsetHeight > before, document.activeElement === trigger];
+    });
+    assert.deepEqual(durations, [200, 160, true, true, true, true]);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await summary.press("Enter");
     await page.getByRole("button", { name: "Request a quote" }).press("Enter");
     assert(await page.getByLabel("Organisation").evaluate(input => input.matches(":invalid")));
     await page.getByLabel("Organisation").fill("Fixture Parts");

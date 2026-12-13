@@ -54,7 +54,7 @@ it("records a quote request once across concurrent submissions and restart witho
     leads: [{ stage: "found", organization: fields.organization, email: fields.email,
       evidence: expect.stringContaining("Public site · one quote by email"), consent: null, consentAt: null,
       orderId: null, messages: [], replies: [] }],
-    orders: [], customers: 0, experiments: [], summary: { qualified: 0, drafts: 0 },
+    orders: [], customers: 0, experiments: [], summary: { webRequests: 1, qualified: 0, drafts: 0 },
   });
   expect(readFinanceRecords(records => records.receipts("chief-of-staff"))).toEqual([]);
   expect(() => draftSalesMail(salesLeads()[0].id, "Supplier audit", "Quote")).toThrow(/permission/);
@@ -99,6 +99,7 @@ it("does not let a web alias append to or duplicate private mail history", async
   await submit(fields);
   recordBusinessInbound(mailbox, message);
   expect(salesLeads()).toEqual([original]);
+  await expect(salesService()).resolves.toMatchObject({ summary: { webRequests: 0 } });
   expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent())).toHaveLength(1);
   await salesService({ action: "decline", id: original.id });
   const preview = await salesService({ action: "preview-retention", id: original.id });
