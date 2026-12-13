@@ -74,6 +74,8 @@ export type SalesAcceptance = OfferTerms & {
   currency: CatalogCurrency | null; version: AuditVersion | null;
 };
 
+export type OrderKey = Pick<SalesAcceptance, "leadId" | "orderId">;
+
 function legacyTerms(row: SalesAcceptance) {
   for (const currency of ["USD", "AUD"] as const) {
     for (const version of auditVersions) {

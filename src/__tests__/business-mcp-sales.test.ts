@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import { salesOrderHistory } from "../sales.js";
+import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
 import os from "node:os";
 import path from "node:path";
@@ -280,20 +281,35 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
     const delivery = await (await post({ action: "draft-delivery", id: lead.id })).json();
     expect(delivery.body).toContain("ABC,10.00,12.50");
-    expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(200);
-    expect((await state()).orders[0].state).toBe("delivered");
+    uncertain = true;
+    expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
+    uncertain = false;
     expect(sends).toBe(3);
-    expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
-    // Recreate the legacy schema after the first delivered order, then check migration.
+    const mismatched = new Database(path.join(home, "sales.db"));
+    try {
+      mismatched.prepare("UPDATE sales_orders SET inputFingerprint=? WHERE orderId=?").run("other-approved-inputs", invoice.id);
+    } finally { mismatched.close(); }
+    expect((await post({ action: "check-sent", id: delivery.id })).status).toBe(400);
+    expect((await state()).orders[0].state).not.toBe("delivered");
     const legacy = new Database(path.join(home, "sales.db"));
     legacy.pragma("foreign_keys = OFF");
     legacy.exec("ALTER TABLE sales_messages DROP COLUMN orderId; ALTER TABLE sales_messages DROP COLUMN repeatOffer; DROP TABLE sales_orders");
     legacy.close();
     expect(salesOrderHistory()).toEqual([{ leadId: lead.id, orderId: invoice.id, replyId: acceptance().message_id, kind: "audit", period: null }]);
+    const buyer = customerRecords({ kind: "customer", leadId: lead.id, email: customer });
+    const keyForBuyer = { leadId: lead.id, orderId: invoice.id };
+    await expect(buyer.order(keyForBuyer)).rejects.toThrow("Record unavailable");
+    const reconcile = await post({ action: "check-sent", id: delivery.id });
+    expect(reconcile.status, await reconcile.text()).toBe(200);
+    await expect(buyer.order(keyForBuyer)).resolves.toMatchObject({ state: "delivered", inputFingerprint: invoice.catalog.inputFingerprint });
+    expect((await state()).orders[0].state).toBe("delivered");
+    expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
+    expect(sends).toBe(3);
+    expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
     const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true,
       before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
-    expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
+    expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
     const appendReply = async (id: string, text: string) => {
       await new Promise(resolve => setTimeout(resolve, 10));
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });

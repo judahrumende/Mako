@@ -8,7 +8,7 @@ import {
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
   salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, recordDemandEvidence,
-  salesDemandHistory, salesDemandAttribution, salesOutcomes, recordSalesOutcome,
+  salesDemandHistory, salesDemandAttribution, salesOutcomes,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
   salesSummary, salesOrderHistory, sharedBraveConnection,
@@ -135,7 +135,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (kind === "delivery") {
     const order = salesMessageOrder(messageId);
     if (!order?.orderId) throw new Error("The delivery order is missing.");
-    await records.order({ leadId: order.leadId, orderId: order.orderId });
+    await records.order(order);
     // Recheck the active receipt even if a draft was prepared earlier.
     const prepared = await reports.prepareDelivery(order.orderId);
     if (prepared.recipient !== order.email) throw new Error("The report recipient no longer matches this order.");
@@ -143,7 +143,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (kind === "correction") {
     const link = salesMessageOrder(messageId);
     if (!link?.orderId) throw new Error("The correction order is missing.");
-    const order = await records.order({ leadId: link.leadId, orderId: link.orderId });
+    const order = await records.order(link);
     if (order.state !== "delivered") {
       throw new Error("The original report payment is no longer active.");
     }
@@ -328,11 +328,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "record-outcome") {
       const orderId = salesText(input.orderId, "order ID", 64);
-      const order = await records.order({ leadId: id, orderId });
-      if (order.state !== "delivered") {
-        throw new Error("Record an outcome after the paid report is delivered.");
-      }
-      return recordSalesOutcome(orderId, input);
+      return records.recordOutcome({ leadId: id, orderId }, input);
     }
     if (input.action === "draft-correction") return draftCorrection(id, input);
     if (input.action === "invoice") return issueAcceptedInvoice(id, input);

@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
-import { requiresCommercialMailReview } from "./sales.js";
-import { readSales } from "./sales-store.js";
+import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -559,23 +558,17 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
 }
 
-function commercialThreads(mailbox: string, ids: string[]) {
-  return readSales(db => new Set(db.prepare<{ mailbox: string; ids: string }, { threadId: string }>(`
-    SELECT threadId FROM sales_messages WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
-    UNION SELECT threadId FROM sales_inbound WHERE lower(account)=@mailbox AND threadId IN (SELECT value FROM json_each(@ids))
-  `).all({ mailbox: mailbox.toLowerCase(), ids: JSON.stringify(ids) }).map(row => row.threadId)));
-}
-
 export function searchOrdinaryMail(query: string) {
   return readOrdinaryMail(async (saved, headers) => {
     const params = new URLSearchParams({ q: query, maxResults: "5" });
     const data = await requestSalesJson(saved, `${gmail}/threads?${params}`, { headers });
     const found = data.threads ?? (data.resultSizeEstimate === 0 ? [] : null);
     if (!Array.isArray(found)) throw new Error("Invalid Gmail search response.");
+    const preview = canPreviewUnidentifiedMail();
     const threads = found.slice(0, 5).map(value => {
       const thread = object(value);
       if (!gmailId(thread.id)) throw new Error("Invalid Gmail thread reference.");
-      return { threadId: thread.id };
+      return { threadId: thread.id, snippet: preview && typeof thread.snippet === "string" ? thread.snippet.slice(0, 300) : "" };
     });
     const commercial = commercialThreads(saved.email, threads.map(item => item.threadId));
     return { threads: threads.filter(item => !commercial?.has(item.threadId)),

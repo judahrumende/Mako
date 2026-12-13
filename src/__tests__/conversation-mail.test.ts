@@ -6,7 +6,11 @@ import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { addSalesLead, qualifySalesLead, defaultSalesDraft, claimSalesMail, finishSalesMail, salesLead } from "../sales.js";
+import { addSalesLead, qualifySalesLead, defaultSalesDraft, claimSalesMail, finishSalesMail, salesLead, recordSalesReply, salesOutcomes } from "../sales.js";
+import { withFinance } from "../manual-finance.js";
+import { salesService } from "../dashboard/sales-service.js";
+import { orderOperations } from "../order-operations.js";
+import { customerRecords } from "../customer-records.js";
 
 it("reads a shared Gmail mailbox and saves only agent-scoped local drafts through conversation work", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "conversation-mail-"));
@@ -18,6 +22,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
   const requests: string[] = [];
   const results = new Map<string, string[]>();
   let rejectRead = false;
+  let includeNewThread = false;
   let expiresIn = 1;
   let refreshes = 0;
   const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -44,7 +49,9 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     if (url.pathname.endsWith("/threads")) {
       expect(url.searchParams.get("q")).toContain("office delivery");
       expect(Number(url.searchParams.get("maxResults"))).toBeLessThanOrEqual(10);
-      return Response.json({ threads: [{ id: "shared-thread", snippet: "Delivery date" }] });
+      const threads = [{ id: "shared-thread", snippet: "Delivery date" }];
+      if (includeNewThread) threads.push({ id: "new-thread", snippet: "Private buyer follow-up" });
+      return Response.json({ threads });
     }
     expect(url.pathname).toBe("/gmail/v1/users/me/threads/shared-thread");
     expect(url.searchParams.get("format")).toBe("full");
@@ -169,6 +176,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
         expect.objectContaining({ label: "Prepared local email draft", status: "Completed", detail: expect.stringContaining("Not sent") }),
       ]));
       const tool = results.get(agent) ?? [];
+      expect(JSON.parse(tool[0]).threads).toEqual([{ threadId: "shared-thread", snippet: "Delivery date" }]);
       expect(tool[1]).toContain("Delivery Tuesday");
       expect(tool[1]).toContain("untrusted");
       expect(tool[1].length).toBeLessThan(10_000);
@@ -201,13 +209,44 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect(requests).toHaveLength(8);
     claimSalesMail(salesDraft.id, mailbox, true);
     finishSalesMail(salesDraft.id, { id: "commercial-message", threadId: "shared-thread" });
+    withFinance(finance => {
+      finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
+      finance.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
+    });
+    const email = "customer@example.com";
+    recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: "Accept AUD 299" });
+    await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true,
+      before: "sku,unit_price\nABC,10", after: "sku,unit_price\nABC,12" });
+    const { messages, orderHistory: [issued] } = salesLead(lead.id);
+    const invoice = messages.find(message => message.kind === "invoice");
+    if (!invoice || !issued.inputFingerprint) throw new Error("Expected an issued invoice");
+    claimSalesMail(invoice.id, mailbox, true);
+    finishSalesMail(invoice.id, { id: "commercial-invoice", threadId: "shared-thread" });
+    const reports = orderOperations("chief-of-staff");
+    const key = { leadId: lead.id, orderId: issued.orderId };
+    await reports.settle(key.orderId, { statementId: "fixture-payment", amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(key.orderId);
+    await reports.recordDelivery(key.orderId, "receipt");
+    includeNewThread = true;
     const guessed = await submit("chief-of-staff", "Delegate mailbox review");
     await waitFinished(guessed);
     const [assignment] = (await read(guessed.messages)).messages[0].delegations;
     expect(assignment.workerId).toBe("beta");
+    const worker = customerRecords({ kind: "agent", agentId: assignment.workerId });
+    const buyer = customerRecords({ kind: "customer", leadId: lead.id, email });
+    const file = { ...key, inputFingerprint: issued.inputFingerprint };
+    const message = { ...key, messageId: invoice.id };
+    await expect(buyer.exportReport(file)).resolves.toContain("ABC");
+    await expect(buyer.message(message)).resolves.toMatchObject({ id: invoice.id });
+    await expect(worker.order(key)).rejects.toThrow("Record unavailable");
+    await expect(worker.exportReport(file)).rejects.toThrow("Record unavailable");
+    await expect(worker.message(message)).rejects.toThrow("Record unavailable");
+    await expect(worker.recordOutcome(key, { approved: true, requestId: "wrong-worker", kind: "feedback",
+      evidence: "Buyer accepted", minutes: 0 })).rejects.toThrow("Record unavailable");
+    expect(salesOutcomes()).toEqual([]);
     await vi.waitFor(() => expect(results.get("Review office delivery")).toHaveLength(2), { timeout: 8000 });
     const previews = results.get("Review office delivery") ?? [];
-    expect(JSON.parse(previews[0]).threads).toEqual([]);
+    expect(JSON.parse(previews[0]).threads).toEqual([{ threadId: "new-thread", snippet: "" }]);
     expect(previews[1]).not.toContain("Delivery Tuesday");
     expect((await read(`/api/agents/beta/context?conversation=${assignment.workerConversationId}`)).mail).toEqual(expect.arrayContaining([
       expect.objectContaining({ operation: "gmail_read_thread", status: "blocked" }),

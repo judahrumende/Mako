@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { salesService } from "../dashboard/sales-service.js";
-import { addSalesLead, claimSalesMail, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead } from "../sales.js";
+import { addSalesLead, claimSalesMail, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations } from "../order-operations.js";
 
@@ -53,7 +53,6 @@ it("binds the issued order, acceptance and approved exports to the same customer
     await expect(records.order({ ...own.key, orderId: other.key.orderId })).rejects.toThrow("Record unavailable");
     await expect(customerRecords({ ...own.actor, email: other.actor.email }).order(own.key)).rejects.toThrow("Record unavailable");
   }
-  await expect(customerRecords({ kind: "agent", agentId: "worker" }).order(a.key)).rejects.toThrow("Record unavailable");
 });
 
 it("exports only the delivered file with its matching source and active payment", async () => {
@@ -71,23 +70,27 @@ it("exports only the delivered file with its matching source and active payment"
   ]);
   await expect(records.exportReport({ ...file, inputFingerprint: b.fingerprint })).rejects.toThrow("Record unavailable");
   await expect(customerRecords(b.actor).exportReport(file)).rejects.toThrow("Record unavailable");
-  await expect(customerRecords({ kind: "agent", agentId: "worker" }).exportReport(file)).rejects.toThrow("Record unavailable");
   await reports.reverse(a.key.orderId, "Bank reversal");
   await expect(records.exportReport(file)).rejects.toThrow("Record unavailable");
 });
 
-it("does not disclose which guessed order exists or modify another buyer's records", async () => {
+it("rejects another buyer's complete order key even with a valid approved outcome", async () => {
   const a = await issue("alpha");
   const b = await issue("beta");
-  const before = salesLead(b.key.leadId);
-  for (const orderId of [b.key.orderId, "missing"]) {
-    await expect(salesService({ action: "draft-correction", id: a.key.leadId, orderId, approved: true,
-      approvedFiles: true, before: "sku,unit_price\nA,5", after: "sku,unit_price\nA,6" })).rejects.toThrow("Record unavailable");
-    await expect(salesService({ action: "record-outcome", id: a.key.leadId, orderId, approved: true,
-      requestId: "feedback", kind: "feedback", evidence: "Wrong buyer", minutes: 0 })).rejects.toThrow("Record unavailable");
+  const reports = orderOperations("chief-of-staff");
+  for (const [own, other] of [[a, b], [b, a]]) {
+    const { leadId, orderId } = other.key;
+    await reports.settle(orderId, { statementId: `payment-${leadId}`, amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(orderId);
+    await reports.recordDelivery(orderId, `receipt-${leadId}`);
+    const outcome = { approved: true, requestId: `feedback-${leadId}`, kind: "feedback", evidence: "Buyer accepted", minutes: 0 };
+    const records = customerRecords(own.actor);
+    const before = salesOutcomes();
+    await expect(records.recordOutcome(other.key, outcome)).rejects.toThrow("Record unavailable");
+    await expect(records.recordOutcome({ leadId, orderId: "missing" }, outcome)).rejects.toThrow("Record unavailable");
+    expect(salesOutcomes()).toEqual(before);
+    await expect(salesService({ action: "record-outcome", id: leadId, orderId, ...outcome })).resolves.toMatchObject({ orderId });
   }
-  expect(recordSalesReply(b.key.leadId, { id: "foreign", from: a.actor.email, text: "unsubscribe", receivedAt: Date.now() })).toBe(false);
-  expect(salesLead(b.key.leadId)).toEqual(before);
 });
 
 it("keeps a customer's reply bound to the original address even before an outgoing draft", () => {
@@ -96,6 +99,7 @@ it("keeps a customer's reply bound to the original address even before an outgoi
   const reply = { id: "reply", from: "alpha@example.org", text: "Private request", receivedAt: Date.now() };
   expect(recordSalesReply(lead.id, reply)).toBe(true);
   expect(recordSalesReply(lead.id, reply)).toBe(false);
+  expect(recordSalesReply(lead.id, { ...reply, id: "foreign", from: "beta@example.org", text: "unsubscribe" })).toBe(false);
   expect(() => qualifySalesLead(lead.id, "beta@example.org", "New contact")).toThrow();
   expect(salesLead(lead.id)).toMatchObject({ email: "alpha@example.org", replies: [reply] });
 });
@@ -114,5 +118,4 @@ it("returns only the buyer's own sent correspondence without mailbox or draft de
   expect(JSON.stringify(sent)).not.toMatch(/private-thread|private-provider-id|sales@example.net/);
   await expect(customerRecords(b.actor).message(key)).rejects.toThrow("Record unavailable");
   await expect(customerRecords(b.actor).message({ ...b.key, messageId: invoice.id })).rejects.toThrow("Record unavailable");
-  await expect(customerRecords({ kind: "agent", agentId: "beta" }).message(key)).rejects.toThrow("Record unavailable");
 });
