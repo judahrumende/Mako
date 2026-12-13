@@ -179,8 +179,7 @@ export function requireMandate(...requirements: Requirement[]) {
 type BusinessCosts = { monthlyMills: number; unreportedReadCalls: number };
 
 export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database) {
-  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  let nanos = business.monthlyMills * 1_000_000;
+  let nanos = 0;
   if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
     const file = stateFile(agentDirectory(id));
@@ -188,6 +187,12 @@ export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCo
     const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
     try { nanos += monthlyCommitments(db, now); } finally { db.close(); }
   }
+  return remainingAfterCommitments(terms, business, nanos);
+}
+
+export function remainingAfterCommitments(terms: MandateTerms, business: BusinessCosts, modelNanos: number) {
+  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
+  const nanos = modelNanos + business.monthlyMills * 1_000_000;
   if (!Number.isSafeInteger(nanos) || nanos < 0) throw new Error("Unverified USD commitments.");
   return Math.max(0, terms.monthlyUsdCents * 10_000_000 - nanos);
 }

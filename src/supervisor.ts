@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent } from "./local-config.js";
-import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
+import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, type ProviderId } from "./local-config.js";
+import { executionCapacity, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
 import { JobStore, conversationJobPrefix } from "./state/jobs.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { agentSummaryIndex } from "./state/agent-summary.js";
@@ -13,28 +13,73 @@ import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
+import { cooldownUntil } from "./inference/provider-cooldown.js";
+import { minimumReservationNanos } from "./inference/chatgpt.js";
+import { remainingMonthlyAllowance, spendingTotals } from "./state/provider-usage.js";
+import { monthlyCommitments } from "./state/provider-commitments.js";
+import { activeMandate, remainingAfterCommitments } from "./operating-mandate.js";
+import { businessSalesStatus } from "./integrations/business-sales.js";
+import { fileWorkScope } from "./state/conversation-files.js";
+import { parseChiefModelSelection } from "./inference/chief-models.js";
 
 const recoverFirst = -1;
-const noDeadline = Infinity;
-const queueIndex = agentSummaryIndex(id => readAgentSnapshot(id, (db, config) => {
+type Candidate = { id: string; at: number; priority: number; kind: "chat" | "queue"; required: number };
+const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, config) => {
   const jobs = new JobStore(db, false);
-  const monetary = approvedModelSpending(config).monetary;
+  const { monetary, preferred } = approvedModelSpending(config);
   const paused = !!jobs.pauseReason();
   const running = !!jobs.running();
-  const dueAt = running ? recoverFirst : paused ? noDeadline : Math.min(jobs.next(false)?.dueAt ?? noDeadline, jobs.nextSchedule() ?? noDeadline);
-  const chatAt = hasConversationMessages(db) ? db.prepare<{ blocked: number }, { at: number | null }>(`
-    SELECT MIN(CASE WHEN jobState='running' THEN ${recoverFirst} WHEN @blocked THEN NULL ELSE COALESCE(dueAt,0) END) AS at
+  const deadlines = running ? [{ priority: 0, at: recoverFirst }] : paused ? [] : jobs.dispatchDeadlines();
+  const schedule = !running && !paused ? jobs.nextSchedule() : undefined;
+  if (schedule !== undefined) deadlines.push({ priority: 3, at: schedule });
+  const chat = hasConversationMessages(db) ? db.prepare<{ blocked: number },
+    { at: number; expectedJobId: string; modelSelection: string | null }>(`
+    SELECT CASE WHEN jobState='running' THEN ${recoverFirst} ELSE COALESCE(dueAt,0) END AS at, expectedJobId, modelSelection
     FROM ${conversationTurnRelation(db, conversationJobPrefix(id))} WHERE ${outstandingTurn}
-  `).get({ blocked: Number(paused || jobs.reviews().length > 0) })?.at : null;
-  return { expiresAt: Infinity, value: { dueAt, running, chatAt, provider: monetary?.automatic ? monetary.provider : null } };
+    AND (NOT @blocked OR jobState='running') ORDER BY at,createdAt,messageRow LIMIT 1
+  `).get({ blocked: Number(paused || jobs.reviews().length > 0) }) : undefined;
+  const selected = chat?.modelSelection ? parseChiefModelSelection(JSON.parse(chat.modelSelection)) : undefined;
+  const chatProvider = selected?.provider ?? (chat && fileWorkScope(db, chat.expectedJobId) ? monetary?.provider : preferred);
+  let required = 0;
+  if ((deadlines.length || chat) && !running && monetary) {
+    if (monetary.provider === "openai") {
+      const available = Math.min(monetary.budget.maxRequestNanos, remainingMonthlyAllowance(db, monetary.budget));
+      required = available >= minimumReservationNanos ? minimumReservationNanos : Infinity;
+    } else {
+      const ceiling = config.unattended ? config.unattended.maxRequestNanos : 1;
+      const totals = spendingTotals(db, ceiling);
+      required = totals.daily + ceiling <= config.dailyLimitNanos && totals.lifetime + ceiling <= config.lifetimeLimitNanos
+        ? ceiling : Infinity;
+    }
+  }
+  let committed: number | null;
+  try { committed = monthlyCommitments(db, now); } catch { committed = null; }
+  const expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
+  return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed,
+    provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
 }));
 
-export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor") {
+export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor", chatEnabled = false) {
+  const { limit, reason } = executionCapacity(fleetDirectory());
+  const publish = (throttle: string | null) => observeDispatcher(mode,
+    mode === "supervisor" || !process.env.ARCHIPELAGO_FIXTURE_URL, chatEnabled, throttle);
+  if (!limit) {
+    publish(reason);
+    return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit };
+  }
   const read = queueIndex(ids, Date.now());
-  const chats: { id: string; at: number }[] = [];
-  const candidates: { id: string; at: number }[] = [];
+  let mandate: ReturnType<typeof activeMandate>;
+  try { mandate = activeMandate(); }
+  catch {
+    publish("Waiting for the operating mandate to be verified.");
+    return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit: 0 };
+  }
+  let committed = 0;
+  const candidates: Candidate[] = [];
   const unavailable: string[] = [];
   let connected: boolean | undefined;
+  const shared = new Map<ProviderId, number>();
+  let limited = false;
   let deadline = performance.now() + 10;
   for (const id of ids) {
     if (performance.now() >= deadline) {
@@ -42,34 +87,58 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
       deadline = performance.now() + 10;
     }
     try {
-      const { dueAt, provider, running, chatAt } = read(id);
-      if (mode === "dashboard" && chatAt != null) chats.push({ id, at: chatAt });
-      if (!provider || (mode === "dashboard" && provider !== "openai")) continue;
+      const row = read(id);
+      const { deadlines, provider, running, chatAt, chatProvider } = row;
+      committed += row.committed ?? Infinity;
+      function offer(kind: Candidate["kind"], model: ProviderId | undefined, at: number, priority: number) {
+        const recovery = at === recoverFirst;
+        if (model && !recovery) {
+          const until = shared.get(model) ?? cooldownUntil(model, id);
+          if (model !== "openrouter") shared.set(model, until);
+          if (until > Date.now()) {
+            limited = true;
+            return;
+          }
+        }
+        const blocked = mandate && (!row.capped || model === "openai" && !mandate.terms.openAi);
+        const required = recovery || model === "chatgpt" ? 0 : blocked ? Infinity : row.required;
+        candidates.push({ id, kind, at, priority, required });
+      }
+      if (mode === "dashboard" && chatAt != null) offer("chat", chatProvider, chatAt, chatAt === recoverFirst ? 0 : 2);
+      if (!deadlines.length || !provider || (mode === "dashboard" && provider !== "openai")) continue;
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
-      if (dueAt !== noDeadline) candidates.push({ id, at: dueAt });
+      for (const entry of deadlines) offer("queue", provider, entry.at, entry.priority);
     } catch {
+      committed = Infinity;
       unavailable.push(id);
     }
   }
   const now = Date.now();
-  const chatIds = chats.filter(chat => chat.at <= now).map(chat => chat.id);
-  const due = candidates.filter(job => job.at <= now).sort((a, b) => a.at - b.at);
-  const delayMs = due.length ? 1000 : candidates.reduce((delay, job) => Math.min(delay, job.at - now), 15_000);
-  return { ids: due.map(entry => entry.id), chatIds, unavailable, delayMs };
-}
-
-export async function dispatchDashboardWork(active: Set<string>, candidates?: string[]) {
-  if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
-  const ids = candidates ?? (await dispatchQueue(agentIds(), "dashboard")).ids;
-  const { work } = await import("./agent/worker.js");
-  for (const id of ids) {
-    if (active.size >= maxConcurrentWorkers || fleetPaused()) break;
-    if (active.has(id)) continue;
-    if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
-    if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
-    active.add(id);
-    void work(id, true).catch(() => {}).finally(() => active.delete(id));
+  let remaining = Number.MAX_SAFE_INTEGER;
+  if (mandate && candidates.some(job => job.required > 0)) {
+    try { remaining = remainingAfterCommitments(mandate.terms, businessSalesStatus(now), committed); }
+    catch { remaining = 0; }
   }
+  let unfunded = false;
+  const offered = new Set<string>();
+  const due = candidates.filter(job => job.at <= now)
+    .sort((a, b) => a.priority - b.priority || a.at - b.at)
+    .filter(job => {
+      if (offered.has(job.id)) return false;
+      if (job.required > remaining) {
+        unfunded = true;
+        return false;
+      }
+      offered.add(job.id);
+      remaining -= job.required;
+      return true;
+    });
+  publish([reason, limited && "Waiting for the provider rate limit to reset.",
+    unfunded && "Some jobs are waiting for verified model funding or permission."].filter(Boolean).join(" ") || null);
+  const chatIds = due.filter(job => job.kind === "chat").map(job => job.id);
+  const queueIds = due.filter(job => job.kind === "queue").map(job => job.id);
+  const delayMs = due.length ? 1000 : candidates.reduce((delay, job) => job.at > now ? Math.min(delay, job.at - now) : delay, 15_000);
+  return { ids: queueIds, chatIds, due, unavailable, delayMs, limit };
 }
 
 function startWorker(id: string, signal: AbortSignal): Promise<void> {
@@ -151,11 +220,12 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() ? { ids: [], delayMs: 15_000, unavailable: [] } :
-          await dispatchQueue([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), "supervisor");
+        const next = fleetPaused() ? { ids: [], delayMs: 15_000, unavailable: [], limit: 0 } :
+          await dispatchQueue([...ids.slice(split), ...ids.slice(0, split)], "supervisor");
         for (const id of next.unavailable) console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
         for (const id of next.ids) {
-          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
+          if (active.size >= next.limit || controller.signal.aborted || fleetPaused()) break;
+          if (active.has(id)) continue;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
           last = id;
           const running = startWorker(id, controller.signal).catch(error => {

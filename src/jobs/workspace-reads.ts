@@ -545,9 +545,10 @@ export function workspaceActivity(at?: number) {
     : partial.length || agentDispatchers.some(row => row.state === "unknown") ? "unknown"
     : agentDispatchers.length && agentDispatchers.every(row => row.state === "paused") ? "paused" : "manual";
   const dispatcher = { state, lastObservedAt, agents: agentDispatchers, observations, fleetPaused: paused,
-    reason: paused ? "Fleet automation is paused." : state === "unknown" ? "Dispatcher status unknown."
+    reason: paused ? "Fleet automation is paused." : observations.find(row => row.fresh && row.throttle)?.throttle ??
+      (state === "unknown" ? "Dispatcher status unknown."
       : state === "manual" ? "Explicit job launch required."
-      : state === "paused" ? agentDispatchers.find(row => row.pauseReason)?.pauseReason ?? undefined : undefined };
+      : state === "paused" ? agentDispatchers.find(row => row.pauseReason)?.pauseReason ?? undefined : undefined) };
   const present = <T extends { checkedAt: number }>(row: T) => structuredClone({ ...row, checkedAt });
   return { checkedAt, summary, dispatcher, partial,
     working: agents.flatMap(row => row.working).sort((a, b) => a.agentId.localeCompare(b.agentId)).map(present),

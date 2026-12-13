@@ -144,6 +144,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
           const kind = response.status === 401 || response.status === 403 ? "auth"
             : response.status === 402 ? "budget" : "transport";
           if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) ledger.reject(attempt);
+          if (response.status === 429) options.rateLimited?.("openrouter", response);
           await response.body?.cancel();
           if (response.status === 404) throw new ProviderUnavailable(kind, "OpenRouter returned HTTP 404.");
           throw new InferenceStop(kind, `OpenRouter returned HTTP ${response.status}.`, response.status === 429 ? "definitive-throttle" : undefined);

@@ -26,6 +26,7 @@ export function requireModelAuthority(provider: "openai" | "openrouter", usdNano
 
 export interface ProviderRequestContext {
   db: Database.Database;
+  rateLimited?: (provider: "openai" | "chatgpt" | "openrouter", response: Response) => void;
   beforeDispatch?: () => void;
   jobId?: string;
   jobBudget?: {

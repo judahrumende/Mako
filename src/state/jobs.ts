@@ -56,6 +56,9 @@ const fields = `id, trigger, prompt, due_at AS dueAt, state, attempts, claim,
   lease_until AS leaseUntil, effect_started AS effectStarted, inbox_id AS inboxId, output, error`;
 export const executionFreshMs = 20_000;
 const operatorResolution = "Resolved by operator.";
+const dispatchPriority = `CASE
+  WHEN length(id) = 16 AND id GLOB 'AP*' AND substr(id,3) NOT GLOB '*[^0-9A-F]*' THEN 1
+  WHEN trigger = 'message' THEN 2 ELSE 3 END`;
 
 export function jobResolvedByOwner(job: Pick<Job, "state" | "error" | "failureKind" | "resolution">): boolean {
   return (job.state === "succeeded" || job.state === "failed") &&
@@ -194,7 +197,7 @@ export class JobStore {
     return this.insert("operator", prompt, dueAt);
   }
 
-  enqueueOnce(id: string, prompt: string, verifiedOutput?: string): string {
+  enqueueOnce(id: string, prompt: string, verifiedOutput?: string, trigger: "operator" | "message" = "operator"): string {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (existing) {
@@ -204,7 +207,7 @@ export class JobStore {
         }
         return existing.id;
       }
-      this.insert("operator", prompt, Date.now(), undefined, undefined, id);
+      this.insert(trigger, prompt, Date.now(), undefined, undefined, id);
       if (verifiedOutput !== undefined) {
         const now = Date.now();
         this.db.prepare("UPDATE agent_jobs SET state = 'succeeded', output = ?, finished_at = ?, transition_at = ? WHERE id = ?")
@@ -319,6 +322,13 @@ export class JobStore {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
   }
 
+  dispatchDeadlines() {
+    return this.db.prepare<[], { priority: number; at: number }>(`
+      SELECT ${dispatchPriority} AS priority, MIN(due_at) AS at FROM agent_jobs
+      WHERE state='queued' AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'
+      GROUP BY priority`).all();
+  }
+
   running(): Job | undefined {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'running'`).get() as Job | undefined;
   }
@@ -404,7 +414,10 @@ export class JobStore {
     return this.db.transaction((): Job | undefined => {
       if (this.pauseReason() || this.running()) return undefined;
       if (!exactId) this.enqueueSchedules(now);
-      const next = exactId ? this.get(exactId) : this.next(false);
+      const next = exactId ? this.get(exactId) : this.db.prepare<[number], Job>(`
+        SELECT ${this.fields} FROM agent_jobs WHERE state='queued' AND due_at <= ?
+        AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'
+        ORDER BY ${dispatchPriority}, due_at, id LIMIT 1`).get(now);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;

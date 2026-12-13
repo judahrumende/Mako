@@ -152,6 +152,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           throw new PrimaryUnavailable("transport", "OpenAI API token count is unavailable.");
         });
         if (!estimate.ok) {
+          if (estimate.status === 429) options.rateLimited?.("openai", estimate);
           evidence.record(accessRejected(estimate.status) ? "rejected" : "unavailable", "Token count");
           await estimate.body?.cancel();
           if ([401, 402, 403, 404, 429, 503].includes(estimate.status)) {
@@ -206,6 +207,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         });
         if (!response.ok) {
           if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) ledger.reject(attempt);
+          if (response.status === 429) options.rateLimited?.(provider, response);
           await response.body?.cancel();
           const kind = accessRejected(response.status) ? "auth" :
             response.status === 402 || response.status === 429 ? "budget" : "transport";
