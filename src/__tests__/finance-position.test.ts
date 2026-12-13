@@ -1,0 +1,495 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { growthService, growthSnapshot } from "../commerce/growth-service.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { salesService } from "../dashboard/sales-service.js";
+import { tools } from "./fixtures/business-tools.js";
+import { withSalesLock } from "../dispatch-lock.js";
+import { checkBusinessMail } from "../integrations/business-sales.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { growthAccounting } from "../growth-accounting.js";
+import { growthCostFingerprint } from "../growth-cost-sources.js";
+import { reconcileUsage } from "../state/provider-usage.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+
+let home: string;
+let server: ReturnType<typeof createDashboardServer>;
+let url: string;
+
+beforeEach(async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "finance-position-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  await startDashboard();
+});
+
+async function startDashboard() {
+  server = createDashboardServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected loopback listener");
+  url = `http://127.0.0.1:${address.port}/api/finance-position`;
+}
+
+async function stopDashboard() {
+  await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+}
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await stopDashboard();
+  vi.unstubAllEnvs();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+async function position() {
+  const response = await fetch(url);
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+const policy = { seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 };
+const agent = "chief-of-staff";
+
+it("traces a card deposit and partial refund without counting the settlement or fees twice", async () => {
+  withFinance(finance => {
+    finance.saveBudget(policy);
+    finance.bindCardRoute({ reference: "AP4", agent, merchantReference: "merchant", amountCents: 5000 });
+    finance.settleCardBatch({ batchId: "batch", statementId: "settlement", amountCents: 4900, receivedAt: Date.now(),
+      rows: [{ reference: "AP4", merchantReference: "merchant", transactionId: "tx", grossCents: 5000,
+        feeCents: 100, verifiedAt: Date.now() }] });
+    finance.recordCardAdjustment({ reference: "AP4", statementId: "refund", refundCents: 1000, feeCents: 50,
+      receivedAt: Date.now(), evidence: "Fixture refund" });
+  });
+  growthService({ action: "reconcile", approved: true, evidence: "Statement",
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  expect(await position()).toMatchObject({
+    grossReceiptsCents: 5000, reversalsCents: 1000, feesCents: 150, receiptsCents: 3850,
+    cashCents: 13850, restrictedCents: 4000, availableCents: 8850,
+  });
+});
+
+function recordCharge(id: string, costNanos: number | null) {
+  const db = new Database(stateFile(agentDirectory(id)));
+  try {
+    db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
+      VALUES (?,?,'agent_turn','fixture','actual',?)`).run("charge", new Date().toISOString(), costNanos);
+  } finally { db.close(); }
+}
+
+it("requires current converted provider costs and never adds the same expense twice", async () => {
+  await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
+  withFinance(finance => finance.saveBudget(policy));
+  const review = { action: "reconcile", approved: true, evidence: "Fixture statement",
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
+  growthService(review);
+  recordCharge(agent, null);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  await stopDashboard();
+  await startDashboard();
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  const db = new Database(stateFile(agentDirectory(agent)));
+  try { reconcileUsage(db, "charge", 1_000_000_000); } finally { db.close(); }
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  growthService({ ...review, cashExpensesCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  growthService({ ...review, usdRateCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  withFinanceDatabase(db => {
+    const accounting = growthAccounting(db);
+    accounting.reserveWorker("job", "worker", "AP1", 150);
+    accounting.recordWorkerCost("worker", 150, "Worker expense unrelated to Chief usage");
+  });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  recordCharge("worker", 1_000_000_000);
+  growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8700 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  const file = stateFile(agentDirectory(agent));
+  fs.renameSync(file, `${file}.unavailable`);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect((await fetch(url)).status).toBe(503);
+  expect(fs.existsSync(file)).toBe(false);
+});
+
+it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retries and restart for %s", async field => {
+  withFinance(finance => finance.saveBudget(policy));
+  const review = { action: "reconcile", approved: true, evidence: "Fixture statement", usdRateCents: 150,
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
+  const inbox = { market: "Australia", enabled: false, allowanceMills: 2000, pending: null,
+    mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() };
+  growthService(review);
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 9000 });
+  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 0, [field]: 1 }));
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(growthSnapshot().reconciled).toBe(false);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0, growthAvailableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  await stopDashboard();
+  await startDashboard();
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+});
+
+it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {
+  withFinance(finance => finance.saveBudget(policy));
+  const email = "fixture@composio.agentmail.to";
+  const now = Date.now();
+  const sessionId = "trs_original";
+  const userId = "archipelago_fixture";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "expired", userId, sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, pending: null,
+    mailbox: { id: `${email}.fixture`, email, expiresAt: now + 86400000 }, mailboxName: null,
+    lastPoll: 0, cursor: null, receivedThrough: new Date(now - 1000).toISOString(),
+  }));
+  const logs = new Map<string, string>();
+  let amount: string | undefined;
+  let nonLogRequests = 0;
+  const actualFetch = fetch;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return actualFetch(input, init);
+    const key = new Headers(init?.headers).get("x-api-key");
+    if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      if (key === "expired") return new Response(null, { status: 401 });
+      const id = path.basename(target.pathname);
+      return Response.json({ id, timestamp: logs.get(id), type: "tool.execution", status: "success",
+        context: { user_id: key === "wrong-user" ? "another" : userId },
+        metadata: { credential_source: "instant_account", session_id: key === "replacement" || key === "wrong-user" ? sessionId : "other",
+          instant_charge: amount } });
+    }
+    nonLogRequests++;
+    expect(target.pathname).toBe("/mcp/fixture");
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    expect(request.params.name).toBe("AGENT_MAIL_LIST_MESSAGES");
+    const id = `log_${logs.size}`;
+    logs.set(id, new Date().toISOString());
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: id, data: { messages: [] } }) }] });
+  });
+  const poll = () => salesService({ action: "check-replies" });
+  const check = () => salesService({ action: "reconcile-inbox-cost" });
+  const connect = (key: string) => salesService({ action: "connect-business", key });
+  for (let i = 0; i < 32; i++) await poll();
+  expect(logs.size).toBe(32);
+  const requests = nonLogRequests;
+  const held = { email, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, unreportedReadCalls: 32 };
+  await expect(check()).rejects.toThrow(/log unavailable/);
+  await expect(connect("wrong-project")).rejects.toThrow();
+  await expect(connect("wrong-user")).rejects.toThrow();
+  await expect(check()).rejects.toThrow(/log unavailable/);
+  expect(await connect("replacement")).toMatchObject(held);
+  expect(await connect("replacement")).toMatchObject(held);
+  await stopDashboard();
+  await startDashboard();
+  await expect(poll()).rejects.toThrow(/outstanding inbox charges/);
+  await expect(check()).rejects.toThrow(/Invalid reported tool charge/);
+  expect(await salesService()).toMatchObject({ business: held });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  amount = "0.01";
+  const charged = { email, unreportedReadCalls: 31, reservedMills: 2010, reportedMills: 2010,
+    pending: { operation: "Unexpected charge for inbox read", mills: 10 } };
+  expect(await check()).toMatchObject(charged);
+  expect(await connect("replacement")).toMatchObject(charged);
+  await expect(poll()).rejects.toThrow(/unexpected inbox charge/);
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(nonLogRequests).toBe(requests);
+});
+
+it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "legacy reused full", "legacy reused mixed full"])("keeps the rejected project's hold without blocking the mailbox owner (%s)", async source => {
+  withFinance(finance => finance.saveBudget(policy));
+  const email = "fixture@composio.agentmail.to";
+  const inbox = { inbox_id: `${email}.fixture` };
+  const now = Date.now();
+  const legacy = source.startsWith("legacy");
+  const count = source.endsWith("full") ? 32 : 1;
+  const rejectedSession = source.includes("reused") ? "trs_original" : "trs_wrong";
+  const mixed = source.includes("mixed");
+  const ownerSession = mixed || source === "legacy reused full" ? "trs_original" : "trs_owner";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "expired", userId: "archipelago_fixture",
+    sessionId: "trs_original", url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, pending: null,
+    mailbox: { id: inbox.inbox_id, email, expiresAt: now + 86400000 }, mailboxName: null,
+    lastPoll: 0, cursor: null, receivedThrough: new Date(now - 1000).toISOString(),
+    inboxBills: legacy ? Array.from({ length: count }, (_, i) => ({ sessionId: rejectedSession,
+      logId: mixed && i === 16 ? "log_legacy_owner" : `log_wrong_${i}`,
+      started: mixed && i === 16 ? now - 1 : now, finished: now, reserved: 0, actual: null, recovered: false })) : [],
+  }));
+  const actualFetch = fetch;
+  let timestamp = "";
+  const reads: string[] = [];
+  const lookups: string[] = [];
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return actualFetch(input, init);
+    const key = new Headers(init?.headers).get("x-api-key");
+    if (target.pathname === "/api/v3.1/tool_router/session") {
+      const session = key === "wrong" ? rejectedSession : ownerSession;
+      return Response.json({ session_id: session, mcp: { url: `${target.origin}/mcp/fixture` } });
+    }
+    if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      const id = path.basename(target.pathname);
+      lookups.push(id);
+      if (mixed && key === "owner" && id === "log_legacy_owner") {
+        return Response.json({ id, timestamp: new Date(now).toISOString(), type: "tool.execution", status: "success",
+          metadata: { credential_source: "instant_account", session_id: ownerSession, instant_charge: "0.02" } });
+      }
+      if (key === "wrong" && id === "log_wrong_0") {
+        return Response.json({ id: "log_wrong_0", timestamp: new Date(now).toISOString(), type: "tool.execution",
+          status: "success", metadata: { credential_source: "instant_account", session_id: rejectedSession, instant_charge: "0" } });
+      }
+      if (key !== "owner" || id !== "log_owner") return new Response(null, { status: 403 });
+      return Response.json({ id: "log_owner", timestamp, type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: ownerSession, instant_charge: "0.01" } });
+    }
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    reads.push(request.params.name);
+    timestamp = new Date().toISOString();
+    return respond({ content: [{ type: "text", text: JSON.stringify({
+      successful: true, log_id: `log_${key}`, data: { inboxes: key === "owner" ? [inbox] : [{ inbox_id: `${email}.other` }] },
+      instant_charge: legacy && key === "wrong" ? { currency: "USD", amount: "0" } : undefined,
+    }) }] });
+  });
+  const connect = (key: string) => salesService({ action: "connect-business", key });
+  await expect(connect("wrong")).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { email, unreportedReadCalls: count } });
+  await stopDashboard();
+  await startDashboard();
+  expect(await connect("owner")).toMatchObject({ email, unreportedReadCalls: count + 1, reservedMills: 2000 });
+  await stopDashboard();
+  await startDashboard();
+  if (count === 32) await expect(salesService({ action: "check-replies" })).rejects.toThrow(/outstanding inbox charges/);
+  await expect(connect("wrong")).rejects.toThrow();
+  expect(await salesService({ action: "reconcile-inbox-cost" })).toMatchObject({
+    unreportedReadCalls: count, reportedMills: 2010, reservedMills: 2010, pending: { mills: 10 },
+  });
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { pending: null, unreportedReadCalls: count, reportedMills: 2010 } });
+  if (mixed) {
+    const status = await salesService();
+    if (!status || typeof status !== "object" || !("business" in status)) throw new Error("Missing Sales status");
+    const charges = status.business.outstandingInboxCharges;
+    expect(new Set(charges.map(charge => charge.reference)).size).toBe(32);
+    expect(JSON.stringify(charges)).not.toMatch(/log_|trs_|owner|expired|wrong/);
+    const selected = charges.find(charge => charge.started === now - 1);
+    if (!selected) throw new Error("Missing later inbox charge");
+    const reconcile = (reference: unknown) => salesService({ action: "reconcile-inbox-cost", reference });
+    await stopDashboard();
+    await startDashboard();
+    lookups.length = 0;
+    await expect(reconcile(charges[0].reference)).rejects.toThrow(/log unavailable/);
+    const held = { unreportedReadCalls: 31, reportedMills: 2030, reservedMills: 2030, pending: { mills: 20 } };
+    expect(await reconcile(selected.reference)).toMatchObject(held);
+    await stopDashboard();
+    await startDashboard();
+    for (const stale of [selected.reference, "log_wrong_0", null, ""]) {
+      await expect(reconcile(stale)).rejects.toThrow();
+    }
+    expect(lookups).toEqual(["log_wrong_0", "log_legacy_owner"]);
+    expect(await salesService()).toMatchObject({ business: { ...held, outstandingInboxCharges: charges.filter(charge => charge !== selected) } });
+  }
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(reads).toEqual(["AGENT_MAIL_LIST_POD_INBOXES", "AGENT_MAIL_LIST_POD_INBOXES"]);
+});
+
+it.each(["0", "0.01"])("matches inbox bills after restart and requires a new review for a USD %s read", async readCharge => {
+  const actualFetch = fetch;
+  let timestamp = "";
+  let session = "trs_fixture";
+  let amount: string | undefined;
+  let mailbox: { email: string; inbox_id: string; deactivate_at: string } | undefined;
+  let logId = "log_create";
+  let returnedId = logId;
+  let polls = 0;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return actualFetch(input, init);
+    expect(target.origin).toBe("https://backend.composio.dev");
+    if (target.pathname === "/api/v3.1/tool_router/session") {
+      return Response.json({ session_id: session, mcp: { url: `${target.origin}/mcp/fixture` } });
+    }
+    if (target.pathname === `/api/v3.1/logs/tool_execution/${logId}`) {
+      expect(new Headers(init?.headers).get("x-api-key")).toBe(logId === "log_create" ? "fixture-key" : "replacement-key");
+      return Response.json({ id: returnedId, timestamp, type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: session, instant_charge: amount } });
+    }
+    expect(target.pathname).toBe("/mcp/fixture");
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    timestamp = new Date().toISOString();
+    if (request.params.name === "AGENT_MAIL_LIST_MESSAGES") {
+      return respond({ content: [{ type: "text", text: JSON.stringify({
+        successful: true, log_id: `log_${++polls}_${"x".repeat(220)}`, data: { messages: [] },
+        instant_charge: { currency: "USD", amount: "0" },
+      }) }] });
+    }
+    if (request.params.name === "AGENT_MAIL_LIST_POD_INBOXES") {
+      return respond({ content: [{ type: "text", text: JSON.stringify({
+        successful: true, log_id: logId, data: { inboxes: [mailbox] },
+      }) }] });
+    }
+    expect(request.params.name).toBe("AGENT_MAIL_CREATE_INBOX");
+    expect(mailbox).toBeUndefined();
+    const email = `${request.params.arguments.username}@composio.agentmail.to`;
+    mailbox = { email, inbox_id: `${email}.fixture`, deactivate_at: new Date(Date.now() + 86400000).toISOString() };
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: "log_create", data: mailbox }) }] });
+  });
+  withFinance(finance => finance.saveBudget(policy));
+  const review = { action: "reconcile", approved: true, evidence: "Fixture statement", usdRateCents: 150,
+    cashExpensesCents: 300, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
+  await salesService({ action: "connect-business", key: "fixture-key" });
+  await salesService({ action: "configure-business", market: "Australia", allowance: "2", enabled: false, approved: true });
+  expect(await salesService({ action: "provision-business-inbox", approved: true })).toMatchObject({
+    reservedMills: 2000, reportedMills: 0, unreportedCalls: 1,
+  });
+  await stopDashboard();
+  await startDashboard();
+  const check = () => salesService({ action: "reconcile-inbox-cost" });
+  await expect(check()).rejects.toThrow();
+  amount = "2";
+  session = "trs_other";
+  await expect(check()).rejects.toThrow();
+  session = "trs_fixture";
+  const original = timestamp;
+  timestamp = "2020-01-01T00:00:00Z";
+  await expect(check()).rejects.toThrow();
+  timestamp = original;
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  const attempts = await Promise.allSettled([check(), check()]);
+  expect(attempts.filter(item => item.status === "fulfilled")).toHaveLength(1);
+  await expect(check()).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { reservedMills: 2000, reportedMills: 2000, unreportedCalls: 0 } });
+  growthService(review);
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  session = "trs_replacement";
+  logId = "log_read";
+  expect(await salesService({ action: "connect-business", key: "replacement-key" })).toMatchObject({ unreportedReadCalls: 1 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  amount = readCharge;
+  await expect(check()).rejects.toThrow();
+  returnedId = logId;
+  await stopDashboard();
+  await startDashboard();
+  const charged = readCharge !== "0";
+  expect(await check()).toMatchObject({ reportedMills: charged ? 2010 : 2000, reservedMills: charged ? 2010 : 2000,
+    unreportedReadCalls: 0, pending: charged ? { operation: "Unexpected charge for inbox read", mills: 10 } : null });
+  await stopDashboard();
+  await startDashboard();
+  await expect(check()).rejects.toThrow();
+  if (charged) {
+    expect(() => growthService({ ...review, cashExpensesCents: 302 })).toThrow(/unavailable provider cost/);
+    await salesService({ action: "acknowledge-business-cost", approved: true });
+    growthService(review);
+  }
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(growthSnapshot().reconciled).toBe(false);
+  growthService({ ...review, cashExpensesCents: charged ? 302 : 300 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: charged ? 8698 : 8700 });
+  if (!charged) {
+    await withSalesLock(home, async lease => {
+      for (let poll = 0; poll < 180; poll++) await checkBusinessMail(lease, true, () => {});
+    });
+    expect(polls).toBe(180);
+    expect(await position()).toMatchObject({ status: "ready", availableCents: 8700 });
+  }
+  await expect(salesService({ action: "connect-business", key: "duplicate-key" })).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { unreportedReadCalls: 1, reportedMills: charged ? 2010 : 2000 } });
+  await expect(check()).rejects.toThrow();
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+});
+
+it("withholds availability until reconciliation, and rejects incomplete or duplicate evidence", async () => {
+  expect(await position()).toMatchObject({ status: "unconfigured", availableCents: null });
+  expect(fs.existsSync(path.join(home, "manual-finance.db"))).toBe(false);
+  withFinance(finance => finance.saveBudget(policy));
+  expect(await position()).toMatchObject({ status: "review", capitalCents: 10000, availableCents: null });
+  withFinanceDatabase((db, finance) => {
+    const sourceFingerprint = growthCostFingerprint();
+    if (!sourceFingerprint) throw new Error("Missing fixture cost evidence");
+    growthAccounting(db).reconcile({ evidence: "Statement", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
+      otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: null });
+    finance.confirm({ agent, reference: "AP2", statementId: "transfer", amountCents: 2000, receivedAt: Date.now() });
+  });
+  expect(await position()).toMatchObject({ status: "ready", cashCents: 12000, availableCents: 9000, restrictedCents: 2000 });
+  withFinanceDatabase(db => db.exec(`
+    INSERT INTO bank_receipts SELECT 'AP3', agent, lower(statementId), amountCents, receivedAt, confirmedAt FROM bank_receipts;
+  `));
+  expect((await fetch(url)).status).toBe(503);
+  withFinanceDatabase(db => db.exec("DELETE FROM bank_receipts WHERE reference='AP3'; DROP TABLE growth_worker_commitments"));
+  expect((await fetch(url)).status).toBe(503);
+});
+
+it("shows capital separately from settled revenue, paid costs and outstanding obligations", async () => {
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    finance.saveBudget({ ...policy, seedCents: 12000 });
+    finance.saveBudget({ ...policy, seedCents: 11500 });
+    const receipt = { agent, reference: "AP1", statementId: "private-transfer", amountCents: 5000, receivedAt: Date.now() };
+    finance.confirm(receipt);
+    finance.confirm(receipt);
+    for (const id of ["spent", "open"]) {
+      finance.propose({ id, agent, merchant: "Tools", checkout: "https://example.com/checkout",
+        reason: "Delivery", amountCents: 700, expectedRevenueCents: 2000 });
+      finance.decide(id, "approved");
+    }
+    finance.decide("spent", "paid", 600);
+    const accounting = growthAccounting(db);
+    accounting.accept({ reference: "AP1", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Accepted report", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 400 });
+    accounting.reserveWorker("job", "worker", "AP1", 800);
+    accounting.recordWorkerCost("worker", 200, "Verified cost");
+    const sourceFingerprint = growthCostFingerprint();
+    if (!sourceFingerprint) throw new Error("Missing fixture cost evidence");
+    accounting.reconcile({ evidence: "Statement", cashExpensesCents: 300, laborCents: 0, holdsCents: 100,
+      otherCommitmentsCents: 200, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: null });
+  });
+  const result = await position();
+  expect(result).toMatchObject({
+    currency: "AUD", openingCents: 10000, depositsCents: 2000, withdrawalsCents: 500, capitalCents: 11500,
+    receiptsCents: 5000, expensesCents: 1100, cashCents: 15400, commitmentsCents: 1500,
+    reserveCents: 1000, liabilitiesCents: 500, availableCents: 12400,
+  });
+  expect(JSON.stringify(result)).not.toContain("private-transfer");
+  withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
+  expect(await position()).toMatchObject({ receiptsCents: 0, cashCents: 10400, availableCents: 7800 });
+});

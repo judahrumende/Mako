@@ -3,7 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
 import { growthAccounting, growthAccountingReads } from "./growth-accounting.js";
-import { growthCostFingerprint } from "./growth-cost-sources.js";
+import { growthCostFingerprint, readGrowthCostSources } from "./growth-cost-sources.js";
 import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
 import { activePayments, exactPayment } from "./payment-evidence.js";
 import { financeReadSchema } from "./finance-read-schema.js";
@@ -171,12 +171,12 @@ export function readFinanceRecords<T>(action: (records: ReturnType<typeof financ
   });
 }
 
-function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
+export function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
   return {
     baseBudget: () => baseBudget(db, sql),
-    cashCapital(sourceFingerprint = growthCostFingerprint(), now = Date.now()) {
+    cashCapital(source = readGrowthCostSources(), now = Date.now()) {
       const base = baseBudget(db, sql);
-      const capital = growth.capital(base, sourceFingerprint, now);
+      const capital = growth.capital(base, growthCostFingerprint(source), now, source);
       return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
     },
     bank: () => db.prepare<[], BankDetails>(sql("SELECT name, bsb, accountNumber FROM bank_details")).get(),
