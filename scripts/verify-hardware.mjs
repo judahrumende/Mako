@@ -12,6 +12,7 @@ try {
   const { createDatabase } = await import("../src/state/database.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const { withRunningDispatch } = await import("../src/__tests__/running-dispatch.ts");
+  const { pauseFleet } = await import("../src/state/fleet-state.ts");
   const { recordCooldown } = await import("../src/inference/provider-cooldown.ts");
   const ids = ["alpha", "beta"];
   for (const id of ids) {
@@ -63,15 +64,34 @@ try {
       assert.equal(await page.evaluate(() => document.activeElement.tagName), "H1");
       await page.unroute("**/api/chief/overview");
       await page.reload();
+      await summary.waitFor({ timeout: 5000 });
       await summary.focus();
       await page.keyboard.press("Enter");
       await page.clock.setFixedTime(end + 20_000);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await summary.waitFor({ state: "hidden", timeout: 5000 });
-      assert.equal(await page.evaluate(() => document.activeElement.textContent), path === "/" ? "Home" : "Live");
+      assert.equal(await page.evaluate(() => document.querySelector("main h1:focus")?.textContent), path === "/" ? "Home" : "Live");
       await page.clock.setFixedTime(end);
       console.log(path, "hardware comparison, keyboard, both themes, narrow widths, expiry and failed refresh passed");
     }
+    const live = await context.newPage();
+    await live.clock.setFixedTime(end);
+    const pages = [[page, "/", "Home"], [live, "/live", "Live"]];
+    for (const [tab, path] of pages) {
+      await tab.goto(origin + path);
+      const summary = tab.locator("summary", { hasText: "Compare hardware" });
+      await summary.waitFor({ timeout: 5000 });
+      await summary.focus();
+      await tab.keyboard.press("Enter");
+    }
+    pauseFleet(true);
+    for (const [tab, , heading] of pages) {
+      await tab.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await tab.locator("summary", { hasText: "Compare hardware" }).waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await tab.evaluate(() => document.querySelector("main h1:focus")?.textContent), heading);
+    }
+    pauseFleet(false);
+    await live.close();
     recordCooldown("openrouter", "alpha", new Response(null, { status: 429 }));
     await scan();
     for (const path of ["/", "/live"]) {

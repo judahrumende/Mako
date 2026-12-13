@@ -442,6 +442,7 @@ async function delayedWork() {
   }
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(start);
+  vi.spyOn(performance, "now").mockReturnValue(0);
   return { ids, start };
 }
 
