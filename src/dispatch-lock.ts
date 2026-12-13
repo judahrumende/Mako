@@ -43,7 +43,9 @@ export function withWorkerLock<T>(directory: string, action: (lease: WorkerLease
 
 export const maxConcurrentWorkers = 4;
 
-export function executionCapacity(directory: string) {
+export type HostPressure = { resource: "memory" | "storage" | "cpu"; value: number; threshold: number };
+
+export function executionCapacity(directory: string): { limit: number; reason: string | null; pressure?: HostPressure } {
   const MiB = 1024 ** 2;
   try {
     const disk = fs.statfsSync(directory);
@@ -51,9 +53,12 @@ export function executionCapacity(directory: string) {
     const memory = os.freemem();
     if (space < 128 * MiB) return { limit: 0, reason: "Waiting for free storage." };
     if (memory < 64 * MiB) return { limit: 0, reason: "Waiting for free memory." };
-    if (space < 1024 * MiB) return { limit: 1, reason: "Low storage limits dispatch to one job." };
-    if (memory < 512 * MiB) return { limit: 1, reason: "Low memory limits dispatch to one job." };
-    if (os.loadavg()[0] >= 2 * os.availableParallelism()) return { limit: 1, reason: "High CPU load limits dispatch to one job." };
+    const storage = { resource: "storage", value: space / MiB, threshold: 1024 } as const;
+    const ram = { resource: "memory", value: memory / MiB, threshold: 512 } as const;
+    if (storage.value < storage.threshold) return { limit: 1, reason: "Low storage limits dispatch to one job.", pressure: storage };
+    if (ram.value < ram.threshold) return { limit: 1, reason: "Low memory limits dispatch to one job.", pressure: ram };
+    const cpu = { resource: "cpu", value: os.loadavg()[0], threshold: 2 * os.availableParallelism() } as const;
+    if (cpu.value >= cpu.threshold) return { limit: 1, reason: "High CPU load limits dispatch to one job.", pressure: cpu };
     return { limit: maxConcurrentWorkers, reason: null };
   } catch {
     return { limit: 0, reason: "Waiting for a host capacity check." };
