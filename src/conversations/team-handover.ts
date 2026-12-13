@@ -13,11 +13,14 @@ import { delegationContext, hasLinkedWorkerMessage, readDelegationAgent, stableD
 import { createWorkSession } from "./work-sessions.js";
 
 function assignedStrategy(workerId: string) {
-  const { proposalJobId, businessAssignment } = loadAgent(agentDirectory(workerId));
+  const { proposalJobId, businessAssignment, createdAt } = loadAgent(agentDirectory(workerId));
   if (!businessAssignment) return;
   const { method, plan, revision } = businessAssignment;
   const creation = proposalJobId ? workerCreation(proposalJobId) : undefined;
-  const verified = creation?.request.id === workerId && creation.confirmedAt !== null && creation.retiredAt === null &&
+  const confirmedAt = creation?.confirmedAt;
+  const verified = creation?.request.id === workerId && creation.retiredAt === null &&
+    typeof confirmedAt === "number" && Number.isSafeInteger(confirmedAt) &&
+    confirmedAt >= (createdAt ?? 1) && confirmedAt <= Date.now() &&
     creation.assignment.method === method && creation.assignment.plan === plan && creation.assignment.revision === revision;
   const selection = { method, plan, revision, ...(verified && { proposalJobId }) };
   if (revision !== PLAYBOOK_REVISION) return { ...selection, status: "review prior revision" };
