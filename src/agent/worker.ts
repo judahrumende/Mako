@@ -21,6 +21,7 @@ import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catal
 import { reportJobExecutionBlock } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
+import { requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
@@ -165,7 +166,15 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
-        const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const objective = job.id.startsWith("objective-");
+        const reviewLimit = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
+        const beforeDispatch = () => {
+          active();
+          if (reviewLimit !== undefined && requireObjectiveReview(db.raw, id, job.id) < reviewLimit) {
+            throw new InferenceStop("limit", "Objective allowance changed before dispatch.");
+          }
+        };
+        const jobBudget = { maxCalls: objective ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         delegatedTask = dispatch.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
@@ -175,8 +184,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         const mode = executionMode(dispatch, fileWork);
         const jobActivity = activity = new JobActivity(db.raw, job.id);
-        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch: active,
+        const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active, reviewLimit,
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch,
             onText: jobActivity.textStream(supervised) } });
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
@@ -201,7 +210,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
-        const execute = mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = mode.kind === "text" || objective ? runTextDraft : runLocalAutomaton;
         await execute({
           ...config,
           instructions: [

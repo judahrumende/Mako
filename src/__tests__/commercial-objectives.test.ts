@@ -1,0 +1,158 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { work } from "../agent/worker.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { createConfiguredAgent } from "../local-config.js";
+import { admitObjective, commercialObjectives, recordObjective, setObjectiveStatus } from "../commerce/objectives.js";
+import { workspaceJob } from "../jobs/workspace-reads.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { pauseFleet } from "../state/fleet-state.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { readFinanceOverview } from "../manual-finance.js";
+import { agentIds } from "../fleet-paths.js";
+
+const localFetch = globalThis.fetch;
+const chief = "chief-of-staff";
+const plan = {
+  id: "buyer-test", evidenceJobId: "initial-review", priority: 2,
+  expectedOutcome: "Identify one permissioned buyer segment",
+  deadline: Date.now() + 3600_000, maxCostUsdNanos: 20_000_000,
+  nextAction: "Compare two buyer segments", stopCondition: "No verified demand",
+};
+let home: string;
+let requests: object[];
+
+beforeEach(async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "chief-objectives-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  privateWrite("chatgpt-session.json", JSON.stringify({
+    clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture",
+    refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3600_000, checkedAt: Date.now(),
+    refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+  }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
+  requests = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 40 });
+    if (!url.endsWith("/responses")) throw new Error("Unexpected provider");
+    requests.push(JSON.parse(String(init.body)));
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: crypto.randomUUID(), model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Demand remains unverified." }] }],
+    } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+  });
+  await createConfiguredAgent({ id: chief, name: "Chief", instructions: "Review evidence.", provider: "openai" });
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId: "initial-review" });
+  requests.length = 0;
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+it("restores the Chief's evidence, target and next eligible action without running it", () => {
+  recordObjective(plan);
+  recordObjective(plan);
+  const restored = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { commercialObjectives } from "./src/commerce/objectives.ts";
+     process.stdout.write(JSON.stringify(commercialObjectives()))`], { encoding: "utf8" });
+  expect(JSON.parse(restored)).toEqual([{ ...plan, responsibleAgent: chief, status: "active",
+    nextEligibleAction: plan.nextAction, jobId: null, blocker: null }]);
+  expect(commercialObjectives()).toHaveLength(1);
+  expect(requests).toHaveLength(0);
+});
+
+it("honours zero cost and fleet caps, including a restriction imposed after admission", async () => {
+  recordObjective({ ...plan, id: "zero", maxCostUsdNanos: 0 });
+  expect(commercialObjectives()[0]).toMatchObject({ maxCostUsdNanos: 0, blocker: "unaffordable", nextEligibleAction: null });
+  expect(() => admitObjective("zero")).toThrow();
+  recordObjective(plan);
+  pauseFleet(true);
+  expect(() => admitObjective(plan.id)).toThrow();
+  pauseFleet(false);
+  const jobId = admitObjective(plan.id);
+  const { policyVersion, fields } = operatingMandate();
+  const defaults = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.options[0]]));
+  confirmOperatingMandate({ confirm: true, expectedRevision: 0, policyVersion,
+    terms: { ...defaults, openAi: true, research: true, monthlyUsdCents: 0 } });
+  recordObjective({ ...plan, id: "later" });
+  expect(() => admitObjective("later")).toThrow();
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "failed" });
+  expect(requests).toHaveLength(0);
+  expect(operatingMandate().current?.terms).toMatchObject({ monthlyUsdCents: 0, reserveAudCents: 1000 });
+});
+
+it("limits the actual request to the tighter objective ceiling", async () => {
+  recordObjective({ ...plan, maxCostUsdNanos: 25_000 });
+  const jobId = admitObjective(plan.id);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(requests).toMatchObject([{ max_output_tokens: 40 }]);
+  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 25_000 }]);
+});
+
+it("records a local target without inventing receipts, staffing or operating authority", async () => {
+  pauseFleet(true);
+  const server = createDashboardServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No dashboard address.");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const url = `${origin}/api/commercial-objectives`;
+    const post = (body: object, from = origin) => localFetch(url, {
+      method: "POST", headers: { Origin: from, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const before = readFinanceOverview(null);
+    const target = { ...plan, expectedOutcome: "AUD 10 million revenue, AUD 10,000 payout and 5,000 agents" };
+    expect((await post({ action: "record", plan: target }, "https://example.org")).status).toBe(403);
+    expect((await post({ action: "record", plan: { ...plan, evidenceJobId: "missing" } })).status).toBe(400);
+    expect((await post({ action: "record", plan: target })).status).toBe(200);
+    expect((await post({ action: "record", plan })).status).toBe(400);
+    expect((await post({ action: "admit", id: plan.id })).status).toBe(400);
+    expect(await (await localFetch(url)).json()).toMatchObject([{ ...target, blocker: "paused", jobId: null }]);
+    expect(readFinanceOverview(null)).toEqual(before);
+    expect(agentIds()).toEqual([chief]);
+    expect(operatingMandate().current).toBeNull();
+    expect(requests).toHaveLength(0);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("admits one evidence review without giving the objective tools or authority", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  expect(admitObjective(plan.id)).toBe(jobId);
+  expect(workspaceJob(chief, jobId)).toMatchObject({ state: "queued", prompt: expect.stringContaining(plan.nextAction) });
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).not.toHaveProperty("tools");
+  expect(workspaceJob(chief, jobId)?.output).toBe("Demand remains unverified.");
+  expect(commercialObjectives()[0]).toMatchObject({ jobId, nextEligibleAction: null });
+  expect(admitObjective(plan.id)).toBe(jobId);
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+});
+
+it("withholds paused, stopped and expired work and rechecks queued reviews", async () => {
+  recordObjective({ ...plan, id: "late", deadline: Date.now() });
+  expect(commercialObjectives()[0]).toMatchObject({ blocker: "expired", nextEligibleAction: null });
+  expect(() => admitObjective("late")).toThrow();
+  recordObjective(plan);
+  setObjectiveStatus(plan.id, "paused");
+  recordObjective(plan);
+  expect(() => admitObjective(plan.id)).toThrow();
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  setObjectiveStatus(plan.id, "active");
+  const jobId = admitObjective(plan.id);
+  setObjectiveStatus(plan.id, "stopped");
+  expect(() => setObjectiveStatus(plan.id, "active")).toThrow();
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "failed" });
+  expect(requests).toHaveLength(0);
+});

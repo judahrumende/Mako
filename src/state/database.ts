@@ -165,6 +165,21 @@ function applyMigrations(db: DatabaseType): void {
         initializeAgentDomains(db);
       },
     },
+    {
+      version: 13,
+      apply: () => db.exec(`CREATE TABLE IF NOT EXISTS commercial_objectives (
+        id TEXT PRIMARY KEY,
+        evidenceJobId TEXT NOT NULL REFERENCES agent_jobs(id),
+        expectedOutcome TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        deadline INTEGER NOT NULL,
+        maxCostUsdNanos INTEGER NOT NULL CHECK(maxCostUsdNanos >= 0),
+        nextAction TEXT NOT NULL,
+        stopCondition TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','stopped')),
+        jobId TEXT UNIQUE REFERENCES agent_jobs(id)
+      ) STRICT`),
+    },
   ];
 
   for (const m of migrations) {
