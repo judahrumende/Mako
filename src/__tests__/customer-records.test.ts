@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createConfiguredAgent } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { work } from "../agent/worker.js";
 import { withFinance } from "../manual-finance.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
@@ -32,13 +33,15 @@ function buyer(name: string, quote = true) {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
   qualifySalesLead(lead.id, email, "Requested an offer");
+  let text = "Please send a quote.";
   if (quote) {
     const draft = defaultSalesDraft(lead.id);
     claimSalesMail(draft.id, "sales@example.net", true);
     finishSalesMail(draft.id, { id: `quote-${name}`, threadId: `thread-${name}` });
+    text = `I accept quote ${draft.id}`;
   }
   const replyId = `reply-${name}`;
-  recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(), text: `${name} accepts AUD 299` });
+  recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(), text });
   return { lead, email, invoice: { action: "invoice", id: lead.id, replyId, approved: true, approvedFiles: true,
     beforeName: "Old prices.csv", afterName: "New prices.CSV",
     before: `sku,unit_price\n${name},10`, after: `sku,unit_price\n${name},12` } };
@@ -57,6 +60,13 @@ it("shows the buyer the exact service and policies from their sent quote after r
   expect(invoice.body).toContain(agreement.text);
 });
 
+it("does not treat a generic reply as acceptance of even the only quote", async () => {
+  const { lead, email, invoice } = buyer("alpha");
+  recordSalesReply(lead.id, { id: "generic", from: email, receivedAt: Date.now(), text: "Thanks for sending that." });
+  await expect(salesService({ ...invoice, replyId: "generic" })).rejects.toThrow(/quote/);
+  expect(await orderOperations("chief-of-staff").list()).toEqual([]);
+});
+
 it("requires a fresh reply to the current sent terms, even outside a demand experiment", async () => {
   const { lead, email, invoice } = buyer("alpha", false);
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
@@ -64,7 +74,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   claimSalesMail(draft.id, "sales@example.net", true);
   finishSalesMail(draft.id, { id: "sent", threadId: "thread" });
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
-  recordSalesReply(lead.id, { id: "late", from: email, receivedAt: Date.now() + 16 * 86400000, text: "I accept the terms." });
+  recordSalesReply(lead.id, { id: "late", from: email, receivedAt: Date.now() + 16 * 86400000, text: `I accept quote ${draft.id}` });
   await expect(salesService({ ...invoice, replyId: "late" })).rejects.toThrow(/quote/);
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
@@ -164,6 +174,12 @@ it("rechecks the agreed scope at execution and delivery while retaining payment 
   await expect(customerRecords(actor).order(key)).resolves.toMatchObject({
     state: "queued", agreement: { status: "revised", text: original.agreement.text }, acceptance: original.acceptance,
   });
+  const queued = new Database(stateFile(agentDirectory("chief-of-staff")));
+  try {
+    queued.prepare("UPDATE agent_jobs SET state='queued', output=NULL, finished_at=NULL WHERE id=?").run(paid.invoiceId);
+  } finally { queued.close(); }
+  await expect(work("chief-of-staff")).resolves.toMatchObject({ jobId: paid.invoiceId, error: expect.stringMatching(/agreement/) });
+  expect(reportJobPaymentActive("chief-of-staff", paid.invoiceId)).toBe(true);
 });
 
 it("does not use a substituted reply as evidence for the original quote", async () => {
@@ -269,7 +285,7 @@ it("binds the issued order, acceptance and approved exports to the same customer
     const records = customerRecords(own.actor);
     const order = await records.order(own.key);
     expect(order).toMatchObject({ ...own.key, amountCents: 29900, inputFingerprint: own.fingerprint,
-      acceptance: { from: own.actor.email, text: `${own.actor.email.split("@")[0]} accepts AUD 299` } });
+      acceptance: { from: own.actor.email, text: `I accept quote ${order.agreement.quoteId}` } });
     expect(JSON.stringify(order)).not.toMatch(/123456789|Private referral|owner@example/);
     await expect(records.order(other.key)).rejects.toThrow("Record unavailable");
     await expect(records.order({ ...own.key, orderId: other.key.orderId })).rejects.toThrow("Record unavailable");
