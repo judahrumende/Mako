@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { activeMandate } from "./operating-mandate.js";
-import type { growthCostSources } from "./growth-cost-sources.js";
+import { netToolNanos, type growthCostSources } from "./growth-cost-sources.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -40,7 +40,7 @@ function costsCovered(costs: ReturnType<typeof growthCostSources>, review: Growt
   const covered = (usdNanos: bigint, paidCents: number) => usdNanos === 0n ||
     (audCentsPerUsd !== null && audCentsPerUsd > 0 && usdNanos * BigInt(audCentsPerUsd) <= BigInt(paidCents) * 1_000_000_000n);
   const workerCosts = new Map(workers.map(worker => [worker.agentId, worker.actualCents]));
-  let operatingNanos = BigInt(costs.reportedMills) * 1_000_000n;
+  let operatingNanos = netToolNanos(costs);
   for (const { agent, charges } of costs.usage) {
     let nanos = 0n;
     for (const charge of charges) {

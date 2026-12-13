@@ -14,6 +14,7 @@ import { providerOptions } from "./provider.js";
 import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, executionProvider, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
+import { connectivity, OnlineWorkPaused } from "../state/connectivity.js";
 import { fleetPaused, requireExecutionHost } from "../state/fleet-state.js";
 import { isChief, transferredQueueRevision, tryTeamClaim, workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
@@ -103,16 +104,20 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const interrupted = jobs.running();
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
-      if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
+      const offline = connectivity();
+      if (!offline && unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
       const now = Date.now();
       const supervised = dispatch.kind !== "queue";
       if (!supervised && fleetPaused()) return { state: "idle" };
+      if (offline && (supervised || id !== "chief-of-staff")) {
+        return { state: "idle", error: "Online work is paused. Check Home or Live." };
+      }
       const supervisedId = dispatch.kind !== "queue" ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
       const fileWork = supervisedId && dispatch.kind !== "dashboard" ? fileWorkScope(db.raw, supervisedId) : undefined;
       const mode = executionMode(dispatch, fileWork);
       const provider = executionProvider(policy, mode);
       const existing = supervisedId && jobs.get(supervisedId);
-      if ((!existing || existing.state === "queued") && provider && cooldownUntil(provider, id) > now) {
+      if (!offline && (!existing || existing.state === "queued") && provider && cooldownUntil(provider, id) > now) {
         return { state: "busy", error: "Waiting for the provider rate limit to reset." };
       }
       const workerJobId = dispatch.kind === "worker-chat" && !isChief(id, config) ? supervisedId : undefined;
@@ -123,9 +128,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (delegatedTask.teamRevision === current.revision && (delegatedTask.managerId ?? "chief-of-staff") === current.managerId) return true;
         return firstAttempt && transferredQueueRevision(id, jobId, delegatedTask.delegationId) === current.revision;
       };
-      const claimJob = () => dispatch.kind === "queue"
-        ? jobs.claimQueued(now, now + config.maxJobMs, policy.monetary?.provider === "openai" ? policy.monetary.budget.maxRequestNanos : undefined)
-        : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
+      const claimJob = () => {
+        if (offline) return jobs.claimLocalReview(growthReviewPrompt, now, now + config.maxJobMs);
+        const ceiling = policy.monetary?.provider === "openai" ? policy.monetary.budget.maxRequestNanos : undefined;
+        return dispatch.kind === "queue"
+          ? jobs.claimQueued(now, now + config.maxJobMs, ceiling)
+          : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
+      };
       const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? tryTeamClaim(() => {
         const queued = jobs.get(workerJobId);
         if (queued?.state === "queued" && !queued.attempts && !queued.effectStarted && !currentAssignment(workerJobId, true)) return;
@@ -265,15 +274,17 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
-        const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
+        const description = error instanceof InferenceStop || error instanceof OnlineWorkPaused ? error.message : "Worker stopped on a local error.";
+        const lostConnection = error instanceof OnlineWorkPaused || kind === "transport" && connectivity();
         const waiting = error instanceof ResourceWait;
-        const action = waiting ? "defer" : error instanceof InferenceStop && error.reason === "definitive-throttle" ? "retry"
+        const action = dispatch.kind === "dashboard" ? "fail" : lostConnection ? "hold"
+          : waiting ? "defer" : supervised ? "fail"
+          : error instanceof InferenceStop && error.reason === "definitive-throttle" ? "retry"
           : kind === "auth" || kind === "budget" || kind === "usage"
           ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal",
-          requiredNanos: waiting ? error.requiredNanos : undefined },
-          supervised && (!waiting || dispatch.kind === "dashboard") ? "fail" : action, config.maxJobRetries);
+          requiredNanos: waiting ? error.requiredNanos : undefined }, action, config.maxJobRetries);
         if (unattended && (state === "needs_review" || action === "pause")) {
           console.error(`Agent ${id} needs attention (${job.id}): ${description}`);
         }

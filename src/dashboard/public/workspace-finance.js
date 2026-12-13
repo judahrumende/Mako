@@ -2,7 +2,7 @@ import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { audNumber } from "./workspace-numbers.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { agentSetupEmpty, comparisonBar, el, get, link, row, rowList } from "./workspace-ui.js";
-import { action, card, disclosure, grow, meta, navigation, row as inline, status as state } from "./workspace-library.js";
+import { action, card, disclosure, field, toggle, grow, meta, navigation, row as inline, status as state } from "./workspace-library.js";
 
 const $ = id => document.getElementById(id);
 const groups = [
@@ -29,10 +29,141 @@ function ledgerEntry(label, cents, scale = 0) {
     scale > 0 ? comparisonBar(cents, scale) : null);
 }
 
+function costReview(title, endpoint, payload, { decimals, reported, detail, legacy } = {}) {
+  const notice = meta("");
+  notice.role = "status";
+  const form = el("form", "ar-stack", meta(detail));
+  function input(label, value = "") {
+    const wrapper = field(label, { value });
+    const control = wrapper.querySelector("input");
+    Object.assign(control, { required: true, autocomplete: "off", maxLength: 256 });
+    form.append(wrapper);
+    return control;
+  }
+  let values = () => payload;
+  if (decimals) {
+    if (legacy) form.append(meta("This older reservation has no saved account. Check the original provider statement for this operation. Leave it unmatched if you cannot verify the account and exact UTC second."));
+    const time = legacy ? input("Statement time (UTC)") : null;
+    if (time) time.placeholder = "YYYY-MM-DDTHH:mm:ssZ";
+    const line = input("Statement line ID");
+    const gross = input("Gross charge (USD)", reported === undefined ? "" : (reported / (10 ** decimals)).toFixed(decimals));
+    gross.readOnly = reported !== undefined;
+    const credit = input("Credit (USD)", "0");
+    for (const control of [gross, credit]) {
+      control.inputMode = "decimal";
+      control.pattern = `[0-9]+([.][0-9]{1,${decimals}})?`;
+    }
+    const approval = legacy ? "I verified the original account, operation, charge and credit on the provider statement."
+      : "I checked this charge and credit on the provider statement.";
+    const approved = toggle(approval, false, checked => {
+      submit.disabled = !checked;
+    });
+    approved.querySelector("input").required = true;
+    form.append(approved);
+    const units = value => {
+      const [whole, fraction = ""] = value.split(".");
+      return Number(whole + fraction.padEnd(decimals, "0"));
+    };
+    values = () => ({ ...payload, statementTime: time?.value, statementLine: line.value, approved: true, currency: "USD", ...(decimals === 9
+      ? { costNanos: units(gross.value), creditNanos: units(credit.value) }
+      : { actualMills: units(gross.value), creditMills: units(credit.value) }) });
+  }
+  const submit = action(decimals ? "Confirm charge" : "Check provider log", () => form.requestSubmit());
+  submit.disabled = Boolean(decimals);
+  form.append(submit, notice);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const body = values();
+    for (const control of form.elements) control.disabled = true;
+    try {
+      await get(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const position = await get("/api/finance-position").catch(() => null);
+      const updated = financialPosition(position);
+      $("provider-expenses").closest("section").replaceWith(updated);
+      const expenses = $("provider-expenses");
+      if (expenses) {
+        expenses.open = true;
+        expenses.querySelector("summary").focus();
+        expenses.append(state("Charge saved.", "success"));
+      }
+    } catch (error) {
+      notice.textContent = error.status === 400 ? error.message : "Couldn’t verify this save. Reload Finance before trying again.";
+      if (error.status === 400) for (const control of form.elements) control.disabled = false;
+    }
+  };
+  const panel = disclosure(title, form);
+  panel.open = !!payload.attemptId && params.get("charge") === payload.attemptId;
+  return panel;
+}
+
+function providerExpenses({ models, tools, unmatched, audCents }) {
+  if (!models.length && !tools.reservedMills && !tools.reportedMills && !unmatched && !tools.pending) {
+    return disclosure("Provider expenses", meta("No provider usage recorded."));
+  }
+  const usd = new Intl.NumberFormat("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 9 });
+  const amount = (label, value) => inline(grow(label), el("span", "", `USD ${usd.format(value)}`));
+  const toolCharge = (label, mills, unknown = false) => {
+    if (mills === null) return inline(grow(label), el("span", "", "Unavailable"));
+    return unknown && !mills ? inline(grow(label), "Unconfirmed") : amount(label, mills / 1000);
+  };
+  const issues = [...tools.unmatchedReservations, ...tools.outstanding];
+  const category = (name, key) => {
+    const costs = tools[key];
+    const incomplete = issues.some(item => item.category === key);
+    if (!costs.reservedMills && costs.reportedMills === 0 && costs.statementMills === 0 && costs.creditMills === 0 && !incomplete) return [];
+    return [toolCharge(`${name} charges reported`, costs.reportedMills, incomplete),
+      toolCharge(`${name} statement charges`, costs.statementMills), toolCharge(`${name} credits`, costs.creditMills),
+      incomplete ? meta(`${name} total unknown until all charges are matched.`) : null];
+  };
+  const toolDetail = bill => `${new Date(bill.started).toLocaleString()} · ${bill.reference.slice(0, 8)} · ${
+    bill.actualMills === undefined ? `Reserved USD ${usd.format(bill.reservedMills / 1000)}` : `Reported USD ${usd.format(bill.actualMills / 1000)}`}`;
+  const modelTotal = (label, field) => {
+    const values = models.map(model => model[field]).filter(Number.isFinite);
+    return values.length ? amount(label, values.reduce((sum, value) => sum + value, 0) / 1e9) : null;
+  };
+  const providerNames = { openai: "OpenAI API", openrouter: "OpenRouter", chatgpt: "ChatGPT" };
+  const panel = disclosure("Provider expenses",
+    unmatched ? state(`${unmatched} unmatched ${unmatched === 1 ? "charge" : "charges"}`, "attention") : null,
+    tools.pending ? state("A tool operation needs review.", "attention") : null,
+    meta("Recorded to date. Reservations and estimates are not additional expenses."),
+    modelTotal("Model reservations", "reservedNanos"),
+    modelTotal("Model estimates", "estimatedNanos"),
+    modelTotal("Confirmed model charges", "actualNanos"),
+    modelTotal("Model credits", "creditNanos"),
+    amount("Tool reservations and overruns", tools.reservedMills / 1000),
+    toolCharge("Provider-reported tool charges", tools.reportedMills, tools.unreportedCalls || tools.unreportedReadCalls),
+    toolCharge("Charges matched by statement", tools.statementMills),
+    toolCharge("Tool credits", tools.creditMills),
+    ...category("Research", "research"), ...category("Email and inbox", "email"),
+    ...models.filter(model => model.actualNanos === null).map(model => costReview(
+      `Review ${providerNames[model.provider] ?? model.provider} · ${model.agent} · ${model.attemptId.slice(0, 8)}`,
+      `/api/agents/${encodeURIComponent(model.agent)}/reconcile`, { attemptId: model.attemptId },
+      { decimals: 9, detail: `${model.startedAt} · ${model.estimatedNanos === null ? "No estimate" : `Estimated USD ${usd.format(model.estimatedNanos / 1e9)}`}` })),
+    ...models.filter(model => model.creditable).map(model => costReview(
+      `Credit OpenRouter · ${model.agent} · ${model.attemptId.slice(0, 8)}`,
+      `/api/agents/${encodeURIComponent(model.agent)}/reconcile`, { attemptId: model.attemptId },
+      { decimals: 9, reported: model.actualNanos, detail: model.startedAt })),
+    ...tools.outstanding.map(bill => costReview(`Check ${bill.category} log · ${bill.reference.slice(0, 8)}`, "/api/sales",
+      { action: "reconcile-inbox-cost", reference: bill.reference }, { detail: toolDetail(bill) })),
+    ...tools.unmatchedReservations.map(bill => costReview(`Match ${bill.category} · ${bill.reference.slice(0, 8)}`,
+      "/api/sales", { action: "match-business-cost", reference: bill.reference },
+      { decimals: 3, detail: toolDetail(bill), legacy: !bill.identifiable })),
+    tools.reportedCharges.length ? disclosure("Credits on reported charges", ...tools.reportedCharges.map(bill =>
+      costReview(`Credit ${bill.category} · ${bill.reference.slice(0, 8)}`, "/api/sales", { action: "match-business-cost", reference: bill.reference },
+        { decimals: 3, reported: bill.actualMills, detail: toolDetail(bill) }))) : null,
+    tools.pending ? link("Review the pending operation in Sales", "/work?view=sales") : null,
+    audCents === null ? meta("AUD total unknown. Check unmatched charges and the conversion rate in Growth.")
+      : inline(grow("After credits, included in expenses"), audNumber(audCents)));
+  panel.id = "provider-expenses";
+  panel.open = location.hash === "#provider-expenses";
+  return panel;
+}
+
 function financialPosition(position) {
   const heading = inline(grow(el("h2", "", "Financial position")), meta("AUD"));
   if (!position) return card(heading, state("Couldn’t verify the financial position.", "failed"));
-  if (position.status === "unconfigured") return card(heading, meta("No starting funds recorded."));
+  if (position.status === "unconfigured") return card(heading, meta("No starting funds recorded."), providerExpenses(position.providerExpenses));
   const ready = position.status === "ready";
   return card(heading,
     ready ? inline(grow("Available cash"), audNumber(position.availableCents))
@@ -55,6 +186,7 @@ function financialPosition(position) {
         ready ? ledgerEntry("Tax and other holds", position.liabilitiesCents) : null,
         ready ? ledgerEntry("Receipts held pending acceptance", position.restrictedCents) : null),
       meta("Only accepted sales release cash. Reversed receipts are excluded. USD costs need a verified conversion.")),
+    providerExpenses(position.providerExpenses),
     link("Review costs and commitments", target("growth"), "button button-quiet"));
 }
 
@@ -148,6 +280,10 @@ async function load() {
         pane.replaceChildren(moneyReceivedTrend(), recordedMoney(finances, pending), financialPosition(position), financeCalendar());
         if (!agents.length) pane.append(agentSetupEmpty());
         pane.hidden = false;
+        if (location.hash === "#provider-expenses") {
+          const panel = $("provider-expenses");
+          (panel?.querySelector("details[open] summary") ?? panel?.querySelector("summary"))?.focus();
+        }
       } else if (current === "model-costs") {
         const pane = $("finance-model-costs");
         pane.hidden = false;
@@ -164,8 +300,8 @@ async function load() {
             unconfirmed.push(row({ title, subtitle: "Costs unavailable", href }));
             return;
           }
-           const { providers, unresolvedUsage, usageReviews } = item.value;
-           if (usageReviews.length) unconfirmed.push(row({ title, subtitle: "Charges need review", href: "/inbox?group=charges" }));
+          const { providers, unresolvedUsage, usageReviews } = item.value;
+          if (usageReviews.length) unconfirmed.push(row({ title, subtitle: "Charges need review", href: "/finance#provider-expenses" }));
           if (!providers.length && !unresolvedUsage) empty.push(row({ title, subtitle: "No reported costs this month" }));
           for (const provider of providers) {
             const providerTitle = `${title} · ${provider.provider === "openrouter" ? "OpenRouter" : provider.provider === "openai" ? "OpenAI API (estimated)" : provider.provider === "chatgpt" ? "ChatGPT plan" : provider.provider}`;

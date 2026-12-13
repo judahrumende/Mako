@@ -1,7 +1,19 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createDatabase } from "../state/database.js";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { readUsage } from "../state/provider-usage.js";
+
+beforeEach(() => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "openrouter-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  return () => {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  };
+});
 
 const messages = [{ role: "user" as const, content: "Fixture" }];
 const usage = {

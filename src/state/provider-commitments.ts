@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 
 export const providerCommitments = `
-  SELECT u.started_at, u.provider,
+  SELECT u.attempt_id, u.job_id, u.status, u.started_at, u.provider,
     (u.status IN ('pending','unresolved') OR (u.provider = 'openai' AND r.attempt_id IS NULL)) AS held,
     CASE
       WHEN u.status = 'pending' THEN u.reserved_cost_nanos

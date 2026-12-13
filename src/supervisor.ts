@@ -9,6 +9,8 @@ import { agentSummaryIndex } from "./state/agent-summary.js";
 import { hasConversationMessages } from "./conversations/conversation-records.js";
 import { conversationTurnRelation, outstandingTurn } from "./conversations/conversation-turns.js";
 import { agentIds } from "./fleet-paths.js";
+import { connectivity } from "./state/connectivity.js";
+import { growthReviewPrompt } from "./commerce/growth-service.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
@@ -71,6 +73,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     publish(reason);
     return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit };
   }
+  const offline = connectivity();
   const read = queueIndex(ids, Date.now());
   let mandate: ReturnType<typeof activeMandate>;
   try { mandate = activeMandate(); }
@@ -109,8 +112,15 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
         const required = recovery || model === "chatgpt" ? 0 : blocked || needed > row.available ? Infinity : needed;
         candidates.push({ id, kind, at, priority, required, ceiling: model === "openai" ? row.ceiling : required });
       }
-      if (mode === "dashboard" && chatAt != null) offer("chat", chatProvider, chatAt, chatAt === recoverFirst ? 0 : 2, row.chatWait);
+      if (!offline && mode === "dashboard" && chatAt != null) offer("chat", chatProvider, chatAt, chatAt === recoverFirst ? 0 : 2, row.chatWait);
       if (!deadlines.length || !provider || (mode === "dashboard" && provider !== "openai")) continue;
+      if (offline && !running) {
+        if (id === "chief-of-staff") {
+          const local = readAgentSnapshot(id, db => new JobStore(db, false).nextLocalReview(growthReviewPrompt));
+          if (local) candidates.push({ id, at: local.dueAt, kind: "queue", priority: 3, required: 0, ceiling: 0 });
+        }
+        continue;
+      }
       if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
       for (const entry of deadlines) offer("queue", provider, entry.at, entry.priority, entry.wait);
     } catch {

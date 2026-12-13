@@ -1,4 +1,5 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { onlineFetch } from "../state/connectivity.js";
 import { MandateError, requireChiefDispatch, requireMandate } from "../operating-mandate.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
@@ -104,7 +105,7 @@ export function saveBraveDiscoverySettings(input: { key: unknown; market: string
 
 async function requestSearch(key: string, query: string, count: number): Promise<unknown[]> {
   const params = new URLSearchParams({ q: query, count: String(count), safesearch: "strict", text_decorations: "false" });
-  const response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+  const response = await onlineFetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
     headers: { "X-Subscription-Token": key, Accept: "application/json" },
     redirect: "error", signal: AbortSignal.timeout(15_000),
   });
