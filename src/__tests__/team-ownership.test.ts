@@ -447,6 +447,27 @@ it("shows company recall disagreements and follows the original correction after
   });
 });
 
+it("finds a former Chief's retained operational sources without a current login or profile", async () => {
+  await createConfiguredAgent({ id: "west", name: "west", instructions: "Private", openRouterKey: "fixture-west", teamChief: true });
+  const moved = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "west" });
+  let prior!: ReturnType<typeof delegateWork>;
+  command("west", (db, scope) => {
+    prior = delegateWork(db, scope, "alpha", "Review count.", () => {});
+  });
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief({ ...split, expectedRevision: moved.revision });
+  const profile = path.join(agentDirectory("west"), "agent.json");
+  renameSync(profile, `${profile}.retired`);
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    expect(JSON.parse(recall.run('{"managerId":"west"}'))).toMatchObject({
+      managerId: "west", assignments: [{ workerId: "alpha", delegationId: prior.id }],
+    });
+  });
+});
+
 it("discovers scoped Chief sources and never revives a deleted turn from a surviving copy", async () => {
   await addSecondWorker();
   fundChiefs();

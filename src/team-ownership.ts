@@ -157,6 +157,10 @@ export function teamTransfers(workerId: string) {
     "SELECT managerId,revision,transferredAt FROM transfers WHERE workerId=? ORDER BY revision").all(workerId));
 }
 
+export function hasManagedTeam(managerId: string) {
+  return Boolean(ledger(false, db => db.prepare("SELECT 1 FROM transfers WHERE managerId=? LIMIT 1").get(managerId)));
+}
+
 function recordTransfer(db: Database.Database, current: Responsibility, managerId: string, now: number) {
   return db.prepare<[string, string, number, number], Responsibility>(`INSERT INTO transfers
     (workerId,managerId,previousRevision,transferredAt) VALUES (?,?,?,?) RETURNING workerId,managerId,revision`)

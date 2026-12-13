@@ -4,7 +4,7 @@ import { activeMandate, requireChiefDispatch } from "../operating-mandate.js";
 import { readReportEvidence } from "../order-operations.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { JobStore, conversationMessageId, executionStatus, jobResolvedByOwner, workerChatJobPrefix } from "../state/jobs.js";
-import { chiefPromotion, isChief, recentTeamRequests, teamTransfers, teamRevision, workerResponsibility } from "../team-ownership.js";
+import { chiefPromotion, hasManagedTeam, isChief, recentTeamRequests, teamTransfers, teamRevision, workerResponsibility } from "../team-ownership.js";
 import { delegationContext, hasLinkedWorkerMessage, readDelegationAgent, stableDelegationId, type Delegation } from "./delegation-records.js";
 import { conversationIdentifier } from "./conversation-records.js";
 import { assignedStrategy } from "./team-handover.js";
@@ -131,7 +131,7 @@ function evidence(query: Query) {
   if (!promotion) throw new Error("Principal unavailable.");
   const managers = new Set([promotion.principalId, promotion.firstChief, promotion.secondChief]);
   if ("managerId" in query) {
-    if (!managers.has(query.managerId)) throw new Error("Choose a Team Chief.");
+    if (!managers.has(query.managerId) && !hasManagedTeam(query.managerId)) throw new Error("Choose a Team Chief.");
     try { return chiefHistory(query.managerId, query.before); }
     catch { return { managerId: query.managerId, status: "unavailable" }; }
   }
