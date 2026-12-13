@@ -207,9 +207,15 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Record permission" }).click();
     await page.getByRole("button", { name: "Prepare standard offer" }).waitFor();
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin);
-    expect(await work("chief-of-staff", true)).toMatchObject({ state: "succeeded" });
+    const review = await work("chief-of-staff", true);
+    expect(review.state).toBe("succeeded");
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
     expect(modelTurns).toBe(4);
+    const job = await (await actualFetch(`${origin}/api/jobs/chief-of-staff/${review.jobId}`)).json();
+    expect(job.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Previewing the supplier audit" }),
+      expect.objectContaining({ label: "Reviewing sales records" }),
+    ]));
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Supplier price-change audit", { exact: true }).last().waitFor();
     const draft = (await sales()).leads[0].messages[0];
