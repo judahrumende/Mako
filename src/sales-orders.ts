@@ -94,10 +94,11 @@ function orderMessageId(db: Database.Database, order: SalesAcceptance, kind: "in
 
 function invoiceIdentity(amountCents: number, recipient: string, issuedAt: number) {
   const identity = withFinance(finance => finance.businessIdentity());
-  if (!identity) return { text: "", gstCents: null };
+  if (!identity) throw new Error("Resolve the trading identity checks in Billing before invoicing.");
   const tax = identity.gst === "registered-taxable";
   const gstCents = tax ? Math.round(amountCents / 11) : 0;
-  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${identity.name}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
+  const names = identity.tradingName ? `${identity.name}\nTrading as: ${identity.tradingName}` : identity.name;
+  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${names}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
 }
 
 export function salesTaxEvidence() {
@@ -138,10 +139,23 @@ export function salesMessageOrder(id: string) {
     WHERE m.id=? AND l.stage='invoiced' AND o.issuedAt IS NOT NULL`).get(id));
 }
 
+export function requireInvoiceIdentity(db: Database.Database, message: Message) {
+  const order = message.orderId && db.prepare<[string, string], SalesAcceptance>(
+    "SELECT * FROM sales_orders WHERE orderId=? AND leadId=? AND issuedAt IS NOT NULL").get(message.orderId, message.leadId);
+  const { email } = requireLead(db, message.leadId);
+  if (!order || !email) throw new Error("Review the invoice order and recipient.");
+  const identity = invoiceIdentity(order.amountCents, email, order.acceptedAt);
+  if (order.invoiceIdentity !== identity.text || order.gstCents !== identity.gstCents || !message.body.startsWith(identity.text)) {
+    throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
+  }
+  return order;
+}
+
 export function salesInvoiceDraft(id: string) {
   return withSales(db => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=? AND state='draft' AND orderId IS NOT NULL").get(id);
     if (!message || message.kind !== "invoice" || !message.orderId) throw new Error("Choose the unsent invoice draft.");
+    requireInvoiceIdentity(db, message);
     return { ...message, orderId: message.orderId };
   });
 }
@@ -176,15 +190,10 @@ export function salesMessageKind(id: string) {
 export function setSalesCardInvoice(id: string, checkout: { reference: string; url: string; amountCents: number }) {
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=? AND state='draft'").get(id);
-    const order = message?.orderId && db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=?").get(message.orderId);
-    if (!message || message.kind !== "invoice" || !order || order.amountCents !== checkout.amountCents) throw new Error("Checkout must match the unsent invoice.");
-    const lead = requireLead(db, order.leadId);
-    if (!lead.email) throw new Error("The approved customer is missing.");
-    const identity = order.invoiceIdentity && order.gstCents !== null ? { text: order.invoiceIdentity, gstCents: order.gstCents }
-      : invoiceIdentity(checkout.amountCents, lead.email, order.acceptedAt);
-    if (!identity.text || identity.gstCents === null || identity.gstCents === undefined) throw new Error("Confirm the business identity first.");
-    db.prepare("UPDATE sales_orders SET invoiceIdentity=?,gstCents=? WHERE orderId=?").run(identity.text, identity.gstCents, order.orderId);
-    const body = `${identity.text}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.`;
+    if (!message || message.kind !== "invoice") throw new Error("Choose the unsent invoice draft.");
+    const order = requireInvoiceIdentity(db, message);
+    if (order.amountCents !== checkout.amountCents) throw new Error("Checkout must match the unsent invoice.");
+    const body = `${order.invoiceIdentity}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.`;
     db.prepare("UPDATE sales_messages SET body=?,paymentRoute='card',cardReference=?,checkoutUrl=? WHERE id=? AND state='draft'")
       .run(body, checkout.reference, checkout.url, id);
     return { ...message, body, paymentRoute: "card", cardReference: checkout.reference, checkoutUrl: checkout.url };

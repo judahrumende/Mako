@@ -103,7 +103,7 @@ async function linkCardCheckout(input: Record<string, unknown>) {
   const draft = salesInvoiceDraft(id);
   const order = await records.order(draft);
   if (order.state !== "awaiting_payment") throw new Error("Choose an unpaid verified report order.");
-  const checkout = await createLinkedCheckout({ id: order.orderId, invoiceId: order.invoiceId, amountCents: order.amountCents }, input.approved);
+  const checkout = await createLinkedCheckout({ id: order.orderId, invoiceId: order.invoiceId, amountCents: order.amountCents }, id, input.approved);
   if (checkout.state !== "awaiting" || !checkout.url) throw new Error("Card checkout needs review in Billing before sending the invoice.");
   return setSalesCardInvoice(id, { reference: checkout.reference, url: checkout.url, amountCents: checkout.amountCents });
 }
