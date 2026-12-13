@@ -2,6 +2,7 @@ import { agentPath, agentSetupEmpty, aud, button, el, get, heading, jobRow, link
 import { action, card, field, stack, status as badge } from "./workspace-library.js";
 import { setNumber } from "./workspace-numbers.js";
 import { notify } from "./workspace-notices.js";
+import { mandatePanel } from "./workspace-mandate.js";
 
 const root = document.getElementById("workspace-view");
 const [, page = "", agentId, jobId] = location.pathname.split("/");
@@ -229,6 +230,7 @@ async function settings() {
   document.addEventListener("workspace:theme", syncTheme);
   const groups = [
     ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
+    ["mandate", "Operating mandate", mandatePanel()],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
     ["help", "Help", link("Open help", "/help")],

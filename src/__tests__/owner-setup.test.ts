@@ -77,6 +77,11 @@ it("launches a single real Chief after inline capped API setup and recovers a lo
     await page.locator(".owner-model-receipt[data-confirmed=true]").waitFor();
     await page.getByRole("button", { name: "Save and continue" }).click();
     await page.getByRole("heading", { name: "Enable business operations" }).waitFor();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    await page.getByLabel("Research public opportunities").check();
+    await page.getByRole("button", { name: "Review terms" }).click();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByText("No mandate confirmed").waitFor();
     expect(await page.getByRole("link", { name: "set up Westpac OnlinePay" }).getAttribute("href")).toBe("/finance?tab=checkout");
     await page.getByText("Research-only launch", { exact: true }).waitFor();
     const sales = await actualFetch(`${origin}/api/sales`).then(response => response.json());
