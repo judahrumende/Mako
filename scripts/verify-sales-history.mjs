@@ -28,7 +28,8 @@ try {
   const quote = defaultSalesDraft(b);
   claimSalesMail(quote.id, "sales@example.org", true);
   finishSalesMail(quote.id, { id: "sent-quote", threadId: "fixture-thread" });
-  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${quote.id}` });
+  const thread = { account: "sales@example.org", threadId: "fixture-thread", mode: "all" };
+  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${quote.id}` }, thread);
   const { acceptance } = approvedSalesOrder({ id: b, replyId: "accepted", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "fixture-source", inputFingerprint: "fixture-exports", priorFingerprints: new Map() });
   await page.goto(`${origin}/work?view=sales&lead=${a}`);
@@ -173,7 +174,7 @@ try {
       await other.getByText(new RegExp(`I accept quote ${id}`)).waitFor();
       claimSalesMail(id, "sales@example.org", true);
       finishSalesMail(id, { id: `sent-${change}`, threadId: "fixture-thread" });
-      recordSalesReply(b, { id: change, from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${id}` });
+      recordSalesReply(b, { id: change, from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${id}` }, thread);
       if (change === "revision") db.prepare("UPDATE sales_messages SET body=body || ' Old policy.' WHERE id=?").run(id);
       if (change === "expiry") db.prepare("UPDATE sales_messages SET quoteExpiresAt=? WHERE id=?").run(Date.now(), id);
       await page.locator("#sales-reload").click();

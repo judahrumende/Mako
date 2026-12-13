@@ -237,6 +237,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id), "from" TEXT NOT NULL,
         text TEXT NOT NULL, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_reply_threads (
+        replyId TEXT PRIMARY KEY REFERENCES sales_replies(id) ON DELETE CASCADE,
+        account TEXT NOT NULL, threadId TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_reply_quotes (
         replyId TEXT PRIMARY KEY REFERENCES sales_replies(id),
         quoteId TEXT NOT NULL REFERENCES sales_messages(id), evidence TEXT NOT NULL

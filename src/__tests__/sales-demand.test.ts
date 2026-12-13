@@ -35,6 +35,10 @@ function sendQuote(id: string, index: number) {
   return draft.id;
 }
 
+function conversation(threadId: string) {
+  return { account: "fixture-mail@example.net", threadId, mode: "all" } as const;
+}
+
 it("does not count a superseded experiment quote as acceptance of a different revision", () => {
   restartSalesDemandTest({ hypothesis: "Test an audit", approved: true });
   const { id, email } = buyer(1);
@@ -44,7 +48,7 @@ it("does not count a superseded experiment quote as acceptance of a different re
   const draft = defaultSalesDraft(id, "AUD");
   claimSalesMail(draft.id, "fixture-mail@example.net", true);
   finishSalesMail(draft.id, { id: "sent-revised", threadId: "thread-1" });
-  recordSalesReply(id, { id: "accept-aud", from: email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() });
+  recordSalesReply(id, { id: "accept-aud", from: email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("thread-1"));
   const order = { id, approved: true, terms: salesOfferTerms("audit", null), sourceDigest: "source",
     inputFingerprint: "fingerprint", priorFingerprints: new Map<string, string>() };
   expect(() => approvedSalesOrder({ ...order, replyId: "request-aud" })).toThrow(/quote/);
@@ -58,7 +62,7 @@ it("stops a ten-quote experiment permanently and keeps a late acceptance in its 
   const quotes = buyers.map((person, index) => sendQuote(person.id, index));
   expect(salesDemandHistory()[0]).toMatchObject({ offers: 10, accepted: 0, blocker: "Ten qualified offers received no acceptance." });
   const first = buyers[0];
-  recordSalesReply(first.id, { id: "late-acceptance", from: first.email, text: `I accept quote ${quotes[0]}`, receivedAt: Date.now() });
+  recordSalesReply(first.id, { id: "late-acceptance", from: first.email, text: `I accept quote ${quotes[0]}`, receivedAt: Date.now() }, conversation("thread-0"));
   approvedSalesOrder({ id: first.id, replyId: "late-acceptance", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "fixture-source", inputFingerprint: "fixture-fingerprint", priorFingerprints: new Map() });
   expect(salesDemandHistory()[0]).toMatchObject({ offers: 10, accepted: 1, blocker: "Ten qualified offers received no acceptance." });
@@ -90,7 +94,7 @@ it("pins a reduced paid scope only after a changed, approved experiment", () => 
   expect(draft.body).toContain("up to 100 rows");
   claimSalesMail(draft.id, "fixture-mail@example.net", true, true, "AUD");
   finishSalesMail(draft.id, { id: "small-quote", threadId: "small-thread" });
-  recordSalesReply(person.id, { id: "small-acceptance", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() });
+  recordSalesReply(person.id, { id: "small-acceptance", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("small-thread"));
   const terms = { id: person.id, replyId: "small-acceptance", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "small-source", inputFingerprint: "small-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const };
   expect(() => approvedSalesOrder(terms)).toThrow("match the attributed quote");
@@ -103,7 +107,7 @@ it("recovers recognizable legacy terms without rewriting the sent quote or admit
   const draft = defaultSalesDraft(person.id, "AUD");
   claimSalesMail(draft.id, "fixture-mail@example.net", true, true, "AUD");
   finishSalesMail(draft.id, { id: "legacy-receipt", threadId: "legacy-thread" });
-  recordSalesReply(person.id, { id: "legacy-acceptance", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() });
+  recordSalesReply(person.id, { id: "legacy-acceptance", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("legacy-thread"));
   const terms = { id: person.id, replyId: "legacy-acceptance", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "legacy-source", inputFingerprint: "legacy-fingerprint", priorFingerprints: new Map<string, string>(), currency: "AUD" as const, version: "small" as const };
   const original = approvedSalesOrder(terms).acceptance;

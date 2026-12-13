@@ -41,6 +41,10 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+function conversation(threadId: string) {
+  return { account: "sales@example.net", threadId, mode: "all" } as const;
+}
+
 function buyer(name: string, quote = true) {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
@@ -53,7 +57,7 @@ function buyer(name: string, quote = true) {
     text = `I accept quote ${draft.id}`;
   }
   const replyId = `reply-${name}`;
-  recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(), text });
+  recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(), text }, quote ? conversation(`thread-${name}`) : undefined);
   return { lead, email, invoice: { action: "invoice", id: lead.id, replyId, approved: true, approvedFiles: true,
     contract: fixtureContract, beforeName: "Old prices.csv", afterName: "New prices.CSV",
     before: `sku,unit_price\n${name},10`, after: `sku,unit_price\n${name},12` } };
@@ -471,15 +475,19 @@ it("does not treat a generic reply as acceptance of even the only quote", async 
 });
 
 it("attributes only an exact reply received after dispatch when a quote send is confirmed", async () => {
-  const { lead, email, invoice } = buyer("alpha", false);
+  const { lead, email, invoice } = buyer("alpha");
+  qualifySalesLead(lead.id, email, "Update the quote", { requestedAt: Date.now() }, "sales@example.net");
+  const thread = conversation("thread-alpha");
   const draft = defaultSalesDraft(lead.id);
   const text = `I accept quote ${draft.id}`;
-  recordSalesReply(lead.id, { id: "early", from: email, receivedAt: 1, text });
+  recordSalesReply(lead.id, { id: "early", from: email, receivedAt: 1, text }, thread);
   claimSalesMail(draft.id, "sales@example.net", true);
   finishSalesMail(draft.id);
-  recordSalesReply(lead.id, { id: "buyer", from: email, receivedAt: Date.now(), text });
+  recordSalesReply(lead.id, { id: "buyer", from: email, receivedAt: Date.now(), text }, thread);
+  recordSalesReply(lead.id, { id: "unverified", from: email, receivedAt: Date.now(), text });
   await expect(salesService({ ...invoice, replyId: "buyer" })).rejects.toThrow(/quote/);
   finishSalesMail(draft.id, { id: "receipt", threadId: "thread-alpha" });
+  await expect(salesService({ ...invoice, replyId: "unverified" })).rejects.toThrow(/quote/);
   await expect(salesService({ ...invoice, replyId: "early" })).rejects.toThrow(/quote/);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
   await expect(salesService({ ...invoice, replyId: "buyer" })).resolves.toMatchObject({ state: "awaiting_payment" });
@@ -492,7 +500,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   claimSalesMail(draft.id, "sales@example.net", true);
   finishSalesMail(draft.id, { id: "sent", threadId: "thread" });
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
-  recordSalesReply(lead.id, { id: "late", from: email, receivedAt: Date.now() + 16 * 86400000, text: `I accept quote ${draft.id}` });
+  recordSalesReply(lead.id, { id: "late", from: email, receivedAt: Date.now() + 16 * 86400000, text: `I accept quote ${draft.id}` }, conversation("thread"));
   await expect(salesService({ ...invoice, replyId: "late" })).rejects.toThrow(/quote/);
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
@@ -510,11 +518,11 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   }
   expect(salesLead(lead.id).messages.map(message => message.body)).toEqual([draft.body, revised.body]);
   for (const text of ["I accept", `I accept quote ${draft.id}`]) {
-    recordSalesReply(lead.id, { id: text, from: email, receivedAt: Date.now(), text });
+    recordSalesReply(lead.id, { id: text, from: email, receivedAt: Date.now(), text }, conversation("thread"));
     await expect(salesService({ ...invoice, replyId: text, currency: "AUD", contract: { ...fixtureContract, currency: "AUD" } })).rejects.toThrow(/quote/);
   }
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
-  recordSalesReply(lead.id, { id: "new", from: email, receivedAt: Date.now(), text: `I accept quote ${revised.id}` });
+  recordSalesReply(lead.id, { id: "new", from: email, receivedAt: Date.now(), text: `I accept quote ${revised.id}` }, conversation("thread"));
   await expect(salesService({ ...invoice, replyId: "new" })).rejects.toThrow(/quote/);
   await expect(salesService({ ...invoice, replyId: "new", currency: "AUD", contract: { ...fixtureContract, currency: "AUD" } })).resolves.toMatchObject({ state: "awaiting_payment" });
 });
@@ -530,7 +538,7 @@ async function renew(leadId: string, orderId: string, email: string) {
   const confirm = { action: "renew-agreement", id: leadId, orderId, approved: true, replyId: "renewed" };
   await expect(salesService({ ...confirm, replyId: "reply-alpha" })).rejects.toThrow(/quote/);
   const reply = { id: confirm.replyId, from: email, receivedAt: Date.now(), text: `I accept quote ${draft.id}` };
-  expect(recordSalesReply(leadId, reply)).toBe(true);
+  expect(recordSalesReply(leadId, reply, conversation("thread-alpha"))).toBe(true);
   await expect(salesService(confirm)).rejects.toThrow(/quote/);
   const receipt = { id: `sent-${draft.id}`, threadId: "thread-alpha" };
   finishSalesMail(draft.id, receipt);
@@ -566,6 +574,26 @@ it("finishes a pending legacy invoice with the original files and separate renew
     acceptedAt: original.acceptedAt, agreementText: null, issuedAt: expect.any(Number) }]);
   expect((await reports.list())).toHaveLength(1);
   expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
+});
+
+it.each([
+  ["missing reply route", "DROP TABLE sales_reply_threads"],
+  ["wrong mailbox", "UPDATE sales_messages SET account='other@example.net' WHERE kind='quote'"],
+  ["wrong thread", "UPDATE sales_messages SET threadId='other' WHERE kind='quote'"],
+  ["wrong approved recipient", "UPDATE sales_response_permissions SET recipient='other@example.org' WHERE purpose='quote'"],
+  ["missing approval", "DELETE FROM sales_response_permissions WHERE purpose='quote'"],
+])("holds invoice replay and sending after restart with %s", async (_, change) => {
+  const { lead, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const draft = salesLead(lead.id).messages[1];
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec(change); } finally { db.close(); }
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  await expect(reopened(invoice)).rejects.toThrow(/terms/);
+  expect(() => claimSalesMail(draft.id, "sales@example.net", true)).toThrow(/terms/);
+  expect(salesLead(lead.id).messages[1].state).toBe("draft");
+  expect(await orderOperations("chief-of-staff").list()).toHaveLength(1);
 });
 
 it("keeps an older agreement visible but holds replay, invoice send and fulfilment for renewed agreement", async () => {
