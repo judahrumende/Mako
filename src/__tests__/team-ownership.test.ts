@@ -593,6 +593,8 @@ it("recalls a retired default hire only while its operational sources remain", a
       source.prepare("DELETE FROM chief_delegations WHERE id=?").run(prior.id);
     });
     expect(lookup({ delegationId: prior.id })).not.toContain("deliveries");
+    fs.renameSync(agentDirectory("gamma"), `${agentDirectory("gamma")}.retired`);
+    expect(JSON.parse(lookup({ delegationId: prior.id }))).toMatchObject({ status: "unavailable" });
   });
 });
 
