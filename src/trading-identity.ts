@@ -50,7 +50,15 @@ export function tradingIdentityStore(db: Database.Database, legacy: () => Busine
 
 export function readTradingIdentity(db: Database.Database) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trading_identities'").get()) return null;
-  return identityOperations(db, () => undefined).tradingIdentity().tradingIdentity;
+  const snapshot = identityOperations(db, () => undefined).tradingIdentity();
+  return { ...snapshot.tradingIdentity, billing: invoiceBusiness(snapshot) };
+}
+
+function invoiceBusiness({ businessIdentity, tradingIdentity }: {
+  businessIdentity: Declaration | null; tradingIdentity: { invoiceBlocked: boolean };
+}): BusinessIdentity | undefined {
+  if (tradingIdentity.invoiceBlocked || !businessIdentity?.abn) return;
+  return { ...businessIdentity, abn: businessIdentity.abn };
 }
 
 function identityOperations(db: Database.Database, legacy: () => BusinessIdentity | undefined) {
@@ -143,11 +151,7 @@ function identityOperations(db: Database.Database, legacy: () => BusinessIdentit
   }
   return {
     tradingIdentity: db.transaction(tradingIdentity).deferred,
-    businessIdentity: db.transaction((): BusinessIdentity | undefined => {
-      const { businessIdentity, tradingIdentity: checks } = tradingIdentity();
-      if (checks.invoiceBlocked || !businessIdentity?.abn) return;
-      return { ...businessIdentity, abn: businessIdentity.abn };
-    }).deferred,
+    businessIdentity: db.transaction(() => invoiceBusiness(tradingIdentity())).deferred,
     importTradingEvidence: db.transaction(importEvidence).immediate,
     saveBusinessIdentity: db.transaction((input: Record<string, unknown>) => {
       if (input.approved !== true) throw new Error("Confirm the business identity and invoice tax treatment.");

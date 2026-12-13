@@ -10,6 +10,7 @@ import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { braveSearchSettings } from "../integrations/brave-search.js";
 import { readSales } from "../sales-store.js";
+import { invoiceDraftsMatch } from "../sales-orders.js";
 import { demandReads } from "../sales-demand.js";
 import { mailStatus } from "../sales-mail.js";
 import { orderOperations } from "../order-operations.js";
@@ -128,7 +129,7 @@ function fleetAllowance(terms: MandateTerms | undefined, now: number) {
     const covered = id === "agentmail" ? remaining >= costs.send * 1_000_000
       : remaining > (id === "tavily" ? costs.search * 1_000_000 : 0);
     return covered ? null : "The fleet cannot cover this tool within its USD ceiling.";
-  };
+  }
   return (item: Connections["search"]) => ({
     ...local("Fleet USD allowance", blocker(item.id), "Review fleet costs", "/finance?tab=model-costs", now),
     key: `fleet-${item.id}`,
@@ -288,22 +289,32 @@ export async function commercialReadiness(chief: "configured" | "missing" | "una
   const identity = trading === undefined ? unavailable("Trading identity", "Review invoice identity", billing)
     : confirmation("Trading identity", 180, () => trading?.confirmedAt, "Review invoice identity", billing, now);
   if (!identity.reason && trading?.invoiceBlocked) identity.reason = trading.unresolved.join(" ");
+  const billingIdentity = trading?.billing;
+  const drafts = billingIdentity ? [local("Invoice drafts", observe(() => invoiceDraftsMatch(billingIdentity)
+    ? null : "A saved invoice does not match the current trading identity."), "Review invoice drafts", sales, now)] : [];
   const stages = {
     research,
     contact,
     invoice: stage("Prepare a bank invoice after buyer agreement and input checks", [configured,
-      permission("invoice-policy", t => t.supplierAudits, "Supplier audits are not authorised."), identity, bank]),
+      permission("invoice-policy", t => t.supplierAudits, "Supplier audits are not authorised."), identity, bank, ...drafts]),
     settlement: stage("Confirm a bank transfer against the statement", [bank]),
     delivery,
   };
   const checks = Object.values(stages).flatMap(stage => stage.checks).filter(check => check.reason);
   const blockers = [...new Map(checks.map(check => [check.key, check])).values()];
-  if (trading?.unresolved.length && !identity.reason) {
-    blockers.push({ ...identity, key: "independent", source: "Independent trading checks", reason: trading.unresolved.join(" "),
-      freshness: "missing", lastSuccessAt: null });
+  function independent(source: string, evidence: NonNullable<typeof trading>["external"]) {
+    const remedy = "Review signed evidence";
+    if (trading === undefined) return unavailable(source, remedy, billing);
+    const check = confirmation(source, 180, () => evidence?.checkedAt, remedy, billing, now);
+    if (evidence?.status === "conflict" || evidence?.status === "concern") {
+      check.reason = `Resolve the ${evidence.status} in Billing.`;
+      check.lastSuccessAt = null;
+    }
+    return check;
   }
   return { ...stages,
-    unattended: stage("Operate without the Owner", [...blockers, {
+    unattended: stage("Operate without the Owner", [...blockers,
+    independent("Register evidence", trading?.external ?? null), independent("Adviser review", trading?.professional ?? null), {
       key: "settlement", source: "Bank settlement", verification: "manual", freshness: "missing", lastSuccessAt: null,
       reason: "Bank receipts require manual confirmation.", remedy: "Review receipts", href: invoices,
     }, local("Mail approval", "The Owner must approve each sales message.", "Review Sales", sales, now),
