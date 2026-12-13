@@ -130,6 +130,56 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
   }
 });
 
+it("keeps Beta's supervision and commitment when the original Chief takes Alpha back from a legacy Team", async () => {
+  await addSecondWorker();
+  setUnattended(agentDirectory("beta"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+  fundChiefs();
+  const ledger = new Database(path.join(home, "teams.db"));
+  try {
+    ledger.exec(`PRAGMA user_version=1;
+      CREATE TABLE transfers (
+        revision INTEGER PRIMARY KEY, workerId TEXT NOT NULL, managerId TEXT NOT NULL,
+        previousRevision INTEGER NOT NULL, transferredAt INTEGER NOT NULL, UNIQUE(workerId, previousRevision)
+      );
+      CREATE INDEX team_history ON transfers(workerId,revision);
+      CREATE TABLE handovers (
+        delegationId TEXT PRIMARY KEY, workerId TEXT NOT NULL, messageId TEXT NOT NULL,
+        revision INTEGER NOT NULL, queuedRevision INTEGER, notified INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE team_topics (
+        id TEXT PRIMARY KEY, requester TEXT NOT NULL, managerId TEXT NOT NULL,
+        workerId TEXT NOT NULL, revision INTEGER NOT NULL, topic TEXT NOT NULL
+      );
+      INSERT INTO transfers VALUES (1,'alpha','north',0,100)`);
+  } finally { ledger.close(); }
+  const transfer = { expected: teams.workerResponsibility("alpha"), managerId: chief };
+  const before = teams.workerResponsibility("beta");
+  expect(before).toEqual({ workerId: "beta", managerId: chief, revision: 0 });
+  let beta!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    beta = delegateWork(db, scope, "beta", "Check invoices.", () => {});
+    expect(teams.transferWorker(transfer)).toEqual({ workerId: "alpha", managerId: chief, revision: 2 });
+    expect(teams.workerResponsibility("beta")).toEqual(before);
+    const read = delegationTools(db, scope, () => {}).get("read_worker_conversation")!;
+    expect(read.run(JSON.stringify({ workerId: "beta", conversationId: beta.workerConversationId }))).toContain("Check invoices.");
+    expect(() => teams.requireManager(db, chief, scope.jobId, "alpha")).toThrow(/responsible Chief/);
+  });
+  finishWorker(beta.workerMessageId, "Invoices checked.", "beta");
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {transferWorker} from './src/team-ownership.ts';
+     import {reconcileDelegations} from './src/conversations/delegation-service.ts';
+     transferWorker(${JSON.stringify(transfer)}); reconcileDelegations();`]);
+  reconcileDelegations();
+  expect(teams.teamRevision()).toBe(2);
+  expect(teams.workerResponsibility("beta")).toEqual(before);
+  expect(agentConversation(chief, beta.originConversationId).messages).toMatchObject([
+    { jobId: beta.originJobId }, { id: beta.resultMessageId, text: expect.stringContaining("Invoices checked.") },
+  ]);
+  await createConfiguredAgent({ id: "gamma", name: "Gamma", instructions: "New Worker", openRouterKey: "fixture" });
+  expect(teams.workerResponsibility("gamma").managerId).toBe(chief);
+  expect(() => teams.transferWorker({ expected: before, managerId: "north" })).toThrow(/promotion/i);
+}, 20_000);
+
 it("keeps South's existing turn and commitment for an implicit Worker when only Alpha changes Teams", async () => {
   teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
   await addSecondWorker();
