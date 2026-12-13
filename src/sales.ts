@@ -9,13 +9,14 @@ import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, sea
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
 import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash } from "./sales-retention.js";
+import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
 import {
-  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
   salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
@@ -99,9 +100,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
   const now = Date.now();
   let expiresAt = now + 30 * 86_400_000;
   if (expiry !== undefined && expiry !== "") {
-    const value = salesText(expiry, "permission expiry date", 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) ||
-        new Date(value).toISOString().slice(0, 10) !== value) throw new Error("Enter the actual permission expiry date.");
+    const value = salesDate(expiry, "permission expiry date");
     expiresAt = Date.parse(value) + 86_400_000;
     if (expiresAt <= now) throw new Error("The recipient's permission has expired.");
   }
@@ -111,10 +110,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
-    if (lead.email !== address && db.prepare(`
-      SELECT 1 FROM sales_messages WHERE leadId=?
-      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=? LIMIT 1
-    `).get(id, id)) {
+    if (lead.email && lead.email !== address) {
       throw new Error("Keep the original recipient for this conversation.");
     }
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {
@@ -149,8 +145,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     if (repeatOffer?.period && db.prepare("SELECT 1 FROM sales_orders WHERE leadId=? AND period=?").get(id, repeatOffer.period)) {
       throw new Error("This monitoring month already has an accepted offer.");
     }
-    const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
-    const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
+    const { latest, reply, blocker } = salesDraftContext(db, id);
     const repeatTerms = repeatOffer ? JSON.stringify(repeatOffer) : null;
     if (repeatOffer) {
       if (latest?.repeatOffer && latest.replyId === reply?.id && repeatTermsEqual(latest.repeatOffer, repeatOffer, repeatOffer.currency ?? "USD")) return latest;
@@ -161,10 +156,8 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
         throw new Error("Wait for a fresh buyer request before drafting a repeat offer.");
       }
     }
-    if (latest?.state === "draft") throw new Error("Review the existing draft first.");
-    if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
-      throw new Error("Wait for a new reply before preparing a follow-up.");
-    }
+    if (blocker === "draft") throw new Error("Review the existing draft first.");
+    if (blocker === "reply") throw new Error("Wait for a new reply before preparing a follow-up.");
     const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
@@ -485,6 +478,37 @@ export function salesOrganizationIds() {
   });
 }
 
+export function groupServiceBuyers(
+  sales: (GrowthAcceptance & { amountCents: number })[],
+  orders: { invoiceId: string; leadId: string }[],
+) {
+  if (sales.length < 2) return sales;
+  const organizations = new Map(salesOrganizationIds().map(row => [row.leadId, row.organizationId]));
+  const byInvoice = new Map(orders.map(order => [order.invoiceId, organizations.get(order.leadId)]));
+  const buyers = new Map<string, string>();
+  const aliases = new Map<string, string>();
+  function buyer(id: string) {
+    let next = aliases.get(id);
+    while (next !== undefined) {
+      id = next;
+      next = aliases.get(id);
+    }
+    return id;
+  }
+  for (const sale of sales) {
+    const organization = byInvoice.get(sale.reference);
+    if (!organization || sale.kind === "product") continue;
+    const existing = buyers.get(organization);
+    const id = buyer(sale.customerId);
+    if (!existing) buyers.set(organization, id);
+    else {
+      const linked = buyer(existing);
+      if (linked !== id) aliases.set(id, linked);
+    }
+  }
+  return sales.map(sale => sale.kind === "product" ? sale : { ...sale, customerId: buyer(sale.customerId) });
+}
+
 export function recordDemandEvidence(input: Record<string, unknown>) {
   if (input.approved !== true) throw new Error("Confirm the actual observation and its source.");
   return withSales(db => db.transaction(() => {
@@ -503,7 +527,8 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
       if (!leadId) throw new Error("Choose a lead.");
       const other = salesText(input.organizationId, "organization lead ID", 80);
       requireLead(db, other);
-      return demand.linkOrganization(leadId, demand.organization(other), evidence);
+      demand.linkOrganization(leadId, demand.organization(other), evidence);
+      return { leadId, organizationId: demand.organization(leadId) };
     }
     const kind = input.kind;
     if (kind !== "research" && kind !== "buyer-request" && kind !== "conversation" && kind !== "loss") {
@@ -523,9 +548,7 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
     }
     if (kind === "buyer-request") {
       const responseRoute = salesText(input.responseRoute, "permitted response route", 300);
-      const deadline = input.deadline ? salesText(input.deadline, "buyer deadline", 10) : null;
-      if (deadline && (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || !Number.isFinite(Date.parse(deadline)) ||
-          new Date(deadline).toISOString().slice(0, 10) !== deadline)) throw new Error("Enter the request's actual deadline.");
+      const deadline = input.deadline ? salesDate(input.deadline, "buyer deadline") : null;
       const budget = typeof input.budget === "string" && input.budget.trim() ? salesText(input.budget, "stated price or budget", 80) : null;
       const fit = input.fit;
       if (fit !== "supported" && fit !== "unknown" && fit !== "unsupported") throw new Error("Record whether the requested scope is supported.");

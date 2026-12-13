@@ -39,6 +39,40 @@ function renderConnections(region, connections) {
   replaceRegion(region, rows);
 }
 
+function commercialPanel() {
+  const names = { research: "Research", contact: "Contact", invoice: "Invoice", settlement: "Settlement",
+    delivery: "Delivery", unattended: "Unattended operation" };
+  const states = { ready: "Ready", manual: "Manual", blocked: "Blocked" };
+  const sections = Object.entries(names).map(([id, title]) => {
+    const body = stack();
+    const node = disclosure(title, body);
+    return { id, title, body, node, heading: node.querySelector("summary") };
+  });
+  const notice = meta("Checking commercial readiness…");
+  const node = disclosure("Commercial readiness", notice, ...sections.map(section => section.node));
+  function render(capabilities) {
+    notice.textContent = capabilities
+      ? "Manual steps require the Owner. These checks do not authorise spending, contact or delivery."
+      : "Commercial readiness unavailable. Home will check again automatically.";
+    for (const section of sections) {
+      const stage = capabilities?.[section.id];
+      if (!stage && section.node.contains(document.activeElement)) node.querySelector("summary").focus();
+      section.node.hidden = !stage;
+      if (!stage) continue;
+      const title = `${section.title} · ${states[stage.state] ?? "Unavailable"}`;
+      if (section.heading.textContent !== title) section.heading.textContent = title;
+      replaceRegion(section, [label(stage.scope), ...stage.checks.map(check => {
+        const last = recordedTime(check.lastSuccessAt);
+        const remedy = check.reason ? link(check.remedy, check.href) : null;
+        if (remedy) remedy.dataset.provider = check.key;
+        return stack(meta(`${check.source} · ${check.verification} check · ${check.freshness} · ${last ? `Last confirmed ${last}` : "No confirmed success"}`),
+          check.reason ? meta(check.reason) : null, remedy);
+      })]);
+    }
+  }
+  return { node, render };
+}
+
 function panel(title, action) {
   const heading = el("h2", "", title);
   heading.tabIndex = -1;
@@ -217,11 +251,12 @@ export async function mountHome(root) {
     meta("Only default replies can switch to the approved, capped API if ChatGPT definitively rejects the request or is unavailable before dispatch. A selected model never switches."),
     meta("Jobs and delegated work require the capped API and never use the subscription."));
   const healthRegion = { body: connections, heading: health.querySelector("summary") };
+  const commercial = commercialPanel();
   const decisionLink = link("", "#owner-decisions", "ws-link");
   decisionLink.hidden = true;
   const autopilotControl = el("div", "owner-home-control", pauseControl, pauseNote, pauseFeedback);
   const header = el("header", "owner-home-header",
-    el("div", "owner-home-title", el("h1", "", "Home"), operating, configuration, updated, decisionLink, health), autopilotControl);
+    el("div", "owner-home-title", el("h1", "", "Home"), operating, configuration, updated, decisionLink, commercial.node, health), autopilotControl);
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
   const receipts = el("span");
@@ -265,6 +300,7 @@ export async function mountHome(root) {
       : readiness?.mode === "off" ? "Dashboard execution off" : "Execution mode unavailable";
     configuration.textContent = `${chief} · ${mode}`;
     renderConnections(healthRegion, readiness?.connections);
+    commercial.render(readiness?.capabilities);
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");
