@@ -134,6 +134,28 @@ it("shows the latest inbox sender in customer history when enquiry timestamps ti
   expect(salesLeads()).toMatchObject([{ enquiry: latest, consent: null, messages: [] }]);
 });
 
+it("keeps a complaint on the verified mailbox when a web buyer uses two aliases on one thread", async () => {
+  const first = enquiry("person@gmail.com");
+  const latest = { ...first, id: "followup", from: "per.son+tag@googlemail.com" };
+  const fields = { ...await form(), email: first.from };
+  await submit(fields);
+  recordBusinessInbound(mailbox, first);
+  recordBusinessInbound(mailbox, latest);
+  const [lead] = salesLeads();
+  qualifySalesLead(lead.id, latest.from, "Separate fixture permission", { requestedAt: Date.now() }, mailbox);
+  const draft = defaultSalesDraft(lead.id);
+  const claimed = claimSalesMail(draft.id, mailbox, true);
+  expect(claimed.to).toBe(latest.from);
+  claimed.beforeSend();
+  finishSalesMail(draft.id, { id: "sent", threadId: first.threadId });
+  const complaint = { ...latest, id: "sent", from: mailbox, failedRecipient: latest.from, notice: "complaint" } as const;
+  recordBusinessInbound("other@example.net", { ...complaint, from: "other@example.net" });
+  expect(salesLeads()[0]).toMatchObject({ stage: "qualified", notices: [] });
+  recordBusinessInbound(mailbox, complaint);
+  await submit(fields);
+  expect(salesLeads()).toMatchObject([{ stage: "declined", notices: [{ id: "sent", kind: "complaint" }] }]);
+});
+
 it("does not let a web alias append to or duplicate private mail history", async () => {
   const message = enquiry("person@gmail.com");
   recordBusinessInbound(mailbox, message);
