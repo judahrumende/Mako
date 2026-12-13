@@ -18,7 +18,7 @@ type Pending = { mills: number } & (
   | { kind: "read-charge" }
   | { kind: "inbox-overrun" }
 );
-type InboxBill = Execution & { reserved: number; actual: number | null; recovered: boolean; mailboxId?: string };
+type InboxBill = Execution & { reserved: number; actual: number | null; recovered: boolean; mailboxId?: string; deferred?: true };
 type Settings = {
   market: string; enabled: boolean; allowanceMills: number; reservedMills: number;
   confirmedByMonth: Record<string, number>;
@@ -106,11 +106,12 @@ function inboxBills(value: unknown): InboxBill[] {
     if (ids.has(logId) || !nonnegative(bill.started) || !nonnegative(bill.finished) ||
         (bill.reserved !== 0 && bill.reserved !== costs.inbox) ||
         typeof bill.recovered !== "boolean" || (bill.recovered && bill.actual === null) ||
+        (bill.deferred !== undefined && (bill.deferred !== true || !bill.recovered || !bill.reserved)) ||
         (bill.actual !== null && !nonnegative(bill.actual))) throw new Error("Invalid inbox billing record.");
     ids.add(logId);
     return { logId, sessionId: text(bill.sessionId, 256), started: bill.started, finished: bill.finished,
       mailboxId: bill.mailboxId === undefined ? undefined : text(bill.mailboxId),
-      reserved: bill.reserved, actual: bill.actual, recovered: bill.recovered };
+      reserved: bill.reserved, actual: bill.actual, recovered: bill.recovered, deferred: bill.deferred };
   });
 }
 
@@ -190,8 +191,15 @@ function save(lease: SalesLease, settings: Settings) {
     if (confirmedMills !== null) confirmCost(settings, started, confirmedMills);
     delete settings.pendingCost;
   }
-  const outstanding = settings.inboxBills.filter(bill => bill.actual === null);
-  const recovered = settings.inboxBills.filter(bill => bill.recovered).slice(-8);
+  const deferred = settings.inboxBills.filter(bill => bill.deferred);
+  for (const bill of deferred) {
+    // The sales lease forbids another purchase while one is pending. Only a verified, disjoint later execution rules this one out.
+    if (settings.pending && !deferred.some(other => other.started > bill.finished)) continue;
+    confirmCost(settings, bill.started, bill.reserved);
+    delete bill.deferred;
+  }
+  const outstanding = settings.inboxBills.filter(bill => bill.actual === null || bill.deferred);
+  const recovered = settings.inboxBills.filter(bill => bill.recovered && !bill.deferred).slice(-8);
   const reported = settings.inboxBills.filter(bill => bill.actual !== null && !bill.recovered).slice(-8);
   privateWrite(storage, JSON.stringify({ ...settings, inboxBills: [...outstanding, ...recovered, ...reported] }));
 }
@@ -322,9 +330,10 @@ export async function reconcileInboxCost(lease: SalesLease, reference?: string) 
   bill.actual = actual;
   bill.recovered = true;
   const legacyPurchase = !s.pendingCost && (s.pending?.kind === "create" || s.pending?.kind === "renew");
-  if (overrun || (bill.reserved && legacyPurchase)) {
+  if (overrun) {
     s.pendingCost = { started: bill.started, confirmedMills: bill.reserved + overrun, logId: bill.logId };
-  } else if (bill.reserved && s.pendingCost?.logId === bill.logId) s.pendingCost.confirmedMills = bill.reserved;
+  } else if (bill.reserved && legacyPurchase) bill.deferred = true;
+  else if (bill.reserved && s.pendingCost?.logId === bill.logId) s.pendingCost.confirmedMills = bill.reserved;
   else if (bill.reserved) confirmCost(s, bill.started, bill.reserved);
   save(lease, { ...s, reportedMills: (s.reportedMills ?? 0) + actual, reservedMills: s.reservedMills + overrun,
     enabled: overrun ? false : s.enabled,

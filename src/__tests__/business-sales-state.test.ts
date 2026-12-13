@@ -139,13 +139,35 @@ it.each([started, february])("keeps the legacy renewal pending when reconciling 
     await expect(reconcile()).rejects.toThrow(/No identifiable/);
   }
   const totals = { reservedMills: 4000, reportedMills: 4000, outstandingInboxCharges: [] };
-  const held = businessSalesStatus(february);
+  vi.resetModules();
+  const reopened = await import("../integrations/business-sales.js");
+  const lock = await import("../dispatch-lock.js");
+  const held = reopened.businessSalesStatus(february);
   expect(held.monthlyMills - held.undatedMills).toBe(0);
   expect(held).toMatchObject({ ...totals, pending, monthlyMills: 2000, undatedMills: 2000 });
-  await withSalesLock(home, recoverBusinessInbox);
+  await lock.withSalesLock(home, reopened.recoverBusinessInbox);
   await expect(withSalesLock(home, recoverBusinessInbox)).rejects.toThrow(/No unresolved/);
   expect(businessSalesStatus(february)).toMatchObject({ ...totals, pending: null, monthlyMills: 2000, undatedMills: 0 });
   expect(businessSalesStatus(Date.parse("2026-03-01"))).toMatchObject({ ...totals, monthlyMills: 0 });
+  expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
+});
+
+it("keeps overlapping purchases undated until recovery and rejects a conflicting session", async () => {
+  const pending = { operation: "Renew inbox", mills: 2000 };
+  const inboxBills = [{ ...purchase, finished: february }, renewal];
+  save({ pending, mailbox: { ...mailbox, expiresAt: february }, reservedMills: 4000, inboxBills });
+  const logs = [purchase, { ...renewal, sessionId: "trs_other" }];
+  const requests = inboxProvider(logs);
+  await withSalesLock(home, reconcileInboxCost);
+  await expect(withSalesLock(home, reconcileInboxCost)).rejects.toThrow(/does not match/);
+  expect(businessSalesStatus(february)).toMatchObject({ pending, reportedMills: 2000, reservedMills: 4000, undatedMills: 4000 });
+  logs[1] = renewal;
+  await withSalesLock(home, reconcileInboxCost);
+  expect(businessSalesStatus(february)).toMatchObject({ pending, reportedMills: 4000, reservedMills: 4000, undatedMills: 4000 });
+  await withSalesLock(home, recoverBusinessInbox);
+  expect(businessSalesStatus(february)).toMatchObject({
+    pending: null, reportedMills: 4000, reservedMills: 4000, monthlyMills: 2000, undatedMills: 0,
+  });
   expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
 });
 
