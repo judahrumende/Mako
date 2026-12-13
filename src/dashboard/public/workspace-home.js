@@ -27,11 +27,13 @@ function renderConnections(region, connections) {
   if (!connections) rows.push(meta("Connection health unavailable. Home will check again automatically."));
   else for (const item of Object.values(connections)) {
     const last = recordedTime(item.lastSuccessAt);
+    const remedy = item.remedy ? link(item.remedy, item.href) : null;
+    if (remedy) remedy.dataset.provider = item.id;
     rows.push(stack(
       label(`${item.provider} · ${healthLabels[item.state] ?? "Unavailable"}`),
       meta(`${item.work} · ${last ? `Last success ${last}` : "No confirmed success"}`),
       item.source ? meta(`${item.source} checked ${recordedTime(item.checkedAt)}`) : null,
-      item.remedy ? link(item.remedy, item.href) : null,
+      remedy,
     ));
   }
   replaceRegion(region, rows);
@@ -52,7 +54,8 @@ function replaceRegion(region, content) {
   if (region.body.innerHTML === next.innerHTML) return;
   region.body.replaceChildren(...next.childNodes);
   if (focused) {
-    const links = [...region.body.querySelectorAll("a")].filter(item => item.href === focused.href);
+    const links = [...region.body.querySelectorAll("a")].filter(item =>
+      focused.dataset.provider ? item.dataset.provider === focused.dataset.provider : item.href === focused.href);
     const replacement = links.find(item => item.querySelector("strong")?.textContent === focused.querySelector("strong")?.textContent) ?? links[0];
     (replacement ?? region.heading).focus({ preventScroll: true });
   }
@@ -209,7 +212,10 @@ export async function mountHome(root) {
   const connections = stack();
   const health = disclosure("Connection health", connections,
     meta("Verified means access succeeded in the last 15 minutes. Home does not contact providers."),
-    meta("You can still review saved work. Other services can continue within existing permissions and limits."));
+    meta("You can review saved work. Other services can continue within existing permissions and limits."),
+    meta("ChatGPT and Gmail try to refresh expired sessions on use. Reconnect if access is rejected."),
+    meta("Only default replies can switch to the approved, capped API if ChatGPT definitively rejects the request or is unavailable before dispatch. A selected model never switches."),
+    meta("Jobs and delegated work require the capped API and never use the subscription."));
   const healthRegion = { body: connections, heading: health.querySelector("summary") };
   const decisionLink = link("", "#owner-decisions", "ws-link");
   decisionLink.hidden = true;

@@ -6,7 +6,7 @@ import { InferenceStop, ProviderUnavailable } from "./client.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { privateRead, privateWrite } from "../private-storage.js";
-import { connectionEvidence, type ConnectionStatus } from "../connection-evidence.js";
+import { accessRejected, connectionEvidence, type ConnectionStatus } from "../connection-evidence.js";
 export { privateRead, privateWrite } from "../private-storage.js";
 
 const issuer = "https://auth.openai.com";
@@ -255,7 +255,7 @@ export async function chatGptAccess(requestedModel?: string, signal?: AbortSigna
 async function refreshModels(current: Session): Promise<Session> {
   const evidence = textEvidence(current);
   const models = await eligibleModels(current.accessToken).catch(error => {
-    evidence.record(error instanceof CatalogFailure && [401, 403].includes(error.status) ? "rejected" : "unavailable");
+    evidence.record(error instanceof CatalogFailure && accessRejected(error.status) ? "rejected" : "unavailable");
     throw error;
   });
   const model = models.includes(current.model) ? current.model : models[0] ?? current.model;

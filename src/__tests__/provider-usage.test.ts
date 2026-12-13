@@ -28,6 +28,49 @@ afterEach(() => {
 
 const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
 
+it.each(["incomplete", "completed"])("keeps a valid %s response verified when a limit stops the Job", async status => {
+  const db = createDatabase(":memory:");
+  try {
+    const jobId = new JobStore(db.raw).enqueue("Draft the local fixture.");
+    const transport: typeof fetch = async () => new Response(`data: ${JSON.stringify({
+      type: `response.${status}`, response: { status, id: "fixture", model: "gpt-6.2-sol",
+        usage: { input_tokens: 100, output_tokens: 50 } },
+    })}\n\n`);
+    const jobBudget = { maxCalls: 3, maxTokens: status === "completed" ? 140 : 500,
+      used: () => {
+        const { calls, inputTokens, outputTokens } = readUsage(db.raw);
+        return { calls, tokens: inputTokens + outputTokens };
+      } };
+    const inference = createChatGpt({ db: db.raw, jobId, transport, jobBudget });
+    await expect(inference.chat(messages)).rejects.toMatchObject({ kind: "limit" });
+    expect(jobAttempts(db.raw, jobId)).toMatchObject([{ status: "actual", answered: 0, outputTokens: 50 }]);
+    expect(connectionHealth().text.state).toBe("verified");
+  } finally {
+    db.close();
+  }
+});
+
+it.each(["count", "response", "timeout"])("distinguishes a worker stop from provider timeout during %s", async stage => {
+  const db = createDatabase(":memory:");
+  try {
+    const jobId = new JobStore(db.raw).enqueue("Draft the local fixture.");
+    const worker = new AbortController();
+    const transport: typeof fetch = async input => {
+      if (stage !== "count" && String(input).endsWith("/input_tokens")) return Response.json({ input_tokens: 40 });
+      if (stage === "timeout") throw new DOMException("Timed out", "TimeoutError");
+      worker.abort();
+      throw worker.signal.reason;
+    };
+    const inference = createOpenAi({ db: db.raw, jobId, signal: worker.signal, transport },
+      { monthlyLimitNanos: 10_000_000, maxRequestNanos: 20_000 });
+    await expect(inference.chat(messages)).rejects.toMatchObject({ kind: stage === "count" ? "transport" : "usage" });
+    expect(readUsage(db.raw).unresolved).toBe(stage === "count" ? 0 : 1);
+    expect(connectionHealth().api.state).toBe(stage === "timeout" ? "unavailable" : "unverified");
+  } finally {
+    db.close();
+  }
+});
+
 it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and review evidence on %s across all completion states", async provider => {
   const db = createDatabase(":memory:");
   try {

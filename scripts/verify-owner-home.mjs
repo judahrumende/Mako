@@ -84,7 +84,10 @@ try {
   await text("Chief configured · Real execution mode").waitFor();
   await connectionSummary.press("Enter");
   await text("OpenAI API · Unverified").waitFor();
-  assert.equal(await main.getByRole("link", { name: "Check the API key" }).getAttribute("href"), "/settings#connections");
+  const apiRemedy = main.getByRole("link", { name: "Check the API key" });
+  assert.equal(await apiRemedy.getAttribute("href"), "/settings#connections");
+  await apiRemedy.focus();
+  assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
   const { saveOpenAiKey } = await import("../src/inference/openai-session.ts");
   const guardedFetch = globalThis.fetch;
   const clock = Date.now;
@@ -99,6 +102,9 @@ try {
   }
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("OpenAI API · Stale").waitFor();
+  assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
+  await main.getByText("Only default replies", { exact: false }).waitFor();
+  await main.getByText("never use the subscription", { exact: false }).waitFor();
   await page.route("**/api/workspace-readiness", route => route.abort());
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("Connection health unavailable. Home will check again automatically.").waitFor();
@@ -117,7 +123,12 @@ try {
   await page.setViewportSize({ width: 1268, height: 789 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await text("Automation enabled").waitFor();
+  const inboxRemedy = main.getByRole("link", { name: "Review the inbox in Sales" });
+  await inboxRemedy.focus();
   await unlink(join(fixture.fleet, "openai-connection.json"));
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("OpenAI API · Not configured").waitFor();
+  assert.equal(await inboxRemedy.evaluate(link => link === document.activeElement), true);
   await visit();
   await text("Chief configured · Dashboard execution off").waitFor();
   await text("Automation enabled").waitFor();

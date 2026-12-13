@@ -7,7 +7,7 @@ import { privateWrite, refreshChatGptModels } from "../inference/chatgpt-session
 import { saveOpenAiKey } from "../inference/openai-session.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { connectBraveSearch } from "../integrations/brave-search.js";
-import { checkMailConnection } from "../sales-mail.js";
+import { checkMailConnection, confirmSentMail, sendSalesMail } from "../sales-mail.js";
 
 let home: string;
 const localFetch = globalThis.fetch;
@@ -130,6 +130,31 @@ it("reports independent Brave and Gmail checks and keeps last success after deni
   privateWrite("sales-mail-session.json", JSON.stringify({ ...gmail, expiresAt: Date.now() }));
   expect((await readiness()).mailbox.state).toBe("expired");
   expect(provider).toHaveBeenCalledTimes(4);
+});
+
+it.each(["send", "reconcile"])("restores Gmail health after a confirmed %s following an outage", async operation => {
+  const email = "owner@example.org";
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture-secret",
+    accessToken: "token", refreshToken: "refresh", email, expiresAt: Date.now() + 120_000 }));
+  provider.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await checkMailConnection();
+  expect((await readiness()).mailbox.state).toBe("unavailable");
+  const mail = { messageId: "test", to: "buyer@example.org", subject: "Test", body: "Approved text" };
+  const receipt = { id: "sent", threadId: "thread" };
+  if (operation === "send") {
+    provider.mockResolvedValueOnce(Response.json(receipt));
+    expect(await sendSalesMail(mail)).toEqual(receipt);
+  } else {
+    provider.mockResolvedValueOnce(Response.json({ messages: [receipt] }));
+    provider.mockResolvedValueOnce(Response.json({ ...receipt, labelIds: ["SENT"], payload: {
+      mimeType: "text/plain", body: { data: Buffer.from(mail.body).toString("base64url") },
+      headers: Object.entries({ From: email, To: mail.to, Subject: mail.subject, "Message-ID": "<test@archipelago.local>" })
+        .map(([name, value]) => ({ name, value })),
+    } }));
+    expect(await confirmSentMail(mail)).toEqual(receipt);
+  }
+  expect((await readiness()).mailbox).toMatchObject({ state: "verified", source: operation === "send" ? "Mail send" : "Mail request" });
+  expect(provider).toHaveBeenCalledTimes(operation === "send" ? 2 : 3);
 });
 
 it("keeps damaged business settings scoped and does not substitute another inbox", async () => {

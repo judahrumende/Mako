@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
-import { connectionEvidence } from "./connection-evidence.js";
+import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -187,7 +187,7 @@ class GmailRequestError extends Error {
   }
 
   get accessRejected() {
-    return this.status === 401 || this.status === 403 || this.invalidGrant;
+    return accessRejected(this.status) || this.invalidGrant;
   }
 }
 
@@ -439,6 +439,7 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   if (!gmailId(data.id) || !gmailId(data.threadId) || input.threadId && data.threadId !== input.threadId) {
     throw new Error("Unexpected Gmail send result.");
   }
+  gmailEvidence(saved).record("verified", "Mail send");
   return { id: data.id, threadId: data.threadId };
 }
 
@@ -655,6 +656,7 @@ async function confirmMail(input: SentMail, saved: Session, ordinaryThread?: { t
       fromAddress(payload).toLowerCase() !== saved.email.toLowerCase() ||
       header(payload, "subject") !== input.subject ||
       normalize(plainText(payload, maxOutgoingText)) !== normalize(input.body)) return null;
+  gmailEvidence(saved).record("verified", "Mail request");
   return { id: response.id, threadId: response.threadId };
 }
 

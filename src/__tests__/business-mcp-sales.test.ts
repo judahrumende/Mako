@@ -8,6 +8,8 @@ import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesTick } from "../dashboard/sales-service.js";
+import { withSalesLock } from "../dispatch-lock.js";
+import { readBusinessThread, searchBusiness } from "../integrations/business-sales.js";
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
@@ -46,6 +48,8 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
+  let malformedSearch = false;
+  let threadOffline = false;
   let inboxes = 0;
   let sends = 0;
   let email = "";
@@ -101,6 +105,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     if (name === "TAVILY_SEARCH") {
       searches++;
       expect(args.max_results).toBe(8);
+      if (malformedSearch) return result({}, "0.008");
       return result({ results: [
         { title: "Example distributor", url: "https://example.org/business", content: "Public business evidence." },
         { title: "Another source", url: "https://example.net/source" },
@@ -129,7 +134,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
       return result({ messages: receivedMessages().slice(-args.limit) });
     }
-    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: receivedMessages().slice(-args.limit) });
+    if (name === "AGENT_MAIL_GET_THREAD") {
+      if (threadOffline) throw new Error("Fixture outage");
+      return result({ messages: receivedMessages().slice(-args.limit) });
+    }
     if (name === "AGENT_MAIL_GET_MESSAGE") return result(args.message_id === inbound().message_id
       ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
@@ -265,8 +273,11 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true })).status).toBe(400);
     expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
-    expect((await health()).mailbox).toMatchObject({ state: "unavailable", lastSuccessAt: mailbox.lastSuccessAt });
+    const interrupted = (await health()).mailbox;
+    expect(interrupted.state).toBe("unavailable");
+    expect(interrupted.lastSuccessAt).toBeGreaterThanOrEqual(mailbox.lastSuccessAt);
     expect((await post({ action: "check-sent", id: draft.id })).status).toBe(200);
+    expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail request" });
     const final = await state();
     expect(final.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("sent");
     expect(final.business.pending).toBeNull();
@@ -286,7 +297,19 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    const thread = () => withSalesLock(home, lease => readBusinessThread(lease, "first-thread", () => {}));
+    const outage = async () => {
+      threadOffline = true;
+      await expect(thread()).rejects.toThrow();
+      threadOffline = false;
+      expect((await health()).mailbox.state).toBe("unavailable");
+    };
+    await outage();
+    await thread();
+    expect.soft((await health()).mailbox.state).toBe("verified");
+    await outage();
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
+    expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail send" });
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: "2026-12-06", confirmed: true })).status).toBe(400);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
@@ -525,6 +548,17 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    const beforeMalformed = (await state()).business;
+    const priorSearch = (await health()).search;
+    malformedSearch = true;
+    const search = () => withSalesLock(home, lease => searchBusiness(lease, "Australia"));
+    await expect(search()).rejects.toThrow("Invalid business search results");
+    expect.soft((await health()).search).toMatchObject({ state: "unavailable", lastSuccessAt: priorSearch.lastSuccessAt });
+    await expect(search()).rejects.toThrow("unresolved");
+    expect(searches).toBe(2);
+    expect((await state()).business).toMatchObject({ pending: { operation: "Search", mills: 8 },
+      reservedMills: beforeMalformed.reservedMills + 8, reportedMills: beforeMalformed.reportedMills + 8 });
+    expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
     const beforeReconnect = (await state()).business;
     rejectProject = true;
     expect((await post({ action: "connect-business", key })).status).toBe(400);

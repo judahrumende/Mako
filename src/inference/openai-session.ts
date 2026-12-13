@@ -1,7 +1,7 @@
 import { privateRead, privateWrite } from "./chatgpt-session.js";
 import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
-import { connectionEvidence } from "../connection-evidence.js";
+import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 
 export const OPENAI_MODEL = "gpt-6-luna";
 export { openAiLimits } from "./approved-model-spending.js";
@@ -39,7 +39,7 @@ export async function saveOpenAiKey(candidate: string) {
       headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
-      rejected = [401, 403].includes(response.status);
+      rejected = accessRejected(response.status);
       await response.body?.cancel();
       throw new Error("OpenAI could not verify access to GPT-6 Luna.");
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { connectionEvidence } from "../connection-evidence.js";
+import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -150,7 +150,7 @@ async function withSession<T>(
       const response = await trustedFetch(url, {
         ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
       });
-      if ([401, 403].includes(response.status)) onRejected();
+      if (accessRejected(response.status)) onRejected();
       return response;
     },
     reconnectionOptions: {
@@ -201,7 +201,7 @@ export async function connectBusinessMcp(key: string, verification?: {
       }),
     });
     if (!response.ok) {
-      rejected = [401, 403].includes(response.status);
+      rejected = accessRejected(response.status);
       throw new Error("Business MCP session creation failed.");
     }
     const result: unknown = await response.json();

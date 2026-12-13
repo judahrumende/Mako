@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { privateRead, privateWrite } from "./private-storage.js";
 
-type Provider = "openai" | "chatgpt" | "brave" | "gmail" | "tavily" | "agentmail";
+export type ConnectionProvider = "openai" | "chatgpt" | "brave" | "gmail" | "tavily" | "agentmail";
 type Outcome = "verified" | "unavailable" | "rejected";
-const sources = ["Model access", "Model response", "Token count", "Search request", "Mailbox access", "Inbox poll", "Mail request", "Business tools"] as const;
+const sources = ["Model access", "Model response", "Token count", "Search request", "Mailbox access", "Inbox poll", "Mail request", "Mail send", "Business tools"] as const;
 type Source = typeof sources[number];
-const defaultSource: Record<Provider, Source> = {
+const defaultSource: Record<ConnectionProvider, Source> = {
   openai: "Model access", chatgpt: "Model access", brave: "Search request", tavily: "Search request",
   gmail: "Mailbox access", agentmail: "Inbox poll",
 };
@@ -20,7 +20,11 @@ export type ConnectionStatus = {
 // One normal inbox polling cycle. This diagnostic window never schedules work or grants access.
 const freshnessMs = 15 * 60_000;
 
-export function connectionEvidence(provider: Provider, ...identity: string[]) {
+export function accessRejected(status: number) {
+  return status === 401 || status === 403;
+}
+
+export function connectionEvidence(provider: ConnectionProvider, ...identity: string[]) {
   const file = `health-${provider}.json`;
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 

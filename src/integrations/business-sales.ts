@@ -305,14 +305,19 @@ export async function searchBusiness(lease: SalesLease, query: string) {
   const evidence = businessEvidence();
   return paid(lease, "TAVILY_SEARCH", { query, search_depth: "basic", max_results: 8,
     include_answer: false, include_raw_content: false, include_images: false }, { kind: "search", query, mills: costs.search }, data => {
-    const result = object(data);
-    if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
-    const items = result.results.slice(0, 8).map(value => {
-      const item = object(value);
-      return { title: item.title, url: item.url, description: item.content };
-    });
-    evidence?.record("verified");
-    return items;
+    try {
+      const result = object(data);
+      if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
+      const items = result.results.slice(0, 8).map(value => {
+        const item = object(value);
+        return { title: item.title, url: item.url, description: item.content };
+      });
+      evidence?.record("verified");
+      return items;
+    } catch (error) {
+      evidence?.record("unavailable");
+      throw error;
+    }
   });
 }
 
@@ -324,6 +329,7 @@ export function requireBusinessSendBudget() {
 
 export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
   return paid(lease, input.replyId ? "AGENT_MAIL_REPLY_TO_MESSAGE" : "AGENT_MAIL_SEND_MESSAGE", input.replyId ? {
@@ -334,12 +340,14 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
     const response = object(data);
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
+    evidence?.record("verified", "Mail send");
     return receipt;
   });
 }
 
 export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_GET_THREAD", { inbox_id: mailbox.id, thread_id: threadId, limit: 100 }));
   if (!Array.isArray(result.messages) || result.messages.length > 100) throw new Error("Invalid business conversation.");
   for (const value of result.messages) {
@@ -348,6 +356,7 @@ export async function readBusinessThread(lease: SalesLease, threadId: string, re
     const message = inbound(item);
     if (message) record(message);
   }
+  evidence?.record("verified", "Mail request");
 }
 
 function fromAddress(value: unknown) {
@@ -406,6 +415,7 @@ async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: Non
 
 export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
   }));
@@ -419,6 +429,7 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
       item.subject !== input.subject || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
   const receipt = { id, threadId: text(item.thread_id) };
   if (input.threadId && receipt.threadId !== input.threadId) return null;
+  evidence?.record("verified", "Mail request");
   const pending = read().pending;
   if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
   return receipt;
