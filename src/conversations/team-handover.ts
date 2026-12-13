@@ -12,7 +12,7 @@ import { persistConversationTurn, withConversationAgent } from "./conversation-r
 import { delegationContext, hasLinkedWorkerMessage, readDelegationAgent, stableDelegationId, type Commitment } from "./delegation-records.js";
 import { createWorkSession } from "./work-sessions.js";
 
-function assignedStrategy(workerId: string) {
+export function assignedStrategy(workerId: string) {
   const { proposalJobId, businessAssignment, createdAt } = loadAgent(agentDirectory(workerId));
   if (!businessAssignment) return;
   const { method, plan, revision } = businessAssignment;

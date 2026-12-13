@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import fs, { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -354,6 +354,131 @@ it("gives a new Chief the original playbook and current mandate without private 
   expect(request).not.toMatch(/Private (chief-of-staff|south|beta)|fixture-chief|growth_status|worker-proposal/);
 });
 
+it("restricts company recall to current Principal turns and the exact invoice across Teams", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  withFinance(store => store.saveBank({ name: "Private bank", bsb: "032001", accountNumber: "123456" }));
+  const terms = { id: "audit", recipient: "buyer@example.test", optedIn: true, amountAud: "299", prompt: "Private terms" };
+  const orders = orderOperations("alpha");
+  const { invoiceId } = await orders.issue(terms);
+  const unrelated = await orders.issue({ ...terms, id: "other", recipient: "other@example.test" });
+  const lookup = JSON.stringify({ workerId: "alpha", invoiceId });
+  const tool = (db: Database.Database, scope: FileWorkScope) =>
+    delegationTools(db, scope, () => { throw new Error("Unexpected effect"); }).get("recall_company");
+  command(chief, (db, scope) => {
+    expect(tool(db, scope)).toBeUndefined();
+    teams.promoteChief(split);
+    expect(tool(db, scope)).toBeUndefined();
+  });
+  for (const id of ["north", "south", "alpha"]) command(id, (db, scope) => expect(tool(db, scope)).toBeUndefined());
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+  command(chief, (db, scope) => {
+    const recall = tool(db, scope);
+    expect(recall?.advertised).toBe(true);
+    expect(JSON.parse(recall!.run('{"workerId":"alpha"}'))).toMatchObject({
+      responsibility: { managerId: "south" }, source: "transfers",
+    });
+    const result = recall!.run(lookup);
+    expect(JSON.parse(result)).toMatchObject({
+      workerId: "alpha", authority: "none", observedAt: expect.any(Number),
+      transfers: [{ managerId: "north" }, { managerId: "south" }],
+      report: { source: "bank_report_orders", invoiceId, state: "awaiting_payment", amountCents: 29900 },
+    });
+    expect(result).not.toMatch(/Private|example.test|032001|123456|fixture-/);
+    expect(result).not.toContain(unrelated.invoiceId);
+    expect(recall!.run(JSON.stringify({ workerId: "beta", invoiceId }))).not.toContain(invoiceId);
+    mandate(500, false);
+    expect(JSON.parse(recall!.run(lookup))).toHaveProperty("error");
+  });
+  expect(await orders.list()).toHaveLength(2);
+  expect(withFinance(store => store.budget()).revenueCents).toBe(0);
+});
+
+it("shows company recall disagreements and follows the original correction after a transfer and restart", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  let original!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    original = delegateWork(db, scope, "alpha", "Check private customer records.", () => {});
+  });
+  finishWorker(original.workerMessageId, "Private customer record.");
+  const query = JSON.stringify({ workerId: "alpha", delegationId: original.id });
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    expect(JSON.parse(recall.run(query))).toMatchObject({
+      authority: "none", history: [{
+        delegationId: original.id, status: "conflict",
+        claims: [{ managerId: "north", source: "chief_delegations", state: "queued" }],
+        job: { id: original.workerJobId, state: "succeeded", source: "agent_jobs" },
+      }],
+    });
+    teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+    expect(JSON.parse(recall.run(query))).toHaveProperty("error");
+  });
+  reconcileDelegations();
+  const correction = submitAgentMessage("alpha", original.workerConversationId!, {
+    id: randomUUID(), text: "Correct the private customer count.",
+  });
+  finishWorker(correction.id, "Private revised count.");
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  const corrected = agentConversation("alpha", original.workerConversationId!).messages.at(-1)!;
+  for (const id of ["alpha", "north"]) {
+    const profile = path.join(agentDirectory(id), "agent.json");
+    renameSync(profile, `${profile}.retired`);
+  }
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const result = recall.run(query);
+    expect(result).not.toMatch(/private|fixture-|example.test/i);
+    expect(JSON.parse(result)).toMatchObject({ history: [
+      { delegationId: original.id, status: "superseded", supersededBy: [corrected.delegation?.id] },
+      { parentId: original.id, requestedBy: "owner", status: "verified",
+        receipts: [{ managerId: "south", source: "chief_messages", createdAt: expect.any(Number) }],
+        job: { id: `worker-chat-${correction.id}`, state: "succeeded" } },
+    ] });
+    withConversationAgent("alpha", source => source.prepare("DELETE FROM chief_messages WHERE id=?").run(correction.id));
+    const removed = recall.run(query);
+    expect(removed).not.toContain(correction.id);
+    expect(JSON.parse(removed)).toMatchObject({ history: [{ status: "unavailable" }] });
+  });
+});
+
+it("discovers scoped Chief sources and never revives a deleted turn from a surviving copy", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  let original!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    original = delegateWork(db, scope, "alpha", "Private count.", () => {});
+  });
+  finishWorker(original.workerMessageId, "Private account details.");
+  reconcileDelegations();
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const search = () => recall.run('{"managerId":"north"}');
+    expect(JSON.parse(search())).toMatchObject({ managerId: "north", source: "chief_delegations",
+      assignments: [{ workerId: "alpha", delegationId: original.id, createdAt: expect.any(Number) }] });
+    expect(search()).not.toMatch(/Private|fixture-/);
+    expect(recall.run('{"managerId":"south"}')).not.toContain(original.id);
+    expect(JSON.parse(recall.run('{"managerId":"alpha"}'))).toHaveProperty("error");
+    const read = () => recall.run(JSON.stringify({ workerId: "alpha", delegationId: original.id }));
+    expect(JSON.parse(read())).toMatchObject({ history: [{ status: "verified",
+      receipts: [{ managerId: "north", id: original.resultMessageId }] }] });
+    withConversationAgent("north", source => source.exec("ALTER TABLE chief_delegations RENAME TO offline"));
+    expect(JSON.parse(read())).toMatchObject({ history: [{ status: "unavailable" }], unavailable: ["north"] });
+    withConversationAgent("north", source => source.exec("ALTER TABLE offline RENAME TO chief_delegations"));
+    withConversationAgent("alpha", source => source.prepare("DELETE FROM chief_messages WHERE id=?").run(original.workerMessageId));
+    expect(JSON.parse(read())).toMatchObject({ status: "unavailable" });
+    expect(read()).not.toContain(original.id);
+    expect(search()).not.toContain(original.id);
+  });
+});
+
 it("continues a Worker order once across promotion, transfer replay and restart without copying private records", async () => {
   await addSecondWorker();
   fundChiefs();
@@ -427,6 +552,14 @@ it("continues a Worker order once across promotion, transfer replay and restart 
   });
   await orders.recordDelivery(audit.id, "private-receipt");
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const result = recall.run(JSON.stringify({ workerId: "alpha", invoiceId }));
+    expect(JSON.parse(result)).toMatchObject({
+      authority: "none", report: { invoiceId, state: "reversed", supersedes: "payment" },
+    });
+    expect(result).not.toMatch(/jobId|Private|buyer@example|deposit/i);
+  });
   mandate(500, false);
   inspect("south", blocked);
 }, 20_000);

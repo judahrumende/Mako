@@ -152,6 +152,11 @@ export function chiefPromotion() {
   return saved && receipt(saved);
 }
 
+export function teamTransfers(workerId: string) {
+  return ledger(false, db => db.prepare<[string], { managerId: string; revision: number; transferredAt: number }>(
+    "SELECT managerId,revision,transferredAt FROM transfers WHERE workerId=? ORDER BY revision").all(workerId));
+}
+
 function recordTransfer(db: Database.Database, current: Responsibility, managerId: string, now: number) {
   return db.prepare<[string, string, number, number], Responsibility>(`INSERT INTO transfers
     (workerId,managerId,previousRevision,transferredAt) VALUES (?,?,?,?) RETURNING workerId,managerId,revision`)
