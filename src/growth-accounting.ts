@@ -92,7 +92,7 @@ function workerChargeFingerprint(charges: ModelCharges) {
     ({ attemptId, provider, startedAt, jobId, actualNanos }) => [attemptId, provider, startedAt, jobId, actualNanos])));
 }
 
-function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation) {
+function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation | undefined) {
   const prior = db.prepare<[string], {
     totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null;
   }>(`
@@ -101,7 +101,7 @@ function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges
     FROM worker_cost_adjustments WHERE jobId=? ORDER BY id DESC LIMIT 1
   `).get(worker.jobId);
   if (!prior || prior.totalCents !== worker.actualCents) return null;
-  if (!prior.fingerprint) return prior.fleet === review.sourceFingerprint ? modelTotals(charges, prior.rate)?.net : null;
+  if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint ? modelTotals(charges, prior.rate)?.net : null;
   const credits: unknown = prior.credits && JSON.parse(prior.credits);
   if (prior.fingerprint !== workerChargeFingerprint(charges) || !Array.isArray(credits) || credits.length !== charges.length ||
       credits.some((credit, index) => credit !== 0 && credit !== charges[index].creditNanos)) {
@@ -426,9 +426,10 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
     recordWorkerCost: db.transaction((agentId: string, actualCents: number, evidence: string, source?: ReturnType<typeof growthCostSources> | null) => {
       const worker = reads.allocations().find(row => row.agentId === agentId);
       if (!worker) throw new Error("Choose an existing Worker commitment.");
-      if (worker.evidence && actualCents === worker.actualCents) return;
       const review = reconciliation();
       const charges = source?.usage.find(row => row.agent === agentId)?.charges;
+      const priorNet = priorWorkerNet(db, worker, charges ?? [], review);
+      if (worker.evidence && actualCents === worker.actualCents) return;
       if (actualCents < worker.actualCents || charges?.some(row => row.creditNanos)) {
         if (!charges || !review?.usdRateCents || growthCostFingerprint(source) !== review.sourceFingerprint) {
           throw new Error("Reconcile the credited Worker charges first.");
@@ -441,7 +442,6 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
         }, 0);
         if (!total || total.net !== actualCents) throw new Error("Use the confirmed net Worker cost.");
         if (actualCents < worker.actualCents) {
-          const priorNet = priorWorkerNet(db, worker, charges, review);
           if (worker.actualCents !== total.gross && worker.actualCents !== original && priorNet !== worker.actualCents) {
             throw new Error("Use the confirmed net Worker cost.");
           }
