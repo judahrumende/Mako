@@ -136,6 +136,8 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
       examples.push(
         [`${marker}${from}${newline}| backup: Bob${marker} |  `, false],
         [`${marker}${from}${newline}| buyer | Bob${marker}${newline}| --- | ---`, false],
+        [`${marker}${from}${newline}buyer | Bob${marker}${newline}:--- | ---:`, false],
+        [`${marker}${from}${newline}| backup: Bob${marker}${newline}| --- | notes`, true],
         [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
         [`Copy (${marker}alpha@example.org,${newline}please reply${marker}) today.`, true],
         [`${marker}alpha@example.org and${newline}Bob${marker}s`, marker !== "_"],
