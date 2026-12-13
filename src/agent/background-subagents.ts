@@ -1,4 +1,6 @@
 import type { ConversationExecutionContext, ConversationTool } from "./conversation-tools.js";
+import { shareExecutionSlot } from "../dispatch-lock.js";
+import { fleetDirectory } from "../fleet-paths.js";
 import { helperToolResult, subagentTool, type ChildOutcome, type AcceptedHelper } from "./subagent-tool.js";
 import { InferenceStop } from "../inference/client.js";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
@@ -24,6 +26,7 @@ export async function runSubagentConversation(options: ConversationExecutionCont
 }
 
 class SubagentLifecycle {
+  private readonly runInSlot = shareExecutionSlot(fleetDirectory());
   private helpers = new Map<string, HelperDelivery>();
   private completionOrder = 0;
 
@@ -107,7 +110,11 @@ class SubagentLifecycle {
     const execute = async ({ function: call }: InferenceToolCall) => {
       this.assertActive();
       const tool = registry.get(call.name);
-      return tool ? tool.run(call.arguments) : files(call.name, call.arguments);
+      if (tool && (call.name === "spawn_subagent" || call.name === "collect_subagent")) return tool.run(call.arguments);
+      return this.runInSlot(async () => {
+        this.assertActive();
+        return tool ? tool.run(call.arguments) : files(call.name, call.arguments);
+      });
     };
     for (let index = 0; index < calls.length;) {
       const call = calls[index++]!;
@@ -130,14 +137,17 @@ class SubagentLifecycle {
   async run(conversation: ParentConversation): Promise<string> {
     const { registry, messages } = conversation;
     const { inference, activity, clearDraft, checkpoint } = this.options;
-    registry.set("spawn_subagent", subagentTool({ ...this.options, registry, separateParentOutputs: this.separateParentOutputs,
+    registry.set("spawn_subagent", subagentTool({ ...this.options, registry, runInSlot: this.runInSlot, separateParentOutputs: this.separateParentOutputs,
       startBackground: (id, execute) => this.start(id, execute) }));
     registry.set("collect_subagent", this.collectTool);
     const tools = [...registry.values()].filter(tool => tool.advertised).map(tool => tool.definition);
     while (true) {
       this.assertActive();
       activity("prepare");
-      const response = await inference.chat(messages, { tools });
+      const response = await this.runInSlot(() => {
+        this.assertActive();
+        return inference.chat(messages, { tools });
+      });
       const calls = response.toolCalls ?? [];
       if (calls.length || this.hasUncollected) clearDraft();
       this.assertActive();

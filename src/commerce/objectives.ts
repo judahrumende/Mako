@@ -1,9 +1,11 @@
 import type Database from "better-sqlite3";
-import { agentDirectory, loadAgent, stateFile, type LoadedAgentConfig } from "../local-config.js";
+import { agentDirectory, fleetDirectory, loadAgent, stateFile, type LoadedAgentConfig } from "../local-config.js";
+import { executionCapacity } from "../dispatch-lock.js";
+import { cooldownUntil } from "../inference/provider-cooldown.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, executionStatus, jobResolvedByOwner, type Job } from "../state/jobs.js";
-import { InferenceStop } from "../inference/client.js";
+import { InferenceStop, ResourceWait } from "../inference/client.js";
 import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { draftReservationNanos } from "../inference/chatgpt.js";
 import { draftMessages, jobInstructions } from "../agent/draft-context.js";
@@ -102,14 +104,27 @@ function allowance(db: Database.Database, config: LoadedAgentConfig) {
   const ledger = new ProviderUsageLedger(db);
   try { ledger.assertResolved(); } catch { return "unconfirmed usage"; }
   const remaining = ledger.remainingAllowance(remainingMonthlyAllowance(db, monetary.budget));
-  return { limit: Math.min(remaining, monetary.budget.maxRequestNanos), instructions: jobInstructions(chief, config, "openai") };
+  const ceiling = Math.min(monetary.budget.maxRequestNanos, terms ? terms.monthlyUsdCents * 10_000_000 : Infinity);
+  return { remaining, ceiling, instructions: jobInstructions(chief, config, "openai") };
+}
+
+function reviewMinimum(instructions: string, prompt: string) {
+  return draftReservationNanos(draftMessages(instructions, prompt));
+}
+
+export function queuedReviewFunding(db: Database.Database, config: LoadedAgentConfig, jobId: string, now: number) {
+  const review = db.prepare<[string], { deadline: number; prompt: string }>(`
+    SELECT deadline, prompt FROM commercial_objectives JOIN agent_jobs ON agent_jobs.id = jobId
+    WHERE jobId = ? AND status = 'active'`).get(jobId);
+  if (!review || review.deadline <= now) return { minimum: 0, deadline: Infinity };
+  return { minimum: reviewMinimum(jobInstructions(chief, config, "openai"), review.prompt), deadline: review.deadline };
 }
 
 function eligibility(db: Database.Database, plan: Objective, available: ReturnType<typeof allowance>) {
   if (plan.status !== "active") return plan.status;
   if (Date.now() >= plan.deadline) return "expired";
   if (typeof available === "string") return available;
-  const limit = Math.min(plan.maxCostUsdNanos, available.limit);
+  const ceiling = Math.min(plan.maxCostUsdNanos, available.ceiling);
   const prompt = plan.jobId ? new JobStore(db, false).get(plan.jobId)?.prompt : [
     "Draft one commercial review. These goals are not results, permission or funding. Do not execute any actions.",
     `Expected outcome: ${plan.expectedOutcome}`,
@@ -120,7 +135,10 @@ function eligibility(db: Database.Database, plan: Objective, available: ReturnTy
     evidence(db, plan.evidenceJobId).slice(0, 1800),
   ].join("\n");
   if (!prompt) return "missing review";
-  return limit >= draftReservationNanos(draftMessages(available.instructions, prompt)) ? { limit, prompt } : "unaffordable";
+  const minimum = reviewMinimum(available.instructions, prompt);
+  if (minimum > ceiling) return "unaffordable";
+  if (minimum > available.remaining) return { shortage: minimum };
+  return { limit: Math.min(ceiling, available.remaining), prompt };
 }
 
 export function commercialObjectives() {
@@ -129,7 +147,7 @@ export function commercialObjectives() {
     return db.prepare<[], Objective>("SELECT * FROM commercial_objectives ORDER BY priority DESC, deadline, id")
       .all().map(plan => {
         const result = eligibility(db, plan, available);
-        const blocker = typeof result === "string" ? result : null;
+        const blocker = typeof result === "string" ? result : "shortage" in result ? "unaffordable" : null;
         return { ...plan, responsibleAgent: chief, nextEligibleAction: plan.jobId || blocker ? null : plan.nextAction, blocker };
       });
   });
@@ -145,8 +163,7 @@ function nextChiefWork(db: Database.Database, config: LoadedAgentConfig) {
   const jobs = new JobStore(db, false);
   const active = jobs.running() ?? jobs.reviews()[0];
   if (active) return { kind: "job", job: active } as const;
-  const queued = jobs.next(false);
-  const due = queued && queued.dueAt <= Date.now() ? queued : undefined;
+  const due = jobs.nextDue(Date.now());
   if (due && !isProspect(due)) return { kind: "job", job: due } as const;
   const plans = db.prepare<[], Objective>(`SELECT * FROM commercial_objectives
     WHERE (status='active' AND jobId IS NULL) OR
@@ -157,8 +174,8 @@ function nextChiefWork(db: Database.Database, config: LoadedAgentConfig) {
     const available = allowance(db, config);
     for (const plan of plans) {
       const result = eligibility(db, plan, available);
-      if (typeof result !== "string") return { kind: "objective", plan, prompt: result.prompt } as const;
-      blocked ??= { kind: "blocked", plan, reason: result };
+      if (typeof result !== "string" && !("shortage" in result)) return { kind: "objective", plan, prompt: result.prompt } as const;
+      blocked ??= { kind: "blocked", plan, reason: typeof result === "string" ? result : "unaffordable" };
     }
   }
   return due ? { kind: "job", job: due } as const : blocked;
@@ -174,7 +191,7 @@ function objectiveBlocker(block: string, jobs: JobStore) {
   return block;
 }
 
-export function isProspect(job: Job) {
+function isProspect(job: Job) {
   return job.id.startsWith("sales-") && job.trigger === "operator";
 }
 
@@ -189,6 +206,13 @@ export function hasPriorityWork() {
 
 function describeObjective(plan: Objective) {
   return { action: plan.nextAction, reason: `Deadline ${new Date(plan.deadline).toISOString()} · ${plan.expectedOutcome}` };
+}
+
+function dispatchWait(config: LoadedAgentConfig) {
+  const capacity = executionCapacity(fleetDirectory());
+  if (!capacity.limit) return capacity.reason;
+  const provider = approvedModelSpending(config).monetary?.provider;
+  if (provider && cooldownUntil(provider, chief) > Date.now()) return "Waiting for the provider rate limit to reset.";
 }
 
 function describeJob(job: Job, plan: Objective | undefined) {
@@ -206,7 +230,7 @@ export function chiefWork() {
     const choice = nextChiefWork(db, config);
     if (choice && choice.kind !== "job") {
       return { ...describeObjective(choice.plan), jobId: choice.plan.jobId,
-        status: choice.kind === "blocked" ? objectiveBlocker(choice.reason, jobs) : "Ready for review" };
+        status: choice.kind === "blocked" ? objectiveBlocker(choice.reason, jobs) : dispatchWait(config) ?? "Ready for review" };
     }
     const previous = db.prepare<[], { id: string }>(`SELECT id FROM agent_jobs
       WHERE state IN ('succeeded','failed') AND ((id GLOB 'sales-*' AND (trigger!='operator' OR attempts>0))
@@ -219,7 +243,9 @@ export function chiefWork() {
     if (job.state === "queued") {
       const available = allowance(db, config);
       const result = plan ? eligibility(db, plan, available) : available;
-      return { ...info, status: typeof result === "string" ? objectiveBlocker(result, jobs) : "Queued" };
+      const status = typeof result === "string" ? objectiveBlocker(result, jobs)
+        : "shortage" in result ? objectiveBlocker("unaffordable", jobs) : dispatchWait(config) ?? job.error ?? "Queued";
+      return { ...info, status };
     }
     if (job.state === "running") return { ...info, status: executionStatus(job) === "fresh" ? "Working" : "Execution unconfirmed" };
     if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner" };
@@ -244,6 +270,7 @@ export function admitObjective(id: string) {
     if (plan.jobId) return plan.jobId;
     const result = eligibility(db, plan, allowance(db, config));
     if (typeof result === "string") throw new ObjectiveError(`Objective blocked: ${result}.`);
+    if ("shortage" in result) throw new ObjectiveError("Objective blocked: unaffordable.");
     return admit(db, plan, result.prompt);
   });
 }
@@ -271,5 +298,6 @@ export function requireObjectiveReview(db: Database.Database, agentId: string, j
   }
   const result = eligibility(db, plan, available);
   if (typeof result === "string") throw new InferenceStop("limit", `Objective blocked: ${result}.`);
+  if ("shortage" in result) throw new ResourceWait("Waiting for objective funding.", result.shortage);
   return result.limit;
 }

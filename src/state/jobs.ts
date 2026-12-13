@@ -7,6 +7,7 @@ import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
 import { interruptSubagents } from "./subagents.js";
 import { agentPauses, legacyOwnerPause, ownerPauseKeys, pauseKey } from "./fleet-state.js";
+import { dispatchPriority } from "./dispatch-priority.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -46,7 +47,7 @@ export interface Job {
 }
 
 type JobFailureKind = InferenceStop["kind"] | "definitive-throttle" | "internal" | "recovery";
-export type JobFailure = { description: string; kind: JobFailureKind };
+export type JobFailure = { description: string; kind: JobFailureKind; requiredNanos?: number };
 export type ClaimResult =
   | { kind: "fresh"; job: Job }
   | { kind: "replay"; job: Job }
@@ -314,20 +315,47 @@ export class JobStore {
     return id;
   }
 
-  next(includeConversations = true, now = Date.now()): Job | undefined {
-    const filter = includeConversations ? "" : `AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
+  private queuedFilter(includeConversations = false) {
     const objectives = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'commercial_objectives'").get()
       ? "AND NOT EXISTS (SELECT 1 FROM commercial_objectives WHERE jobId = agent_jobs.id AND status = 'paused')" : "";
-    const priority = objectives ? `CASE
-      WHEN due_at > ? THEN 5
-      WHEN length(id)=16 AND id GLOB 'AP*' AND substr(id,3) NOT GLOB '*[^0-9A-F]*' THEN 0
-      WHEN trigger='message' THEN 1
-      WHEN id GLOB 'sales-*' AND trigger='operator' THEN 4
-      WHEN id GLOB 'objective-*' THEN 3
-      ELSE 2 END,
-      (SELECT deadline FROM commercial_objectives WHERE jobId=agent_jobs.id),` : "";
-    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ${objectives}
-      ORDER BY ${priority} due_at, id LIMIT 1`).get(...(objectives ? [now] : [])) as Job | undefined;
+    return includeConversations ? objectives
+      : `${objectives} AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
+  }
+
+  next(includeConversations = true): Job | undefined {
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${this.queuedFilter(includeConversations)}
+      ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+  }
+
+  nextDue(now: number) {
+    return this.db.prepare<[number], Job>(`
+      SELECT ${this.fields} FROM agent_jobs WHERE state='queued' AND due_at <= ?
+      ${this.queuedFilter()}
+      ORDER BY ${dispatchPriority}, due_at, id LIMIT 1`).get(now);
+  }
+
+  dispatchDeadlines() {
+    return this.db.prepare<[], { priority: number; at: number; id: string }>(`
+      SELECT id, priority, at FROM (
+        SELECT id, ${dispatchPriority} AS priority, due_at AS at,
+          ROW_NUMBER() OVER (PARTITION BY ${dispatchPriority} ORDER BY due_at, id) AS position
+        FROM agent_jobs WHERE state='queued' ${this.queuedFilter()}
+      ) WHERE position=1 ORDER BY priority`).all();
+  }
+
+  fundingWait(id: string) {
+    return Number(this.db.prepare("SELECT value FROM kv WHERE key=?").pluck().get(`funding-wait:${id}`) ?? 0);
+  }
+
+  fallbackReason(id: string) {
+    return this.db.prepare<[string], string>("SELECT value FROM kv WHERE key=?").pluck().get(`openai-fallback:${id}`);
+  }
+
+  recordFallback(job: Job, reason: string) {
+    const result = this.db.prepare(`INSERT INTO kv (key,value)
+      SELECT ?,? FROM agent_jobs WHERE id=? AND state='running' AND claim=? AND effect_started=0`)
+      .run(`openai-fallback:${job.id}`, reason, job.id, job.claim);
+    if (!result.changes) throw new Error("Job claim lost.");
   }
 
   running(): Job | undefined {
@@ -385,8 +413,8 @@ export class JobStore {
     return jobChainUsage(this.db, id);
   }
 
-  claimQueued(now: number, leaseUntil: number): ClaimResult {
-    const job = this.claim(now, leaseUntil, true);
+  claimQueued(now: number, leaseUntil: number, ceiling?: number): ClaimResult {
+    const job = this.claim(now, leaseUntil, true, undefined, ceiling);
     return job ? { kind: "fresh", job } : { kind: "blocked" };
   }
 
@@ -423,11 +451,11 @@ export class JobStore {
     }).immediate();
   }
 
-  claim(now: number, leaseUntil: number, cumulative = false, exactId?: string): Job | undefined {
+  claim(now: number, leaseUntil: number, cumulative = false, exactId?: string, ceiling?: number): Job | undefined {
     return this.db.transaction((): Job | undefined => {
       if (this.pauseReason() || this.running()) return undefined;
       if (!exactId) this.enqueueSchedules(now);
-      const next = exactId ? this.get(exactId) : this.next(false, now);
+      const next = exactId ? this.get(exactId) : this.nextDue(now);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;
@@ -437,6 +465,8 @@ export class JobStore {
           attempts = attempts + 1, error = NULL, failure_kind = NULL WHERE id = ?
       `).run(claim, deadline, now, now, now, now, next.id);
       this.recordTransition(next.id, claim, "claim", "running", now);
+      if (ceiling) this.db.prepare("INSERT OR REPLACE INTO kv (key,value) VALUES ('dispatch-ceiling',?)").run(String(ceiling));
+      this.db.prepare("DELETE FROM kv WHERE key=?").run(`funding-wait:${next.id}`);
       return this.get(next.id);
     }).immediate();
   }
@@ -520,7 +550,7 @@ export class JobStore {
     }).immediate();
   }
 
-  interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "hold" | "fail", maxRetries = 2, recovered = false): JobState {
+  interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "hold" | "defer" | "fail", maxRetries = 2, recovered = false): JobState {
     return this.db.transaction(() => {
       const chargedOrUnknown = hasUncheckpointedUsage(this.db, job.id);
       const error = typeof failure === "string" ? failure : failure.description;
@@ -532,6 +562,13 @@ export class JobStore {
       const retry = action === "retry" && state === "queued";
       const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
       this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action === "hold" ? "pause" : action, failureKind);
+      if (action === "defer" && state === "queued") {
+        this.db.prepare(`UPDATE agent_jobs SET attempts = attempts - 1 WHERE id = ?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id = agent_jobs.id)`).run(job.id);
+      }
+      if (state === "queued" && typeof failure !== "string" && failure.requiredNanos) {
+        this.db.prepare("INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)").run(`funding-wait:${job.id}`, String(failure.requiredNanos));
+      }
       interruptSubagents(this.db, job.id, error);
       if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
       if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
@@ -562,6 +599,8 @@ export class JobStore {
       WHERE id = ? AND state = 'running' AND claim = ?
     `).run(state, output, error, failureKind, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
     if (result.changes !== 1) throw new Error("Job claim lost.");
+    this.db.prepare("DELETE FROM kv WHERE key='dispatch-ceiling'").run();
+    if (state !== "queued") this.db.prepare("DELETE FROM kv WHERE key=?").run(`openai-fallback:${job.id}`);
     this.recordTransition(job.id, job.claim, kind, state, now);
   }
 }
