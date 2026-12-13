@@ -625,7 +625,14 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       (message.kind === "quote" && message.orderId || message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
-    if (message.staleOffer && allowed) {
+    if (message.state === "draft" && (delivery || correction) && !message.reportDigest && allowed) {
+      if (delivery) {
+        item.append(el("p", "ws-meta", "Regenerate this older draft and review the new report before sending."),
+          action("Regenerate verified report", { action: "draft-delivery", id: lead.id, orderId: message.orderId }));
+      } else {
+        item.append(el("p", "ws-meta", "Use Prepare verified correction in Order history with the same approved files and evidence. Review the new draft before sending."));
+      }
+    } else if (message.staleOffer && allowed) {
       const replace = () => post({ action: "replace-draft", id: lead.id, draftId: message.id });
       const showReplacement = (control, { id, body }) => {
         const replacement = messagePanel({ ...message, id, body, staleOffer: false });
@@ -753,11 +760,21 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       if (report?.state === "delivered") {
         if (accepted.inputFingerprint) {
           row.append(el("p", "ws-meta", "Original report. Import the CSV’s SKU column as text to keep leading zeros."));
-          for (const { label, format, extension, type } of reportFormats) {
-            row.append(button(label, event => perform(event.currentTarget, () => post({
-              action: "export-report", id: lead.id, orderId: accepted.orderId, inputFingerprint: accepted.inputFingerprint, format,
-            }), (_, { content }) => downloadJob(content, `${accepted.orderId}.${extension}`, type)), "quiet"));
+          function downloads(prefix, revision) {
+            const name = revision ? `${accepted.orderId}-correction-${revision}` : accepted.orderId;
+            for (const { label, format, extension, type } of reportFormats) {
+              row.append(button(prefix + label, event => perform(event.currentTarget, () => post({
+                action: "export-report", id: lead.id, orderId: accepted.orderId, inputFingerprint: accepted.inputFingerprint, revision, format,
+              }), (_, { content }) => downloadJob(content, `${name}.${extension}`, type)), "quiet"));
+            }
           }
+          downloads("");
+          accepted.manualCorrections.forEach(({ revision, evidence }, index) => {
+            const title = `Correction ${index + 1}`;
+            row.append(el("strong", "", title), el("p", "ws-meta", evidence),
+              el("p", "ws-meta", `Too large for email. Download the files for manual delivery to ${lead.email}. A download does not send or confirm delivery.`));
+            downloads(`${title}: `, revision);
+          });
         }
         const latestCorrection = outcomes.filter(item => item.orderId === accepted.orderId &&
           ["correction", "resolved"].includes(item.kind)).at(-1);
