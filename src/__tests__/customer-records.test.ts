@@ -722,6 +722,34 @@ it("reports a delivery blocker on Home when the paid report no longer matches", 
   expect(workspaceJob(chief, reviews[0].id)).toMatchObject({ state: "failed", attempts: [] });
 });
 
+it.each([null, "sku,price\n1,99.00"])("rechecks completed delivery reviews after approved files change to %s", async damaged => {
+  const { key } = await issue("evidence");
+  const chief = "chief-of-staff";
+  const reports = orderOperations(chief);
+  const order = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  recordGrowthReview();
+  const completed = chiefWork();
+  expect(completed?.outcome).toContain("matches the approved comparison");
+  const db = new Database(path.join(agentDirectory(chief), "bank-orders.db"));
+  try {
+    const original = db.prepare<[string], { catalogAfter: string }>("SELECT catalogAfter FROM bank_report_orders WHERE id=?").get(key.orderId);
+    if (!original) throw new Error("Missing order");
+    const replace = db.prepare("UPDATE bank_report_orders SET catalogAfter=? WHERE id=?");
+    replace.run(damaged, key.orderId);
+    expect(chiefWork()?.status).toContain("Delivery blocked");
+    recordGrowthReview();
+    const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+      `import { chiefWork } from "./src/commerce/objectives.ts"; console.log(JSON.stringify(chiefWork()));`], { encoding: "utf8" });
+    expect(restarted).toContain("Delivery blocked");
+    expect(restarted).not.toContain("matches the approved comparison");
+    replace.run(original.catalogAfter, key.orderId);
+    recordGrowthReview();
+    expect(chiefWork()?.outcome).toEqual(completed?.outcome);
+    expect(db.prepare("SELECT artifact,connectorId,deliveryReceipt FROM bank_report_orders WHERE invoiceId=?").get(order.invoiceId))
+      .toEqual({ artifact: null, connectorId: null, deliveryReceipt: null });
+  } finally { db.close(); }
+});
+
 it("reviews the paid artifact and correction evidence without claiming delivery or sending a correction", async () => {
   const { key } = await issue("review");
   const reports = orderOperations("chief-of-staff");
