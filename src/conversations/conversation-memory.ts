@@ -76,10 +76,13 @@ function candidates(db: Database.Database, agentId: string, query: Set<string>, 
   }
   const best: Candidate[] = [];
   let recentOwn = 0, recentLinked = 0, recentSupervisory = 0;
+  const omitRecall = agentId === "chief-of-staff" && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_activity'").get();
   const rows = db.prepare<[], TurnRow<Pick<Message, "id" | "conversationId" | "text" | "sender" | "createdAt" | "dispatchError">> & { title: string }>(`
     SELECT m.id,m.messageRow,m.conversationId,m.text,m.sender,m.createdAt,m.dispatchError,
       ${scope.managerId ? "substr(m.text,1,96)" : "c.title"} AS title,
-      m.jobId,m.jobState,m.jobError,m.jobOutput,m.dueAt,m.leaseUntil,m.startedAt,m.finishedAt,m.lastEventAt,m.lastObservedAt
+      m.jobId,m.jobState,m.jobError,
+      ${omitRecall ? "CASE WHEN NOT EXISTS (SELECT 1 FROM chief_activity WHERE job_id=m.jobId AND kind='companyRecall') THEN m.jobOutput END" : "m.jobOutput"} AS jobOutput,
+      m.dueAt,m.leaseUntil,m.startedAt,m.finishedAt,m.lastEventAt,m.lastObservedAt
     FROM ${conversationTurnRelation(db, conversationJobPrefix(agentId),
       scope.managerId ? { managerId: scope.managerId, workerId: agentId } : undefined)} m
     JOIN chief_conversations c ON m.conversationId=c.id ORDER BY m.createdAt DESC,m.messageRow DESC
