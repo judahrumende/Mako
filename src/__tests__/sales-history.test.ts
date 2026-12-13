@@ -24,6 +24,16 @@ function contact(name: string) {
 
 const history = (id: string) => salesService(undefined, undefined, new URLSearchParams({ history: id }));
 
+it("keeps the original recipient and permission on a recorded loss", async () => {
+  const id = contact("one");
+  await salesService({ action: "restart-demand-test", hypothesis: "Check pricing", approved: true });
+  await salesService({ action: "record-demand-evidence", leadId: id, kind: "loss", evidence: "A declined", approved: true });
+  await expect(salesService({ action: "qualify", id, email: "b@example.com", consent: "B requested a quote",
+    approved: true })).rejects.toThrow(/original recipient/);
+  await expect(history(id)).resolves.toMatchObject({ contacts: [{ email: "one@example.com", observations: [{ evidence: "A declined" }] }] });
+  await expect(salesService()).resolves.toMatchObject({ leads: [{ email: "one@example.com", consent: "Requested this quote" }] });
+});
+
 it("keeps earlier buyer requirements and loss evidence after the demand test closes", async () => {
   const id = contact("one");
   await salesService({ action: "restart-demand-test", hypothesis: "Check pricing", approved: true });
@@ -56,16 +66,38 @@ it("groups only verified contacts across imports without turning prospects into 
   await expect(salesService()).resolves.toMatchObject({ customers: 0, summary: { total: 3 } });
 });
 
+it("keeps same-name opportunities separate across renames and replay", async () => {
+  const id = contact("one");
+  const create = { action: "record-opportunity", id, requestId: "first", opportunity: "Audit",
+    requirement: "Check exports", nextAction: "Review scope", dueOn: "2028-02-29", approved: true };
+  await salesService(create);
+  const records = customerRecords({ kind: "agent", agentId: "chief-of-staff" });
+  const updates = () => records.history(id).contacts[0].opportunities;
+  const { opportunityId } = updates()[0];
+  await salesService({ ...create, requestId: "second" });
+  expect(updates()).toHaveLength(2);
+  expect(updates()[0].opportunityId).not.toEqual(opportunityId);
+  const rename = { ...create, requestId: "rename", opportunityId, opportunity: "April audit" };
+  await salesService(rename);
+  await salesService(create);
+  await salesService(rename);
+  expect(updates()).toMatchObject([{ opportunityId, opportunity: "April audit" }, { opportunity: "Audit" },
+    { opportunityId, opportunity: "Audit" }]);
+  await expect(salesService({ ...rename, opportunity: "Different" })).rejects.toThrow(/different/);
+  await expect(salesService({ ...rename, id: contact("two") })).rejects.toThrow(/unavailable/);
+});
+
 it("retains dated opportunities and losses once without granting access or authority to contact", async () => {
   const id = contact("one");
-  const update = { action: "record-opportunity", id, opportunity: "May review", requirement: "USD price changes",
+  const update = { action: "record-opportunity", id, requestId: "may", opportunity: "May review", requirement: "USD price changes",
     objection: "Budget not approved", nextAction: "Review scope", dueOn: "2027-04-01", approved: true };
   await expect(salesService({ ...update, dueOn: "2027-02-29" })).rejects.toThrow(/date/);
   await expect(salesService({ ...update, approved: false })).rejects.toThrow(/Confirm/);
   await salesService(update);
   await expect(salesService({ action: "qualify", id, email: "different@example.com", consent: "Other buyer",
     approved: true })).rejects.toThrow(/original recipient/);
-  await salesService({ ...update, nextAction: "", dueOn: "", lossReason: "Buyer declined on price" });
+  const [may] = customerRecords({ kind: "agent", agentId: "chief-of-staff" }).history(id).contacts[0].opportunities;
+  await salesService({ ...update, opportunityId: may.opportunityId, requestId: "loss", nextAction: "", dueOn: "", lossReason: "Buyer declined on price" });
   await salesService(update);
   await salesService({ action: "decline", id });
   await expect(salesService({ ...update, opportunity: "June review" })).rejects.toThrow(/closed/);

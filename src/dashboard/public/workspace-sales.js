@@ -39,7 +39,7 @@ function field(label, name, options = {}) {
   return wrapper;
 }
 
-function form(label, children, action) {
+function form(label, children, action, refresh) {
   const node = el("form", "ws-stack-small", ...children);
   const submit = el("button", primary, label);
   submit.type = "submit";
@@ -47,7 +47,7 @@ function form(label, children, action) {
   node.addEventListener("submit", event => {
     event.preventDefault();
     const values = new FormData(node);
-    void perform(submit, () => action(values));
+    void perform(submit, () => action(values), refresh);
   });
   return node;
 }
@@ -56,22 +56,27 @@ function fieldGroup(title, ...children) {
   return el("fieldset", "sales-field-group ws-stack-small", el("legend", "", title), ...children);
 }
 
-async function perform(control, action) {
+async function perform(control, action, refresh) {
   if (busy) return;
-  const historyId = control.closest("details[id^=history-]")?.id;
-  busy = control.disabled = true;
+  busy = true;
+  if (refresh) {
+    control.focus({ preventScroll: true });
+    control.setAttribute("aria-disabled", "true");
+  } else control.disabled = true;
   $("sales-status").textContent = "Working…";
   try {
     await action();
-    await load();
-    if (historyId) $(historyId)?.querySelector("summary")?.focus();
+    if (refresh) await refresh(control);
+    else await load();
     $("sales-status").textContent = "Saved.";
   } catch (error) {
     $("sales-status").textContent = error.message;
     const revision = { ...connectorRevision };
     await get("/api/connectors").then(connections => updateSharedConnections(connections, revision)).catch(() => {});
   } finally {
-    busy = control.disabled = false;
+    if (refresh) control.removeAttribute("aria-disabled");
+    else control.disabled = false;
+    busy = false;
   }
 }
 
@@ -388,12 +393,12 @@ function currencyField(value = "USD") {
 function contactHistory(contact) {
   const seen = new Set();
   const rows = contact.opportunities.map(update => {
-    const previous = seen.has(update.opportunity);
-    seen.add(update.opportunity);
+    const previous = seen.has(update.opportunityId);
+    seen.add(update.opportunityId);
     const outcome = update.lossReason ? `Lost: ${update.lossReason}`
       : `${update.nextAction} · due ${update.dueOn}`;
     return el("div", "sales-message ws-stack-small",
-      el("strong", "", update.opportunity), meta(`${previous ? "Earlier update · " : ""}${localTime(update.recordedAt)}`),
+      el("strong", "", update.opportunity), meta(`${previous ? "Earlier update · " : ""}${localTime(update.recordedAt)} · #${update.opportunityId.slice(0, 8)}`),
       el("p", "", update.requirement), update.objection ? el("p", "", `Objection: ${update.objection}`) : null,
       el("p", previous || contact.stage === "declined" ? "ws-meta" : "", outcome));
   });
@@ -409,14 +414,24 @@ function contactHistory(contact) {
       el("p", "", order.scope), meta(order.orderId))));
 }
 
+const historyReaders = new WeakMap();
+
 function organizationHistory(lead) {
+  const prior = $(`history-${lead.id}`);
+  if (prior && prior.dataset.stage === lead.stage) return prior;
   const notice = meta("");
   notice.setAttribute("role", "status");
   const contacts = el("div", "ws-stack-small");
   const panel = disclosure("Organization history", notice, contacts);
   panel.id = `history-${lead.id}`;
+  panel.dataset.stage = lead.stage;
+  const choice = el("select");
+  choice.name = "opportunityId";
+  choice.append(new Option("New opportunity", ""));
+  let requestId = crypto.randomUUID();
   if (lead.stage !== "declined") {
-    panel.append(disclosure("Record opportunity", form("Save opportunity", [
+    const editor = form("Save opportunity", [
+      el("label", "", "Create or update", choice),
       field("Opportunity name", "opportunity", { max: 160 }),
       field("Buyer requirement", "requirement", { multiline: true, max: 1200 }),
       field("Objection (optional)", "objection", { required: false, max: 600 }),
@@ -424,28 +439,98 @@ function organizationHistory(lead) {
       field("Next action", "nextAction", { required: false, max: 600 }),
       field("Action due", "dueOn", { type: "date", required: false }),
       field("Reason lost", "lossReason", { required: false, max: 600 }),
-    ], values => post({ action: "record-opportunity", id: lead.id, ...Object.fromEntries(values), approved: true }))));
+    ], async values => {
+      await post({ action: "record-opportunity", id: lead.id, requestId, ...Object.fromEntries(values), approved: true });
+      requestId = crypto.randomUUID();
+    }, async submit => {
+      await Promise.all([...document.querySelectorAll(".sales-lead details[id^=history-][open]")]
+        .map(node => historyReaders.get(node)()));
+      if (document.activeElement === submit) {
+        editor.reset();
+        editor.closest("details").open = false;
+        panel.querySelector("summary").focus({ preventScroll: true });
+      }
+    });
+    panel.append(disclosure("Record opportunity", editor));
   }
-  let loading = false;
-  panel.addEventListener("toggle", async () => {
-    if (!panel.open || loading) return;
-    loading = true;
+  let revision = 0;
+  async function read() {
+    const currentRevision = ++revision;
     notice.textContent = "Checking history…";
     try {
       const history = await get(`/api/sales?history=${encodeURIComponent(lead.id)}`);
+      if (revision !== currentRevision) return;
+      const current = new Map();
+      for (const update of history.contacts.find(item => item.id === lead.id).opportunities) {
+        if (!current.has(update.opportunityId)) current.set(update.opportunityId, update);
+      }
+      const selected = choice.value;
+      choice.length = 1;
+      for (const [id, update] of current) choice.append(new Option(`${update.opportunity} · #${id.slice(0, 8)}`, id));
+      choice.value = selected;
+      choice.onchange = () => {
+        const update = current.get(choice.value);
+        for (const field of choice.form.querySelectorAll("input, textarea")) field.value = update?.[field.name] ?? "";
+      };
       contacts.replaceChildren(el("h3", "", history.organization), ...history.contacts.map(contactHistory));
       notice.textContent = "";
     } catch (error) {
+      if (revision !== currentRevision) return;
       if (error.status === 400 || error.status === 403) contacts.replaceChildren();
       notice.textContent = `${contacts.childElementCount ? "History may be out of date." : "History unavailable."} ${error.message}`;
-    } finally {
-      loading = false;
     }
-  });
+  }
+  historyReaders.set(panel, read);
+  panel.addEventListener("toggle", () => { if (panel.open) void read(); });
   return panel;
 }
 
-function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnabled, leads, versions) {
+function organizationLink(lead, page) {
+  const organization = el("select");
+  organization.name = "organizationId";
+  organization.required = true;
+  const notice = meta("");
+  notice.setAttribute("role", "status");
+  const previous = button("Previous organizations", () => changePage(-100), "quiet");
+  const next = button("Next organizations", () => changePage(100), "quiet");
+  const editor = form("Confirm organization identity", [
+    el("label", "", "Existing organization", organization),
+    page.summary.total > 100 ? el("div", "ws-actions", previous, next, notice) : null,
+    field("Evidence these contacts belong to the same buyer", "evidence", { max: 1200 }),
+    field("I verified the organization identity.", "approved", { type: "checkbox" }),
+  ], values => post({ action: "link-demand-organization", leadId: lead.id, ...Object.fromEntries(values), approved: values.has("approved") }));
+  function show() {
+    const { leads, summary, offset } = page;
+    organization.replaceChildren(new Option("Choose an organization", ""));
+    for (const other of leads) {
+      if (other.id !== lead.id) organization.append(new Option(`${other.organization} · ${other.email ?? other.enquiry?.from ?? other.sourceUrl}`, other.id));
+    }
+    previous.disabled = offset === 0;
+    next.disabled = offset + 100 >= summary.total;
+    notice.textContent = `Page ${offset / 100 + 1} of ${Math.ceil(summary.total / 100)}`;
+  }
+  async function changePage(delta) {
+    previous.disabled = next.disabled = true;
+    organization.disabled = true;
+    editor.querySelector("[type=submit]").disabled = true;
+    editor.elements.approved.checked = false;
+    try {
+      page = await get(`/api/sales?offset=${page.offset + delta}`);
+      show();
+    } catch (error) {
+      show();
+      notice.textContent = error.message;
+    } finally {
+      organization.disabled = false;
+      editor.querySelector("[type=submit]").disabled = false;
+    }
+  }
+  organization.addEventListener("change", () => { editor.elements.approved.checked = false; });
+  show();
+  return disclosure("Link same organization", editor);
+}
+
+function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnabled, page, versions) {
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
   const attention = leadAttention(lead, order);
@@ -471,19 +556,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       values => post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id, evidence: values.get("evidence"), approved: true })),
     form("Record reason lost", [field("Actual objection or reason", "evidence", { multiline: true, max: 1200 })],
       values => post({ action: "record-demand-evidence", kind: "loss", leadId: lead.id, evidence: values.get("evidence"), approved: true }))));
-  if (leads.length > 1) {
-    const organization = el("select");
-    organization.name = "organizationId";
-    for (const other of leads.filter(item => item.id !== lead.id)) {
-      organization.append(new Option(`${other.organization} · ${other.email ?? other.enquiry?.from ?? other.sourceUrl}`, other.id));
-    }
-    body.append(disclosure("Link same organization",
-      form("Confirm organization identity", [
-        el("label", "", "Existing organization", organization),
-        field("Evidence these contacts belong to the same buyer", "evidence", { max: 1200 }),
-        field("I verified the organization identity.", "approved", { type: "checkbox" }),
-      ], values => post({ action: "link-demand-organization", leadId: lead.id, ...Object.fromEntries(values), approved: values.has("approved") }))));
-  }
+  if (page.summary.total > 1) body.append(organizationLink(lead, page));
   if (lead.stage === "qualified" && lead.messages.length === 0) {
     body.append(el("p", "ws-meta", "Chief of Staff can draft an offer automatically. You can also use the standard offer."),
       action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
@@ -653,12 +726,12 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
 
 async function load() {
   const revision = { ...connectorRevision };
-  const open = new Set([...document.querySelectorAll(".sales-lead[open]")].map(node => node.dataset.leadId));
-  if (!document.querySelector(".sales-lead")) open.add(new URLSearchParams(location.search).get("lead"));
   const params = new URLSearchParams({ offset: String(salesOffset) });
   const selected = new URLSearchParams(location.search).get("lead");
   if (selected) params.set("lead", selected);
   const state = await get(`/api/sales?${params}`);
+  const open = new Set([...document.querySelectorAll(".sales-lead[open]")].map(node => node.dataset.leadId));
+  if (!document.querySelector(".sales-lead")) open.add(selected);
   const { leads, offer } = state;
   const qualified = state.summary.qualified;
   const invoices = state.orders.length;
@@ -723,16 +796,21 @@ async function load() {
     !state.chiefConfigured ? el("div", "ws-actions", link("Set up Chief of Staff", "/agents/new/chief-of-staff", primary))
       : el("p", "ws-meta", state.automatic ? "Chief of Staff is configured for unattended reviews of new prospects and replies." : "Chief of Staff is not scheduled for automatic work."));
   connectionPanels(state, revision);
-  const histories = [...document.querySelectorAll(".sales-lead details[id^=history-][open]")].map(node => node.id);
+  const focused = document.activeElement;
+  const histories = [...document.querySelectorAll(".sales-lead details[id^=history-][open]")];
   $("sales-leads").replaceChildren(...(leads.length ? leads.map(lead => {
     const account = lead.messages.find(message => message.account)?.account ?? lead.enquiry?.account;
     const canSend = account ? [state.mailbox.connected ? state.mailbox.email : null, state.gmail.connected ? state.gmail.email : null].includes(account)
       : state.mailbox.connected;
-    const panel = leadPanel(lead, canSend, orderMap, state.experiments[0], state.outcomes, state.cardCheckoutEnabled, leads, state.auditOfferVersions);
+    const panel = leadPanel(lead, canSend, orderMap, state.experiments[0], state.outcomes, state.cardCheckoutEnabled, state, state.auditOfferVersions);
     panel.open = open.has(lead.id);
     return panel;
   }) : [el("p", "ws-empty", "No prospects yet. Enable business discovery or add an opt-in referral.")]));
-  for (const id of histories) if ($(id)) $(id).open = true;
+  for (const history of histories) {
+    if (history.isConnected) void historyReaders.get(history)();
+    else if ($(history.id)) $(history.id).open = true;
+  }
+  if (focused.isConnected && focused.closest("details[id^=history-]")) focused.focus({ preventScroll: true });
   if (state.summary.total > 100) $("sales-leads").append(el("div", "ws-actions",
     salesOffset > 0 ? button("Previous prospects", event => perform(event.currentTarget, async () => { salesOffset -= 100; }), "quiet") : null,
     salesOffset + 100 < state.summary.total ? button("Next prospects", event => perform(event.currentTarget, async () => { salesOffset += 100; }), "quiet") : null));

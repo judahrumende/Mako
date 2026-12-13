@@ -122,6 +122,13 @@ export function salesText(value: unknown, name: string, max: number): string {
   return value.trim();
 }
 
+export function salesDate(value: unknown, name: string): string {
+  const date = salesText(value, name, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date) throw new Error(`Enter a valid ${name}.`);
+  return date;
+}
+
 export function salesEmail(value: unknown): string {
   const email = salesText(value, "an email address", 254).toLowerCase();
   if (!/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(email) ||
@@ -183,6 +190,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       );
       CREATE TABLE IF NOT EXISTS sales_opportunities (
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id) ON DELETE CASCADE,
+        opportunityId TEXT NOT NULL,
         opportunity TEXT NOT NULL, requirement TEXT NOT NULL, objection TEXT,
         nextAction TEXT, dueOn TEXT, lossReason TEXT, recordedAt INTEGER NOT NULL,
         CHECK ((lossReason IS NULL AND nextAction IS NOT NULL AND dueOn IS NOT NULL)
@@ -238,6 +246,12 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       );
     `);
     db.transaction(() => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_opportunities') WHERE name='opportunityId'").get()) {
+        db.exec(`ALTER TABLE sales_opportunities ADD COLUMN opportunityId TEXT;
+          UPDATE sales_opportunities AS entry SET opportunityId=(
+            SELECT id FROM sales_opportunities WHERE leadId=entry.leadId AND opportunity=entry.opportunity
+            ORDER BY recordedAt, rowid LIMIT 1)`);
+      }
       const columns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_messages)").all();
       if (!db.prepare<[], { name: string }>("PRAGMA table_info(sales_search_runs)").all().some(column => column.name === "startedAt")) {
         db.exec("ALTER TABLE sales_search_runs ADD COLUMN startedAt INTEGER");

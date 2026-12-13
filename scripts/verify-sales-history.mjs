@@ -34,9 +34,45 @@ try {
   await panel.getByRole("button", { name: "Save opportunity" }).click();
   await panel.getByText(/Check file formats.*2027-01-01/).waitFor();
   assert.ok(await toggle.evaluate(node => node === document.activeElement), "Return focus to saved history");
+  await panel.getByText("Record opportunity", { exact: true }).press("Enter");
+  await panel.getByLabel("Create or update").selectOption({ index: 1 });
+  await panel.getByLabel("Opportunity name").fill("March audit");
+  const submitted = page.waitForRequest(request => request.method() === "POST" && request.url() === `${origin}/api/sales`);
+  const release = Promise.withResolvers();
+  await page.route("**/api/sales", async route => {
+    const response = await route.fetch();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await panel.getByRole("button", { name: "Save opportunity" }).click();
+  await submitted;
+  const other = page.locator(`[data-lead-id="${b}"]`);
+  await other.locator(":scope > summary").press("Enter");
+  await other.getByText("Organization history", { exact: true }).press("Enter");
+  await other.getByText("Record opportunity", { exact: true }).press("Enter");
+  const draft = other.getByLabel("Opportunity name");
+  await draft.fill("Unfinished draft");
+  await draft.press("ArrowLeft");
+  const position = () => draft.evaluate(input => ({
+    focus: document.activeElement === input, selection: input.selectionStart,
+    scroll: [...document.querySelectorAll("*")].map(node => node.scrollTop).filter(Boolean),
+  }));
+  const before = await position();
+  assert.ok(before.focus && before.scroll.length > 0);
+  release.resolve();
+  await page.locator('#sales-status:text-is("Saved.")').waitFor();
+  assert.equal(await draft.isVisible(), true, "Keep the other editor open");
+  assert.equal(await draft.inputValue(), "Unfinished draft");
+  assert.deepEqual(await position(), before);
+  await panel.getByText("March audit", { exact: true }).waitFor();
+  await panel.getByText(/Earlier update/).waitFor();
+  await page.locator("#sales-reload").click();
+  await page.locator('#sales-status:text-is("Saved.")').waitFor();
+  assert.equal(await draft.isVisible(), true);
+  assert.equal(await draft.inputValue(), "Unfinished draft");
   await page.reload();
   await toggle.press("Enter");
-  await panel.getByText(/Check file formats.*2027-01-01/).waitFor();
+  await panel.getByText("March audit", { exact: true }).waitFor();
   for (const theme of ["light", "dark"]) {
     await page.evaluate(value => window.archipelagoTheme.setPreference(value), theme);
     for (const width of [1440, 1024, 768, 390, 320]) {
@@ -49,6 +85,23 @@ try {
   await toggle.press("Enter");
   await panel.getByText(/History may be out of date/).waitFor();
   assert.equal(await panel.getByText("sam@example.org", { exact: true }).isVisible(), true);
+  await page.unroute("**/api/sales?history=*");
+  for (let i = 0; i < 99; i++) {
+    const { lead } = addSalesLead({ organization: `Referral ${i}`, sourceUrl: `https://fixture${i}.example`, evidence: "Referral" });
+    qualifySalesLead(lead.id, `referral${i}@example.org`, "Requested a quote");
+  }
+  await page.goto(`${origin}/work?view=sales`);
+  await page.getByRole("button", { name: "Next prospects" }).click();
+  await panel.locator(":scope > summary").press("Enter");
+  await panel.getByText("Link same organization", { exact: true }).press("Enter");
+  await panel.getByRole("button", { name: "Previous organizations" }).click();
+  await panel.getByLabel("Existing organization").selectOption({ label: "Referral 98 · referral98@example.org" });
+  await panel.getByLabel("Evidence these contacts belong to the same buyer").fill("Verified registry number");
+  await panel.getByLabel("I verified the organization identity.").check();
+  await panel.getByRole("button", { name: "Confirm organization identity" }).click();
+  await page.locator('#sales-status:text-is("Saved.")').waitFor();
+  await toggle.press("Enter");
+  await panel.getByText("referral98@example.org", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(engine.name(), "Sales history passed");
 } finally {

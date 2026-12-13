@@ -13,7 +13,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import {
-  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail, salesDate,
   salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
@@ -94,9 +94,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
   const now = Date.now();
   let expiresAt = now + 30 * 86_400_000;
   if (expiry !== undefined && expiry !== "") {
-    const value = salesText(expiry, "permission expiry date", 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) ||
-        new Date(value).toISOString().slice(0, 10) !== value) throw new Error("Enter the actual permission expiry date.");
+    const value = salesDate(expiry, "permission expiry date");
     expiresAt = Date.parse(value) + 86_400_000;
     if (expiresAt <= now) throw new Error("The recipient's permission has expired.");
   }
@@ -106,11 +104,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
-    if (lead.email !== address && db.prepare(`
-      SELECT 1 FROM sales_messages WHERE leadId=?
-      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=?
-      UNION ALL SELECT 1 FROM sales_opportunities WHERE leadId=? AND ? IS NOT NULL LIMIT 1
-    `).get(id, id, id, lead.email)) {
+    if (lead.email && lead.email !== address) {
       throw new Error("Keep the original recipient for this conversation.");
     }
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {
@@ -512,9 +506,7 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
     }
     if (kind === "buyer-request") {
       const responseRoute = salesText(input.responseRoute, "permitted response route", 300);
-      const deadline = input.deadline ? salesText(input.deadline, "buyer deadline", 10) : null;
-      if (deadline && (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || !Number.isFinite(Date.parse(deadline)) ||
-          new Date(deadline).toISOString().slice(0, 10) !== deadline)) throw new Error("Enter the request's actual deadline.");
+      const deadline = input.deadline ? salesDate(input.deadline, "buyer deadline") : null;
       const budget = typeof input.budget === "string" && input.budget.trim() ? salesText(input.budget, "stated price or budget", 80) : null;
       const fit = input.fit;
       if (fit !== "supported" && fit !== "unknown" && fit !== "unsupported") throw new Error("Record whether the requested scope is supported.");

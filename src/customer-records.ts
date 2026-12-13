@@ -2,7 +2,7 @@ import { orderOperations } from "./order-operations.js";
 import { markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
 import { demandStore } from "./sales-demand.js";
 import {
-  digest, readSales, requireLead, salesText, withSales,
+  digest, readSales, requireLead, salesDate, salesText, withSales,
   type Lead, type Message, type OrderKey, type Reply, type SalesAcceptance,
 } from "./sales-store.js";
 
@@ -13,6 +13,7 @@ type Actor =
 const chief = "chief-of-staff";
 
 type Opportunity = {
+  opportunityId: string;
   opportunity: string; requirement: string; objection: string | null; recordedAt: number;
 } & (
   | { nextAction: string; dueOn: string; lossReason: null }
@@ -25,9 +26,7 @@ function disposition(input: Record<string, unknown>) {
     return { lossReason: salesText(input.lossReason, "reason lost", 600), nextAction: null, dueOn: null };
   }
   const nextAction = salesText(input.nextAction, "next action", 600);
-  const dueOn = salesText(input.dueOn, "due date", 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || !Number.isFinite(Date.parse(dueOn)) ||
-      new Date(dueOn).toISOString().slice(0, 10) !== dueOn) throw new Error("Enter a valid due date.");
+  const dueOn = salesDate(input.dueOn, "due date");
   return { nextAction, dueOn, lossReason: null };
 }
 
@@ -88,20 +87,29 @@ export function customerRecords(actor: Actor) {
   function recordOpportunity(leadId: string, input: Record<string, unknown>) {
     if (!isFleetChief) unavailable();
     if (input.approved !== true) throw new Error("Confirm the opportunity details.");
+    const id = digest(JSON.stringify([leadId, salesText(input.requestId, "opportunity update ID", 100)]));
+    const opportunityId = input.opportunityId ? salesText(input.opportunityId, "opportunity ID", 32) : id;
     const update = {
-      leadId, opportunity: salesText(input.opportunity, "opportunity", 160),
+      leadId, opportunityId, opportunity: salesText(input.opportunity, "opportunity", 160),
       requirement: salesText(input.requirement, "buyer requirement", 1200),
       objection: input.objection ? salesText(input.objection, "objection", 600) : null,
       ...disposition(input),
     };
-    const id = digest(JSON.stringify(update));
     return withSales(db => db.transaction(() => {
       if (requireLead(db, leadId).stage === "declined") throw new Error("This contact is closed.");
-      db.prepare(`INSERT INTO sales_opportunities
-        (id, leadId, opportunity, requirement, objection, nextAction, dueOn, lossReason, recordedAt)
-        VALUES (@id, @leadId, @opportunity, @requirement, @objection, @nextAction, @dueOn, @lossReason, @recordedAt)
+      if (input.opportunityId && !db.prepare("SELECT 1 FROM sales_opportunities WHERE id=? AND leadId=? AND opportunityId=id")
+        .get(opportunityId, leadId)) unavailable();
+      const inserted = db.prepare(`INSERT INTO sales_opportunities
+        (id, leadId, opportunityId, opportunity, requirement, objection, nextAction, dueOn, lossReason, recordedAt)
+        VALUES (@id, @leadId, @opportunityId, @opportunity, @requirement, @objection, @nextAction, @dueOn, @lossReason, @recordedAt)
         ON CONFLICT(id) DO NOTHING`).run({ id, ...update, recordedAt: Date.now() });
-      return { id };
+      if (!inserted.changes) {
+        const saved = db.prepare<[string], Record<string, unknown>>("SELECT * FROM sales_opportunities WHERE id=?").get(id);
+        if (!saved || Object.entries(update).some(([key, value]) => saved[key] !== value)) {
+          throw new Error("This update already has different opportunity details.");
+        }
+      }
+      return { id, opportunityId };
     }).immediate());
   }
   function history(leadId: string) {
@@ -118,7 +126,7 @@ export function customerRecords(actor: Actor) {
         WHERE COALESCE(a.organizationId,l.id)=? ORDER BY l.discoveredAt,l.rowid
       `).all(organizationId);
       const opportunities = db.prepare<[string], Opportunity>(`
-        SELECT opportunity, requirement, objection, nextAction, dueOn, lossReason, recordedAt
+        SELECT opportunityId, opportunity, requirement, objection, nextAction, dueOn, lossReason, recordedAt
         FROM sales_opportunities WHERE leadId=? ORDER BY recordedAt DESC, rowid DESC`);
       type Quote = Pick<Message, "id" | "kind" | "state" | "subject" | "createdAt" | "sentAt" | "quoteExpiresAt">;
       const quotes = db.prepare<[string], Quote>(`
