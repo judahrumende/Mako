@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, type ProviderId } from "./local-config.js";
-import { executionCapacity, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
-import { JobStore, conversationJobPrefix } from "./state/jobs.js";
+import { executionCapacity, withExecutionSlot, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
+import { JobStore, conversationJobPrefix, executionStatus, nextExecutionChange } from "./state/jobs.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { agentSummaryIndex } from "./state/agent-summary.js";
 import { hasConversationMessages } from "./conversations/conversation-records.js";
@@ -13,7 +13,7 @@ import { connectivity } from "./state/connectivity.js";
 import { growthReviewPrompt } from "./commerce/growth-service.js";
 import { queuedReviewFunding } from "./commerce/objectives.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
-import { observeDispatcher } from "./state/dispatcher-observations.js";
+import { dispatchDelayMs, observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
 import { cooldownUntil } from "./inference/provider-cooldown.js";
@@ -31,8 +31,11 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   const jobs = new JobStore(db, false);
   const { monetary, preferred } = approvedModelSpending(config);
   const paused = !!jobs.pauseReason();
-  const running = !!jobs.running();
+  const active = jobs.running();
+  const running = !!active;
+  const executing = active && executionStatus(active, now) === "fresh";
   let expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
+  if (active) expiresAt = Math.min(expiresAt, nextExecutionChange(active, now));
   const deadlines = running ? [{ priority: 0, at: recoverFirst, wait: 0 }] : paused ? [] :
     jobs.dispatchDeadlines().map(({ id, priority, at }) => {
       if (!id.startsWith("objective-")) return { priority, at, wait: jobs.fundingWait(id) };
@@ -67,25 +70,25 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   }
   let committed: number | null;
   try { committed = monthlyCommitments(db, now); } catch { committed = null; }
-  return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
+  return { expiresAt, value: { deadlines, running, executing, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
     chatWait: chat ? jobs.fundingWait(chat.expectedJobId) : 0,
     provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
 }));
 
 export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor", chatEnabled = false) {
-  const { limit, reason } = executionCapacity(fleetDirectory());
-  const publish = (throttle: string | null) => observeDispatcher(mode,
-    mode === "supervisor" || !process.env.ARCHIPELAGO_FIXTURE_URL, chatEnabled, throttle);
+  const { limit, reason, pressure } = executionCapacity(fleetDirectory());
+  const automatic = mode === "supervisor" || !process.env.ARCHIPELAGO_FIXTURE_URL;
   if (!limit) {
-    publish(reason);
+    observeDispatcher(mode, automatic, chatEnabled, { throttle: reason });
     return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit };
   }
   const offline = connectivity();
+  const scanStart = performance.now();
   const read = queueIndex(ids, Date.now());
   let mandate: ReturnType<typeof activeMandate>;
   try { mandate = activeMandate(); }
   catch {
-    publish("Waiting for the operating mandate to be verified.");
+    observeDispatcher(mode, automatic, chatEnabled, { throttle: "Waiting for the operating mandate to be verified." });
     return { ids: [], chatIds: [], due: [], unavailable: [], delayMs: 2000, limit: 0 };
   }
   let committed = 0;
@@ -93,6 +96,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
   const unavailable: string[] = [];
   let connected: boolean | undefined;
   const shared = new Map<ProviderId, number>();
+  let executing = 0;
   let limited = false;
   let deadline = performance.now() + 10;
   for (const id of ids) {
@@ -103,6 +107,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     try {
       const row = read(id);
       const { deadlines, provider, running, chatAt, chatProvider } = row;
+      if (row.executing) executing++;
       committed += row.committed ?? Infinity;
       function offer(kind: Candidate["kind"], model: ProviderId | undefined, at: number, priority: number, wait: number) {
         const recovery = at === recoverFirst;
@@ -164,8 +169,21 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
       remaining = Math.max(0, remaining - job.ceiling);
       return true;
     });
-  publish([reason, limited && "Waiting for the provider rate limit to reset.",
-    unfunded && "Some jobs are waiting for verified model funding or permission."].filter(Boolean).join(" ") || null);
+  const slowScan = pressure && performance.now() - scanStart >= 100;
+  const throttle = [reason, slowScan && "Check the slow queue scan before considering hardware.",
+    limited && "Waiting for the provider rate limit to reset.",
+    unfunded && "Some jobs are waiting for verified model funding or permission."].filter(Boolean).join(" ") || null;
+  const host = !offline && !limited && !unfunded && !unavailable.length && !slowScan ? pressure : undefined;
+  const overdue = host
+    ? due.filter(job => job.kind === "queue" && job.at !== recoverFirst && now - job.at >= dispatchDelayMs) : [];
+  const first = overdue[0];
+  const blocked = automatic && executing === limit && first && overdue.length > limit && !fleetPaused() &&
+    await withWorkerLock(agentDirectory(first.id), async () =>
+      !await withExecutionSlot(fleetDirectory(), async () => true)).catch(() => false);
+  const missed = host && blocked
+    ? { ...host, overdue: overdue.length, oldestMs: overdue.reduce((age, job) => Math.max(age, now - job.at), 0) }
+    : undefined;
+  observeDispatcher(mode, automatic, chatEnabled, { throttle, hostLimit: host?.resource, missed });
   const chatIds = due.filter(job => job.kind === "chat").map(job => job.id);
   const queueIds = due.filter(job => job.kind === "queue").map(job => job.id);
   const delayMs = due.length ? 1000 : candidates.reduce((delay, job) => job.at > now ? Math.min(delay, job.at - now) : delay, 15_000);

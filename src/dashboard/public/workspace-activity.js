@@ -1,4 +1,46 @@
 import { get, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
+import { card, disclosure, label, meta } from "./workspace-library.js";
+
+export function capacityNotice(focusTarget) {
+  const title = label("");
+  const evidence = meta("");
+  const requirement = meta("");
+  const options = disclosure("Compare hardware", evidence, requirement,
+    meta("Laptop: keep the current machine at no purchase cost. It must stay awake and shares resources with your other apps."),
+    meta("Mac mini: dedicated local capacity for an upfront cost. You still manage power, backups and updates."),
+    meta("Server: a hosted machine can run independently of your laptop. Allow for recurring fees, data location, access controls and backups."),
+    meta("Prices and performance gains are unknown. Test the same workload and get quotes before deciding. Archipelago won’t buy hardware or move your fleet."));
+  const node = card(title, options);
+  node.hidden = true;
+  let expiry;
+  function render(data) {
+    clearTimeout(expiry);
+    const dispatcher = data?.dispatcher;
+    const run = dispatcher?.hardware;
+    const until = dispatcher?.limitExpiresAt;
+    const current = !data?.stale && !data?.partialAgents?.length && !dispatcher?.fleetPaused && until > Date.now();
+    if ((!current || !run) && options.contains(document.activeElement)) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    node.hidden = !current;
+    options.hidden = !current || !run;
+    if (!current) return;
+    expiry = setTimeout(() => render(null), until - Date.now());
+    if (!run) {
+      title.textContent = `${dispatcher.reason} No sustained hardware bottleneck confirmed.`;
+      return;
+    }
+    const cpu = run.resource === "cpu";
+    const metric = cpu ? "One-minute CPU load" : `Free ${run.resource}`;
+    const unit = cpu ? "" : " MiB";
+    const cause = cpu ? "High CPU load" : `Low ${run.resource}`;
+    title.textContent = `${cause} has limited dispatch to one job for ${Math.floor((run.at - run.since) / 60_000)} min. Consider more capacity.`;
+    evidence.textContent = `${run.checks} checks found delays despite throttling. ${run.overdue} jobs ready to start are at least a minute overdue. The oldest is ${Math.floor(run.oldestMs / 1000)} s late. This measures dispatch, not how quickly a Chief reviews work.`;
+    const remedy = run.resource === "storage" ? "Free up disk space" : "Close other busy apps";
+    requirement.textContent = `${metric}: ${Number(run.value.toFixed(2))}${unit}. ${remedy} first. To lift this limit, keep ${metric.toLowerCase()} ${cpu ? "below" : "at or above"} ${run.threshold}${unit}. This is a dispatch threshold, not a machine specification.`;
+  }
+  return { node, render };
+}
 
 export function confirmedRunning(job) {
   return job.state === "running" && job.fresh === true;
