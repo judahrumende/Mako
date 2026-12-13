@@ -1,5 +1,5 @@
 import {chromium,webkit} from 'playwright'
-import {pathToFileURL} from 'node:url'
+import {existsSync} from 'node:fs'
 import assert from 'node:assert/strict'
 for(const engine of [chromium,webkit]){
  const browser=await engine.launch()
@@ -16,7 +16,8 @@ for(const engine of [chromium,webkit]){
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
    }
    const see=text=>p.getByText(text,{exact:false}).first().waitFor()
-   await p.goto(pathToFileURL('artifacts/wayfinder/index.html').href)
+   const standalone=new URL('index.html',import.meta.url)
+   await p.goto((existsSync(standalone)?standalone:new URL('../artifacts/wayfinder/index.html',import.meta.url)).href)
    assert(await button('Next').isDisabled())
    await click('Expired');await see('Evidence expired')
    assert(await button('Next').isDisabled())
