@@ -175,6 +175,7 @@ async function withSession<T>(
 
 export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: { id: string } | { name: string };
+  beforeDispatch: () => void;
   accountRead: (chargeMills: number | null, execution: Execution | null) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
@@ -218,6 +219,7 @@ export async function connectBusinessMcp(key: string, verification?: {
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
         const started = Date.now();
+        verification.beforeDispatch();
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
         const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;

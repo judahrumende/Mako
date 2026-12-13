@@ -321,7 +321,11 @@ export async function connectBusinessSales(lease: SalesLease, key: string) {
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   const expectedInbox = s.mailbox ?? (s.mailboxName ? { name: s.mailboxName } : null);
   if (expectedInbox) requireBillingSpace(s, s.mailbox ? "verify-mailbox" : "ordinary");
-  await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: (charge, execution) => accountReadCharge(lease, charge, execution) } : undefined);
+  await connectBusinessMcp(key, expectedInbox ? {
+    expectedInbox,
+    beforeDispatch: () => requireChiefDispatch("agentMail"),
+    accountRead: (charge, execution) => accountReadCharge(lease, charge, execution),
+  } : undefined);
   return businessSalesStatus();
 }
 
