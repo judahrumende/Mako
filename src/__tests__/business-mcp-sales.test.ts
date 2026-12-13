@@ -423,6 +423,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     const corrected = await (await post(correctionRequest)).json();
     expect(corrected.body).toContain("ABC,12.50,13.25");
     expect((await (await post(correctionRequest)).json()).id).toBe(corrected.id);
+    expect((await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" })).status).toBe(400);
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
       evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);

@@ -1,16 +1,39 @@
+import { createHash } from "node:crypto";
 import { compareCatalogs, compareOrderCatalog, type CatalogCurrency, type SupplierContract, type SupplierMapping } from "./catalog-report.js";
 
-export function checkSupplierExportBounds(before: string, after: string) {
-  for (const [name, text] of Object.entries({ "Old file": before, "New file": after })) {
-    const rowCount = text.trimEnd().split(/\r?\n/).length - 1;
-    if (Buffer.byteLength(text) > 256 * 1024 || rowCount < 1 || rowCount > 1000) {
-      throw new Error(`${name} must have 1 to 1,000 item rows and use no more than 256 KB.`);
+export function supplierFiles(input: Record<string, unknown>) {
+  const inline = input.beforeName === undefined && input.afterName === undefined;
+  function document(side: "before" | "after", label: string) {
+    const name = input[`${side}Name`];
+    if (!inline && (typeof name !== "string" || name.length > 128 || !/^[a-z0-9][a-z0-9 _()-]*\.csv$/i.test(name))) {
+      throw new Error(`${label}: use a name like prices.csv with letters, numbers, spaces, underscores, parentheses or hyphens. Start with a letter or number and use at most 128 characters.`);
     }
+    const text = input[side];
+    if (typeof text !== "string" || Buffer.byteLength(text) > 256 * 1024) throw new Error(`${label}: choose a CSV no larger than 256 KB.`);
+    if (text.includes("\uFFFD") || /[\uD800-\uDFFF]/u.test(text)) throw new Error(`${label}: save the CSV as UTF-8.`);
+    return { name, text };
   }
+  const before = document("before", "Old file");
+  const after = document("after", "New file");
+  const sourceDigest = createHash("sha256").update(JSON.stringify([before, after])).digest("hex");
+  return { before: before.text, after: after.text, sourceDigest };
+}
+
+export function compareWorkFiles(input: Record<string, unknown>) {
+  const { before, after, sourceDigest } = supplierFiles(input);
+  return { ...compareSupplierExports(before, after), sourceDigest };
+}
+
+function lines(csv: string, file: string, limit = 1000) {
+  const rows = csv.replace(/^\uFEFF/, "").replace(/\r?\n$/, "").split(/\r?\n/);
+  if (Buffer.byteLength(csv) > 256 * 1024 || rows.length < 2 || rows.length > limit + 1) {
+    throw new Error(`${file} must have 1 to ${limit.toLocaleString("en")} item rows and use no more than 256 KB.`);
+  }
+  return rows;
 }
 
 export function normalizeExport(csv: string, file: "Old file" | "New file", currency: CatalogCurrency = "USD"): string {
-  const [header, ...rows] = csv.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/);
+  const [header, ...rows] = lines(csv, file);
   if (!/^(?:sku|"sku"),(?:unit_price|"unit_price")$/.test(header)) {
     throw new Error(`${file}: use a two-column CSV with the header sku,unit_price.`);
   }
@@ -27,8 +50,7 @@ export function normalizeExport(csv: string, file: "Old file" | "New file", curr
 }
 
 export function normalizeMappedExport(csv: string, file: "Old file" | "New file", currency: CatalogCurrency, mapping: SupplierMapping, rowLimit: number) {
-  const [header, ...rows] = csv.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/);
-  if (Buffer.byteLength(csv) > 256 * 1024 || rows.length < 1 || rows.length > rowLimit) throw new Error(`${file}: use 1 to ${rowLimit} rows under 256 KB.`);
+  const [header, ...rows] = lines(csv, file, rowLimit);
   const columns = header.split(",").map(value => /^"[^"]+"$/.test(value) ? value.slice(1, -1) : value);
   const sku = columns.indexOf(mapping.sku), price = columns.indexOf(mapping.price);
   if (columns.length !== 2 || sku === -1 || price === -1 || sku === price) throw new Error(`${file}: the header does not match the approved column mapping.`);
@@ -50,7 +72,6 @@ export function compareSupplierExports(before: string, after: string) {
 }
 
 export function compareOrderExports(files: { before: string; after: string }, currency: CatalogCurrency, contract?: SupplierContract) {
-  if (!contract) checkSupplierExportBounds(files.before, files.after);
   const before = contract ? normalizeMappedExport(files.before, "Old file", currency, contract.before, contract.rowLimit)
     : normalizeExport(files.before, "Old file", currency);
   const after = contract ? normalizeMappedExport(files.after, "New file", currency, contract.after, contract.rowLimit)

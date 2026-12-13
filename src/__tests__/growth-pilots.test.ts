@@ -133,11 +133,13 @@ it("meters only successful authorized current-month comparisons and isolates buy
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), scope: "supplier-b" })).toThrow();
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), inputsAuthorized: false })).toThrow();
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), after: "invalid" })).toThrow();
+  expect(() => pilots.useMonitoring("m1", { ...compare("r1"), beforeName: "../old.csv", afterName: "new.csv" })).toThrow(/Old file.*name/);
   expect(pilots.list().find(row => row.id === "m1")?.usageCount).toBe(0);
   const first = pilots.useMonitoring("m1", compare("r1"));
   expect(first.result.changes).toEqual([{ sku: "A", beforeCents: 100, afterCents: 200 }]);
   expect(first.order.usageCount).toBe(1);
   expect(pilots.useMonitoring("m1", compare("r1"))).toMatchObject({ duplicate: true, result: first.result, order: { usageCount: 1 } });
+  expect(() => pilots.useMonitoring("m1", { ...compare("r1"), before: "sku,unit_price\nA,1" })).toThrow(/different inputs/);
   expect(() => pilots.useMonitoring("m1", compare("r1", 3))).toThrow();
   expect(pilots.useMonitoring("m1", compare("new-id"))).toMatchObject({ duplicate: true, result: first.result, order: { usageCount: 1 } });
   expect(() => pilots.useMonitoring("m1", compare("new-id", 3))).toThrow();

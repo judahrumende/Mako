@@ -1,4 +1,4 @@
-import { supplierComparison } from "./workspace-ui.js";
+import { supplierComparison, supplierUploads } from "./workspace-ui.js";
 
 const byId = id => document.getElementById(id);
 const form = byId("sandbox-form");
@@ -36,27 +36,22 @@ async function click(button, work) {
   }
 }
 
-async function upload(before, after) {
-  const result = await post({ action: "open", before, after, approved: true });
+async function upload(files) {
+  const result = await post({ action: "open", ...files, approved: true });
   byId("sandbox-amount").textContent = `Practice charge: USD $${(result.priceCents / 100).toFixed(2)}. No money moves.`;
   display("sandbox-upload", "sandbox-payment");
-}
-
-async function readCsv(file) {
-  if (!(file instanceof File) || !file.size || file.size > 256 * 1024) throw new Error("Choose a CSV file no larger than 256 KB.");
-  return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
 }
 
 form.addEventListener("submit", event => {
   event.preventDefault();
   void click(event.submitter ?? form.querySelector("button"), async () => {
     const fields = new FormData(form);
-    await upload(...await Promise.all([readCsv(fields.get("before")), readCsv(fields.get("after"))]));
+    await upload(await supplierUploads(fields));
   });
 });
 
 byId("sandbox-example").addEventListener("click", event => void click(event.currentTarget, () =>
-  upload("sku,unit_price\nABC-1,10.00\nOLD,4.00", "sku,unit_price\nABC-1,12.50\nNEW,9.00")));
+  upload({ before: "sku,unit_price\nABC-1,10.00\nOLD,4.00", after: "sku,unit_price\nABC-1,12.50\nNEW,9.00" })));
 
 byId("sandbox-pay").addEventListener("click", event => void click(event.currentTarget, async () => {
   const { report } = await post({ action: "pay" });

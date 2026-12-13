@@ -11,6 +11,7 @@ import {
 export function approvedSalesOrder(input: {
   id: string; replyId: string; approved: boolean; terms: OfferTerms;
   inputFingerprint: string; priorFingerprints: ReadonlyMap<string, string>;
+  sourceDigest?: string;
   currency?: CatalogCurrency;
   contract?: SupplierContract;
   version?: AuditVersion;
@@ -33,6 +34,7 @@ export function approvedSalesOrder(input: {
     const existing = history.find(order => order.replyId === replyId);
     if (existing) {
       if (existing.offer !== terms.offer || existing.period !== terms.period ||
+          (existing.sourceDigest != null && existing.sourceDigest !== input.sourceDigest) ||
           existing.amountCents !== offer.amountCents || existing.currency !== (input.currency ?? "USD") || existing.version !== version ||
           JSON.stringify(supplierContract(existing.contractJson ? JSON.parse(existing.contractJson) : undefined)) !== JSON.stringify(contract) ||
           (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId) ?? inputFingerprint) !== inputFingerprint) {
@@ -71,9 +73,9 @@ export function approvedSalesOrder(input: {
     const orderId = `sale-${digest(key).slice(0, 24)}`;
     const acceptance = { ...terms, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
-      contractJson: contract ? JSON.stringify(contract) : null };
-    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version)
-      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version)`).run(acceptance);
+      contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest ?? null };
+    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest)
+      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest)`).run(acceptance);
     const demand = demandStore(db);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
     const activeTest = demand.current();
@@ -220,7 +222,7 @@ export function draftSalesDelivery(id: string, orderId: string, recipient: strin
   }).immediate());
 }
 
-export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; artifact: string; evidence: string; contract?: SupplierContract }) {
+export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; sourceDigest: string; artifact: string; evidence: string; contract?: SupplierContract }) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
@@ -228,10 +230,11 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
       ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
     if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
-    const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string }>(
-      "SELECT messageId,artifact,evidence FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
+    const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string; sourceDigest: string | null }>(
+      "SELECT messageId,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
     if (existing) {
-      if (existing.artifact !== input.artifact || existing.evidence !== input.evidence) throw new Error("This correction already has different approved evidence.");
+      if (existing.artifact !== input.artifact || existing.evidence !== input.evidence ||
+          (existing.sourceDigest !== null && existing.sourceDigest !== input.sourceDigest)) throw new Error("This correction already has different approved evidence.");
       return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(existing.messageId);
     }
     if (db.prepare(`SELECT 1 FROM sales_messages WHERE orderId=? AND kind='correction' AND state IN ('draft','sending','unconfirmed')`).get(order.orderId)) {
@@ -248,8 +251,8 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const body = `Here is the verified correction to order ${order.orderId}. The original report remains in your order history.\n${input.contract ? `Supplier: ${input.contract.supplier}\nPrice unit: ${input.contract.unit}\n` : ""}\n${csv}\n\nPlease review this corrected comparison and confirm whether the requested correction is resolved.`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'correction')")
       .run(id, lead.id, subject, body, Date.now(), order.orderId);
-    db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?)")
-      .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now());
+    db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?,?)")
+      .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now(), input.sourceDigest);
     return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
   }).immediate());
 }

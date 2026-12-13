@@ -5,6 +5,13 @@ type OrderRow = { terms: string; result: string | null };
 type EntryRow = { payload: string; recorded_at: string };
 type RevisionRow = { approval_ref: string; result: string };
 
+function sameResult(saved: SupplierResult | null, candidate: SupplierResult | null) {
+  if (!saved || !candidate) return saved === candidate;
+  if (saved.sourceDigest !== undefined && saved.sourceDigest !== candidate.sourceDigest) return false;
+  return saved.fingerprint === candidate.fingerprint && saved.format === candidate.format &&
+    JSON.stringify(saved.changes) === JSON.stringify(candidate.changes);
+}
+
 function account(entries: PilotEvent[]) {
   let collectedCents = 0;
   let refundedCents = 0;
@@ -149,7 +156,8 @@ export function commercialPilot(db: Database.Database) {
     const suppliedResult = result === null ? null : JSON.stringify(result);
     const existing = find.get(order.id);
     if (existing) {
-      if (existing.terms !== terms || (order.kind === "audit" && existing.result !== suppliedResult)) {
+      const original = existing.result === null ? null : JSON.parse(existing.result);
+      if (existing.terms !== terms || (order.kind === "audit" && !sameResult(original, result))) {
         throw new Error("The order ID already exists with different terms or inputs.");
       }
       return show(order.id);
@@ -180,7 +188,7 @@ export function commercialPilot(db: Database.Database) {
         throw new Error("Link repeats to a paid, accepted audit with the same buyer, supplier mapping, referral, and a recorded follow-up.");
       }
       if (findRepeat.get(previous)) throw new Error("The prior order already has a linked repeat offer.");
-      if ((findRevision.get(previous)?.result ?? find.get(previous)?.result) === suppliedResult) {
+      if (read(previous).result?.fingerprint === result?.fingerprint) {
         throw new Error("A repeat comparison needs new approved inputs.");
       }
     }
@@ -196,7 +204,7 @@ export function commercialPilot(db: Database.Database) {
     if (state.order.kind === "audit" && makeResult) throw new Error("Audit inputs were pinned at quote time; omit the files.");
     const candidate = makeResult?.();
     if (state.result) {
-      if (candidate && JSON.stringify(candidate) !== JSON.stringify(state.result)) {
+      if (candidate && !sameResult(state.result, candidate)) {
         throw new Error("The implementation already has different approved inputs.");
       }
       return state.result;
@@ -211,7 +219,7 @@ export function commercialPilot(db: Database.Database) {
     fulfillment(state);
     if (state.revision) {
       const result = makeResult();
-      if (state.revision.approval_ref !== approvalRef || state.revision.result !== JSON.stringify(result)) {
+      if (state.revision.approval_ref !== approvalRef || !sameResult(state.result, result)) {
         throw new Error("The order already has different correction terms.");
       }
       return result;
