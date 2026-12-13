@@ -96,55 +96,64 @@ function workerSource({ attemptId, provider, startedAt, jobId }: ModelCharges[nu
   return sourceHash(JSON.stringify([attemptId, provider, startedAt, jobId]));
 }
 
-function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation | undefined) {
+function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation | undefined,
+  sql = (query: string) => query): number | null | "conflict" {
   const prior = db.prepare<[string], {
     totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null; sources: string | null;
-  }>(`
+  }>(sql(`
     SELECT totalCents, json_extract(review,'$.usdRateCents') AS rate, json_extract(review,'$.sourceFingerprint') AS fleet,
       json_extract(review,'$.workerFingerprint') AS fingerprint, json_extract(review,'$.credits') AS credits,
       json_extract(review,'$.workerSources') AS sources
     FROM worker_cost_adjustments WHERE jobId=? ORDER BY id DESC LIMIT 1
-  `).get(worker.jobId);
-  if (!prior || prior.totalCents !== worker.actualCents) return null;
+  `)).get(worker.jobId);
+  if (!prior) return null;
+  if (prior.totalCents !== worker.actualCents) return "conflict";
   if (prior.sources) {
     const sources: unknown = JSON.parse(prior.sources);
-    if (!Array.isArray(sources)) throw new Error("Worker charge evidence changed.");
+    if (!Array.isArray(sources) || !sources.length) return "conflict";
     const current = new Map(charges.map(charge => [workerSource(charge), charge]));
-    const previous = sources.map(({ source, actualNanos, creditNanos }) => {
+    const previous: ModelCharges = [];
+    for (const { source, actualNanos, creditNanos } of sources) {
       const charge = current.get(source);
       if (!charge || (actualNanos !== null && actualNanos !== charge.actualNanos) ||
-          (creditNanos !== 0 && creditNanos !== charge.creditNanos)) {
-        throw new Error("Worker charge evidence changed.");
-      }
-      return { ...charge, costNanos: creditNanos === 0 ? charge.actualNanos : charge.costNanos };
-    });
-    return modelTotals(previous, prior.rate)?.net;
+          (creditNanos !== 0 && creditNanos !== charge.creditNanos)) return "conflict";
+      current.delete(source);
+      previous.push({ ...charge, costNanos: creditNanos === 0 ? charge.actualNanos : charge.costNanos });
+    }
+    return modelTotals(previous, prior.rate)?.net ?? null;
   }
-  if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint ? modelTotals(charges, prior.rate)?.net : null;
+  if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint ? modelTotals(charges, prior.rate)?.net ?? null : null;
   const credits: unknown = prior.credits && JSON.parse(prior.credits);
-  if (prior.fingerprint !== workerChargeFingerprint(charges) || !Array.isArray(credits) || credits.length !== charges.length ||
+  const matches = prior.fingerprint === workerChargeFingerprint(charges) ||
+    prior.fingerprint === workerChargeFingerprint(charges.map(charge => ({ ...charge, actualNanos: null })));
+  if (!matches || !Array.isArray(credits) || credits.length !== charges.length ||
       credits.some((credit, index) => credit !== 0 && credit !== charges[index].creditNanos)) {
-    throw new Error("Worker charge evidence changed.");
+    return "conflict";
   }
   const previous = charges.map((charge, index) => ({
     ...charge, costNanos: credits[index] === 0 ? charge.actualNanos : charge.costNanos,
   }));
-  return modelTotals(previous, prior.rate)?.net;
+  return modelTotals(previous, prior.rate)?.net ?? null;
 }
 
-function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation, workers: WorkerCommitment[]) {
+function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation, workers: WorkerCommitment[],
+  db: Database.Database, sql: (query: string) => string) {
   const audCentsPerUsd = review.usdRateCents;
-  const workerCosts = new Map(workers.map(worker => [worker.agentId, worker.actualCents]));
+  const workerCosts = new Map(workers.map(worker => [worker.agentId, worker]));
   let operating = convertedCents(netToolNanos(costs), audCentsPerUsd);
   if (operating === null) return false;
   for (const { agent, charges } of costs.usage) {
     const total = modelTotals(charges, audCentsPerUsd);
     if (!total) return false;
-    const workerPaidCents = workerCosts.get(agent);
-    if (workerPaidCents === undefined) operating += total.net;
-    else if (total.net !== workerPaidCents) return false;
+    const worker = workerCosts.get(agent);
+    if (!worker) operating += total.net;
+    else {
+      if (total.net !== worker.actualCents || priorWorkerNet(db, worker, charges, review, sql) === "conflict") return false;
+      workerCosts.delete(agent);
+    }
   }
-  return operating <= review.cashExpensesCents;
+  return operating <= review.cashExpensesCents &&
+    [...workerCosts.values()].every(worker => priorWorkerNet(db, worker, [], review, sql) !== "conflict");
 }
 
 export function growthWorkerCommitments(db: Database.Database) {
@@ -272,7 +281,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const workers = allocations();
     const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
-      (!costs || costsCovered(costs, review, workers)) &&
+      (!costs || costsCovered(costs, review, workers, db, sql)) &&
       sales.every(sale => sale.acceptedAt <= review.reconciledAt));
     const basis = reconciled && costs ? deliveryBasis() : [];
     const deliveryCosts = deliveryFloors(acceptanceHistory(), basis, costs, review, workers, basis.length ? costAllocations() : []);
@@ -448,6 +457,7 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       const review = reconciliation();
       const charges = source?.usage.find(row => row.agent === agentId)?.charges;
       const priorNet = priorWorkerNet(db, worker, charges ?? [], review);
+      if (priorNet === "conflict") throw new Error("Worker charge evidence changed.");
       if (worker.evidence && actualCents === worker.actualCents) return;
       if (actualCents < worker.actualCents || charges?.some(row => row.creditNanos)) {
         if (!charges || !review?.usdRateCents || growthCostFingerprint(source) !== review.sourceFingerprint) {

@@ -17,7 +17,7 @@ const legacyTables = {
   capital_changes: "id at amountCents priorCosts",
   purchase_payments: "id at",
   worker_cost_changes: "jobId totalCents deltaCents at",
-  worker_cost_adjustments: "id jobId deltaCents at",
+  worker_cost_adjustments: "id jobId totalCents deltaCents review at",
   growth_worker_commitments: "jobId agentId actualCents",
   growth_acceptances: "reference customerId kind period evidence acceptedAt deliveryCostCents",
   growth_card_acceptances: "reference customerId kind period evidence acceptedAt deliveryCostCents",
