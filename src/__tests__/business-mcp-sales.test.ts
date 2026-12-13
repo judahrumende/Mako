@@ -574,8 +574,13 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
+    const correctionDeadline = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const agreementEvidence = `Buyer agreed to the corrected comparison by ${correctionDeadline}.`;
     const outcome = { action: "record-outcome", id: lead.id, orderId: second.id, requestId: "fixture-correction",
-      kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true };
+      kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true,
+      correctionDeadline, agreementEvidence };
+    expect((await post({ ...outcome, requestId: "missing-correction-agreement",
+      correctionDeadline: undefined, agreementEvidence: undefined })).status).toBe(400);
     expect((await post(outcome)).status).toBe(200);
     expect((await post(outcome)).status).toBe(200);
     expect((await state()).outcomes).toHaveLength(1);
@@ -585,7 +590,39 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.25" };
     const originalCorrection = await (await post(correctionRequest)).json();
     expect(originalCorrection.body).toContain("ABC,12.50,13.25");
-    expect((await (await post(correctionRequest)).json()).id).toBe(originalCorrection.id);
+    expect(originalCorrection).toMatchObject({
+      kind: "correction",
+      correctionVersion: expect.stringMatching(/^[a-f0-9]{32}$/),
+      correctionDeadline,
+      agreementEvidence,
+    });
+    expect(originalCorrection.body).toContain(`Corrected comparison version ${originalCorrection.correctionVersion}`);
+    expect(originalCorrection.body).toContain(`Correction deadline: ${correctionDeadline}`);
+    expect((await post({ ...outcome, requestId: "fixture-correction-revision-2",
+      evidence: "Buyer clarified the same correction request." })).status).toBe(200);
+    let corrected = await (await post(correctionRequest)).json();
+    expect(corrected.correctionVersion).not.toBe(originalCorrection.correctionVersion);
+    const correctionHistory = new Database(path.join(home, "sales.db"));
+    try {
+      expect(correctionHistory.prepare("SELECT revision,predecessorRevision,agreementText,deadline,agreementEvidence FROM sales_correction_history WHERE orderId=? ORDER BY createdAt,rowid")
+        .all(second.id)).toMatchObject([
+        {
+          revision: originalCorrection.correctionVersion, predecessorRevision: null,
+          agreementText: expect.stringContaining("Monitoring (2026-12, UTC)"),
+          deadline: correctionDeadline, agreementEvidence,
+        },
+        {
+          revision: corrected.correctionVersion, predecessorRevision: originalCorrection.correctionVersion,
+          deadline: correctionDeadline,
+        },
+      ]);
+    } finally { correctionHistory.close(); }
+    expect((await state()).leads.find((item: { id: string }) => item.id === lead.id).orderHistory
+      .find((item: { orderId: string }) => item.orderId === second.id).correctionHistory).toMatchObject([
+      { revision: originalCorrection.correctionVersion, predecessorRevision: null },
+      { revision: corrected.correctionVersion, predecessorRevision: originalCorrection.correctionVersion },
+    ]);
+    expect((await (await post(correctionRequest)).json()).id).toBe(corrected.id);
     expect((await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" })).status).toBe(400);
     const oldCorrections = new Database(path.join(home, "sales.db"));
     try {
@@ -597,16 +634,16 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       expect((await post(correctionRequest)).status).toBe(400);
       oldCorrections.exec(`UPDATE sales_corrections SET sourceDigest=original.sourceDigest FROM original
         WHERE sales_corrections.messageId=original.messageId`);
-      oldCorrections.prepare("DELETE FROM sales_correction_sources WHERE messageId=?").run(originalCorrection.id);
+      oldCorrections.prepare("DELETE FROM sales_correction_sources WHERE messageId=?").run(corrected.id);
     } finally { oldCorrections.close(); }
     await page.goto(`${origin}/work?view=sales`);
     await card.locator(":scope > summary").press("Enter");
     const damaged = card.locator(".sales-message").filter({ hasText: "ABC,12.50,13.25" });
     expect(await damaged.innerText()).toContain("Prepare verified correction");
     expect(await damaged.getByRole("button", { name: "Approve and send email" }).count()).toBe(0);
-    const corrected = await (await post(correctionRequest)).json();
+    corrected = await (await post(correctionRequest)).json();
     expect(corrected.id).not.toBe(originalCorrection.id);
-    expect(corrected.body).toBe(originalCorrection.body);
+    expect(corrected.body).toContain("ABC,12.50,13.25");
     const priorOrder = await buyer.order({ leadId: lead.id, orderId: second.id });
     const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
     const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
@@ -647,8 +684,20 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     });
     expect(salesOrderHistory()).toHaveLength(2);
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
+    await expect(buyer.exportReport({ leadId: lead.id, orderId: second.id, inputFingerprint: priorOrder.inputFingerprint }, "csv"))
+      .resolves.toContain("ABC,12.50,13.50");
+    const resolution = { ...outcome, requestId: "fixture-resolved", kind: "resolved",
+      correctionRevision: corrected.correctionVersion, agreementEvidence: "Buyer accepted this exact corrected version.",
+      evidence: "Buyer confirmed correction.", nextUpdateOn: new Date().toISOString().slice(0, 10),
+      followUpRequestedAt: Date.now(), followUpPermission: "Buyer requested a follow-up." };
+    expect((await post({ ...resolution, correctionRevision: originalCorrection.correctionVersion })).status).toBe(400);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
+      correctionRevision: corrected.correctionVersion, agreementEvidence: "Buyer accepted this exact corrected version.",
       evidence: "Buyer confirmed correction.", nextUpdateOn: new Date().toISOString().slice(0, 10), followUpRequestedAt: Date.now(), followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
+    expect((await state()).outcomes.at(-1)).toMatchObject({
+      kind: "resolved", correctionRevision: corrected.correctionVersion,
+      agreementEvidence: "Buyer accepted this exact corrected version.",
+    });
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,

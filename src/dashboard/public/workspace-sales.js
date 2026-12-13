@@ -219,6 +219,13 @@ function connectionPanels(state, revision) {
 
 function demandPanel(state) {
   const test = state.experiments[0];
+  const comparison = disclosure("Compare the three candidate offers",
+    ...state.experimentComparison.map(candidate => el("div", "ws-stack-small",
+      el("strong", "", `${candidate.name} · ${candidate.decision === "selected" ? "Selected candidate" : "Not selected"}`),
+      el("p", "", `Buyer: ${candidate.buyer}`),
+      el("p", "", candidate.rationale),
+      el("div", "ws-inline", ...candidate.evidence.map(source => link(source.label, source.url))))));
+  comparison.open = true;
   const channel = el("select");
   channel.name = "channel";
   for (const [value, label] of [
@@ -248,12 +255,16 @@ function demandPanel(state) {
   ], values => post({ action: "restart-demand-test", ...Object.fromEntries(values), approved: values.has("approved"), freeOnly: values.has("freeOnly") }));
   const panel = card(
     el("div", "ws-section-head", el("h3", "", "First customers"), el("strong", "", `${state.customers} / 10`)),
+    comparison,
     test ? el("p", "", `${test.hypothesis} · ${aud(state.auditOfferVersions[test.offerVersion].amountCents)}`) : el("p", "", "No active demand test. Choose a reachable buyer and an offer."),
+    el("p", "ws-meta", "Reachable buyer denominator: unknown. Counts below are raw unique organizations by stage; no conversion rate is inferred."),
     test ? el("div", "sales-counts",
-      ...[[test.conversations, "Conversations"], [test.offers, "Quotes"], [test.accepted, "Accepted quotes"], [test.paidCustomers, "Paid and accepted"]]
+      ...[[test.conversations, "Recorded conversations"], [test.offers, "Sent quotes"], [test.accepted, "Accepted quotes"], [test.paidCustomers, "Paid and accepted"]]
         .map(([value, label]) => metric(String(value), label))) : null,
     test ? el("p", "ws-meta", `${test.minutes} of ${test.timeLimitMinutes} owner minutes · ${test.channel}`) : null,
-    test?.offers ? el("p", "ws-meta", `${test.pending} pending quotes · ${test.expired} expired`) : null,
+    test ? el("p", "ws-meta", `Business-tool ceiling: US$${(test.businessCeilingMills / 1000).toFixed(2)} · loss cap: AUD $${(test.lossLimitCents / 100).toFixed(2)} · owner time: ${test.minutes} / ${test.timeLimitMinutes} minutes`) : null,
+    test ? el("p", "ws-meta", `Deadline: ${new Date(test.deadlineAt).toISOString()} · no automatic renewal`) : null,
+    test ? el("p", "ws-meta", `${test.pending} pending quotes · ${test.expired} expired`) : null,
     test?.blocker ? el("p", "", test.blocker) : null);
   if (!test || test.blocker) panel.append(start);
   else panel.append(disclosure("Test details",
@@ -780,8 +791,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${accepted.issuedAt === null ? "Invoice pending" : orderStage(report)}`));
       agreementControls(row, lead, accepted);
+      for (const correction of accepted.correctionHistory ?? []) {
+        row.append(el("p", "ws-meta",
+          `Correction ${correction.revision} · deadline ${correction.deadline ?? "not recorded"} · predecessor ${correction.predecessorRevision ?? "original or legacy unknown"}`),
+        correction.agreementText ? el("p", "ws-meta", `Agreed scope: ${correction.agreementText}`) : null,
+        correction.agreementEvidence ? el("p", "ws-meta", `Buyer agreement evidence: ${correction.agreementEvidence}`) : null);
+      }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
+          outcome.correctionDeadline ? el("p", "ws-meta", `Agreed correction deadline ${outcome.correctionDeadline}`) : null,
+          outcome.correctionRevision ? el("p", "ws-meta", `Correction version ${outcome.correctionRevision}`) : null,
+          outcome.agreementEvidence ? el("p", "ws-meta", `Agreement evidence · ${outcome.agreementEvidence}`) : null,
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
       }
       if (report?.state === "delivered") {
@@ -813,6 +833,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         if (latestCorrection?.kind === "correction") row.append(disclosure("Prepare verified correction",
           form("Prepare correction draft", [
             field("Correction evidence", "evidence", { value: latestCorrection.evidence, max: 1200 }),
+            el("p", "ws-meta", `Recorded correction deadline: ${latestCorrection.correctionDeadline ?? "not recorded"}`),
+            latestCorrection.agreementEvidence
+              ? el("p", "ws-meta", `Recorded buyer agreement evidence: ${latestCorrection.agreementEvidence}`) : null,
             field("Corrected old price list", "before", { type: "file" }),
             field("Corrected new price list", "after", { type: "file" }),
             field("The buyer approved these corrected files for the original scope.", "approvedFiles", { type: "checkbox" }),
@@ -824,10 +847,15 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         const kind = el("select");
         kind.name = "kind";
         kind.append(new Option("Feedback", "feedback"), new Option("Correction requested", "correction"), new Option("Correction resolved", "resolved"));
+        const latestCorrectionMessage = lead.messages.filter(message => message.orderId === accepted.orderId &&
+          message.kind === "correction" && message.state === "sent").at(-1);
         row.append(disclosure("Record customer outcome",
           form("Save outcome", [
             el("label", "ws-stack-small", "Outcome", kind),
             field("Buyer feedback or correction evidence", "evidence", { multiline: true, max: 1200 }),
+            field("Agreed correction deadline", "correctionDeadline", { type: "date", required: false }),
+            field("Buyer evidence agreeing to deadline and original scope", "agreementEvidence", { max: 1200, required: false }),
+            field("Exact correction version accepted", "correctionRevision", { value: latestCorrectionMessage?.correctionVersion ?? "", required: false }),
             field("Actual support minutes", "minutes", { type: "number", value: "0" }),
             field("Next supplier update", "nextUpdateOn", { type: "date", required: false }),
             field("Follow-up request time (local)", "followUpRequestedAt", { type: "datetime-local", required: false }),

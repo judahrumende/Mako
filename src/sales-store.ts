@@ -46,6 +46,7 @@ export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
   followUpRequestedAt: number | null; followUpSender: string | null; followUpRecipient: string | null;
   evidence: string; minutes: number; nextUpdateOn: string | null; followUpPermission: string | null; recordedAt: number;
+  correctionRevision: string | null; correctionDeadline: string | null; agreementEvidence: string | null;
 };
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
@@ -302,6 +303,13 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         evidence TEXT NOT NULL, minutes INTEGER NOT NULL, nextUpdateOn TEXT,
         followUpPermission TEXT, recordedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_correction_history (
+        revision TEXT PRIMARY KEY, orderId TEXT NOT NULL REFERENCES sales_orders(orderId),
+        predecessorRevision TEXT, agreementText TEXT, deadline TEXT, agreementEvidence TEXT,
+        inputFingerprint TEXT NOT NULL, sourceDigest TEXT, artifact TEXT NOT NULL, evidence TEXT NOT NULL,
+        beforePrices TEXT, afterPrices TEXT,
+        createdAt INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_corrections (
         messageId TEXT PRIMARY KEY REFERENCES sales_messages(id), orderId TEXT NOT NULL REFERENCES sales_orders(orderId),
         inputFingerprint TEXT NOT NULL, artifact TEXT NOT NULL, evidence TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -336,6 +344,9 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!columns.some(column => column.name === "quoteExpiresAt")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteExpiresAt INTEGER");
       const outcomeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_customer_outcomes)").all();
       for (const [name, type] of [["followUpRequestedAt", "INTEGER"], ["followUpSender", "TEXT"], ["followUpRecipient", "TEXT"]]) {
+        if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
+      }
+      for (const [name, type] of [["correctionRevision", "TEXT"], ["correctionDeadline", "TEXT"], ["agreementEvidence", "TEXT"]]) {
         if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
       }
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();

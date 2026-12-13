@@ -315,15 +315,25 @@ type Correction = OrderKey & {
 };
 
 function correctionRevision(db: Database.Database, input: Correction, recipient: string) {
-  const request = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes
-    WHERE orderId=? AND kind IN ('correction','resolved') ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(input.orderId);
-  if (request?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
+  const latest = db.prepare<[string], Pick<SalesOutcome, "kind" | "correctionRevision">>(`SELECT kind,correctionRevision
+    FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
+    ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(input.orderId);
+  if (!latest || latest.kind !== "correction" && !latest.correctionRevision) {
+    throw new Error("Record the customer's requested correction first.");
+  }
+  const request = db.prepare<[string], SalesOutcome & { correctionDeadline: string; agreementEvidence: string }>(`SELECT * FROM sales_customer_outcomes
+    WHERE orderId=? AND kind='correction' ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(input.orderId);
+  if (!request) throw new Error("Record the customer's requested correction first.");
+  const order = orderHistory(db, input.leadId).find(item => item.orderId === input.orderId);
+  if (!order) throw new Error("Review the original agreement for this correction.");
+  const agreement = requireCurrentAgreement(db, order);
   return digest(JSON.stringify([input.leadId, input.orderId, recipient, input.inputFingerprint, input.sourceDigest,
-    input.artifact, input.evidence, request.id, request.evidence, request.recordedAt]));
+    input.artifact, input.evidence, request.id, request.evidence, request.recordedAt,
+    request.correctionDeadline, request.agreementEvidence, agreement]));
 }
 
-function correctionBody(audit: SupplierReport, artifact: string) {
-  return `Corrected comparison. The original report remains in your order history.\n\n${reportText(audit, artifact)}\n\nPlease confirm whether this resolves the requested correction.`;
+function correctionBody(audit: SupplierReport, artifact: string, revision: string, deadline: string, agreement: string) {
+  return `Corrected comparison version ${revision}. The original report remains in your order history.\nCorrection deadline: ${deadline}\nAgreed scope: ${agreement}\n\n${reportText(audit, artifact)}\n\nPlease confirm whether this resolves the requested correction.`;
 }
 
 function checkCorrectionBody(db: Database.Database, order: SalesAcceptance, recipient: string, message: Message) {
@@ -331,12 +341,21 @@ function checkCorrectionBody(db: Database.Database, order: SalesAcceptance, reci
     SELECT c.orderId,c.inputFingerprint,c.sourceDigest,c.artifact,c.evidence,s.revision,s.beforePrices AS "before",s.afterPrices AS "after"
     FROM sales_corrections c JOIN sales_correction_sources s ON c.messageId=s.messageId
     WHERE c.messageId=? AND c.orderId=? AND c.sourceDigest IS NOT NULL`).get(message.id, order.orderId);
-  if (!saved || correctionRevision(db, { ...saved, leadId: order.leadId }, recipient) !== saved.revision) {
+  const request = db.prepare<[string], Pick<SalesOutcome, "correctionDeadline" | "agreementEvidence">>(
+    "SELECT correctionDeadline,agreementEvidence FROM sales_customer_outcomes WHERE orderId=? AND kind='correction' ORDER BY recordedAt DESC,rowid DESC LIMIT 1")
+    .get(order.orderId);
+  const historical = saved && db.prepare<[string, string], { agreementText: string }>(
+    "SELECT agreementText FROM sales_correction_history WHERE revision=? AND orderId=?").get(saved.revision, order.orderId);
+  const currentAgreement = requireCurrentAgreement(db, order);
+  if (!saved || !request?.correctionDeadline || !request.agreementEvidence ||
+      !historical || historical.agreementText !== currentAgreement ||
+      correctionRevision(db, { ...saved, leadId: order.leadId, ...request }, recipient) !== saved.revision) {
     throw new Error("Review the approved correction and resubmit the original correction files.");
   }
   const contract = supplierContract(order.contractJson ? JSON.parse(order.contractJson) : undefined);
   const { audit } = supplierReport({ ...saved, contract, currency: acceptedCurrency(order), fingerprint: saved.inputFingerprint });
-  checkReportBody(message.body, correctionBody(audit, saved.artifact), { audit, artifact: saved.artifact });
+  checkReportBody(message.body, correctionBody(audit, saved.artifact, saved.revision, request.correctionDeadline, currentAgreement),
+    { audit, artifact: saved.artifact });
 }
 
 export function manualCorrection(input: OrderKey & { revision: string; recipient: string; contract?: SupplierContract }) {
@@ -365,16 +384,37 @@ export function draftSalesCorrection(input: Correction) {
     if (!order || lead.stage !== "invoiced" || !lead.email) throw new Error("Choose the original paid customer order.");
     requireCurrentAgreement(db, order);
     const revision = correctionRevision(db, input, lead.email);
-    const existing = db.prepare<[string, string], { messageId: string | null; revision: string | null; artifact: string; evidence: string; sourceDigest: string | null }>(
-      "SELECT messageId,revision,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
+    const request = db.prepare<[string], { correctionDeadline: string; agreementEvidence: string }>(`SELECT correctionDeadline,agreementEvidence
+      FROM sales_customer_outcomes WHERE orderId=? AND kind='correction' ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
+    if (!request?.correctionDeadline || !request.agreementEvidence) {
+      throw new Error("Record the buyer's agreed correction deadline and scope evidence first.");
+    }
+    const existing = db.prepare<[string, string], { messageId: string | null; revision: string | null; artifact: string; evidence: string;
+      sourceDigest: string | null; inputFingerprint: string; beforePrices: string | null; afterPrices: string | null }>(
+      "SELECT messageId,revision,artifact,evidence,sourceDigest,inputFingerprint,beforePrices,afterPrices FROM sales_corrections WHERE orderId=? AND inputFingerprint=?")
+      .get(order.orderId, input.inputFingerprint);
     let previous;
     if (existing) {
       if (!sameSupplierSource(existing, input) || existing.evidence !== input.evidence) {
         throw new Error("This correction already has different approved evidence.");
       }
       if (existing.revision) {
+        const prior = db.prepare<[string, string], { revision: string }>(
+          "SELECT revision FROM sales_correction_history WHERE revision=? AND orderId=?").get(existing.revision, order.orderId);
+        if (!prior) {
+          db.prepare(`INSERT INTO sales_correction_history
+            (revision,orderId,predecessorRevision,agreementText,deadline,agreementEvidence,inputFingerprint,sourceDigest,artifact,evidence,beforePrices,afterPrices,createdAt)
+            VALUES (?,?,NULL,NULL,NULL,NULL,?,?,?,?,?,?,?)`).run(existing.revision, order.orderId,
+            existing.inputFingerprint, existing.sourceDigest, existing.artifact, existing.evidence,
+            existing.beforePrices, existing.afterPrices, Date.now());
+        }
         db.prepare("UPDATE sales_corrections SET revision=?,artifact=?,beforePrices=?,afterPrices=? WHERE revision=?")
           .run(revision, input.artifact, input.before, input.after, existing.revision);
+        db.prepare(`INSERT OR IGNORE INTO sales_correction_history
+          (revision,orderId,predecessorRevision,agreementText,deadline,agreementEvidence,inputFingerprint,sourceDigest,artifact,evidence,beforePrices,afterPrices,createdAt)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(revision, order.orderId, existing.revision,
+          requireCurrentAgreement(db, order), request.correctionDeadline, request.agreementEvidence,
+          input.inputFingerprint, input.sourceDigest, input.artifact, input.evidence, input.before, input.after, Date.now());
         return { state: "manual", revision };
       }
       if (!existing.messageId) throw new Error("Review the original correction message.");
@@ -389,7 +429,10 @@ export function draftSalesCorrection(input: Correction) {
     const id = `correction-${digest(JSON.stringify([order.orderId, input.inputFingerprint]))}`;
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Corrected supplier comparison";
-    const body = correctionBody(audit, input.artifact);
+    const agreement = requireCurrentAgreement(db, order);
+    const body = correctionBody(audit, input.artifact, revision, request.correctionDeadline, agreement);
+    const previousRevision = db.prepare<[string], { revision: string }>(
+      "SELECT revision FROM sales_correction_history WHERE orderId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1").get(order.orderId);
     if (body.length > maxOutgoingText) {
       db.prepare(`INSERT INTO sales_corrections (orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest,revision,beforePrices,afterPrices)
         VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(orderId,inputFingerprint) DO UPDATE SET
@@ -411,7 +454,12 @@ export function draftSalesCorrection(input: Correction) {
     if (!message) throw new Error("Review the saved correction.");
     db.prepare(`INSERT OR REPLACE INTO sales_correction_sources (messageId,revision,beforePrices,afterPrices) VALUES (?,?,?,?)`)
       .run(message.id, revision, input.before, input.after);
-    return message;
+    db.prepare(`INSERT OR IGNORE INTO sales_correction_history
+      (revision,orderId,predecessorRevision,agreementText,deadline,agreementEvidence,inputFingerprint,sourceDigest,artifact,evidence,beforePrices,afterPrices,createdAt)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(revision, order.orderId, previousRevision?.revision ?? null, agreement,
+      request.correctionDeadline, request.agreementEvidence, input.inputFingerprint, input.sourceDigest,
+      input.artifact, input.evidence, input.before, input.after, Date.now());
+    return { ...message, correctionVersion: revision, correctionDeadline: request.correctionDeadline, agreementEvidence: request.agreementEvidence };
   }).immediate());
 }
 
@@ -446,6 +494,16 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
   }
   const followUpPermission = input.followUpPermission ? salesText(input.followUpPermission, "specific follow-up permission", 600) : null;
   if (followUpPermission && !nextUpdateOn) throw new Error("Record when the buyer requested the next follow-up.");
+  const correctionDeadline = kind === "correction" ? salesText(input.correctionDeadline, "agreed correction deadline", 10) : null;
+  if (correctionDeadline && (!/^\d{4}-\d{2}-\d{2}$/.test(correctionDeadline) ||
+      !Number.isFinite(Date.parse(correctionDeadline)) || new Date(correctionDeadline).toISOString().slice(0, 10) !== correctionDeadline ||
+      Date.parse(`${correctionDeadline}T00:00:00Z`) < Date.parse(new Date().toISOString().slice(0, 10)))) {
+    throw new Error("Enter a valid agreed correction deadline.");
+  }
+  const acceptingCorrection = kind === "resolved" && input.correctionRevision !== undefined && input.correctionRevision !== "";
+  const agreementEvidence = kind === "correction" || acceptingCorrection
+    ? salesText(input.agreementEvidence, "buyer agreement evidence", 1200) : null;
+  const correctionRevision = acceptingCorrection ? salesText(input.correctionRevision, "accepted correction version", 32) : null;
   return withSales(db => db.transaction(() => {
     const order = db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=? AND issuedAt IS NOT NULL").get(orderId);
     if (!order) throw new Error("Choose an issued sales order.");
@@ -453,19 +511,37 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
     if (followUpPermission && (lead.stage === "declined" || !lead.email ||
         demandStore(db).organizationSuppressed(lead.id))) throw new Error("The buyer is no longer approved for follow-up.");
     const id = salesText(input.requestId, "outcome record ID", 100);
+    if (correctionRevision) {
+      const current = db.prepare<[string, string], { revision: string; agreementText: string }>(`SELECT h.revision,h.agreementText
+        FROM sales_correction_history h
+        WHERE h.orderId=? AND h.revision=(
+          SELECT revision FROM sales_correction_history WHERE orderId=? ORDER BY createdAt DESC,rowid DESC LIMIT 1
+        ) AND EXISTS (
+          SELECT 1 FROM sales_correction_sources s JOIN sales_messages m ON m.id=s.messageId
+          WHERE s.revision=h.revision AND m.orderId=h.orderId AND m.kind='correction' AND m.state='sent'
+        )`).get(orderId, orderId);
+      if (!current || current.revision !== correctionRevision || current.agreementText !== requireCurrentAgreement(db, order)) {
+        throw new Error("Accept only the latest correction version after its delivery is recorded.");
+      }
+    }
     const timing = followUpPermission ? permissionTiming(input.followUpRequestedAt) : null;
     if (timing && (!lead.consentSender || timing.requestedAt < order.acceptedAt || !nextUpdateOn || Date.parse(nextUpdateOn) >= timing.expiresAt)) {
       throw new Error("Confirm the buyer's request for this follow-up date and mailbox.");
     }
     const entry = { id, orderId, kind, evidence, minutes, nextUpdateOn, followUpPermission, recordedAt: Date.now(),
+      correctionRevision, correctionDeadline, agreementEvidence,
       followUpRequestedAt: timing?.requestedAt ?? null, followUpSender: timing ? lead.consentSender : null,
       followUpRecipient: timing ? lead.email : null };
     db.prepare(`INSERT OR IGNORE INTO sales_customer_outcomes
-      (id,orderId,kind,evidence,minutes,nextUpdateOn,followUpPermission,recordedAt,followUpRequestedAt,followUpSender,followUpRecipient)
-      VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt,@followUpRequestedAt,@followUpSender,@followUpRecipient)`).run(entry);
+      (id,orderId,kind,evidence,minutes,nextUpdateOn,followUpPermission,recordedAt,followUpRequestedAt,followUpSender,followUpRecipient,
+        correctionRevision,correctionDeadline,agreementEvidence)
+      VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt,@followUpRequestedAt,@followUpSender,@followUpRecipient,
+        @correctionRevision,@correctionDeadline,@agreementEvidence)`).run(entry);
     const saved = db.prepare<[string], SalesOutcome>("SELECT * FROM sales_customer_outcomes WHERE id=?").get(id);
     if (!saved || saved.orderId !== orderId || saved.kind !== kind || saved.evidence !== evidence || saved.minutes !== minutes ||
-        saved.followUpRequestedAt !== entry.followUpRequestedAt || saved.nextUpdateOn !== nextUpdateOn || saved.followUpPermission !== followUpPermission) throw new Error("This outcome already has different evidence.");
+        saved.followUpRequestedAt !== entry.followUpRequestedAt || saved.nextUpdateOn !== nextUpdateOn || saved.followUpPermission !== followUpPermission ||
+        saved.correctionRevision !== correctionRevision || saved.correctionDeadline !== correctionDeadline ||
+        saved.agreementEvidence !== agreementEvidence) throw new Error("This outcome already has different evidence.");
     return saved;
   }).immediate());
 }
