@@ -22,7 +22,7 @@ export function providerOptions(config: AgentConfig, directory?: string): Pick<O
   return { apiKey: readOpenRouterKey(config, directory), verifyCap: true };
 }
 
-export function openRouterKeySource(config: AgentConfig) {
+export function openRouterKeySource(config: Pick<AgentConfig, "keyEnv">) {
   const setting = process.env[config.keyEnv];
   if (setting !== undefined) return { kind: "environment" as const, value: setting.trim() };
   const store = process.env.ARCHIPELAGO_SECRETS_DIR;

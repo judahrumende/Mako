@@ -2,20 +2,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 
-function revision(directory: string, source: "profile" | "snapshot") {
+type Source = "profile" | "snapshot" | "openrouter";
+
+function revision(directory: string, source: Source) {
   const stamp = (name: string) => {
     const stat = fs.lstatSync(path.join(directory, name), { bigint: true, throwIfNoEntry: false });
+    if (source === "openrouter" && !stat) return "";
     if (name === "state.db-wal" && (!stat || (stat.isFile() && !stat.size))) return "";
-    if (!stat?.isFile()) throw new Error("Agent files unavailable.");
+    if (!stat || !(name === "credentials" ? stat.isDirectory() : stat.isFile())) throw new Error("Agent files unavailable.");
     return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   };
   if (!fs.lstatSync(directory).isDirectory()) throw new Error("Agent directory unavailable.");
+  if (source === "openrouter") return `${stamp("credentials")}/${stamp("credentials/openrouter.key")}`;
   if (source === "profile") return stamp("agent.json");
   return `${stamp("agent.json")}/${stamp("state.db")}/${stamp("state.db-wal")}`;
 }
 
 export function agentSummaryIndex<T>(read: (id: string, now: number) => { value: T; expiresAt: number },
-  source: "profile" | "snapshot" = "snapshot") {
+  source: Source = "snapshot") {
   let home = "";
   const entries = new Map<string, { revision: string; at: number; expiresAt: number; value: T }>();
   return (ids: string[], now: number) => {
