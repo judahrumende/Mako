@@ -155,7 +155,7 @@ it("replaces only undispatched legacy offers and requires approval of the new qu
   for (const sent of [false, true]) {
     const name = sent ? "uncertain" : "unsent";
     const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
-    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer", { requestedAt: Date.now() }, "owner@example.org");
     const draft = defaultSalesDraft(lead.id, "AUD");
     const account = "owner@example.org";
     if (sent) {
@@ -190,7 +190,7 @@ it("does not treat a Chief's freeform or conflicting price as the approved AUD 2
   expect((await post({ ...first, terms })).status).toBe(200);
   const customer = (name: string) => {
     const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
-    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer", { requestedAt: Date.now() }, "owner@example.org");
     return lead.id;
   };
   const valid = defaultSalesDraft(customer("approved"));
@@ -230,7 +230,7 @@ it("rechecks Owner pauses at mail dispatch and purchase approval, not when recor
     expect(response.status).toBe(200);
   };
   const { lead } = addSalesLead({ organization: "Approved", sourceUrl: "https://approved.example.org", evidence: "Requested audit" });
-  qualifySalesLead(lead.id, "buyer@example.org", "Buyer requested an offer");
+  qualifySalesLead(lead.id, "buyer@example.org", "Buyer requested an offer", { requestedAt: Date.now() }, "owner@example.org");
   const mail = claimSalesMail(defaultSalesDraft(lead.id).id, "owner@example.org", true);
   withFinance(finance => {
     finance.saveBudget({ seedCents: 5000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });

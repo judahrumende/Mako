@@ -35,6 +35,7 @@ function field(label, name, options = {}) {
   control.required = options.required !== false;
   control.autocomplete = "off";
   if (options.max) control.maxLength = options.max;
+  if (options.type === "datetime-local") control.step = "any";
   if (options.type === "file") control.accept = ".csv,text/csv";
   return wrapper;
 }
@@ -563,6 +564,11 @@ function agreementControls(row, lead, order) {
   } else row.append(action("Prepare updated terms", { action: "draft-renewal", ...key }));
 }
 
+function requestedAt(values, name = "requestedAt") {
+  const value = values.get(name);
+  return value ? Date.parse(value) : undefined;
+}
+
 function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnabled, page, versions) {
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
@@ -575,13 +581,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     el("p", "ws-meta", `Found ${localTime(lead.discoveredAt)}`),
     organizationHistory(lead));
   const expiredPermission = permissionExpired(lead);
-  if (lead.stage === "found" || expiredPermission) {
-    body.append(form(expiredPermission ? "Renew permission" : "Record permission", [
+  const sender = lead.enquiry?.account ?? lead.messages.find(message => message.account)?.account ?? lead.consentSender ?? page.mailbox.email;
+  const sentQuote = lead.stage === "qualified" && lead.messages.some(message => message.state === "sent");
+  if (lead.stage === "found" || expiredPermission || sentQuote || lead.stage === "qualified" && !lead.consentSender) {
+    body.append(form(expiredPermission ? "Renew permission" : sentQuote ? "Record revised quote request" : "Record permission", [
+      el("p", "ws-meta", sender ? `Quote by email from ${sender}` : "Connect a business mailbox before recording permission."),
+      field("Buyer request time (local)", "requestedAt", { type: "datetime-local" }),
       field("Approved recipient email", "email", { type: "email", max: 254, value: lead.email ?? lead.enquiry?.from }),
       field("Evidence of recipient permission", "consent", { multiline: true, max: 600 }),
       field("Permission expiry date (optional, UTC)", "expiry", { type: "date", required: false }),
       field("The recipient agreed to receive this offer.", "approved", { type: "checkbox" }),
-    ], values => post({ action: "qualify", id: lead.id, email: values.get("email"), consent: values.get("consent"), expiry: values.get("expiry"), approved: values.has("approved") })));
+    ], values => post({ action: "qualify", id: lead.id, sender, requestedAt: requestedAt(values), email: values.get("email"), consent: values.get("consent"), expiry: values.get("expiry"), approved: values.has("approved") })));
   }
   if (lead.email) body.append(el("p", "ws-meta", `Approved recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
   if (demand && !demand.blocker) body.append(disclosure("Record buyer evidence",
@@ -590,7 +600,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     form("Record reason lost", [field("Actual objection or reason", "evidence", { multiline: true, max: 1200 })],
       values => post({ action: "record-demand-evidence", kind: "loss", leadId: lead.id, evidence: values.get("evidence"), approved: true }))));
   if (page.summary.total > 1) body.append(organizationLink(lead, page));
-  if (lead.stage === "qualified" && lead.messages.length === 0) {
+  const last = lead.messages.at(-1);
+  const revised = last?.id === lead.consentAfter && lead.replies.some(reply => reply.receivedAt >= last.sentAt && reply.id !== last.replyId);
+  if (lead.stage === "qualified" && !expiredPermission && (!last || revised)) {
     body.append(el("p", "ws-meta", "Chief of Staff can draft an offer automatically. You can also use the standard offer."),
       action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
       action("Prepare AUD price list offer", { action: "draft", id: lead.id, currency: "AUD" }));
@@ -629,13 +641,23 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         !history.some(order => order.renewalQuoteId === message.id)) {
       item.append(el("p", "ws-meta", "These terms are no longer current."));
     } else if (message.state === "draft" && connected && allowed) {
+      const purpose = message.kind === "quote" ? "renewal" : message.kind;
+      const needsRequest = message.orderId && (!lead.consentSender || lead.consentExpiresAt <= Date.now());
       item.append(form("Approve and send email", [
+        ...(needsRequest ? [
+          el("p", "ws-meta", `Record a new request for this ${purpose} from ${sender} only.`),
+          field(`${purpose[0].toUpperCase()}${purpose.slice(1)} request time (local)`, "requestedAt", { type: "datetime-local" }),
+          field(`Evidence for this ${purpose} email`, "proof", { multiline: true, max: 600 }),
+        ] : []),
         field(`I approve this exact message to ${lead.email}.`, "approved", { type: "checkbox" }),
         ...(demand && !demand.blocker && !message.orderId && !message.repeatOffer ? [
           field(`This is a qualified quote for the exact ${aud(versions[demand.offerVersion].amountCents)} audit scope.`, "qualifiedQuote", { type: "checkbox", required: false }),
           currencyField(message.body.includes("AUD currency") ? "AUD" : "USD"),
         ] : []),
-      ], values => post({ action: "send", id: message.id, approved: values.has("approved"), qualifiedQuote: values.has("qualifiedQuote"),
+      ], values => post({ action: "send", id: message.id,
+        request: needsRequest ? { purpose, channel: "email", recipient: lead.email, sender,
+          requestedAt: requestedAt(values), proof: values.get("proof") } : undefined,
+        approved: values.has("approved"), qualifiedQuote: values.has("qualifiedQuote"),
         currency: values.get("currency") ?? undefined })));
     } else if (message.state === "draft" && !connected) {
       item.append(el("p", "ws-meta", "Connect the original business mailbox to send this message."));
@@ -750,10 +772,11 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
             field("Buyer feedback or correction evidence", "evidence", { multiline: true, max: 1200 }),
             field("Actual support minutes", "minutes", { type: "number", value: "0" }),
             field("Next supplier update", "nextUpdateOn", { type: "date", required: false }),
-            field("Evidence of permission for this follow-up", "followUpPermission", { required: false, max: 600 }),
+            field("Follow-up request time (local)", "followUpRequestedAt", { type: "datetime-local", required: false }),
+            field(`Evidence of permission for this follow-up by email from ${sender}`, "followUpPermission", { required: false, max: 600 }),
             field("I confirm the actual customer outcome.", "approved", { type: "checkbox" }),
           ], values => post({ action: "record-outcome", id: lead.id, orderId: accepted.orderId,
-            ...Object.fromEntries(values), approved: values.has("approved"), requestId: crypto.randomUUID() }))));
+            ...Object.fromEntries(values), followUpRequestedAt: requestedAt(values, "followUpRequestedAt"), approved: values.has("approved"), requestId: crypto.randomUUID() }))));
       }
       if (lead.stage === "invoiced" && ["queued", "delivering"].includes(report?.state) &&
           !lead.messages.some(message => message.orderId === accepted.orderId && message.id.startsWith("delivery-"))) {
