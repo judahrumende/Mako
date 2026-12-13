@@ -89,12 +89,24 @@ it("honours zero cost and fleet caps, including a restriction imposed after admi
   expect(operatingMandate().current?.terms).toMatchObject({ monthlyUsdCents: 0, reserveAudCents: 1000 });
 });
 
+it("rejects a one-token allowance without probing the provider or blocking other work", async () => {
+  recordObjective({ ...plan, maxCostUsdNanos: 8_125 });
+  const provider = vi.spyOn(globalThis, "fetch");
+  expect(commercialObjectives()[0]).toMatchObject({ blocker: "unaffordable", nextEligibleAction: null });
+  expect(() => admitObjective(plan.id)).toThrow(/unaffordable/);
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(provider).not.toHaveBeenCalled();
+  recordObjective({ ...plan, id: "other" });
+  const jobId = admitObjective("other");
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId });
+});
+
 it("limits the actual request to the tighter objective ceiling", async () => {
-  recordObjective({ ...plan, maxCostUsdNanos: 25_000 });
+  recordObjective({ ...plan, maxCostUsdNanos: 1_000_000 });
   const jobId = admitObjective(plan.id);
   expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
-  expect(requests).toMatchObject([{ max_output_tokens: 40 }]);
-  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 25_000 }]);
+  expect(requests).toMatchObject([{ max_output_tokens: 1990 }]);
+  expect(workspaceJob(chief, jobId)?.attempts).toMatchObject([{ reservedCostNanos: 1_000_000 }]);
 });
 
 it("records a local target without inventing receipts, staffing or operating authority", async () => {
