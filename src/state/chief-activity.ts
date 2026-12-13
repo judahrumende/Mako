@@ -19,6 +19,7 @@ const labels = {
   collectHelpers: { label: "Collecting helper results", kind: "tool" },
   finances: { label: "Checking business finances", kind: "tool" },
   sales: { label: "Reviewing sales records", kind: "tool" },
+  auditPreview: { label: "Previewing the supplier audit", kind: "tool" },
   files: { label: "Checking workspace files", kind: "file" },
   draft: { label: "Preparing a draft", kind: "writing" },
   review: { label: "Preparing a review request", kind: "approval" },
@@ -56,6 +57,7 @@ export function recordChiefActivity(db: Database.Database, jobId: string, kind: 
 export function toolActivity(name: string): ActivityKind {
   switch (name) {
     case "growth_status": return "finances";
+    case "preview_supplier_audit": return "auditPreview";
     case "sales_list": return "sales";
     case "list_files":
     case "read_file": return "files";
