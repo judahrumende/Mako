@@ -207,9 +207,14 @@ it("includes opportunity history in confirmation and verifies removal before ret
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS sales_opportunities (
       id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id) ON DELETE CASCADE,
+      opportunityId TEXT NOT NULL,
       opportunity TEXT NOT NULL, requirement TEXT NOT NULL, objection TEXT,
-      nextAction TEXT, dueOn TEXT, lossReason TEXT, recordedAt INTEGER NOT NULL)`);
-    db.prepare("INSERT INTO sales_opportunities VALUES ('one',?,'Private opportunity','audit',NULL,NULL,NULL,'price',1)").run(id);
+      nextAction TEXT, dueOn TEXT, lossReason TEXT, recordedAt INTEGER NOT NULL,
+      CHECK ((lossReason IS NULL AND nextAction IS NOT NULL AND dueOn IS NOT NULL)
+        OR (lossReason IS NOT NULL AND nextAction IS NULL AND dueOn IS NULL)))`);
+    db.prepare(`INSERT INTO sales_opportunities
+      (id, leadId, opportunityId, opportunity, requirement, lossReason, recordedAt)
+      VALUES ('one', ?, 'offer', 'Private opportunity', 'audit', 'price', 1)`).run(id);
     const stale = await review(id);
     db.exec("UPDATE sales_opportunities SET lossReason='timing'");
     await expect(remove(id, stale)).rejects.toThrow(/preview/);
