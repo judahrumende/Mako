@@ -165,6 +165,10 @@ function requireBillingSpace(s: Settings, operation: "ordinary" | "verify-mailbo
   }
 }
 
+function inboxChargeReference({ sessionId, logId, started, finished }: Execution) {
+  return createHash("sha256").update(JSON.stringify([sessionId, logId, started, finished])).digest("hex");
+}
+
 export function businessSalesStatus() {
   const s = read();
   const missing = s.inboxBills.filter(bill => bill.actual === null);
@@ -173,6 +177,9 @@ export function businessSalesStatus() {
   const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
   return { connected, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
     reservedMills: s.reservedMills, reportedMills: s.reportedMills ?? 0,
+    outstandingInboxCharges: missing.map(bill => ({
+      reference: inboxChargeReference(bill), started: bill.started, reservedMills: bill.reserved,
+    })),
     inboxReview: recovered.length ? createHash("sha256").update(JSON.stringify(recovered)).digest("hex") : undefined,
     unreportedCalls: (s.unreportedCalls ?? 0) + missing.filter(bill => bill.reserved > 0).length,
     pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
@@ -240,11 +247,13 @@ function mailboxExecution(s: Settings) {
     (bill.reserved > 0 || (bill.mailboxId !== undefined && bill.mailboxId === s.mailbox?.id))));
 }
 
-export async function reconcileInboxCost(lease: SalesLease) {
+export async function reconcileInboxCost(lease: SalesLease, reference?: string) {
   assertSalesLease(lease);
   const s = read();
   const outstanding = s.inboxBills.filter(entry => entry.actual === null);
-  const bill = mailboxExecution(s) ?? currentBusinessExecution(outstanding) ?? outstanding[0];
+  const bill = reference === undefined
+    ? mailboxExecution(s) ?? currentBusinessExecution(outstanding) ?? outstanding[0]
+    : outstanding.find(entry => inboxChargeReference(entry) === reference);
   if (!bill) throw new Error("No identifiable inbox charge is ready for review.");
   const actual = await inboxExecutionCharge(bill);
   const overrun = Math.max(0, actual - bill.reserved);

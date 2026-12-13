@@ -220,7 +220,7 @@ it("recovers an expired project key at 32 outstanding reads without another inbo
   expect(nonLogRequests).toBe(requests);
 });
 
-it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "legacy reused full"])("keeps the rejected project's hold without blocking the mailbox owner (%s)", async source => {
+it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "legacy reused full", "legacy reused mixed full"])("keeps the rejected project's hold without blocking the mailbox owner (%s)", async source => {
   withFinance(finance => finance.saveBudget(policy));
   const email = "fixture@composio.agentmail.to";
   const inbox = { inbox_id: `${email}.fixture` };
@@ -228,19 +228,22 @@ it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "
   const legacy = source.startsWith("legacy");
   const count = source.endsWith("full") ? 32 : 1;
   const rejectedSession = source.includes("reused") ? "trs_original" : "trs_wrong";
-  const ownerSession = source === "legacy reused full" ? "trs_original" : "trs_owner";
+  const mixed = source.includes("mixed");
+  const ownerSession = mixed || source === "legacy reused full" ? "trs_original" : "trs_owner";
   privateWrite("business-mcp.json", JSON.stringify({ key: "expired", userId: "archipelago_fixture",
     sessionId: "trs_original", url: "https://backend.composio.dev/mcp/fixture" }));
   privateWrite("business-sales.json", JSON.stringify({
     market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, pending: null,
     mailbox: { id: inbox.inbox_id, email, expiresAt: now + 86400000 }, mailboxName: null,
     lastPoll: 0, cursor: null, receivedThrough: new Date(now - 1000).toISOString(),
-    inboxBills: legacy ? Array.from({ length: count }, (_, i) => ({ sessionId: rejectedSession, logId: `log_wrong_${i}`,
-      started: now, finished: now, reserved: 0, actual: null, recovered: false })) : [],
+    inboxBills: legacy ? Array.from({ length: count }, (_, i) => ({ sessionId: rejectedSession,
+      logId: mixed && i === 16 ? "log_legacy_owner" : `log_wrong_${i}`,
+      started: mixed && i === 16 ? now - 1 : now, finished: now, reserved: 0, actual: null, recovered: false })) : [],
   }));
   const actualFetch = fetch;
   let timestamp = "";
   const reads: string[] = [];
+  const lookups: string[] = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const target = new URL(input instanceof Request ? input.url : String(input));
     if (target.hostname === "127.0.0.1") return actualFetch(input, init);
@@ -250,11 +253,17 @@ it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "
       return Response.json({ session_id: session, mcp: { url: `${target.origin}/mcp/fixture` } });
     }
     if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
-      if (key === "wrong" && path.basename(target.pathname) === "log_wrong_0") {
+      const id = path.basename(target.pathname);
+      lookups.push(id);
+      if (mixed && key === "owner" && id === "log_legacy_owner") {
+        return Response.json({ id, timestamp: new Date(now).toISOString(), type: "tool.execution", status: "success",
+          metadata: { credential_source: "instant_account", session_id: ownerSession, instant_charge: "0.02" } });
+      }
+      if (key === "wrong" && id === "log_wrong_0") {
         return Response.json({ id: "log_wrong_0", timestamp: new Date(now).toISOString(), type: "tool.execution",
           status: "success", metadata: { credential_source: "instant_account", session_id: rejectedSession, instant_charge: "0" } });
       }
-      if (key !== "owner" || path.basename(target.pathname) !== "log_owner") return new Response(null, { status: 403 });
+      if (key !== "owner" || id !== "log_owner") return new Response(null, { status: 403 });
       return Response.json({ id: "log_owner", timestamp, type: "tool.execution", status: "success",
         metadata: { credential_source: "instant_account", session_id: ownerSession, instant_charge: "0.01" } });
     }
@@ -289,6 +298,29 @@ it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "
   await salesService({ action: "acknowledge-business-cost", approved: true });
   await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
   expect(await salesService()).toMatchObject({ business: { pending: null, unreportedReadCalls: count, reportedMills: 2010 } });
+  if (mixed) {
+    const status = await salesService();
+    if (!status || typeof status !== "object" || !("business" in status)) throw new Error("Missing Sales status");
+    const charges = status.business.outstandingInboxCharges;
+    expect(new Set(charges.map(charge => charge.reference)).size).toBe(32);
+    expect(JSON.stringify(charges)).not.toMatch(/log_|trs_|owner|expired|wrong/);
+    const selected = charges.find(charge => charge.started === now - 1);
+    if (!selected) throw new Error("Missing later inbox charge");
+    const reconcile = (reference: unknown) => salesService({ action: "reconcile-inbox-cost", reference });
+    await stopDashboard();
+    await startDashboard();
+    lookups.length = 0;
+    await expect(reconcile(charges[0].reference)).rejects.toThrow(/log unavailable/);
+    const held = { unreportedReadCalls: 31, reportedMills: 2030, reservedMills: 2030, pending: { mills: 20 } };
+    expect(await reconcile(selected.reference)).toMatchObject(held);
+    await stopDashboard();
+    await startDashboard();
+    for (const stale of [selected.reference, "log_wrong_0", null, ""]) {
+      await expect(reconcile(stale)).rejects.toThrow();
+    }
+    expect(lookups).toEqual(["log_wrong_0", "log_legacy_owner"]);
+    expect(await salesService()).toMatchObject({ business: { ...held, outstandingInboxCharges: charges.filter(charge => charge !== selected) } });
+  }
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   expect(reads).toEqual(["AGENT_MAIL_LIST_POD_INBOXES", "AGENT_MAIL_LIST_POD_INBOXES"]);
 });

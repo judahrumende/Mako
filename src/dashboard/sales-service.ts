@@ -285,7 +285,11 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     });
     if (input.action === "provision-business-inbox") return provisionBusinessInbox(lease, input.approved);
     if (input.action === "recover-business-inbox") return recoverBusinessInbox(lease);
-    if (input.action === "reconcile-inbox-cost") return reconcileInboxCost(lease);
+    if (input.action === "reconcile-inbox-cost") {
+      if (!Object.hasOwn(input, "reference")) return reconcileInboxCost(lease);
+      if (typeof input.reference !== "string") throw new Error("Select an outstanding inbox charge.");
+      return reconcileInboxCost(lease, input.reference);
+    }
     if (input.action === "renew-business-inbox") return renewBusinessInbox(lease, input.approved);
     if (input.action === "acknowledge-business-cost") {
       acknowledgeBusinessCost(lease, input.approved);
