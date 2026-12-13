@@ -152,10 +152,12 @@ export async function loadGrowth(root) {
         row("Cost per new paying customer", test.acquisitionCostPerCustomerCents === null ? "Unconfirmed" : aud(test.acquisitionCostPerCustomerCents)))),
       disclosure("Provider charge sources",
         state.providerCosts === null ? el("p", "ws-meta", "Provider costs unavailable.") :
-          el("p", "ws-meta", "USD costs stay separate. Allocate only verified AUD bank conversions."),
+          el("p", "ws-meta", "Verify the bank rate. Round each net model charge and the net tool total up to the next AUD cent. After credits, reconcile again and reallocate corrected amounts."),
+        state.toolCost ? row("PROVIDER:TOOLS", state.toolCost.amountCents === null ? "Unconfirmed" : aud(state.toolCost.amountCents)) : null,
         ...((state.providerCosts ?? []).slice(-100).map(source => el("div", "sales-message ws-stack-small",
           el("p", "", `${source.agentId} · ${source.provider} · ${source.costNanos === null ? "Charge unresolved" : `US$${(source.costNanos / 1e9).toFixed(6)}`}`),
-          el("p", "ws-meta", source.sourceId), source.target ? el("p", "ws-meta", `Attributed job: ${source.target}`) : null)))),
+          el("p", "ws-meta", source.sourceId), source.worker ? meta("Already included in Worker costs.") :
+            row(source.target, source.amountCents === null ? "Unconfirmed" : aud(source.amountCents)))))),
       state.reconciled && target.options.length ? form("Allocate a reconciled cost", [
         meta("Assign each receipt or time record once. Record acquisition, delivery and Owner labour separately, including verified zero costs. Exclude purchases, Worker costs and processor fees."),
         field("Unique transaction or time record ID", "sourceId"), el("label", "", "Order or acquisition test", target),

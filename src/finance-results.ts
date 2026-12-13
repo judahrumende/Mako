@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
 import type { Posting } from "./finance-history.js";
 import type { growthAccountingReads, GrowthCostAllocation } from "./growth-accounting.js";
+import { providerAllocations, sourceHash } from "./provider-allocations.js";
+import type { growthCostSources } from "./growth-cost-sources.js";
 
 type Accounting = ReturnType<typeof growthAccountingReads>;
 type Capital = ReturnType<Accounting["capital"]>;
@@ -23,7 +24,8 @@ function total(rows: Expense[], category?: GrowthCostAllocation["category"]) {
   return rows.reduce((sum, row) => !category || row.category === category ? sum + row.amountCents : sum, 0);
 }
 
-export function financeResults(accounting: Accounting, capital: Capital, postings: Posting[], purchasesCents: number, now: number) {
+export function financeResults(accounting: Accounting, capital: Capital, postings: Posting[], purchasesCents: number, now: number,
+  source: ReturnType<typeof growthCostSources>) {
   const review = capital.reconciled && capital.review && capital.review.reconciledAt <= now ? capital.review : null;
   const allocations = accounting.costAllocations();
   const sources = accounting.costSources();
@@ -38,13 +40,15 @@ export function financeResults(accounting: Accounting, capital: Capital, posting
   const workers = new Map(capital.workers.map(worker => [worker.reference, worker]));
   const issues = [];
   if (!review) issues.push("Review costs, tax and USD conversions in Growth.");
-  const allocated = review && total(allocations, "cash") === review.cashExpensesCents && total(allocations, "labor") === review.laborCents;
+  const payments = group(postings, row => row.reference);
+  const charges = providerAllocations(source, review?.usdRateCents ?? null, capital.workers, new Set([...payments.keys(), ...history.keys()]));
+  const allocated = review && charges.complete(allocations) &&
+    total(allocations, "cash") === review.cashExpensesCents && total(allocations, "labor") === review.laborCents;
   if (review && !allocated) {
     issues.push("Allocate all reconciled cash and labour costs in Growth.");
   }
   const workersConfirmed = capital.workers.every(worker => worker.evidence);
   if (!workersConfirmed) issues.push("Confirm actual Worker costs.");
-  const payments = group(postings, row => row.reference);
   const orders = [];
   for (const [reference, events] of payments) {
     const grossCents = events.find(row => row.type === "payment")?.amountCents;
@@ -82,12 +86,16 @@ export function financeResults(accounting: Accounting, capital: Capital, posting
     purchasesCents - capital.workerPaidCents - review.cashExpensesCents - review.laborCents : null;
   return {
     period: "All time", through: now, reconciledAt: review?.reconciledAt ?? null, currency: "AUD",
+    thirtyDayProfitCents: null, thirtyDayBlocker: "Cumulative expense records do not establish 30 days of reconciled Profit.",
     acceptedCents: capital.acceptedCents, gstCents: capital.missingTax.length ? null : capital.gstCents, feesCents: capital.cardFeesCents,
     purchasesCents, workerCents: workersConfirmed ? capital.workerPaidCents : null, cashExpensesCents: review?.cashExpensesCents ?? null,
     laborCents: review?.laborCents ?? null, sharedCents: allocated && !unassignedCents ? total(byTarget.get("shared") ?? []) : null,
     unassignedCents, profitCents, issues, orders,
+    corrections: accounting.corrections().map(({ sourceId, ...row }) => ({
+      ...row, sourceHash: sourceHash(sourceId),
+    })),
     allocations: [...classified, ...sources.filter(row => !row.target)].map(({ sourceId, category, target, amountCents }) => ({
-      sourceHash: createHash("sha256").update(sourceId).digest("hex"), category, target, amountCents,
+      sourceHash: sourceHash(sourceId), category, target, amountCents,
     })),
   };
 }

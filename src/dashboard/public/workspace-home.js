@@ -123,7 +123,7 @@ function modelCosts(growth, fleet) {
   return {
     usd: incomplete && !known.length ? null : total / 1e9,
     unavailable: "Unconfirmed",
-    note: incomplete ? "Reported amounts only · some charges unconfirmed." : "Recorded amounts to date · includes API estimates.",
+    note: incomplete ? "Confirmed amounts only · some charges unconfirmed." : "Confirmed model charges after credits.",
   };
 }
 

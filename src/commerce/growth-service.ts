@@ -5,11 +5,12 @@ import Database from "better-sqlite3";
 import { agentDirectory } from "../fleet-paths.js";
 import { requireChiefDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
-import { growthAccounting } from "../growth-accounting.js";
+import { growthAccounting, type GrowthCostAllocation } from "../growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
+import { providerAllocations, providerId, separateExpense } from "../provider-allocations.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
-import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
+import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 
@@ -111,17 +112,13 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const demand = salesSearchStatus().demandTest;
   const experiments = salesDemandHistory();
   const attribution = new Map(salesDemandAttribution().map(link => [link.orderId, link.experimentId]));
-  const jobAttribution = new Map(salesDemandJobs().map(link => [link.jobId, link.experimentId]));
-  let providerCosts: { sourceId: string; agentId: string; jobId: string | null; provider: string; costNanos: number | null; target: string | null }[] | null = null;
-  if (source) {
-    const refs = new Set(orders.map(order => order.invoiceId));
-    providerCosts = source.usage.flatMap(agent => agent.charges.map(charge => ({
-      sourceId: `PROVIDER:${agent.agent}:${charge.attemptId}`.toUpperCase(), agentId: agent.agent,
-      jobId: charge.jobId, provider: charge.provider, costNanos: charge.status === "actual" ? charge.costNanos : null,
-      target: charge.jobId && refs.has(charge.jobId) ? charge.jobId
-        : charge.jobId && jobAttribution.has(charge.jobId) ? `test:${jobAttribution.get(charge.jobId)}` : null,
-    })));
-  }
+  const charges = source && providerAllocations(source, reconciled && capital.review ? capital.review.usdRateCents : null,
+    capital.workers, costReferences);
+  const providerCosts = source && source.usage.flatMap(agent => agent.charges.map(charge => {
+    const sourceId = providerId(agent.agent, charge.attemptId);
+    return { sourceId, agentId: agent.agent, jobId: charge.jobId, provider: charge.provider,
+      costNanos: charge.costNanos, ...charges?.expected.get(sourceId) };
+  }));
   const acceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
   const firstAccepted = new Map<string, string>();
   for (const sale of [...sales].sort((a, b) => a.acceptedAt - b.acceptedAt || a.reference.localeCompare(b.reference))) {
@@ -199,7 +196,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
-    providerCosts, costSources: growthAccounting(db).costSources(), costReferences: [...costReferences],
+    providerCosts, toolCost: charges?.expected.get("PROVIDER:TOOLS"), costSources: growthAccounting(db).costSources(), costReferences: [...costReferences],
     unallocatedPurchases: budget.spentCents, missingTax: capital.missingTax };
 }
 
@@ -366,17 +363,25 @@ export function growthService(payload?: unknown) {
       accounting.resolveTax(salesText(input.reference, "invoice reference", 100), cents(input.gstCents, 0),
         salesText(input.evidence, "verified invoice GST evidence", 500));
     } else if (input.action === "reconcile") {
-      const sourceFingerprint = growthCostFingerprint();
-      if (!sourceFingerprint) throw new Error("Review unavailable provider cost records first.");
-      accounting.reconcile({
+      const { source, costReferences, capital, costAllocations } = growthAuthorityFacts(db, finance, now);
+      const sourceFingerprint = growthCostFingerprint(source);
+      if (!source || !sourceFingerprint) throw new Error("Review unavailable provider cost records first.");
+      const review = {
         evidence: salesText(input.evidence, "verified bank and cost reconciliation evidence", 1000),
         cashExpensesCents: cents(input.cashExpensesCents, 0), laborCents: cents(input.laborCents, 0),
         holdsCents: cents(input.holdsCents, 0), otherCommitmentsCents: cents(input.otherCommitmentsCents, 0),
         reconciledAt: Date.now(), sourceFingerprint,
         usdRateCents: input.usdRateCents === null || input.usdRateCents === undefined ? null : cents(input.usdRateCents),
+      };
+      const charges = providerAllocations(source, review.usdRateCents, capital.workers, costReferences);
+      if (charges.ambiguous) throw new Error("Resolve conflicting provider cost sources before reconciling.");
+      const corrections = costAllocations.filter(row => {
+        const charge = charges.expected.get(row.sourceId);
+        return charge && charge.amountCents !== null && !charges.matches(row);
       });
+      accounting.reconcile(review, corrections);
     } else if (input.action === "allocate-cost" || input.action === "assign-cost") {
-      const { capital, orders, source, costReferences } = growthAuthorityFacts(db, finance, now);
+      const { capital, source, costReferences } = growthAuthorityFacts(db, finance, now);
       if (!capital.reconciled) throw new Error("Reconcile verified costs before allocating them.");
       const target = salesText(input.target, "order invoice or experiment reference", 128);
       const invoice = target.replace(/^acquisition:/, "");
@@ -395,19 +400,15 @@ export function growthService(payload?: unknown) {
       const category = input.category;
       if (category !== "cash" && category !== "labor") throw new Error("Choose cash expense or economic labor.");
       const sourceId = salesText(input.sourceId, "unique expense or time source ID", 128).toUpperCase();
-      if (/^(PURCHASE|EXPERIMENT):/.test(sourceId)) throw new Error("Assign the existing cost instead.");
+      if (!separateExpense(sourceId)) throw new Error("Assign the existing cost instead.");
+      const record: GrowthCostAllocation = { sourceId, target, category, amountCents: cents(input.amountCents, 0),
+        evidence: salesText(input.evidence, "verified cost evidence", 1000) };
       if (sourceId.startsWith("PROVIDER:")) {
-        const charge = source?.usage.flatMap(agent => agent.charges.filter(charge =>
-          `PROVIDER:${agent.agent}:${charge.attemptId}`.toUpperCase() === sourceId)).at(0);
-        const test = charge?.jobId && salesDemandJobs().find(link => link.jobId === charge.jobId);
-        const requiredTarget = charge?.jobId && orders.some(order => order.invoiceId === charge.jobId) ? charge.jobId :
-          test ? `test:${test.experimentId}` : null;
-        if (!charge || charge.status !== "actual" || charge.costNanos === null || category !== "cash" || requiredTarget && requiredTarget !== target) {
-          throw new Error("Use the confirmed provider charge and its recorded job or acquisition test.");
+        if (!source || !capital.review || !providerAllocations(source, capital.review.usdRateCents, capital.workers, costReferences).matches(record)) {
+          throw new Error("Use the net converted charge and its recorded target. Worker costs are already included.");
         }
       }
-      accounting.allocateCost({ sourceId, target, category,
-        amountCents: cents(input.amountCents, 0), evidence: salesText(input.evidence, "verified cost evidence", 1000) });
+      accounting.allocateCost(record);
     } else if (input.action === "worker-cost" || input.action === "close-worker") {
       const worker = accounting.allocations().find(row => row.jobId === input.jobId && row.agentId === input.agentId);
       if (!worker) throw new Error("This request does not match the current Worker allocation. Reload Finance before updating costs.");

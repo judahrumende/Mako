@@ -105,6 +105,11 @@ export function growthAccounting(db: Database.Database) {
     CREATE TABLE IF NOT EXISTS growth_cost_assignments (
       sourceId TEXT PRIMARY KEY, target TEXT NOT NULL, evidence TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS growth_cost_corrections (
+      sourceId TEXT NOT NULL, previousTarget TEXT NOT NULL, previousCents INTEGER NOT NULL,
+      category TEXT NOT NULL, evidence TEXT NOT NULL, previousReview TEXT NOT NULL,
+      replacementReview TEXT NOT NULL, correctedAt INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS growth_sale_tax (
       reference TEXT PRIMARY KEY, gstCents INTEGER NOT NULL CHECK(gstCents >= 0), evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'
     );
@@ -133,6 +138,11 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
   const acceptanceHistory = () => db.prepare<[], GrowthAcceptance>(sql(
     "SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances")).all();
   const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
+  function corrections() {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='growth_cost_corrections'").get()) return [];
+    return db.prepare<[], { sourceId: string; previousTarget: string; previousCents: number; correctedAt: number }>(
+      "SELECT sourceId,previousTarget,previousCents,correctedAt FROM growth_cost_corrections ORDER BY rowid").all();
+  }
   function costSources() {
     const links = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='growth_cost_assignments'").get()
       ? db.prepare<[], CostAssignment>("SELECT * FROM growth_cost_assignments").all() : [];
@@ -199,7 +209,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax,
     };
   }
-  return { capital, accepted, acceptanceHistory, reconciliation, allocations, costAllocations, costSources };
+  return { capital, accepted, acceptanceHistory, reconciliation, allocations, costAllocations, costSources, corrections };
 }
 
 function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof growthAccountingReads>) {
@@ -261,7 +271,18 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
         throw new Error("This accepted delivery has different pinned GST evidence.");
       }
     },
-    reconcile(record: GrowthReconciliation) {
+    reconcile(record: GrowthReconciliation, corrections: GrowthCostAllocation[] = []) {
+      if (corrections.length) {
+        const previous = reconciliation();
+        if (!db.inTransaction || !previous) throw new Error("Reconcile corrections with the original review.");
+        for (const row of corrections) {
+          db.prepare(`INSERT INTO growth_cost_corrections VALUES
+            (@sourceId,@target,@amountCents,@category,@evidence,@previous,@replacement,@at)`)
+            .run({ ...row, previous: JSON.stringify(previous), replacement: JSON.stringify(record), at: record.reconciledAt });
+          db.prepare("DELETE FROM growth_cost_assignments WHERE sourceId=?").run(`experiment:${row.sourceId}`);
+          db.prepare("DELETE FROM growth_cost_allocations WHERE sourceId=?").run(row.sourceId);
+        }
+      }
       const attributed = costAllocations();
       if (attributed.filter(row => row.category === "cash").reduce((sum, row) => sum + row.amountCents, 0) > record.cashExpensesCents ||
           attributed.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0) > record.laborCents) {

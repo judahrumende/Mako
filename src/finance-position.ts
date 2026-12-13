@@ -3,19 +3,23 @@ import { growthAccountingReads } from "./growth-accounting.js";
 import { checkedFinancePostings } from "./finance-history.js";
 import { financeResults } from "./finance-results.js";
 import { growthCostSources, netToolNanos } from "./growth-cost-sources.js";
+import { convertedCents, sourceHash, providerId } from "./provider-allocations.js";
 
 const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: null } as const;
 
 function providerExpenses(source: ReturnType<typeof growthCostSources>, rate: number | null) {
-  const models = source.usage.flatMap(({ agent, charges }) => charges.map(charge => ({ agent, ...charge })));
+  const models = source.usage.flatMap(({ agent, charges }) => charges.map(charge => ({ agent, ...charge,
+    sourceHash: sourceHash(providerId(agent, charge.attemptId)),
+    audCents: charge.costNanos === null ? null : convertedCents(BigInt(charge.costNanos), rate) })));
   const unmatched = models.filter(model => model.costNanos === null).length + source.unreportedCalls + source.unreportedReadCalls;
-  const toolNanos = netToolNanos(source);
-  const nanos = models.reduce((total, model) => total + BigInt(model.costNanos ?? 0), toolNanos);
-  const audCents = unmatched || source.pending || !rate ? null : Number((nanos * BigInt(rate) + 999_999_999n) / 1_000_000_000n);
+  const toolCents = convertedCents(netToolNanos(source), rate);
+  const audCents = unmatched || source.pending || !rate || toolCents === null ? null :
+    models.reduce<number | null>((sum, model) => sum === null || model.audCents === null ? null : sum + model.audCents, toolCents);
   const { reservedMills, reportedMills, research, email, outstandingInboxCharges, unreportedCalls, unreportedReadCalls } = source;
   const tools = { reservedMills, reportedMills, statementMills: source.statementMills, creditMills: source.creditMills, research, email,
     reportedCharges: source.reportedCharges, outstanding: outstandingInboxCharges, unmatchedReservations: source.unmatchedReservations,
-    unreportedCalls, unreportedReadCalls, pending: source.pending !== null };
+    unreportedCalls, unreportedReadCalls, pending: source.pending !== null, pendingMills: source.pending?.mills ?? null,
+    audCents: toolCents, sourceHash: sourceHash("PROVIDER:TOOLS") };
   return { currency: "USD", models, tools, unmatched, audCents, audCentsPerUsd: rate };
 }
 
@@ -44,7 +48,7 @@ export function financePosition() {
       throw new Error("Settlement and bank records disagree.");
     }
     const recorded = {
-      results: financeResults(accounting, capital, postings, budget.spentCents, now),
+      results: financeResults(accounting, capital, postings, budget.spentCents, now, source),
       providerExpenses: providerExpenses(source, capital.reconciled ? capital.review?.usdRateCents ?? null : null),
       currency: "AUD", openingCents: budget.seedCents - depositsCents + withdrawalsCents,
       depositsCents, withdrawalsCents, capitalCents: budget.seedCents,

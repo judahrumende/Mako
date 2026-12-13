@@ -166,9 +166,14 @@ function resultDetails(position) {
     const { models, tools, audCents, audCentsPerUsd, unmatched } = providerExpenses;
     const report = { results, capitalCents, providerExpenses: {
       currency: "USD", audCents, audCentsPerUsd, unmatched,
-      models: models.map(({ agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos }) =>
-        ({ agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos })),
+      models: models.map(({ sourceHash, agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos, audCents }) =>
+        ({ sourceHash, agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos, audCents })),
       reportedMills: tools.reportedMills, statementMills: tools.statementMills, creditMills: tools.creditMills,
+      toolSourceHash: tools.sourceHash, toolAudCents: tools.audCents, reservedMills: tools.reservedMills,
+      pending: tools.pending, pendingMills: tools.pendingMills, unreportedCalls: tools.unreportedCalls,
+      unreportedReadCalls: tools.unreportedReadCalls, research: tools.research, email: tools.email,
+      unmatchedReservations: [...tools.unmatchedReservations, ...tools.outstanding].map(({ category, started, reservedMills }) =>
+        ({ category, started, reservedMills })),
     } };
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
     const download = link("Results", url);
@@ -178,6 +183,7 @@ function resultDetails(position) {
   });
   return disclosure("Profit and order contribution",
     meta(`All time through ${new Date(results.through).toISOString()}. Capital, reserves and unpaid commitments are separate.`),
+    meta(results.thirtyDayBlocker),
     ...results.issues.map(issue => meta(issue)),
     el("dl", "ws-finance-ledger-values",
       ledgerEntry("Accepted payments after reversals", results.acceptedCents),
