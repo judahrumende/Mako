@@ -1,6 +1,6 @@
 import { audNumber, setNumber } from "./workspace-numbers.js";
 import { connectivityNotice } from "./workspace-connectivity.js";
-import { observeWorking, workingLabel } from "./workspace-activity.js";
+import { capacityNotice, observeWorking, workingLabel } from "./workspace-activity.js";
 import { receiptLine } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { agent, card, disclosure, grow, icon, label, meta, row as inline, stack } from "./workspace-library.js";
@@ -309,13 +309,15 @@ export async function mountHome(root) {
     connection = state;
     renderHeader();
   });
-  showWorkspacePage(root, header, notice);
+  const capacity = capacityNotice(healthRegion.heading);
+  showWorkspacePage(root, header, notice, capacity.node);
 
   function renderHeader() {
     const fleet = value("fleet");
     const overview = value("overview");
     const dispatcher = overview?.dispatcher;
     const current = !overviewStale();
+    capacity.render(current && pauseKnown && !paused && connection === "online" ? overview : null);
     const readiness = stale("readiness") ? null : value("readiness");
     const chief = readiness?.chief === "configured" ? "Chief configured"
       : readiness?.chief === "missing" ? "Chief not set up" : "Chief status unavailable";
