@@ -309,10 +309,11 @@ export function currentBusinessExecution<T extends Execution>(outstanding: T[]) 
   return outstanding.find(entry => entry.sessionId === sessionId);
 }
 
-export async function recoverBusinessKey(key: string, execution: Execution) {
+export async function recoverBusinessKey(key: string, execution: Execution, authorize: () => void) {
   const saved = connection();
   if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
   const replacement = { ...saved, key };
+  authorize();
   try {
     await inboxExecutionLog(replacement, execution);
   } catch {

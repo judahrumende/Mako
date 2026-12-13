@@ -318,7 +318,7 @@ export async function connectBusinessSales(lease: SalesLease, key: string) {
   const s = read();
   const outstanding = mailboxExecution(s);
   if (outstanding) {
-    await recoverBusinessKey(key, outstanding);
+    await recoverBusinessKey(key, outstanding, () => requireChiefDispatch("agentMail"));
     return businessSalesStatus();
   }
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
