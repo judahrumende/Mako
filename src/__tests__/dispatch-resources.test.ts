@@ -531,6 +531,33 @@ it.each(["provider", "network", "stale", "slow scan", "one queue", "no pressure"
   },
 );
 
+it("requires a fresh five minutes of pressure after a failed relief publication", async () => {
+  const { ids, start } = await delayedWork();
+  vi.mocked(os.freemem).mockReturnValue(256 * MiB);
+  await withRunningDispatch(ids, async scan => {
+    for (let seconds = 0; seconds <= 140; seconds += 10) {
+      vi.setSystemTime(start + seconds * 1000);
+      await scan();
+    }
+    vi.setSystemTime(start + 145_000);
+    vi.mocked(os.freemem).mockReturnValue(2048 * MiB);
+    const rename = fs.renameSync;
+    const failure = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === path.join(home, "supervisor.observation.json")) throw Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+      rename(from, to);
+    });
+    await scan();
+    failure.mockRestore();
+    vi.mocked(os.freemem).mockReturnValue(256 * MiB);
+    for (let seconds = 150; seconds <= 450; seconds += 10) {
+      vi.setSystemTime(start + seconds * 1000);
+      await scan();
+      if (seconds < 450) expect(workspaceActivity().dispatcher.hardware).toBeNull();
+    }
+    expect(workspaceActivity().dispatcher.hardware).toMatchObject({ resource: "memory", since: start + 150_000 });
+  });
+});
+
 it.each(["memory", "provider"])("expires %s limits even while dispatcher heartbeats continue", async reason => {
   const { ids, start } = await delayedWork();
   if (reason === "memory") vi.mocked(os.freemem).mockReturnValue(256 * MiB);

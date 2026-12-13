@@ -79,7 +79,9 @@ export function observeDispatcher(kind: DispatcherKind, automatic: boolean, chat
     fs.writeFileSync(temporary, JSON.stringify(observation), { mode: 0o600 });
     fs.renameSync(temporary, file);
     lastPublished.set(file, observation);
-  } catch { /* Observing a dispatcher must never change dispatch behavior. */ }
+  } catch {
+    lastPublished.delete(file);
+  }
 }
 
 export function dispatcherObservations(now = Date.now()) {
