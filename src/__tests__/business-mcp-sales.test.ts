@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { closeSalesLead, salesOrderHistory } from "../sales.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
@@ -496,6 +497,40 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
     expect(unverifiedCorrection.status).toBe(400);
     expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    const priorOrder = await buyer.order({ leadId: lead.id, orderId: second.id });
+    const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
+    const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
+    const oldTerms = `Terms revision ${oldRevision}\n${oldPolicy}`;
+    const archived = new Database(path.join(home, "sales.db"));
+    try {
+      archived.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(oldTerms, second.id);
+      archived.prepare("UPDATE sales_messages SET body=replace(body,?,?) WHERE id=? OR id=?")
+        .run(priorOrder.agreement.text, oldTerms, offerDraft.id, secondInvoiceDraft.id);
+    } finally { archived.close(); }
+    const sendsBeforeRenewal = sends;
+    expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(400);
+    expect(sends).toBe(sendsBeforeRenewal);
+    const anotherCorrection = { ...correctionRequest, after: "sku,unit_price\nABC,13.30" };
+    expect((await post(anotherCorrection)).status).toBe(400);
+    await page.goto(`${origin}/work?view=sales`);
+    await card.locator(":scope > summary").click();
+    const renewal = card.locator(".sales-message").filter({ hasText: second.id }).filter({ hasText: "Terms changed." });
+    await renewal.getByRole("button", { name: "Prepare updated terms" }).press("Enter");
+    await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).id).toMatch(/^renew-/);
+    const renewalQuote = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    expect(renewalQuote.body).toContain("Monitoring (2026-12, UTC)");
+    expect((await post({ action: "send", id: renewalQuote.id, approved: true })).status).toBe(200);
+    await appendReply("<renewal@example.net>", `I accept quote ${renewalQuote.id}`);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await renewal.getByLabel("The buyer accepted these updated terms for this order.").check();
+    await renewal.getByRole("button", { name: "Record renewed agreement" }).click();
+    await expect.poll(async () => (await buyer.order({ leadId: lead.id, orderId: second.id })).renewals).toMatchObject([
+      { agreementText: priorOrder.agreement.text, replyId: "<renewal@example.net>" },
+    ]);
+    await expect(buyer.order({ leadId: lead.id, orderId: second.id })).resolves.toMatchObject({
+      agreement: { status: "revised", text: oldTerms }, acceptance: priorOrder.acceptance, state: "delivered",
+    });
+    expect(salesOrderHistory()).toHaveLength(2);
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
       evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
