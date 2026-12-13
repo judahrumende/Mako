@@ -173,9 +173,11 @@ it.each(["fleet", "Chief"])("respects a %s pause when recovering a project key f
       reserved: 0, actual: null, recovered: false }],
   }));
   const keys: (string | null)[] = [];
+  let pauseDuringLookup = false;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     keys.push(new Headers(init?.headers).get("x-api-key"));
     expect(String(input)).toBe("https://backend.composio.dev/api/v3.1/logs/tool_execution/log_read");
+    if (pauseDuringLookup) await pause(true);
     return Response.json({ id: "log_read", timestamp: new Date(now).toISOString(), type: "tool.execution",
       status: "success", metadata: { credential_source: "instant_account", session_id: sessionId, instant_charge: "0" } });
   });
@@ -186,11 +188,17 @@ it.each(["fleet", "Chief"])("respects a %s pause when recovering a project key f
   expect(keys).toEqual([]);
   expect(savedKey()).toBe("original");
   await pause(false);
+  pauseDuringLookup = true;
+  await expect(recover()).rejects.toMatchObject({ status: 403 });
+  expect(keys).toEqual(["replacement"]);
+  expect(savedKey()).toBe("original");
+  pauseDuringLookup = false;
+  await pause(false);
   await expect(recover()).resolves.toMatchObject({ allowanceMills: 0, reservedMills: 0, unreportedReadCalls: 1 });
   expect(savedKey()).toBe("replacement");
   await pause(true);
   await expect(salesService({ action: "reconcile-inbox-cost" })).resolves.toMatchObject({ unreportedReadCalls: 0 });
-  expect(keys).toEqual(["replacement", "replacement"]);
+  expect(keys).toEqual(["replacement", "replacement", "replacement"]);
 });
 
 it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {
