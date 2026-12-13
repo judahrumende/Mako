@@ -46,19 +46,22 @@ try {
         trigger.click();
         return node.getAnimations({ subtree: true }).find(a => a.transitionProperty === "grid-template-rows");
       };
+      const closed = node.offsetHeight;
       const expand = toggle();
       if (!expand) return [];
       await expand.finished;
+      const opened = node.offsetHeight;
       const collapse = toggle();
       if (!collapse) return [];
-      collapse.pause();
-      collapse.currentTime = 80;
+      while (node.offsetHeight === opened && collapse.playState === "running") {
+        await new Promise(requestAnimationFrame);
+      }
       const before = node.offsetHeight;
       const reverse = toggle();
       const after = node.offsetHeight;
       await reverse?.finished;
       return [expand.effect.getTiming().duration, collapse.effect.getTiming().duration,
-        Math.abs(before - after) <= 1, node.open, node.offsetHeight > before, document.activeElement === trigger];
+        Math.abs(before - after) <= 1, node.open, closed < before && before < opened, document.activeElement === trigger];
     });
     assert.deepEqual(durations, [200, 160, true, true, true, true]);
     await page.emulateMedia({ reducedMotion: "reduce" });

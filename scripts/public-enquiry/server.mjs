@@ -31,11 +31,11 @@ const page = `<!doctype html>
 <thead><tr><th>SKU</th><th>Before</th><th>After</th></tr></thead><tbody>${rows}</tbody></table>
 <h2>How it works</h2>
 <p>Request a quote, check the terms and agree separately. We check both files before invoicing and deliver a JSON report after payment clears.</p>
-<details><summary>What files can I send?</summary><p>Two approved CSV files for one supplier. Share them only through secure intake, never on this form.</p></details>
-<details><summary>Does a request place an order?</summary><p>No. This preview sends no email and takes no payment.</p></details>
-<details><summary>Price and terms</summary>
+<details><summary>What files can I send?</summary><div><div><p>Two approved CSV files for one supplier. Share them only through secure intake, never on this form.</p></div></div></details>
+<details><summary>Does a request place an order?</summary><div><div><p>No. This preview sends no email and takes no payment.</p></div></div></details>
+<details><summary>Price and terms</summary><div><div>
 ${offer.text.split("\n").map(line => `<p>${line}</p>`).join("")}
-</details>
+</div></div></details>
 <h2 id="quote">Request a quote</h2>
 <form method="post" action="/enquiries" autocomplete="off">
 <input type="hidden" name="revision" value="${offer.revision}">
