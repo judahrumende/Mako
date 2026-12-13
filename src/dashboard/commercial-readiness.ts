@@ -2,7 +2,8 @@ import { financeReadSchema } from "../finance-read-schema.js";
 import { readFinanceDatabase, readFinanceOverview } from "../manual-finance.js";
 import { operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
-import { agentPauses, fleetPaused } from "../state/fleet-state.js";
+import { fleetPaused } from "../state/fleet-state.js";
+import { JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { remainingMonthlyAllowance, usageToReview } from "../state/provider-usage.js";
 import { monthlyCommitments } from "../state/provider-commitments.js";
@@ -281,7 +282,7 @@ function chiefDispatch(chief: ChiefStatus, now: number) {
   if (chief !== "configured") return local("Chief", chief === "unavailable" ? undefined : "Set up a Chief first.",
     "Review Chief setup", chief === "missing" ? "/agents/new" : "/agents", now);
   if (fleetPaused()) return local("Fleet", "The fleet is paused.", "Review fleet pause", "/workspace", now);
-  return local("Chief", observe(() => readAgentSnapshot(chiefId, db => agentPauses(db).agent ? "The Chief is paused." : null)),
+  return local("Chief", observe(() => readAgentSnapshot(chiefId, db => new JobStore(db, false).pauseReason() ? "The Chief is paused." : null)),
     "Review Chief pause", "/agents/chief-of-staff", now);
 }
 
