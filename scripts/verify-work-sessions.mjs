@@ -45,12 +45,13 @@ try {
   const { stateFile, agentDirectory } = await import("../src/local-config.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
   const { SCHEMA_VERSION } = await import("../src/state/schema.ts");
-  const { upgradeExistingAgents } = await import("../src/state/agent-snapshot.ts");
+  const { agentSchemaVersion } = await import("../src/state/database.ts");
+  const { readAgentSnapshot, upgradeExistingAgents } = await import("../src/state/agent-snapshot.ts");
   const legacyChat = crypto.randomUUID(), legacyMessage = crypto.randomUUID();
   const legacy = new Database(stateFile(agentDirectory("legacy")));
   try {
     legacy.exec(`DROP TABLE chief_messages;
-    DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};
+    DELETE FROM schema_version WHERE version>=12;
     CREATE TABLE chief_messages (
       id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, text TEXT NOT NULL, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL,
       dispatchError TEXT, modelSelection TEXT
@@ -61,7 +62,8 @@ try {
       .run(legacyMessage, legacyChat, "Research historic account activity.", "Original saved prompt", now);
     new JobStore(legacy, false).enqueueOnce(`worker-chat-${legacyMessage}`, "Original saved prompt", "Original saved answer");
   } finally { legacy.close(); }
-  upgradeExistingAgents();
+  assert.deepEqual(upgradeExistingAgents(), []);
+  assert.equal(readAgentSnapshot("legacy", agentSchemaVersion), SCHEMA_VERSION);
   const legacyPath = `/api/agents/legacy/conversations/${legacyChat}`;
   const migrated = await read(legacyPath);
   assert.equal(migrated.id, legacyChat);
