@@ -203,7 +203,6 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
   const { currency, contract } = order;
   const files = supplierFiles(input);
   const { fingerprint, artifact } = compareOrderExports(files, currency, contract);
-  if (Buffer.byteLength(artifact) > 64 * 1024) throw new Error("The corrected report exceeds 64 KiB.");
   return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, sourceDigest: files.sourceDigest,
     evidence: salesText(input.evidence, "buyer correction evidence", 1200), contract });
 }
@@ -224,6 +223,9 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   const files = supplierFiles(input);
   const { before, after, fingerprint } = compareOrderExports(files, currency, contract);
   const history = salesLead(id).orderHistory;
+  if (!contract && !history.some(order => order.replyId === replyId && !order.contractJson)) {
+    throw new Error("Identify the agreed supplier, price unit and currency for both exports before invoicing.");
+  }
   const priorFingerprints = new Map<string, string>();
   for (const prior of history) {
     if (prior.issuedAt !== null && prior.inputFingerprint === null) {
