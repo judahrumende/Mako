@@ -48,7 +48,7 @@ try {
   await panel.getByLabel("Create or update").selectOption({ index: 1 });
   await panel.getByLabel("Opportunity name").fill("March audit");
   const save = panel.getByRole("button", { name: "Save opportunity" });
-  async function delaySave() {
+  async function delaySave(submit = () => save.click()) {
     const submitted = page.waitForRequest(request => request.method() === "POST" && request.url() === `${origin}/api/sales`);
     const release = Promise.withResolvers();
     await page.route("**/api/sales", async route => {
@@ -56,7 +56,7 @@ try {
       await release.promise;
       await route.fulfill({ response });
     }, { times: 1 });
-    await save.click();
+    await submit();
     await submitted;
     return async () => {
       release.resolve();
@@ -144,11 +144,24 @@ try {
     const oldDraft = defaultSalesDraft(a);
     db.prepare("UPDATE sales_messages SET body='Legacy quote' WHERE id=?").run(oldDraft.id);
     await page.goto(`${origin}/work?view=sales&lead=${a}`);
-    await panel.getByRole("button", { name: "Replace outdated draft" }).press("Enter");
+    const replace = panel.getByRole("button", { name: "Replace outdated draft" });
+    await replace.press("Enter");
     const replacement = panel.getByText(/Terms revision/);
     await replacement.waitFor();
     assert.ok(await replacement.evaluate(node => node === document.activeElement), "Focus the replacement terms");
     assert.equal(await panel.getByText("Legacy quote").count(), 0);
+    db.prepare("UPDATE sales_messages SET body='Legacy quote' WHERE leadId=? AND state='draft'").run(a);
+    await page.reload();
+    await toggle.press("Enter");
+    await panel.getByText("Record opportunity", { exact: true }).press("Enter");
+    const finishReplacement = await delaySave(() => replace.press("Enter"));
+    assert.ok(await replace.isDisabled());
+    const opportunity = panel.getByLabel("Opportunity name");
+    await opportunity.fill("Next audit");
+    await finishReplacement();
+    await replacement.waitFor();
+    assert.ok(await opportunity.evaluate(node => node === document.activeElement));
+    assert.equal(await opportunity.inputValue(), "Next audit");
     db.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(acceptance.orderId);
     await page.goto(`${origin}/work?view=sales&lead=${b}`);
     const prepare = other.getByRole("button", { name: "Prepare updated terms" });

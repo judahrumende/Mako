@@ -65,8 +65,8 @@ async function perform(control, action, refresh) {
   } else control.disabled = true;
   $("sales-status").textContent = "Working…";
   try {
-    await action();
-    if (refresh) await refresh(control);
+    const result = await action();
+    if (refresh) await refresh(control, result);
     else await load();
     $("sales-status").textContent = "Saved.";
   } catch (error) {
@@ -595,7 +595,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
       action("Prepare AUD price list offer", { action: "draft", id: lead.id, currency: "AUD" }));
   }
-  for (const message of lead.messages) {
+  function messagePanel(message) {
     const item = el("div", "sales-message ws-stack-small",
       inline(grow(el("strong", "", message.subject)), message.state === "sending" ? status("Unconfirmed", "waiting") : status(message.state)),
       el("p", "sales-message-text", message.body));
@@ -613,8 +613,18 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
     if (message.staleOffer && allowed) {
+      const replace = () => post({ action: "replace-draft", id: lead.id, draftId: message.id });
+      const showReplacement = (control, { id, body }) => {
+        const replacement = messagePanel({ ...message, id, body, staleOffer: false });
+        const restoreFocus = document.activeElement === control;
+        item.replaceWith(replacement);
+        if (!restoreFocus) return;
+        const terms = replacement.querySelector(".sales-message-text");
+        terms.tabIndex = -1;
+        terms.focus();
+      };
       item.append(el("p", "ws-meta", "These terms are out of date. Review and approve the replacement before sending."),
-        action("Replace outdated draft", { action: "replace-draft", id: lead.id, draftId: message.id }));
+        button("Replace outdated draft", event => perform(event.currentTarget, replace, showReplacement), "quiet"));
     } else if (message.state === "draft" && message.kind === "quote" && message.orderId &&
         !history.some(order => order.renewalQuoteId === message.id)) {
       item.append(el("p", "ws-meta", "These terms are no longer current."));
@@ -634,8 +644,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       item.append(el("p", "ws-meta", "Check your sent mail. Archipelago will not automatically resend an unconfirmed message."));
       if (connected) item.append(action("Check sent mail", { action: "check-sent", id: message.id }));
     }
-    body.append(item);
+    return item;
   }
+  for (const message of lead.messages) body.append(messagePanel(message));
   for (const reply of lead.replies) {
     body.append(el("div", "sales-message ws-stack-small", el("strong", "", `Reply · ${localTime(reply.receivedAt)}`),
       el("p", "sales-message-text", reply.text)));
