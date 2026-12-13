@@ -46,6 +46,7 @@ for (const engine of [chromium, webkit]) {
     for (const [theme, profit, contribution] of [["light", 2800, 3200], ["dark", -1800, -1400]]) {
       await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
       await page.goto(`${origin}/workspace`);
+      await page.getByText("Confirmed model charges after credits.", { exact: true }).waitFor();
       const amount = cents => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", currencyDisplay: "code" }).format(cents / 100);
       await page.getByRole("img", { name: amount(profit), exact: true }).first().waitFor();
       await page.getByText("Cost details", { exact: true }).press("Enter");
@@ -65,6 +66,10 @@ for (const engine of [chromium, webkit]) {
       assert.doesNotMatch(text, /private-transfer|private-buyer/);
       const report = JSON.parse(text);
       assert.equal(report.results.profitCents, profit);
+      assert.equal(report.results.thirtyDayProfitCents, null);
+      assert.equal(report.providerExpenses.pending, false);
+      assert.equal(report.providerExpenses.reservedMills, 0);
+      assert.deepEqual(report.providerExpenses.unmatchedReservations, []);
       assert.equal(report.results.orders[0].contributionCents, contribution);
       assert.equal(report.capitalCents, 10000);
       if (theme === "light") withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));

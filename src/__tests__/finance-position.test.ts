@@ -167,13 +167,35 @@ it("rejects aggregate substitutions and corrects a net charge once after restart
   await stopDashboard();
   await startDashboard();
   expect((await position()).results.profitCents).toBeNull();
-  review(120);
-  review(120);
+  const origin = new URL(url).origin;
+  const adjust = () => fetch(`${origin}/api/growth`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "reconcile", approved: true, evidence: "Net statement", usdRateCents: 150,
+      cashExpensesCents: 120, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 }) });
+  expect((await Promise.all([adjust(), adjust()])).map(response => response.status)).toEqual([200, 200]);
+  expect((await position()).results.profitCents).toBeNull();
   expect(() => allocate(150)).toThrow();
   allocate(120);
   allocate(120);
+  review(120);
   expect((await position()).results).toMatchObject({ profitCents: 4880, orders: [{ contributionCents: 4880 }],
     corrections: [{ previousCents: 150, previousTarget: "AP1" }] });
+});
+
+it("keeps separate fractional charges and never substitutes an unrelated receipt", async () => {
+  const { allocate, review } = await chargedOrder(agent, 1);
+  const usage = new Database(stateFile(agentDirectory(agent)));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
+      VALUES ('second',?,'agent_turn','fixture','actual',1)`).run(new Date().toISOString());
+  } finally { usage.close(); }
+  review(2);
+  allocate(1);
+  allocate(1, "shared", "other");
+  expect((await position()).results.profitCents).toBeNull();
+  review(3);
+  allocate(1, "shared", `provider:${agent}:second`);
+  expect(await position()).toMatchObject({ providerExpenses: { audCents: 2 },
+    results: { profitCents: 4997, orders: [{ contributionCents: 4999 }] } });
 });
 
 it.each([[0, 0], [1, 1], [10_000_000, 2]])("rounds %i net nanos up once per charge", async (nanos, cents) => {
