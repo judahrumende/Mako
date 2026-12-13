@@ -436,7 +436,9 @@ describe("OnlinePay checkout", () => {
       }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/threads/thread")) {
         return Promise.resolve(Response.json({ id: "thread", messages: [
-          { payload: { headers: [{ name: "Message-ID", value: "<sent-quote@example.net>" }] } },
+          { id: "sent-quote", internalDate: String(Date.now()), payload: {
+            headers: [{ name: "From", value: "sales@example.net" }, { name: "Message-ID", value: "<sent-quote@example.net>" }],
+          } },
         ] }));
       }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {
