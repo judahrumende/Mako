@@ -14,6 +14,8 @@ import { ProviderUsageLedger, remainingMonthlyAllowance } from "../state/provide
 import { fleetCopyMarker, fleetPaused } from "../state/fleet-state.js";
 import { connectivity } from "../state/connectivity.js";
 import { activeMandate } from "../operating-mandate.js";
+import { demandReads, demandStore } from "../sales-demand.js";
+import { readSales, withSales } from "../sales-store.js";
 
 const chief = "chief-of-staff";
 
@@ -66,6 +68,12 @@ function validPlan(plan: unknown): plan is CommercialObjective {
     Number.isSafeInteger(plan.maxCostUsdNanos) && plan.maxCostUsdNanos >= 0;
 }
 
+function insertObjective(db: Database.Database, plan: CommercialObjective) {
+  db.prepare(`INSERT INTO commercial_objectives
+    (id,evidenceJobId,expectedOutcome,priority,deadline,maxCostUsdNanos,nextAction,stopCondition)
+    VALUES (@id,@evidenceJobId,@expectedOutcome,@priority,@deadline,@maxCostUsdNanos,@nextAction,@stopCondition)`).run(plan);
+}
+
 export function recordObjective(plan: unknown) {
   if (!validPlan(plan)) throw new ObjectiveError("Invalid commercial objective.");
   change(db => {
@@ -78,9 +86,45 @@ export function recordObjective(plan: unknown) {
       }
       return;
     }
-    db.prepare(`INSERT INTO commercial_objectives
-      (id,evidenceJobId,expectedOutcome,priority,deadline,maxCostUsdNanos,nextAction,stopCondition)
-      VALUES (@id,@evidenceJobId,@expectedOutcome,@priority,@deadline,@maxCostUsdNanos,@nextAction,@stopCondition)`).run(plan);
+    insertObjective(db, plan);
+  });
+}
+
+type Experiment = NonNullable<ReturnType<ReturnType<typeof demandReads>["current"]>>;
+
+export function planExperimentReview(test: Experiment | null) {
+  if (!test || test.blocker) return;
+  const observation = test.observations.find(row => row.kind !== "research");
+  if (!observation && !test.accepted) return;
+  const id = `experiment-${test.id}`;
+  const exists = (db: Database.Database) => db.prepare("SELECT 1 FROM commercial_objectives WHERE id=?").get(id);
+  if (readAgentSnapshot(chief, exists)) return;
+  const linked = withSales(db => db.transaction(() => {
+    const store = demandStore(db);
+    const current = store.current();
+    if (!current || current.blocker || current.id !== test.id ||
+        observation && !current.observations.some(row => row.id === observation.id)) return false;
+    store.linkJob(`objective-${id}`, observation?.leadId ?? null);
+    return true;
+  }).immediate());
+  if (!linked) return;
+  change((db, config) => {
+    if (exists(db)) return;
+    const outcome = observation?.kind ?? "acceptance";
+    const evidenceJobId = new JobStore(db, false).enqueueOnce(`sales-${id}`, `Demand test ${test.id} evidence`, [
+      `${test.market}, ${test.channel}, ${test.offerVersion} audit. ${test.hypothesis}`,
+      `${test.conversations} conversations, ${test.offers} offers, ${test.accepted} acceptances. No payment inferred.`,
+      observation ? `${outcome} ${observation.id} for ${observation.leadId ?? observation.sourceUrl}: ${observation.evidence}` : "",
+    ].join("\n"));
+    const budget = approvedModelSpending(config).monetary;
+    insertObjective(db, {
+      id, evidenceJobId, priority: 1, deadline: test.startedAt + 14 * 86_400_000,
+      maxCostUsdNanos: test.lossLimitCents && budget?.provider === "openai" && budget.automatic
+        ? Math.min(1_000_000, budget.budget.maxRequestNanos) : 0,
+      nextAction: `Review the ${outcome} in demand test ${test.id}`,
+      expectedOutcome: "Recommend one measurable change to the current offer or explain why to stop.",
+      stopCondition: "One draft only. Stop on closure, insufficient evidence or exhausted limits. No contact or new test.",
+    });
   });
 }
 
@@ -127,6 +171,10 @@ export function queuedReviewFunding(db: Database.Database, config: LoadedAgentCo
 function eligibility(db: Database.Database, plan: Objective, available: ReturnType<typeof allowance>) {
   if (plan.status !== "active") return plan.status;
   if (Date.now() >= plan.deadline) return "expired";
+  if (plan.evidenceJobId === `sales-${plan.id}` && plan.id.startsWith("experiment-")) {
+    const current = readSales(db => demandReads(db).current());
+    if (!current || `experiment-${current.id}` !== plan.id || current.blocker) return "The experiment ended or was replaced.";
+  }
   if (typeof available === "string") return available;
   const ceiling = Math.min(plan.maxCostUsdNanos, available.ceiling);
   const prompt = plan.jobId ? new JobStore(db, false).get(plan.jobId)?.prompt : [
@@ -261,7 +309,7 @@ export function chiefWork() {
       return { ...info, status: dispatchWait(config) ?? job.error ?? "Queued" };
     }
     if (job.state === "running") return { ...info, status: executionStatus(job) === "fresh" ? "Working" : "Execution unconfirmed" };
-    if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner" };
+    if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner", finished: true };
     if (job.state === "needs_review") return { ...info, status: job.error ?? "Outcome unconfirmed. Review this Job before continuing." };
     return { ...info, status: job.state === "failed" ? job.error ?? "Job failed" : "Completed",
       outcome: job.output?.slice(0, 400), finished: true };

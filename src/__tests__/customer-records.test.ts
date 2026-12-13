@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
+import { dispatchQueue } from "../supervisor.js";
 import { work } from "../agent/worker.js";
 import { withFinance } from "../manual-finance.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
-import { salesService } from "../dashboard/sales-service.js";
+import { salesService, salesTick } from "../dashboard/sales-service.js";
+import { chiefWork } from "../commerce/objectives.js";
+import { recordBusinessInbound, restartSalesDemandTest, saveSalesSearch } from "../sales.js";
 import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
@@ -35,6 +38,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
 });
@@ -417,6 +421,54 @@ async function issue(name: string) {
     key: { leadId: lead.id, orderId: order.orderId }, fingerprint: order.inputFingerprint };
 }
 
+it("reviews the exact invoiced buyer reply beyond the prospect shortlist once and without tools", async () => {
+  const chief = "chief-of-staff";
+  const { key, actor } = await issue("specific");
+  for (let i = 0; i < 6; i++) buyer(`other${i}`, false);
+  setUnattended(agentDirectory(chief), {
+    dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 20_000_000,
+  });
+  const message = { id: "specific-question", threadId: "thread-specific", from: actor.email,
+    subject: "After invoice", text: "Is SKU-9001 included?", receivedAt: Date.now() };
+  recordBusinessInbound("sales@example.net", message);
+  recordBusinessInbound("sales@example.net", message);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  expect((await dispatchQueue([chief], "supervisor")).ids).toEqual([chief]);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:4174");
+  const requests: object[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    return Response.json({ id: "review", model: "z-ai/glm-5.3-flash",
+      usage: { prompt_tokens: 40, completion_tokens: 10, cost: 0.000001 },
+      choices: [{ finish_reason: "stop", message: { content: "Draft: Please confirm the SKU." } }] });
+  });
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded" });
+  expect(JSON.stringify(requests)).toContain(message.text);
+  expect(requests[0]).not.toHaveProperty("tools");
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(requests).toHaveLength(1);
+  expect(chiefWork()?.outcome).toContain("confirm the SKU");
+  expect(salesLead(key.leadId).messages.filter(row => row.state === "sent")).toHaveLength(1);
+});
+
+it("reviews the paid artifact and correction evidence without claiming delivery or sending a correction", async () => {
+  const { key } = await issue("review");
+  const reports = orderOperations("chief-of-staff");
+  const order = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  recordGrowthReview();
+  expect(chiefWork()).toMatchObject({ finished: true, outcome: expect.stringContaining("matches the approved comparison") });
+  expect(chiefWork()?.outcome).toContain("No delivery receipt");
+  await reports.prepareDelivery(key.orderId);
+  await reports.recordDelivery(key.orderId, "receipt");
+  await salesService({ action: "record-outcome", id: key.leadId, orderId: key.orderId, approved: true,
+    requestId: "price", kind: "correction", evidence: "Unit price on row 3 is wrong", minutes: 2 });
+  recordGrowthReview();
+  expect(chiefWork()?.outcome).toContain("Unit price on row 3 is wrong");
+  expect(chiefWork()?.outcome).toContain(order.invoiceId);
+  expect(chiefWork()?.outcome).toContain("No message was sent");
+  expect(salesLead(key.leadId).messages.filter(row => row.state === "sent")).toHaveLength(1);
+});
+
 it("counts two linked contacts and one independent buyer as two customers after delivery acceptance", async () => {
   const first = await issue("first");
   const linked = await issue("linked");
@@ -450,6 +502,20 @@ it("counts two linked contacts and one independent buyer as two customers after 
   expect(workspaceJob("chief-of-staff", reminders()[0].id)).toMatchObject({
     output: expect.stringContaining("No message was sent"), attempts: [],
   });
+  expect(chiefWork()?.outcome).toContain("Draft");
+  expect(chiefWork()?.outcome).toContain(reminder.nextUpdateOn);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  saveSalesSearch({ key: "fixture", market: "Australia", enabled: true });
+  restartSalesDemandTest({ hypothesis: "Explore public sources", approved: true });
+  let searches = 0;
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (new URL(url).hostname !== "api.search.brave.com") throw new Error("No live calls");
+    searches++;
+    return Response.json({ web: { results: [] } });
+  });
+  await salesTick();
+  await salesTick();
+  expect(searches).toBe(1);
   expect(() => customerRecords({ ...first.actor, email: independent.actor.email }).withdrawPermission()).toThrow("Record unavailable");
   expect(growthService()).toMatchObject({ dueFollowUps: 1 });
   customerRecords(first.actor).withdrawPermission();

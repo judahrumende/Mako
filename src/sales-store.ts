@@ -48,6 +48,7 @@ export type SalesOutcome = {
 };
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+export const incomingReview = "Review incoming sales mail for ";
 export const salesOffer = {
   amountAud: "299.00",
   amountCents: 29_900,

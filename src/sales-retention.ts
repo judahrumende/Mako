@@ -4,7 +4,7 @@ import { assertSalesLease, withWorkerLock, type SalesLease } from "./dispatch-lo
 import { agentDirectory } from "./fleet-paths.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { demandStore } from "./sales-demand.js";
-import { digest, requireLead, withSales, type Reply } from "./sales-store.js";
+import { digest, incomingReview, requireLead, withSales, type Reply } from "./sales-store.js";
 
 export function commercialMailAddressKey(email: string) {
   const [local, domain] = email.toLowerCase().split("@");
@@ -140,8 +140,9 @@ function chiefExists() {
 function hasChiefCopies(id: string) {
   return chiefExists() && readAgentSnapshot(chief, db => Boolean(db.prepare(`
     SELECT 1 FROM tool_calls WHERE (name IN ('sales_list','sales_opportunities') AND instr(result,?)>0)
-      OR (name='draft_sales_message' AND instr(arguments,?)>0) LIMIT 1
-  `).get(id, id)));
+      OR (name='draft_sales_message' AND instr(arguments,?)>0)
+    UNION ALL SELECT 1 FROM agent_jobs WHERE trigger='message' AND prompt=? AND attempts>0 LIMIT 1
+  `).get(id, id, incomingReview + id)));
 }
 
 function inventory(db: Database.Database, id: string) {

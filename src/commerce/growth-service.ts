@@ -13,7 +13,7 @@ import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchSta
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
-import { JobStore } from "../state/jobs.js";
+import { JobStore, jobResolvedByOwner } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 
 const chief = "chief-of-staff";
@@ -110,22 +110,25 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   });
   const corrections = orders.filter(order => order.paid && latestCorrection.get(order.id)?.kind === "correction");
   const followUps = [
-    ...corrections.map(order => ({
-      key: `followup-correction-${latestCorrection.get(order.id)?.id}`,
-      action: `Review correction for ${order.invoiceId}`,
-      reason: "The buyer reported a problem with a paid order. Check the approved files before preparing a correction.",
-    })),
+    ...corrections.map(order => {
+      const correction = latestCorrection.get(order.id);
+      return {
+        key: `followup-support-${order.invoiceId}-${correction?.id}`,
+        action: `Review correction for ${order.invoiceId}`,
+        output: `Draft for Owner review: “Thank you for flagging a possible error in ${order.invoiceId}. Could you confirm the affected SKU and unit so we can compare the approved exports?” No message was sent. Buyer report (unverified): ${correction?.evidence}`,
+      };
+    }),
     ...orders.filter(order => order.paid && !order.deliveryReceipt).map(order => ({
-      key: `followup-delivery-${order.invoiceId}`,
+      key: `followup-report-${order.invoiceId}`,
       action: `Check delivery for ${order.invoiceId}`,
-      reason: "Payment is recorded but delivery is not confirmed. Verify the report and settlement before delivery.",
+      order,
     })),
     ...dueFollowUps.map(order => {
       const date = latestOutcomes.get(order.id)?.nextUpdateOn;
       return {
-        key: `followup-update-${order.invoiceId}-${date}`,
+        key: `followup-reminder-${order.invoiceId}-${date}`,
         action: `Buyer update for ${order.invoiceId}`,
-        reason: `The buyer requested an update for ${date}. Check permission and the latest supplier files before preparing a new offer.`,
+        output: `Draft for Owner review: “Here is your requested ${date} reminder about ${order.invoiceId}. Would you like another comparison? We would need two fresh approved exports.” No message was sent. Permission must still be valid at send time.`,
       };
     }),
   ];
@@ -331,17 +334,42 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
   ].join("\n\n");
 }
 
+function deliveryReview(jobs: JobStore, order: Report) {
+  const db = new Database(path.join(agentDirectory(chief), "bank-orders.db"), { readonly: true, fileMustExist: true });
+  try {
+    const saved = db.prepare<[string, string], { jobId: string | null; catalogArtifact: string | null; artifact: string | null }>(
+      "SELECT jobId,catalogArtifact,artifact FROM bank_report_orders WHERE id=? AND invoiceId=? AND deliveryReceipt IS NULL")
+      .get(order.id, order.invoiceId);
+    if (!saved) return;
+    const job = saved.jobId && jobs.get(saved.jobId);
+    const verified = job && job.state === "succeeded" && !jobResolvedByOwner(job) && saved.catalogArtifact &&
+      job.output === saved.catalogArtifact && (saved.artifact === null || saved.artifact === saved.catalogArtifact);
+    return verified
+      ? `Paid report ${order.invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. No message was sent.`
+      : `Delivery blocked for ${order.invoiceId}. No successful report matching the approved comparison. No message was sent.`;
+  } finally { db.close(); }
+}
+
 export function recordGrowthReview(snapshot = growthSnapshot()) {
+  let reviewed = false;
   if (snapshot.followUps.length) {
     requireChiefDispatch();
     const next = readAgentSnapshot(chief, db => {
       const jobs = new JobStore(db, false);
       if (jobs.pauseReason() || jobs.reviews().length) return;
-      return snapshot.followUps.find(item => !jobs.get(`sales-${digest(item.key)}`));
+      for (const item of snapshot.followUps) {
+        const output = "order" in item ? deliveryReview(jobs, item.order) : item.output;
+        if (!output) continue;
+        const key = `${item.key}-${digest(output)}`;
+        if (!jobs.get(`sales-${digest(key)}`)) return { key, action: item.action, output };
+      }
     });
-    if (next) queueSalesReview(next.key, next.action, `${next.reason} No message was sent.`);
+    if (next) {
+      queueSalesReview(next.key, next.action, next.output);
+      reviewed = true;
+    }
   }
-  if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return;
+  if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return reviewed;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({
     orders: snapshot.orders,
@@ -349,6 +377,7 @@ export function recordGrowthReview(snapshot = growthSnapshot()) {
     output,
   })).digest("hex");
   queueSalesReview(`growth-${key}`, growthReviewPrompt, output);
+  return reviewed;
 }
 
 export function growthService(payload?: unknown) {

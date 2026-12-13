@@ -13,11 +13,12 @@ import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.
 import { pauseFleet } from "../state/fleet-state.js";
 import { connectivity, continueOnline, observePath } from "../state/connectivity.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import { readFinanceOverview, withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
 import { agentIds } from "../fleet-paths.js";
-import { queueSalesReview, restartSalesDemandTest, saveSalesSearch } from "../sales.js";
-import { salesTick } from "../dashboard/sales-service.js";
+import { addSalesLead, queueSalesReview, recordBusinessInbound, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import { salesService, salesTick } from "../dashboard/sales-service.js";
 import { digest } from "../sales-store.js";
 import { chromium, webkit } from "playwright";
 
@@ -65,6 +66,90 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+it("keeps two rapid alias enquiries separate and protects the Chief's derived copies", async () => {
+  const inbox = "sales@example.org";
+  const first = { id: "alpha-01", threadId: "alpha", from: "alpha+service@example.org", subject: "Current prices",
+    text: "When is the next comparison?", receivedAt: Date.now() };
+  const second = { ...first, id: "alpha-02", subject: "New prices", text: "Do I need fresh exports?", receivedAt: first.receivedAt + 1 };
+  for (const message of [first, second, first]) recordBusinessInbound(inbox, message);
+  const [lead] = salesLeads();
+  expect(salesLeads()).toHaveLength(1);
+  for (const [message, other] of [[first, second], [second, first]]) {
+    expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+    const jobId = `sales-${digest(`enquiry-${message.id}`)}`;
+    expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+    const sent = JSON.stringify(requests.at(-1));
+    expect(sent).toContain(message.text);
+    expect(sent).toContain(message.subject);
+    expect(sent).toContain(message.id);
+    expect(sent).not.toContain(other.text);
+    expect(sent).not.toContain(first.from);
+    expect(workspaceJob(chief, jobId)?.prompt).not.toContain(message.text);
+  }
+  expect(requests).toHaveLength(2);
+  await salesService({ action: "decline", id: lead.id });
+  await expect(salesService({ action: "preview-retention", id: lead.id })).resolves.toMatchObject({ status: "blocked", reason: "linked-records" });
+});
+
+it("never discloses a removed enquiry queued before deletion", async () => {
+  const message = { id: "remove", threadId: "removed", from: "alpha@example.org", subject: "Delete", text: "Private canary", receivedAt: Date.now() };
+  recordBusinessInbound("sales@example.org", message);
+  const [{ id }] = salesLeads();
+  await salesService({ action: "decline", id });
+  const preview = await salesService({ action: "preview-retention", id });
+  if (!preview || typeof preview !== "object" || !("revision" in preview)) throw new Error("Expected removal preview");
+  await salesService({ action: "remove-records", id, revision: preview.revision, approved: true });
+  expect(await work(chief, true)).toMatchObject({ state: "failed" });
+  expect(chiefWork()?.status).toContain("unavailable");
+  expect(requests).toHaveLength(0);
+  expect(JSON.stringify(workspaceJob(chief, `sales-${digest("enquiry-remove")}`))).not.toContain(message.text);
+});
+
+async function experimentOutcome() {
+  const { lead } = addSalesLead({ organization: "Fixture", sourceUrl: "https://fixture.example.org", evidence: "Buyer referral" });
+  restartSalesDemandTest({ hypothesis: "Compare supplier audit scope", approved: true });
+  await salesTick();
+  expect(commercialObjectives()).toHaveLength(0);
+  const observation = { action: "record-demand-evidence", approved: true, kind: "loss", leadId: lead.id,
+    evidence: "The audit missed their currency" };
+  await salesService(observation);
+  await Promise.all([salesTick(), salesTick()]);
+  return observation;
+}
+
+it("turns a real loss into one bounded review across concurrent ticks and restart", async () => {
+  const observation = await experimentOutcome();
+  const objectives = commercialObjectives();
+  expect(objectives).toHaveLength(1);
+  const [review] = objectives;
+  expect(review).toMatchObject({ jobId: null, nextAction: expect.stringContaining("loss"), maxCostUsdNanos: 1_000_000 });
+  expect(workspaceJob(chief, review.evidenceJobId)?.output).toContain(observation.evidence);
+  const memory = vi.spyOn(os, "freemem").mockReturnValue(16 * 1024 ** 2);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  expect(chiefWork()?.status).toContain("memory");
+  memory.mockReturnValue(2 ** 31);
+  await Promise.all([dispatchQueue([chief], "dashboard"), dispatchQueue([chief], "supervisor")]);
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId: `objective-${review.id}` });
+  expect(JSON.stringify(requests)).toContain(observation.evidence);
+  expect(requests[0]).not.toHaveProperty("tools");
+  await salesService({ ...observation, evidence: "Further evidence from the same test" });
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { salesTick } from "./src/dashboard/sales-service.ts"; await salesTick();`]);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  expect(commercialObjectives()).toHaveLength(1);
+  expect(requests).toHaveLength(1);
+  expect(chiefWork()).toMatchObject({ finished: true, outcome: "Demand remains unverified." });
+});
+
+it("stops an admitted experiment review when the test closes before dispatch", async () => {
+  await experimentOutcome();
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+  await salesService({ action: "close-demand-test", evidence: "Owner stopped the experiment", approved: true });
+  expect(await work(chief, true)).toMatchObject({ state: "failed" });
+  expect(chiefWork()?.status).toContain("experiment");
+  expect(requests).toHaveLength(0);
+});
+
 it("chooses one affordable deadline across dispatchers, then continues without repeating work", async () => {
   recordObjective({ ...plan, id: "blocked", maxCostUsdNanos: 0, priority: 100 });
   recordObjective({ ...plan, id: "later", priority: 20, deadline: plan.deadline + 86_400_000 });
@@ -87,16 +172,24 @@ it("chooses one affordable deadline across dispatchers, then continues without r
 
 it("handles a customer reply and deadline before an older prospect, even after repeated ticks", async () => {
   queueSalesReview("qualified-prospect", "Prepare a prospect draft.");
-  queueSalesReview("reply-customer", "Review the reply.");
-  queueSalesReview("reply-customer", "Review the reply.");
+  const enquiry = { id: "customer", threadId: "buyer", from: "customer@example.org", subject: "Dates", text: "When?", receivedAt: Date.now() };
+  recordBusinessInbound("sales@example.org", enquiry);
+  recordBusinessInbound("sales@example.org", enquiry);
   recordObjective(plan);
   const tick = () => dispatchQueue([chief], "dashboard");
-  for (const jobId of [`sales-${digest("reply-customer")}`, "objective-buyer-test", `sales-${digest("qualified-prospect")}`]) {
+  for (const jobId of [`sales-${digest("enquiry-customer")}`, "objective-buyer-test", `sales-${digest("qualified-prospect")}`]) {
     expect((await tick()).ids).toEqual([chief]);
     expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
   }
   expect((await tick()).ids).toEqual([]);
   expect(requests).toHaveLength(3);
+});
+
+it("blocks an old unscoped sales review without asking the model to guess", async () => {
+  queueSalesReview("reply-legacy", "Review the latest sales reply.");
+  expect(await work(chief, true)).toMatchObject({ state: "failed" });
+  expect(chiefWork()?.status).toContain("unavailable");
+  expect(requests).toHaveLength(0);
 });
 
 it("does not ask for an OpenAI connection for a legacy Chief's queued reply", async () => {
@@ -181,8 +274,16 @@ it("keeps paused and stopped reviews out of competing ticks and never retries an
   expect(provider).toHaveBeenCalledTimes(2);
 });
 
-it("shows the deadline decision, blocker and committed outcome on Home without another model call", async () => {
+it.each(["Chief", "Owner"])("shows the deadline decision, blocker and %s outcome on Home without another model call", async actor => {
   recordObjective(plan);
+  if (actor === "Owner") {
+    const jobId = admitObjective(plan.id);
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ input_tokens: 40 }))
+      .mockRejectedValueOnce(new Error("Response lost"));
+    expect(await work(chief, true)).toMatchObject({ jobId, state: "needs_review" });
+    await agentOperation(chief, "review", { jobId, state: "succeeded" });
+  }
   pauseFleet(true);
   const server = createDashboardServer();
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -195,6 +296,13 @@ it("shows the deadline decision, blocker and committed outcome on Home without a
     await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
     await page.goto(origin);
     const choice = page.locator("#chief-work");
+    if (actor === "Owner") {
+      await choice.getByText("Resolved by Owner", { exact: true }).waitFor();
+      expect(await choice.innerText()).toContain("Chief’s last action");
+      expect(await choice.innerText()).not.toMatch(/Completed|next action|Demand remains/);
+      expect(requests).toHaveLength(0);
+      return;
+    }
     await page.getByText("Chief’s next action", { exact: true }).waitFor();
     expect(await choice.innerText()).toContain(plan.nextAction);
     expect(await choice.innerText()).toContain("Fleet paused");

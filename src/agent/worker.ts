@@ -25,6 +25,7 @@ import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catal
 import { reportJobExecutionBlock } from "../order-operations.js";
 import { chiefPlaybookInstructions } from "../business-playbook.js";
 import { jobInstructions } from "./draft-context.js";
+import { incomingReviewPrompt } from "../sales.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
 import { ObjectivePaused, requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
@@ -207,7 +208,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
         }
         const reviewLimit = objective ? requireObjectiveReview(db.raw, id, job.id) : undefined;
-        const jobBudget = { maxCalls: objective ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const incoming = id === "chief-of-staff" && job.trigger === "message" && job.id.startsWith("sales-");
+        const prompt = incoming ? incomingReviewPrompt(job.id, job.prompt) : job.prompt;
+        if (!prompt) throw new InferenceStop("limit", "The incoming sales record is unavailable or contact was withdrawn.");
+        const jobBudget = { maxCalls: objective || incoming ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         if (delegatedTask !== undefined) {
           const reason = delegatedExecutionBlock(id, db.raw, delegatedTask.text);
@@ -219,6 +223,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget,
             beforeDispatch: provider => {
               active();
+              if (incoming && incomingReviewPrompt(job.id, job.prompt) !== prompt) {
+                throw new InferenceStop("limit", "The incoming sales record or permission changed before review.");
+              }
               if (reviewLimit !== undefined && requireObjectiveReview(db.raw, id, job.id) < reviewLimit) {
                 throw new ResourceWait("Objective allowance changed before dispatch.");
               }
@@ -253,11 +260,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
-        const execute = mode.kind === "queue" && !objective ? runLocalAutomaton : runTextDraft;
+        const execute = mode.kind === "queue" && !objective && !incoming ? runLocalAutomaton : runTextDraft;
         await execute({
           ...config,
           instructions: jobInstructions(id, config, policy.monetary?.provider ?? policy.preferred),
-          db, inference, prompt: job.prompt, workspace, skillTask,
+          db, inference, prompt, workspace, skillTask,
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
@@ -269,7 +276,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               const verified = report ? report.verifies(writtenFiles) : hasVerifiedArtifact(workspace, artifact, writtenFiles);
               if (report && !verified) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
               if (task) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
-              jobs.complete(job, progress.output, task || supervised ? undefined : progress.continuation);
+              const output = incoming ? `Draft review only. No message was sent.\n${progress.output}` : progress.output;
+              jobs.complete(job, output, task || supervised ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;
               jobs.saveCheckpoint(job, requestId, checkpoint);
