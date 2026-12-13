@@ -1,4 +1,4 @@
-import { unconfirmedEstimate } from "../state/provider-commitments.js";
+import { providerCommitments } from "../state/provider-commitments.js";
 import Database from "better-sqlite3";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -53,8 +53,8 @@ export function officeSaveStatus(agentId: string, action: string, target: string
     }
     const saved = db.prepare("SELECT cost_nanos FROM usage_reconciliations WHERE attempt_id = ?").pluck().get(target);
     if (saved !== undefined) return saved === Number(expected) ? "saved" : "unknown";
-    return db.prepare(`SELECT 1 FROM provider_usage WHERE attempt_id = ?
-      AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND (cost_nanos IS NULL OR (${unconfirmedEstimate}))))`).get(target)
+    return db.prepare(`SELECT 1 FROM (${providerCommitments}) WHERE attempt_id = ?
+      AND (held OR amount IS NULL)`).get(target)
       ? "pending" : "unknown";
   } finally {
     db.close();

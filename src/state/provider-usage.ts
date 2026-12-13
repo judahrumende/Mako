@@ -1,9 +1,9 @@
 import { billingDigest, claimModelCost } from "./billing-identity.js";
-import { committedCost, unconfirmedEstimate } from "./provider-commitments.js";
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
-import { MandateError, withUsdReservation } from "../operating-mandate.js";
+import { activeMandate, MandateError, remainingFleetUsdNanos, withUsdReservation } from "../operating-mandate.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
+import { providerCommitments } from "./provider-commitments.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -53,13 +53,22 @@ export interface UnattendedBudget {
   maxRequestNanos: number;
 }
 
+function periodTotals(db: Database.Database, maximumRequest: number, period: "day" | "month") {
+  const today = new Date().toISOString().slice(0, 10);
+  const start = period === "day" ? today : `${today.slice(0, 7)}-01`;
+  const totals = db.prepare<[number, string, number], { lifetime: number; committed: number }>(`SELECT
+    COALESCE(SUM(COALESCE(amount, ?)), 0) AS lifetime,
+    COALESCE(SUM(CASE WHEN started_at >= ? OR held
+      THEN COALESCE(amount, ?) ELSE 0 END), 0) AS committed
+    FROM (${providerCommitments}) ${period === "month" ? "WHERE provider = 'openai'" : ""}`)
+    .get(maximumRequest, start, maximumRequest);
+  if (!totals) throw new InferenceStop("usage", "Unable to verify spending commitments.");
+  return totals;
+}
+
 export function spendingTotals(db: Database.Database, maximumRequest: number) {
-  return db.prepare(`SELECT
-    COALESCE(SUM(COALESCE(${committedCost}, reserved_cost_nanos, ?)), 0) AS lifetime,
-    COALESCE(SUM(CASE WHEN started_at >= ? THEN COALESCE(${committedCost}, reserved_cost_nanos, ?) ELSE 0 END), 0) AS daily
-    FROM provider_usage WHERE status <> 'rejected'`)
-    .get(maximumRequest, new Date().toISOString().slice(0, 10), maximumRequest) as
-    { daily: number; lifetime: number };
+  const { committed, lifetime } = periodTotals(db, maximumRequest, "day");
+  return { daily: committed, lifetime };
 }
 
 export function checkSpendingReservation(db: Database.Database, budget: UnattendedBudget): void {
@@ -77,12 +86,8 @@ export interface MonthlyBudget {
 }
 
 function monthlySpendingTotals(db: Database.Database, maximumRequest: number) {
-  const monthStart = `${new Date().toISOString().slice(0, 7)}-01`;
-  return db.prepare(`SELECT
-    COALESCE(SUM(COALESCE(${committedCost}, reserved_cost_nanos, ?)), 0) AS lifetime,
-    COALESCE(SUM(CASE WHEN started_at >= ? OR (${unconfirmedEstimate}) THEN COALESCE(${committedCost}, reserved_cost_nanos, ?) ELSE 0 END), 0) AS monthly
-    FROM provider_usage WHERE status <> 'rejected' AND provider = 'openai'`)
-    .get(maximumRequest, monthStart, maximumRequest) as { lifetime: number; monthly: number };
+  const { committed, lifetime } = periodTotals(db, maximumRequest, "month");
+  return { monthly: committed, lifetime };
 }
 
 export function remainingMonthlyAllowance(db: Database.Database, budget: MonthlyBudget) {
@@ -154,8 +159,7 @@ export function assertUsageResolved(db: Database.Database, live: ReadonlySet<str
 export function usageToReview(db: Database.Database, current?: { id: string; startedAt: number | null }) {
   return db.prepare<[string, string], { attemptId: string; jobId: string | null; startedAt: string; status: AttemptStatus; provider: string }>(`
     SELECT attempt_id AS attemptId, job_id AS jobId, started_at AS startedAt, status, provider
-    FROM provider_usage WHERE (status IN ('pending', 'unresolved')
-      OR (status = 'actual' AND (cost_nanos IS NULL OR (${unconfirmedEstimate}))))
+    FROM (${providerCommitments}) WHERE (held OR amount IS NULL)
       AND NOT (status = 'pending' AND COALESCE(job_id, '') = ? AND started_at >= ?)
     ORDER BY started_at
   `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
@@ -266,6 +270,17 @@ export class ProviderUsageLedger {
 
   assertResolved() {
     assertUsageResolved(this.db, this.live);
+  }
+
+  remainingAllowance(agentNanos: number) {
+    try {
+      const mandate = activeMandate();
+      if (!mandate) return agentNanos;
+      const now = Date.now();
+      return Math.min(agentNanos, remainingFleetUsdNanos(mandate.terms, businessSalesStatus(now), now, this.db));
+    } catch {
+      return 0;
+    }
   }
 
   reserve<T>(prepare: () => { reservation: Reservation; value: T }, parallel: boolean): T {
