@@ -255,6 +255,7 @@ describe("OnlinePay checkout", () => {
     qualifySalesLead(id, "buyer@example.net", "Requested this offer.");
     recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: "Accept AUD 299.", receivedAt: Date.now() });
     const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true,
+      beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
     const observed = { revision: 1, name: identity.name, tradingName: identity.tradingName, abn: identity.abn,
       active: true, gstRegistered: false, reference: "fixture-conflict", checkedAt: Date.now() };
