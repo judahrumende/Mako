@@ -7,6 +7,7 @@ import { growthCostFingerprint } from "./growth-cost-sources.js";
 import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
 import { activePayments, exactPayment } from "./payment-evidence.js";
 import { financeReadSchema } from "./finance-read-schema.js";
+import { tradingIdentityStore } from "./trading-identity.js";
 
 const maxCents = 100_000_000;
 
@@ -46,7 +47,7 @@ export type Purchase = {
 };
 
 export type BankDetails = { name: string; bsb: string; accountNumber: string };
-export type BusinessIdentity = { name: string; abn: string; contact: string; gst: "not-registered" | "registered-taxable" };
+export type BusinessIdentity = { name: string; tradingName: string | null; abn: string; contact: string; gst: "not-registered" | "registered-taxable" };
 type Budget = { seedCents: number; reserveCents: number; reinvestPercent: number; minimumReturnPercent: number };
 type Receipt = { reference: string; agent: string; statementId: string; amountCents: number; receivedAt: number; confirmedAt: number };
 
@@ -185,7 +186,7 @@ function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof g
       return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
     },
     bank: () => db.prepare<[], BankDetails>(sql("SELECT name, bsb, accountNumber FROM bank_details")).get(),
-    businessIdentity: () => db.prepare<[], BusinessIdentity>(sql("SELECT name,abn,contact,gst FROM business_identity")).get(),
+    businessIdentity: () => db.prepare<[], BusinessIdentity>(sql("SELECT name,NULL AS tradingName,abn,contact,gst FROM business_identity")).get(),
   };
 }
 
@@ -251,25 +252,28 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
   const growth = growthAccounting(db);
   initializeCapitalHistory(db);
   const { baseBudget, bank, businessIdentity, cashCapital } = financeOverview(db, growth);
+  const { confirmIdentity, ...identity } = tradingIdentityStore(db, businessIdentity);
 
   function budget() {
     return cashFirst ? cashCapital().budget : baseBudget();
   }
 
   const finance = {
-    bank, businessIdentity,
+    bank, ...identity,
     saveBusinessIdentity(input: Record<string, unknown>) {
       if (input.approved !== true) throw new Error("Confirm the business identity and invoice tax treatment.");
       const name = text(input.name, "legal business name", 120);
-      const abn = text(input.abn, "Australian Business Number", 15).replaceAll(" ", "");
+      const abn = input.abnUnresolved === true ? null : text(input.abn, "Australian Business Number", 15).replaceAll(" ", "");
       const weights = [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19];
-      if (!/^\d{11}$/.test(abn) || [...abn].reduce((sum, digit, index) => sum + (Number(digit) - Number(index === 0)) * weights[index], 0) % 89 !== 0) {
+      if (abn === null && (input.abn || input.gst !== "not-registered")) throw new Error("Resolve the ABN before confirming GST registration.");
+      if (abn !== null && (!/^\d{11}$/.test(abn) || [...abn].reduce((sum, digit, index) => sum + (Number(digit) - Number(index === 0)) * weights[index], 0) % 89 !== 0)) {
         throw new Error("Enter a valid 11-digit ABN.");
       }
       const contact = text(input.contact, "business contact details", 240);
       const gst = input.gst;
       if (gst !== "not-registered" && gst !== "registered-taxable") throw new Error("Choose the confirmed GST treatment for this service.");
-      db.prepare("INSERT OR REPLACE INTO business_identity VALUES (1,?,?,?,?)").run(name, abn, contact, gst);
+      const tradingName = input.tradingName === undefined || input.tradingName === "" ? null : text(input.tradingName, "trading name", 120);
+      confirmIdentity({ name, tradingName, abn, contact, gst }, input.expectedRevision);
     },
     saveBank(input: Record<string, unknown>) {
       const name = text(input.name, "account name", 120);

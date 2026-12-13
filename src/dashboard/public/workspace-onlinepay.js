@@ -48,13 +48,18 @@ export async function loadOnlinePay(root) {
     field("3D Secure contract ID", "threeDsId", idFields),
     el("p", "ws-meta", "Use your Westpac merchant credentials."),
     el("button", primary, "Check and save connection"));
-  const gst = el("select", "", new Option("Not GST-registered", "not-registered"), new Option("GST-registered · taxable service", "registered-taxable"));
+  const checks = el("div", "ws-stack-small");
+  let formRevision = data.tradingIdentity.revision;
+  const gst = el("select", "", new Option("Select GST treatment", ""), new Option("Not GST-registered", "not-registered"), new Option("GST-registered · taxable service", "registered-taxable"));
   gst.name = "gst";
-  gst.value = data.businessIdentity?.gst ?? "not-registered";
+  gst.required = true;
+  gst.value = data.businessIdentity?.gst ?? "";
   const identityForm = el("form", "ws-form ws-stack-small",
-    el("h3", "", "Invoice identity"),
+    el("h3", "", "Invoice identity"), checks,
     field("Legal business name", "name", { value: data.businessIdentity?.name ?? "", maxLength: 120 }),
-    field("ABN", "abn", { value: data.businessIdentity?.abn ?? "", maxLength: 15 }),
+    field("Trading name (if different)", "tradingName", { value: data.businessIdentity?.tradingName ?? "", maxLength: 120, required: false }),
+    field("ABN", "abn", { value: data.businessIdentity?.abn ?? "", maxLength: 15, required: false,
+      hint: "If unsure whether an ABN applies, leave it blank. Invoices will stay on hold." }),
     field("Business contact details", "contact", { value: data.businessIdentity?.contact ?? "", maxLength: 240 }),
     el("label", "", "GST treatment", gst),
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
@@ -196,7 +201,32 @@ export async function loadOnlinePay(root) {
     }) : [el("p", "ws-empty", "No invoices yet.")]));
   }
 
+  function renderIdentityChecks() {
+    const { owner, confirmedAt, external, professional, unresolved, invoiceBlocked, revision } = data.tradingIdentity;
+    if (formRevision !== revision) {
+      checks.replaceChildren(meta("The saved trading identity changed. Reload Billing to see the latest details and checks."));
+      return;
+    }
+    const confirmation = {
+      missing: "Owner confirmation pending",
+      undated: "Owner confirmation undated",
+      confirmed: "Owner confirmed",
+      stale: "Owner confirmation expired",
+    };
+    const evidence = (label, record) => meta(record
+      ? `${label} · ${owner === "stale" ? "expired" : record.status} · ${localTime(record.checkedAt)} · ${record.reference}`
+      : `${label} pending`);
+    checks.replaceChildren(
+      meta(confirmation[owner] + (confirmedAt ? ` · ${localTime(confirmedAt)}` : "")),
+      evidence("External verification", external),
+      evidence("Professional review", professional),
+      ...(invoiceBlocked ? [meta("Supplier invoices are on hold.")] : []),
+      ...unresolved.map(reason => meta(reason)),
+      meta("Recheck after 180 days or when details change. These records do not grant legal approval."));
+  }
+
   function renderConnection() {
+    renderIdentityChecks();
     const connected = data.connections.some(item => item.mode === mode);
     connectionStatus.replaceChildren(status(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
     emptyAction.hidden = connected || (mode === "live" && !data.liveEnabled);
@@ -252,7 +282,10 @@ export async function loadOnlinePay(root) {
   identityForm.addEventListener("submit", async event => {
     event.preventDefault();
     const fields = new FormData(identityForm);
-    if (await act({ action: "save-business-identity", ...Object.fromEntries(fields), approved: fields.has("approved") }, "Invoice identity saved.")) {
+    if (await act({ action: "save-business-identity", ...Object.fromEntries(fields), expectedRevision: formRevision,
+      abnUnresolved: !fields.get("abn").trim(), approved: fields.has("approved") }, "Invoice identity saved.")) {
+      formRevision = data.tradingIdentity.revision;
+      renderIdentityChecks();
       identityForm.elements.approved.checked = false;
     }
   });
@@ -291,7 +324,8 @@ export async function loadOnlinePay(root) {
     if (document.hidden || busy || [connect, issueForm, settleForm, invoices].some(item => item.contains(focused))) return;
     try {
       const latest = await get(endpoint);
-      if (!busy && JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices)) {
+      if (!busy && (JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices) ||
+          JSON.stringify(latest.tradingIdentity) !== JSON.stringify(data.tradingIdentity))) {
         data = latest;
         renderConnection();
       }

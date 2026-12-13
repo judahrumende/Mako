@@ -91,10 +91,11 @@ function orderMessageId(db: Database.Database, order: SalesAcceptance, kind: "in
 
 function invoiceIdentity(amountCents: number, recipient: string, issuedAt: number) {
   const identity = withFinance(finance => finance.businessIdentity());
-  if (!identity) return { text: "", gstCents: null };
+  if (!identity) throw new Error("Resolve the trading identity checks in Billing before invoicing.");
   const tax = identity.gst === "registered-taxable";
   const gstCents = tax ? Math.round(amountCents / 11) : 0;
-  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${identity.name}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
+  const names = identity.tradingName ? `${identity.name}\nTrading as: ${identity.tradingName}` : identity.name;
+  return { gstCents, text: `${tax ? "Tax invoice" : "Invoice"}\n${names}\nABN: ${identity.abn}\nContact: ${identity.contact}\nTo: ${recipient}\nIssued: ${new Date(issuedAt).toISOString().slice(0, 10)}\n${tax ? `GST included: AUD $${(gstCents / 100).toFixed(2)}` : "No GST charged."}\n\n` };
 }
 
 export function salesTaxEvidence() {

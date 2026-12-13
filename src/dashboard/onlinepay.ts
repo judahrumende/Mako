@@ -153,7 +153,7 @@ function overview(db: Database.Database) {
     ? new Set(withFinance(finance => finance.orderPayments("chief-of-staff")).map(row => row.reference)) : new Set<string>();
   return {
     liveEnabled: liveEnabled(),
-    businessIdentity: withFinance(finance => finance.businessIdentity()) ?? null,
+    ...withFinance(finance => finance.tradingIdentity()),
     adjustments: withFinance(finance => finance.cardAdjustmentHistory()),
     connections: db.prepare<[], Pick<Credentials, "mode" | "entityId">>("SELECT mode, entityId FROM credentials.merchant_connections").all(),
     invoices: invoices.map(invoice => ({ ...invoice, settled: Boolean(invoice.orderReference && settled.has(invoice.orderReference)) })),
