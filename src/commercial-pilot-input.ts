@@ -35,7 +35,9 @@ type Event =
 
 export type PilotQuote = Quote;
 export type PilotEvent = Event;
-export type SupplierResult = ReturnType<typeof compareSupplierExports> & { sourceDigest?: string };
+export type SupplierResult = ReturnType<typeof compareSupplierExports> & {
+  sourceDigest?: string; sources?: { before: string; after: string };
+};
 
 const orderIdPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const referencePattern = /^[\w.-]+:[\w.:-]+$/;

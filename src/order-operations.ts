@@ -179,6 +179,12 @@ function readOrdersDb<T>(file: string, read: (db: Database.Database) => T) {
   return readLocalDb(file, read);
 }
 
+export function verifiedSalesReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered") {
+  const agent = "chief-of-staff";
+  return readOrdersDb(path.join(agentDirectory(agent), "bank-orders.db"),
+    db => readOrderStore(db, agent).verifiedReport(id, recipient, fingerprint, state));
+}
+
 function readLocalDb<T>(file: string, read: (db: Database.Database) => T) {
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
   try {

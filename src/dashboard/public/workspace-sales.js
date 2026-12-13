@@ -627,9 +627,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       (message.kind === "quote" && message.orderId || message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
-    if (message.state === "draft" && (delivery || correction) && !message.reportDigest && allowed) {
+    if (message.state === "draft" && (delivery || correction) && (message.reportNeedsReview || !message.reportDigest) && allowed) {
       if (delivery) {
-        item.append(el("p", "ws-meta", "Regenerate this older draft and review the new report before sending."),
+        item.append(el("p", "ws-meta", "This draft could not be verified. Regenerate it and review the new report before sending."),
           action("Regenerate verified report", { action: "draft-delivery", id: lead.id, orderId: message.orderId }),
           disclosure("Restore original files",
             el("p", "ws-meta", "If the original prices are missing, upload both approved CSV files with their original names."),
