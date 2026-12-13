@@ -23,6 +23,8 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { orderOperations } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
 import { pauseFleet } from "../state/fleet-state.js";
+import { observePath } from "../state/connectivity.js";
+import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 
 let home: string;
@@ -428,6 +430,85 @@ it("reserves scarce capacity for due reports before older research, even within 
   });
   expect(await work("supplier", true)).toMatchObject({ jobId: "AP1234567890ABCD", state: "failed", error: expect.stringMatching(/payment/i) });
   expect(workspaceActivity().summary).toMatchObject({ running: 0, queued: 2 });
+});
+
+async function delayedWork() {
+  const ids = ["alpha", "beta"];
+  const start = Date.now();
+  for (const id of ids) {
+    const db = createDatabase(stateFile(await initializeAgent(id, "Draft.")));
+    try { new JobStore(db.raw).enqueue("Draft.", start - 60_000); } finally { db.close(); }
+  }
+  vi.useFakeTimers({ toFake: ["Date"] });
+  return { ids, start };
+}
+
+it("shows sustained memory pressure only while eligible jobs keep missing dispatch after throttling", async () => {
+  const { ids, start } = await delayedWork();
+  vi.mocked(os.freemem).mockReturnValue(256 * MiB);
+  for (let seconds = 0; seconds <= 300; seconds += 10) {
+    vi.setSystemTime(start + seconds * 1000);
+    expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ limit: 1, ids: expect.arrayContaining(ids) });
+    if (seconds < 300) expect(workspaceActivity().dispatcher.hardware).toBeNull();
+  }
+  expect(workspaceActivity().dispatcher.hardware).toMatchObject({
+    resource: "memory", value: 256, threshold: 512, since: start, checks: 31, overdue: 2, oldestMs: 360_000,
+  });
+  expect(workspaceActivity().summary).toMatchObject({ running: 0, queued: 2 });
+  vi.mocked(os.freemem).mockReturnValue(2048 * MiB);
+  await dispatchQueue(ids, "supervisor");
+  expect(workspaceActivity().dispatcher.hardware).toBeNull();
+});
+
+it.each(["provider", "network", "stale", "slow scan", "one queue", "no pressure", "budget", "gap"])(
+  "withholds hardware advice for %s", async blocker => {
+    const { ids, start } = await delayedWork();
+    if (blocker !== "no pressure") vi.mocked(os.loadavg).mockReturnValue([1000, 0, 0]);
+    if (blocker === "one queue") ids.pop();
+    if (blocker === "budget") {
+      confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+        terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+          openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+          monthlyAudCents: 0, monthlyUsdCents: 0, reserveAudCents: 0, growthPercent: 0 } });
+    }
+    if (blocker === "slow scan") {
+      let elapsed = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => elapsed += 101);
+    }
+    for (let seconds = 0; seconds <= 300; seconds += 10) {
+      if (blocker === "gap" && seconds === 150) continue;
+      vi.setSystemTime(start + seconds * 1000);
+      await dispatchQueue(ids, "supervisor");
+    }
+    if (blocker === "budget") expect(workspaceActivity().dispatcher.reason).toContain("funding");
+    if (blocker === "slow scan") expect(workspaceActivity().dispatcher.reason).toContain("queue scan");
+    if (blocker === "stale" || blocker === "network" || blocker === "provider") {
+      expect(workspaceActivity().dispatcher.hardware?.resource).toBe("cpu");
+      if (blocker === "stale") {
+        vi.setSystemTime(start + 320_000);
+        observeDispatcher("supervisor", true);
+      } else if (blocker === "network") observePath(false);
+      else {
+        recordCooldown("openrouter", "alpha", new Response(null, { status: 429 }));
+        await dispatchQueue(ids, "supervisor");
+        expect(workspaceActivity().dispatcher.reason).toContain("provider");
+      }
+    }
+    expect(workspaceActivity().dispatcher.hardware).toBeNull();
+  },
+);
+
+it("withdraws a storage comparison if the network state cannot be verified", async () => {
+  const { ids, start } = await delayedWork();
+  vi.mocked(fs.statfsSync).mockReturnValue({ ...fs.statfsSync(home), bavail: 768 });
+  for (let seconds = 0; seconds <= 300; seconds += 10) {
+    vi.setSystemTime(start + seconds * 1000);
+    await dispatchQueue(ids, "supervisor");
+  }
+  expect(workspaceActivity().dispatcher.hardware).toMatchObject({ resource: "storage", value: 768, threshold: 1024 });
+  fs.writeFileSync(path.join(home, "connectivity.db"), "unavailable");
+  expect(workspaceActivity().dispatcher.hardware).toBeNull();
+  expect(workspaceActivity().summary.queued).toBe(2);
 });
 
 it("leaves work unclaimed on a full disk and clears the explanation when space returns", async () => {

@@ -2,7 +2,7 @@ import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js
 import { connectivityNotice } from "./workspace-connectivity.js";
 import "./workspace-watchlist.js";
 import "./workspace-live-feed.js";
-import { observeWorking, workingAgents } from "./workspace-activity.js";
+import { capacityNotice, observeWorking, workingAgents } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
 import "./workspace-live-fullscreen.js";
 import { label, meta, stack, timeline } from "./workspace-library.js";
@@ -10,7 +10,8 @@ import { executionPresentation } from "./workspace-run-activity.js";
 import { agentAvatar, agentSetupEmpty, el, get, jobPath, link, recordedTime, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";
 
 const setup = document.getElementById("live-setup");
-setup.before(connectivityNotice());
+const capacity = capacityNotice();
+setup.before(connectivityNotice(), capacity.node);
 const layout = document.getElementById("live-layout");
 const list = document.getElementById("working-agents");
 const status = document.getElementById("working-status");
@@ -166,6 +167,7 @@ function renderRows(agents, scoped) {
 function renderWorking(working, data) {
   overview = data;
   const business = selectedBusiness();
+  capacity.render(business === null ? data : null);
   const scoped = job => business === null || (business !== "chief-of-staff" && job.agentId === business);
   const agents = working.filter(scoped);
   const empty = data && !data.stale && !data.partialAgents.length && !data.dispatcher.agents.length;

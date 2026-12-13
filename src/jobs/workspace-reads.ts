@@ -1,8 +1,9 @@
 import Database from "better-sqlite3";
 import { agentIds } from "../fleet-paths.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
-import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { JobStore, conversationJobPrefix, executionFreshMs, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
+import { connectivity } from "../state/connectivity.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { jobExecutionEvidence, readEvidence, preserveEvidenceCoverage, type ExecutionJob } from "./job-execution-evidence.js";
 import { jobEvidenceGaps } from "../state/job-evidence-coverage.js";
@@ -544,8 +545,16 @@ export function workspaceActivity(at?: number) {
     : agentDispatchers.some(row => row.state === "available") ? "available"
     : partial.length || agentDispatchers.some(row => row.state === "unknown") ? "unknown"
     : agentDispatchers.length && agentDispatchers.every(row => row.state === "paused") ? "paused" : "manual";
-  const dispatcher = { state, lastObservedAt, agents: agentDispatchers, observations, fleetPaused: paused,
-    reason: paused ? "Fleet automation is paused." : observations.find(row => row.fresh && row.throttle)?.throttle ??
+  const limits = observations.filter(row => row.fresh && row.throttle);
+  const limit = limits.find(row => !row.hostLimit) ?? limits[0];
+  const pressure = limits.find(row => row.hardware)?.hardware;
+  const hardware = pressure && limits.every(row => row.hostLimit === pressure.resource) &&
+    state === "available" && !partial.length && readEvidence(false, () => !connectivity()).value
+    ? pressure : null;
+  const dispatcher = { state, lastObservedAt, agents: agentDispatchers, hardware, fleetPaused: paused,
+    observations: observations.map(({ hardware: _, ...row }) => row),
+    limitExpiresAt: limit?.lastObservedAt && !paused ? (hardware?.at ?? limit.lastObservedAt) + executionFreshMs : null,
+    reason: paused ? "Fleet automation is paused." : limit?.throttle ??
       (state === "unknown" ? "Dispatcher status unknown."
       : state === "manual" ? "Explicit job launch required."
       : state === "paused" ? agentDispatchers.find(row => row.pauseReason)?.pauseReason ?? undefined : undefined) };
