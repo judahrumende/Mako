@@ -90,6 +90,19 @@ export function withTeamLock<T>(action: (teams: Database.Database) => T) {
   return ledger(true, action);
 }
 
+export function tryTeamClaim<T>(claim: () => T): T | "busy" {
+  let entered = false;
+  try {
+    return withTeamLock(() => {
+      entered = true;
+      return claim();
+    });
+  } catch (error) {
+    if (!entered && error instanceof Database.SqliteError && error.code === "SQLITE_BUSY") return "busy";
+    throw error;
+  }
+}
+
 export function handoverManagers(teams: Database.Database, workerId: string) {
   return teams.prepare<[string], { managerId: string }>(
     "SELECT DISTINCT managerId FROM transfers WHERE workerId=?").all(workerId);

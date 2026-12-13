@@ -14,7 +14,7 @@ import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { isChief, transferredQueueRevision, withTeamLock, workerResponsibility } from "../team-ownership.js";
+import { isChief, transferredQueueRevision, tryTeamClaim, workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
@@ -117,11 +117,12 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const claimJob = () => dispatch.kind === "queue"
         ? jobs.claimQueued(now, now + config.maxJobMs)
         : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
-      const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? withTeamLock(() => {
+      const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? tryTeamClaim(() => {
         const queued = jobs.get(workerJobId);
         if (queued?.state === "queued" && !queued.attempts && !queued.effectStarted && !currentAssignment(workerJobId, true)) return;
         return claimJob();
       }) : claimJob();
+      if (claim === "busy") return { state: "busy" };
       if (!claim) return { state: "idle", error: "Worker responsibility changed. Waiting for the current Chief's handover." };
       if (claim.kind === "blocked") return claim.reason === "owner-review"
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };

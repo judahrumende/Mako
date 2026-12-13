@@ -80,7 +80,7 @@ it("hands the unreviewed outcome to the successor once without repeating the ass
   expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([{ jobId: assignment.workerJobId }]);
 });
 
-it.each(["north", chief])("defers the queued Job until %s receives the current handover and reviews the result once", async manager => {
+it.each(["north", chief])("defers the queued Job until %s receives the handover and the Team writer releases its lock", async manager => {
   setUnattended(agentDirectory("alpha"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 1_000_000 });
   let assignment!: ReturnType<typeof delegateWork>;
   command(chief, (db, scope) => {
@@ -104,10 +104,18 @@ it.each(["north", chief])("defers the queued Job until %s receives the current h
   expect(await dispatchAgentMessage("alpha")).toBe(false);
   expect(job()).toMatchObject({ state: "queued", attempts: 0 });
   expect(reservations).toEqual([]);
+  reconcileDelegations();
+  const writer = new Database(path.join(home, "teams.db"), { fileMustExist: true });
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect(await dispatchAgentMessage("alpha")).toBe(false);
+    expect(job()).toMatchObject({ id: assignment.workerJobId, state: "queued", attempts: 0 });
+    expect(reservations).toEqual([]);
+  } finally { writer.close(); }
   await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
     `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
   expect(await dispatchAgentMessage("alpha")).toBe(true);
-  expect(job()).toMatchObject({ state: "succeeded", attempts: 1 });
+  expect(job()).toMatchObject({ id: assignment.workerJobId, state: "succeeded", attempts: 1 });
   reconcileDelegations();
   reconcileDelegations();
   expect(await dispatchAgentMessage("alpha")).toBeUndefined();
@@ -120,7 +128,7 @@ it.each(["north", chief])("defers the queued Job until %s receives the current h
   expect(reservations).toEqual([1_000_000]);
   expect([spent(chief), spent("north"), spent("alpha")]).toEqual([0, 0, 1400]);
   expect(withConversationAgent("alpha", readUsage)).toMatchObject({ calls: 1, unresolved: 0 });
-});
+}, 15_000);
 
 it("lets the successor inspect only current turns and the transferred commitment, including Owner corrections", () => {
   let closed!: ReturnType<typeof delegateWork>;
