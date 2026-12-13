@@ -8,6 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, loadAgent, readProviderCredential, setUnattended } from "../local-config.js";
 import { orderOperations } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { reviewWorkerProposal } from "../commerce/business-review.js";
+import { createWorkerFromApproval } from "../worker-approval.js";
 import { submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
 import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
@@ -353,12 +355,40 @@ it("continues a Worker order once across promotion, transfer replay and restart 
   inspect("south", blocked);
 }, 20_000);
 
-it("traces the selected strategy to the original Chief's proposal, not the Worker's private procedure or cap", async () => {
+it("does not attribute a strategy to an unverified proposal ID in the Worker profile", async () => {
   fundChiefs();
   mandate();
   await createConfiguredAgent({ id: "beta", name: "beta", instructions: "Private beta", openRouterKey: "fixture-beta",
     proposalJobId: "chief-chat-design", businessAssignment: { method: 1, plan: 2, revision: "2026-12-05.1",
       procedure: "Private procedure", workerCapUsdCents: 20, lessons: [] } });
+  teams.promoteChief(split);
+  command("south", (db, scope) => {
+    const result = delegationTools(db, scope, () => {}).get("read_team_handover")!.run('{"workerId":"beta"}');
+    expect(JSON.parse(result)).toMatchObject({ strategy: { method: 1, plan: 2 } });
+    expect(result).not.toMatch(/chief-chat-design|proposalJobId|Private|workerCapUsdCents|fixture-beta/);
+  });
+});
+
+it("traces the selected strategy to the original Chief's approved proposal without exposing private terms", async () => {
+  fundChiefs();
+  mandate();
+  const jobId = "chief-chat-design";
+  const proposal = { name: "beta", instructions: "Private beta", business: {
+    availableBudget: 100, maxLoss: 200, candidates: [{ method: 1, plan: 2, evidence: "funded",
+      evidenceRef: "fixture-buyer", assessedOn: new Date().toISOString().slice(0, 10),
+      expectedReceipts: 1000, downsideReceipts: 0, maxSpend: 100, workerCap: 20, daysToCash: 14,
+      costs: { workerOpenRouter: 20, managementOpenRouter: 0, acquisition: 0, tools: 0, fees: 0,
+        refunds: 0, laborAndSupport: 0, other: 0 } }],
+  } };
+  withConversationAgent(chief, db => {
+    new JobStore(db).enqueueOnce(jobId, "Plan funded work.", `\`\`\`worker-proposal\n${JSON.stringify(proposal)}\n\`\`\``);
+    db.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,model,status,answered,cost_nanos)
+      VALUES ('proposal-cost',?,?, 'agent_turn','fixture','actual',1,0)`).run(new Date().toISOString(), jobId);
+  });
+  const review = reviewWorkerProposal(jobId);
+  if (review?.kind !== "business") throw new Error("Expected a business proposal.");
+  await createWorkerFromApproval({ id: "beta", name: proposal.name, instructions: proposal.instructions, openRouterKey: "fixture-beta" },
+    { jobId, fingerprint: review.fingerprint, method: 1, plan: 2, lessonIds: [] });
   teams.promoteChief(split);
   command("south", (db, scope) => {
     const result = delegationTools(db, scope, () => {}).get("read_team_handover")!.run('{"workerId":"beta"}');
