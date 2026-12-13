@@ -341,6 +341,12 @@ it("continues a Worker order once across promotion, transfer replay and restart 
   expect(await orders.list()).toMatchObject([{ invoiceId, jobId: invoiceId }]);
   expect(withFinance(store => store.budget()).revenueCents).toBe(29900);
   for (const manager of ["north", "south"]) expect(await orderOperations(manager).list()).toEqual([]);
+  const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
+  try {
+    ledger.exec("ALTER TABLE bank_reversals RENAME TO unavailable_reversals");
+    inspect("south", read => expect(JSON.parse(read())).toEqual({ error: "Report payment evidence unavailable." }));
+    ledger.exec("ALTER TABLE unavailable_reversals RENAME TO bank_reversals");
+  } finally { ledger.close(); }
   await orders.reverse(input.id, "Deposit corrected");
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
   mandate(500, false);
