@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { agentIds } from "../fleet-paths.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
-import { JobStore, conversationJobPrefix, executionFreshMs, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { jobExecutionEvidence, readEvidence, preserveEvidenceCoverage, type ExecutionJob } from "./job-execution-evidence.js";
@@ -435,9 +435,9 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     const running = active.filter(row => row.state === "running");
     const freshJob = running.find(row => row.fresh);
     const claim = claims.find(row => row.id === freshJob?.id);
-    const working = freshJob && claim?.leaseUntil != null && freshJob.lastObservedAt != null
+    const working = freshJob && claim
       ? [{ ...freshJob, avatar: config.avatar ?? config.chiefProfile?.avatar,
-          expiresAt: Math.min(claim.leaseUntil, freshJob.lastObservedAt + executionFreshMs) }] : [];
+          expiresAt: executionFreshUntil(claim) }] : [];
     const usageReviewCount = hasTable(db, "provider_usage") ? usageToReview(db, freshJob).length : 0;
     const recent = read("state IN ('succeeded','failed')", "finishedAt IS NULL, finishedAt DESC, dueAt DESC, id DESC", 8).map(present);
     const review = read("state='needs_review'", "dueAt ASC,id", 30).map(present);
@@ -462,12 +462,11 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     let expiresAt = Math.min(recentSince + 7 * utcDayMs, ...upcoming, completed?.future ?? Infinity, failed?.future ?? Infinity);
     for (const row of claims) {
       if (row.state !== "running" || row.lastObservedAt === null) continue;
-      const expiry = Math.min(row.lastObservedAt + executionFreshMs, row.leaseUntil ?? 0);
+      const expiry = executionFreshUntil(row);
       if (expiry > checkedAt) expiresAt = Math.min(expiresAt, row.lastObservedAt > checkedAt ? row.lastObservedAt : expiry);
     }
-    for (const row of running) {
-      if (row.lastEventAt !== null && row.lastEventAt > checkedAt) expiresAt = Math.min(expiresAt, row.lastEventAt);
-    }
+    // After clock rollback an earlier pending attempt can become current before the latest event.
+    if (running.some(row => row.lastEventAt !== null && row.lastEventAt > checkedAt)) expiresAt = checkedAt;
     const totals = {
       running: runningCount, unconfirmed,
       queued: (queued?.count ?? 0) - (queued?.scheduled ?? 0) + pendingCount,

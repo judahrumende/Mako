@@ -73,10 +73,15 @@ export function jobEvidenceFields(db: Database.Database): string {
     .concat(`${failure} AS failureKind`, `${resolution} AS resolution`).join(", ");
 }
 
+export function executionFreshUntil(job: Pick<Job, "lastObservedAt" | "leaseUntil">) {
+  return job.lastObservedAt === null || job.leaseUntil === null ? 0
+    : Math.min(job.lastObservedAt + executionFreshMs, job.leaseUntil);
+}
+
 export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now = Date.now()) {
   if (job.state !== "running") return "inactive" as const;
-  return job.lastObservedAt !== null && job.lastObservedAt <= now && now - job.lastObservedAt < executionFreshMs &&
-    (job.leaseUntil ?? 0) > now ? "fresh" as const : "unconfirmed" as const;
+  return job.lastObservedAt !== null && job.lastObservedAt <= now && executionFreshUntil(job) > now
+    ? "fresh" as const : "unconfirmed" as const;
 }
 const pauseKey = "archipelago_pause";
 const dashboardJobPrefix = "dashboard-";
