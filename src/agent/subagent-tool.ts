@@ -15,6 +15,7 @@ export function helperToolResult(id: string, outcome: ChildOutcome | AcceptedHel
 }
 
 type Options = ConversationExecutionContext & {
+  runInSlot: (execute: () => Promise<ChildOutcome>) => Promise<ChildOutcome>;
   registry: ReadonlyMap<string, ConversationTool>;
   separateParentOutputs: () => boolean;
   startBackground: (id: string, execute: () => Promise<ChildOutcome>) => AcceptedHelper;
@@ -148,7 +149,8 @@ export function subagentTool(options: Options) {
           return { status, error: reason, files: fileWorkEvidence(db, scope.agentId, [scope.jobId], id) };
         }
       };
-      return helperToolResult(id, task.background ? options.startBackground(id, execute) : await execute());
+      const run = () => options.runInSlot(execute);
+      return helperToolResult(id, task.background ? options.startBackground(id, run) : await run());
     },
   };
 }

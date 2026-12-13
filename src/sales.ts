@@ -922,7 +922,8 @@ export function queueSalesReview(key: string, prompt: string, verifiedOutput?: s
     try {
       const jobId = `sales-${digest(key)}`;
       if (leadId) withSales(sales => demandStore(sales).linkJob(jobId, leadId));
-      new JobStore(db.raw, false).enqueueOnce(jobId, prompt, verifiedOutput);
+      const incoming = key.startsWith("reply-") || key.startsWith("enquiry-");
+      new JobStore(db.raw, false).enqueueOnce(jobId, prompt, verifiedOutput, incoming ? "message" : "operator");
     }
     finally { db.close(); }
   } catch {
