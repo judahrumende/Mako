@@ -1,4 +1,5 @@
 import { agentIds } from "../fleet-paths.js";
+import { isChief } from "../team-ownership.js";
 import type { Delegation } from "../conversations/delegation-records.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
@@ -30,7 +31,8 @@ function agentEvents(agent: string, workerId: string | null) {
   return readAgentSnapshot(agent, (db, config) => {
     const events: FeedEvent[] = [];
     let partial = false;
-    if (agent === chief) {
+    const manager = isChief(agent, config);
+    if (manager) {
       type Update = Pick<Delegation, "id" | "workerId" | "workerName" | "originJobId" | "state" | "updatedAt">;
       const updates = db.prepare<[string | null, string | null], Update>(`
         SELECT id, workerId, workerName, originJobId, state, updatedAt FROM chief_delegations
@@ -40,7 +42,7 @@ function agentEvents(agent: string, workerId: string | null) {
           category: "Agents", kind: "delegation", workerId: update.workerId,
           id: `delegation:${update.id}:${update.state}:${update.updatedAt}`, at: update.updatedAt,
           label: `${update.workerName} · Delegation ${update.state}`,
-          href: `/jobs/${chief}/${encodeURIComponent(update.originJobId)}`,
+          href: `/jobs/${agent}/${encodeURIComponent(update.originJobId)}`,
         });
       }
       if (workerId !== null) return { events, partial };
@@ -65,7 +67,7 @@ function agentEvents(agent: string, workerId: string | null) {
       const summary = !owner && !failed && agent === chief && job.output ? ` · ${job.output}` : "";
       events.push({
         category: "Agents", kind: failed ? "failed" : "completed",
-        id: `job:${agent}:${job.id}:${job.finishedAt}`, at: job.finishedAt, workerId: agent === chief ? null : agent,
+        id: `job:${agent}:${job.id}:${job.finishedAt}`, at: job.finishedAt, workerId: manager ? null : agent,
         label: `${config.name} · ${owner ? "Owner marked job" : "Job"} ${failed ? "failed" : "completed"}${summary}`,
         href: `/jobs/${agent}/${encodeURIComponent(job.id)}`,
       });
@@ -82,13 +84,14 @@ const feedIndex = agentSummaryIndex((id, now) => {
 export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
   const agents = agentIds();
-  if (workerId !== null && (!agents.includes(workerId) || workerId === chief)) throw new Error("Unknown Business.");
+  if (workerId !== null && (!agents.includes(workerId) || isChief(workerId))) throw new Error("Unknown Business.");
   const { events, unavailable } = businessEvents(availableHistory(checkedAt), workerId, limit);
   const read = feedIndex(agents, checkedAt);
   for (const agent of agents) {
-    if (workerId !== null && agent !== workerId && agent !== chief) continue;
     try {
-      const row = workerId !== null && agent === chief ? agentEvents(agent, workerId) : read(agent);
+      const scoped = workerId !== null && agent !== workerId;
+      if (scoped && !isChief(agent)) continue;
+      const row = scoped ? agentEvents(agent, workerId) : read(agent);
       if (row.partial) unavailable.add("Agents");
       events.push(...row.events);
     } catch { unavailable.add("Agents"); }

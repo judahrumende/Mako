@@ -20,6 +20,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { work } from "../agent/worker.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { transferWorker, workerResponsibility } from "../team-ownership.js";
 
 const chief = "chief-of-staff";
 let home: string;
@@ -65,7 +66,7 @@ function assign(task: string, conversationId = chat, worker = "alpha") {
   });
 }
 
-it("stops a delegated generation when Team authority changes during token counting", async () => {
+it.each(["mandate", "transfer"])("stops a delegated generation on a %s change during token counting", async change => {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
   privateWrite("chatgpt-session.json", JSON.stringify({
     clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
@@ -74,20 +75,26 @@ it("stops a delegated generation when Team authority changes during token counti
   }));
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
   await createConfiguredAgent({ id: "beta", name: "Beta", instructions: "Draft locally.", provider: "openai" });
+  await createConfiguredAgent({ id: "north", name: "North", instructions: "Supervise.", teamChief: true, openRouterKey: "fixture" });
   const assignment = assign("Draft checklist.", chat, "beta");
   const prompt = withConversationAgent("beta", db => new JobStore(db).get(assignment.workerJobId)!.prompt);
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     requests.push(String(url));
     if (!String(url).endsWith("/input_tokens")) return new Response(null, { status: 403 });
-    confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+    if (change === "transfer") transferWorker({ expected: workerResponsibility("beta"), managerId: "north" });
+    else confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
       terms: { research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
         openAi: true, tavily: true, agentMail: true, inboundOnly: true,
         monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30 } });
     return Response.json({ input_tokens: 40 });
   });
   const result = await work("beta", false, { kind: "worker-chat", requestId: assignment.workerMessageId, prompt });
-  expect(result.error).toMatch(/revision 1.*Manage exclusive Teams/);
+  expect(result.error).toMatch(change === "transfer" ? /responsibility changed/ : /revision 1.*Manage exclusive Teams/);
+  if (change === "mandate") {
+    expect(() => transferWorker({ expected: workerResponsibility("beta"), managerId: "north" })).toThrow(/Manage exclusive Teams/);
+    expect(workerResponsibility("beta").managerId).toBe(chief);
+  }
   expect(requests).toEqual(["https://api.openai.com/v1/responses/input_tokens"]);
 });
 
@@ -125,7 +132,7 @@ it("does not merge ambiguous independent assignment identities", () => {
   expect(ambiguous.workerConversationId).not.toBe(separate.workerConversationId);
 });
 
-it("recovers a committed Worker admission after an interrupted Chief link and notifies the Chief once", () => {
+it.each(["same Team", "transfer"])("recovers an interrupted Chief link under the original identity after %s", async scenario => {
   const id = randomUUID();
   const task = "Prepare office inventory notes.";
   submitAgentMessage(chief, chat, { id, text: task, workMode: "files" });
@@ -151,10 +158,19 @@ it("recovers a committed Worker admission after an interrupted Chief link and no
     expect(db.prepare("SELECT COUNT(*) FROM chief_messages").pluck().get()).toBe(1);
   });
   withConversationAgent(chief, db => db.exec("DROP TRIGGER interrupt_link"));
+  if (scenario === "transfer") {
+    await createConfiguredAgent({ id: "north", name: "North", instructions: "Supervise.", teamChief: true, openRouterKey: "fixture" });
+    transferWorker({ expected: workerResponsibility("alpha"), managerId: "north" });
+  }
   reconcileDelegations();
   reconcileDelegations();
   const linked = chiefConversation(chat).messages[0]?.delegations[0];
   expect(linked).toMatchObject({ id: assignment.id, state: "queued", workerConversationId: expect.any(String) });
+  if (scenario === "transfer") {
+    expect(agentConversation("alpha", linked!.workerConversationId!).messages).toMatchObject([{ jobId: assignment.workerJobId }]);
+    expect(chiefConversation(chat).messages).toHaveLength(1);
+    return;
+  }
   writeOutput(assignment, "inventory.md", "Inventory complete.");
   reconcileDelegations();
   reconcileDelegations();
