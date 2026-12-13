@@ -24,7 +24,7 @@ type MessageFields = {
   quoteCurrency: CatalogCurrency | null; quoteVersion: AuditVersion | null; quoteExpiresAt: number | null;
 };
 type MessagePurpose =
-  | { kind: "quote"; orderId: null; repeatOffer: null }
+  | { kind: "quote"; orderId: string | null; repeatOffer: null }
   | { kind: "repeat"; orderId: null; repeatOffer: string }
   | { kind: "invoice" | "delivery" | "correction"; orderId: string; repeatOffer: null }
   | { kind: "unknown"; orderId: string | null; repeatOffer: string | null };
@@ -70,12 +70,19 @@ export type SalesAcceptance = OfferTerms & {
   orderId: string; leadId: string; replyId: string; acceptedAt: number;
   amountCents: number; scope: string; inputFingerprint: string | null; issuedAt: number | null;
   invoiceIdentity?: string | null; gstCents?: number | null;
+  quoteId: string | null; agreementText: string | null;
   contractJson?: string | null;
   sourceDigest?: string | null;
   currency: CatalogCurrency | null; version: AuditVersion | null;
 };
 
 export type OrderKey = Pick<SalesAcceptance, "leadId" | "orderId">;
+
+const salesPrefix = "sale-";
+const salesHashLength = 24;
+export const salesOrderId = (key: string) => salesPrefix + digest(key).slice(0, salesHashLength);
+export const isSalesOrderId = (id: string) => id.startsWith(salesPrefix) &&
+  id.length === salesPrefix.length + salesHashLength && /^[0-9a-f]+$/.test(id.slice(salesPrefix.length));
 
 function legacyTerms(row: SalesAcceptance) {
   for (const currency of ["USD", "AUD"] as const) {
@@ -95,15 +102,19 @@ export function acceptedCurrency(order: SalesAcceptance) {
   return order.currency;
 }
 
-export function repeatTermsEqual(raw: string, terms: OfferTerms, currency: CatalogCurrency) {
+export function savedRepeatTerms(raw: string, currency: CatalogCurrency) {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object" || !("offer" in value) || !("period" in value) ||
-        Object.keys(value).some(key => !["offer", "period", "currency"].includes(key))) return false;
-    const saved = salesOfferTerms(value.offer, value.period);
-    return saved.offer === terms.offer && saved.period === terms.period &&
-      ("currency" in value ? value.currency : "USD") === currency;
-  } catch { return false; }
+        Object.keys(value).some(key => !["offer", "period", "currency"].includes(key)) ||
+        ("currency" in value ? value.currency : "USD") !== currency) return null;
+    return salesOfferTerms(value.offer, value.period);
+  } catch { return null; }
+}
+
+export function repeatTermsEqual(raw: string, terms: OfferTerms, currency: CatalogCurrency) {
+  const saved = savedRepeatTerms(raw, currency);
+  return saved?.offer === terms.offer && saved.period === terms.period;
 }
 
 export function salesOfferTerms(offer: unknown, period: unknown): OfferTerms {
@@ -207,6 +218,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id), "from" TEXT NOT NULL,
         text TEXT NOT NULL, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_reply_quotes (
+        replyId TEXT PRIMARY KEY REFERENCES sales_replies(id),
+        quoteId TEXT NOT NULL REFERENCES sales_messages(id), evidence TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_search_runs (
         day TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0
       );
@@ -240,6 +255,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         period TEXT, acceptedAt INTEGER NOT NULL, amountCents INTEGER NOT NULL, scope TEXT NOT NULL,
         inputFingerprint TEXT, issuedAt INTEGER, UNIQUE(leadId, replyId), UNIQUE(leadId, period),
         CHECK((offer='audit' AND period IS NULL) OR (offer='monitoring' AND period IS NOT NULL))
+      );
+      CREATE TABLE IF NOT EXISTS sales_renewals (
+        orderId TEXT NOT NULL REFERENCES sales_orders(orderId), quoteId TEXT PRIMARY KEY REFERENCES sales_messages(id),
+        replyId TEXT UNIQUE NOT NULL REFERENCES sales_replies(id), agreementText TEXT NOT NULL, acceptedAt INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sales_customer_outcomes (
         id TEXT PRIMARY KEY, orderId TEXT NOT NULL REFERENCES sales_orders(orderId),
@@ -276,6 +295,8 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
       const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all();
+      if (!orderColumns.some(column => column.name === "quoteId")) db.exec("ALTER TABLE sales_orders ADD COLUMN quoteId TEXT");
+      if (!orderColumns.some(column => column.name === "agreementText")) db.exec("ALTER TABLE sales_orders ADD COLUMN agreementText TEXT");
       if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");

@@ -10,7 +10,7 @@ import { withFinance } from "../manual-finance.js";
 import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
 import { createConfiguredAgent } from "../local-config.js";
-import { addSalesLead, claimSalesMail, qualifySalesLead, recordSalesReply, salesLead, setSalesCardInvoice } from "../sales.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, setSalesCardInvoice } from "../sales.js";
 import { runOrders } from "../order-operations.js";
 import { privateWrite } from "../private-storage.js";
 
@@ -259,7 +259,10 @@ describe("OnlinePay checkout", () => {
     await post({ ...identity, gst: "registered-taxable" });
     const { id } = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested an offer." }).lead;
     qualifySalesLead(id, "buyer@example.net", "Requested this offer.");
-    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: "Accept AUD 299.", receivedAt: Date.now() });
+    const quote = defaultSalesDraft(id);
+    claimSalesMail(quote.id, "mail@example.net", true);
+    finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
+    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
     const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true,
       beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
@@ -270,7 +273,7 @@ describe("OnlinePay checkout", () => {
     expect(salesLead(id).orderHistory).toEqual([]);
     await importCheck("register", { ...observed, gstRegistered: true, reference: "fixture-corrected", checkedAt: Date.now() });
     await issue();
-    const draft = salesLead(id).messages[0];
+    const draft = salesLead(id).messages[1];
     expect(draft.body).toContain("Tax invoice\nFixture Business\nTrading as: Fixture Trading\nABN: 51824753556");
     expect(draft.body).toContain("GST included: AUD $27.18");
     expect(draft.state).toBe("draft");
@@ -283,7 +286,7 @@ describe("OnlinePay checkout", () => {
     await expect(salesService({ action: "card-checkout", id: draft.id, approved: true })).rejects.toThrow(/identity/);
     expect(() => claimSalesMail(draft.id, "mail@example.net", true)).toThrow(/identity/);
     expect(() => setSalesCardInvoice(draft.id, { reference: "fixture", url: "https://example.net", amountCents: 29900 })).toThrow(/identity/);
-    expect(salesLead(id).messages[0]).toMatchObject({ state: "draft", body: draft.body });
+    expect(salesLead(id).messages[1]).toMatchObject({ state: "draft", body: draft.body });
     expect(creates).toBe(0);
   });
 
@@ -380,7 +383,10 @@ describe("OnlinePay checkout", () => {
       contact: "fixture@example.net", gst: "not-registered", approved: true })).status).toBe(200);
     const lead = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested a quote." }).lead;
     qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.");
-    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: "Accept AUD 299 and the exact scope.", receivedAt: Date.now() });
+    const quote = defaultSalesDraft(lead.id);
+    claimSalesMail(quote.id, "sales@example.net", true);
+    finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
+    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
     const api = (route: string, body: object) => fetch(`${origin}${route}`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
@@ -428,9 +434,14 @@ describe("OnlinePay checkout", () => {
         vi.setSystemTime(Date.now() + 6 * 60_000);
         return Promise.resolve(Response.json({ access_token: "new", expires_in: 3600, token_type: "Bearer" }));
       }
+      if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/threads/thread")) {
+        return Promise.resolve(Response.json({ id: "thread", messages: [
+          { payload: { headers: [{ name: "Message-ID", value: "<sent-quote@example.net>" }] } },
+        ] }));
+      }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {
         sends++;
-        return Promise.resolve(Response.json({ id: "fixture-delivery", threadId: "fixture-thread" }));
+        return Promise.resolve(Response.json({ id: "fixture-delivery", threadId: "thread" }));
       }
       return merchantFetch(input, init);
     });
