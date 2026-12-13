@@ -98,7 +98,7 @@ function workerSource({ attemptId, provider, startedAt, jobId }: ModelCharges[nu
 
 function priorWorkerEvidence(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges,
   costs: ReturnType<typeof growthCostSources> | null | undefined, review: GrowthReconciliation | undefined,
-  sql = (query: string) => query): { net: number | null; rejections: string[] } | null | "conflict" {
+  sql = (query: string) => query): { net: number | null; rejections: string[]; complete: boolean } | null | "conflict" {
   const prior = db.prepare<[string], {
     totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null; sources: string | null;
   }>(sql(`
@@ -128,10 +128,10 @@ function priorWorkerEvidence(db: Database.Database, worker: WorkerCommitment, ch
       current.delete(source);
       previous.push({ ...charge, costNanos: creditNanos === 0 ? charge.actualNanos : charge.costNanos });
     }
-    return { net: modelTotals(previous, prior.rate)?.net ?? null, rejections };
+    return { net: modelTotals(previous, prior.rate)?.net ?? null, rejections, complete: current.size === 0 };
   }
   if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint
-    ? { net: modelTotals(charges, prior.rate)?.net ?? null, rejections: [] } : null;
+    ? { net: modelTotals(charges, prior.rate)?.net ?? null, rejections: [], complete: true } : null;
   const credits: unknown = prior.credits && JSON.parse(prior.credits);
   const matches = prior.fingerprint === workerChargeFingerprint(charges) ||
     prior.fingerprint === workerChargeFingerprint(charges.map(charge => ({ ...charge, actualNanos: null })));
@@ -142,7 +142,7 @@ function priorWorkerEvidence(db: Database.Database, worker: WorkerCommitment, ch
   const previous = charges.map((charge, index) => ({
     ...charge, costNanos: credits[index] === 0 ? charge.actualNanos : charge.costNanos,
   }));
-  return { net: modelTotals(previous, prior.rate)?.net ?? null, rejections: [] };
+  return { net: modelTotals(previous, prior.rate)?.net ?? null, rejections: [], complete: true };
 }
 
 function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation | undefined, workers: WorkerCommitment[],
@@ -157,7 +157,9 @@ function costsCovered(costs: ReturnType<typeof growthCostSources>, review: Growt
     const worker = workerCosts.get(agent);
     if (!worker) operating += total.net;
     else {
-      if (total.net !== worker.actualCents || priorWorkerEvidence(db, worker, charges, costs, review, sql) === "conflict") return false;
+      const prior = priorWorkerEvidence(db, worker, charges, costs, review, sql);
+      if (total.net !== worker.actualCents || prior === "conflict" ||
+          (prior && !prior.complete)) return false;
       workerCosts.delete(agent);
     }
   }
@@ -467,7 +469,8 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       const charges = source?.usage.find(row => row.agent === agentId)?.charges;
       const prior = priorWorkerEvidence(db, worker, charges ?? [], source, review);
       if (prior === "conflict") throw new Error("Worker charge evidence changed.");
-      if (worker.evidence && actualCents === worker.actualCents) return;
+      const refreshEvidence = Boolean(worker.evidence && actualCents === worker.actualCents && prior && !prior.complete);
+      if (worker.evidence && actualCents === worker.actualCents && !refreshEvidence) return;
       if (actualCents < worker.actualCents || charges?.some(row => row.creditNanos)) {
         if (!charges || !review?.usdRateCents || growthCostFingerprint(source) !== review.sourceFingerprint) {
           throw new Error("Reconcile the credited Worker charges first.");
@@ -485,7 +488,7 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
           }
         }
       }
-      if (actualCents !== worker.actualCents) {
+      if (actualCents !== worker.actualCents || refreshEvidence) {
         const workerSources = (charges ?? []).map(charge => ({
           source: workerSource(charge), actualNanos: charge.actualNanos, creditNanos: charge.creditNanos, status: charge.status,
         }));

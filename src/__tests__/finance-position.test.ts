@@ -381,7 +381,12 @@ it("retains only matched Worker rejections through an increase and a credit", as
     db.exec("UPDATE provider_usage SET attempt_id='substitute' WHERE attempt_id='matched'");
     expect(() => adjust(200)).toThrow(/evidence changed/);
     expect(approve).toThrow(/available budget/);
-    db.exec("UPDATE provider_usage SET attempt_id='matched', status='actual', cost_nanos=0 WHERE attempt_id='substitute'");
+    db.exec("UPDATE provider_usage SET attempt_id='matched', provider='chatgpt' WHERE attempt_id='substitute'");
+    review(200);
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET provider='openrouter' WHERE attempt_id='matched'");
+    review(200);
+    db.exec("UPDATE provider_usage SET status='actual', cost_nanos=0 WHERE attempt_id='matched'");
     expect(() => adjust(200)).toThrow(/evidence changed/);
     db.exec("UPDATE provider_usage SET status='rejected', cost_nanos=NULL WHERE attempt_id='matched'");
     await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
@@ -458,6 +463,34 @@ it("adds a new Worker attempt without replacing earlier credit evidence", async 
   adjust(140);
   expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
     .toEqual([-150, 30, -30, 10]);
+});
+
+it("refreshes same-total Worker evidence before covering a newly credited charge", async () => {
+  const { review } = await chargedOrder("worker", 1_000_000_000, 150);
+  const adjust = (actualCents: number) => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents, evidence: "Worker statement" });
+  await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "initial-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  review(0);
+  adjust(120);
+
+  const usage = new Database(stateFile(agentDirectory("worker")));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('another',?,'agent_turn','fixture','actual',200000000,'AP1','fixture-account')`).run(new Date().toISOString());
+    usage.exec(`INSERT INTO usage_reconciliations (attempt_id,reconciled_at,cost_nanos,estimated_nanos,credit_nanos)
+      VALUES ('another',datetime('now'),200000000,200000000,200000000)`);
+  } finally { usage.close(); }
+  review(0);
+  expect((await position()).status).toBe("review");
+  adjust(120);
+  expect((await position()).status).toBe("ready");
+  const latest = withFinanceDatabase(db => db.prepare(
+    "SELECT json_extract(review,'$.workerSources') AS sources FROM worker_cost_adjustments WHERE jobId='job' ORDER BY id DESC LIMIT 1",
+  ).get());
+  expect(JSON.parse(latest?.sources ?? "[]")).toContainEqual(expect.objectContaining({
+    actualNanos: 200_000_000, creditNanos: 200_000_000, status: "actual",
+  }));
 });
 
 it("applies successive credits only to the original Worker charges", async () => {
