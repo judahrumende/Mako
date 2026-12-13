@@ -143,7 +143,7 @@ it.each(["send", "reconcile"])("restores Gmail health after a confirmed %s follo
   const receipt = { id: "sent", threadId: "thread" };
   if (operation === "send") {
     provider.mockResolvedValueOnce(Response.json(receipt));
-    expect(await sendSalesMail({ ...mail, beforeSend: () => {} })).toEqual(receipt);
+    expect(await sendSalesMail({ ...mail, sender: email, beforeSend: () => {} })).toEqual(receipt);
   } else {
     provider.mockResolvedValueOnce(Response.json({ messages: [receipt] }));
     provider.mockResolvedValueOnce(Response.json({ ...receipt, labelIds: ["SENT"], payload: {

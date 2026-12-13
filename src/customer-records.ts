@@ -2,6 +2,7 @@ import { orderOperations } from "./order-operations.js";
 import { acceptedAgreement, agreementHistory } from "./sales-agreement.js";
 import { markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
 import { demandStore } from "./sales-demand.js";
+import { withdrawPermission } from "./sales-permission.js";
 import {
   digest, readSales, requireLead, salesDate, salesText, withSales,
   type Lead, type Message, type OrderKey, type Reply, type SalesAcceptance,
@@ -150,5 +151,6 @@ export function customerRecords(actor: Actor) {
       })) };
     })());
   }
-  return { order, message, exportReport, recordOutcome, history, recordOpportunity };
+  return { order, message, exportReport, recordOutcome, history, recordOpportunity,
+    withdrawPermission: () => withdrawPermission(customer ?? unavailable()) };
 }

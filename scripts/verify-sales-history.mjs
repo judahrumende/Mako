@@ -22,7 +22,7 @@ try {
   await page.getByText(/No prospects yet/).waitFor();
   const [a, b] = ["alex", "sam"].map(name => {
     const { lead } = addSalesLead({ organization: "Fixture Co", sourceUrl: `https://${name}.example`, evidence: "Referral" });
-    return qualifySalesLead(lead.id, `${name}@example.org`, "Requested an audit").id;
+    return qualifySalesLead(lead.id, `${name}@example.org`, "Requested an audit", { requestedAt: Date.now() }, "sales@example.org").id;
   });
   recordDemandEvidence({ action: "link-demand-organization", leadId: b, organizationId: a, evidence: "Registry", approved: true });
   const quote = defaultSalesDraft(b);
@@ -125,7 +125,7 @@ try {
   await page.unroute("**/api/sales?history=*");
   for (let i = 0; i < 99; i++) {
     const { lead } = addSalesLead({ organization: `Referral ${i}`, sourceUrl: `https://fixture${i}.example`, evidence: "Referral" });
-    qualifySalesLead(lead.id, `referral${i}@example.org`, "Requested a quote");
+    qualifySalesLead(lead.id, `referral${i}@example.org`, "Requested a quote", { requestedAt: Date.now() }, "sales@example.org");
   }
   await page.goto(`${origin}/work?view=sales`);
   await page.getByRole("button", { name: "Next prospects" }).click();
