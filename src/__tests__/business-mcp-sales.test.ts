@@ -175,7 +175,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const state = async () => (await actualFetch(`${origin}/api/sales`)).json();
-    const health = async () => (await (await actualFetch(`${origin}/api/workspace-readiness`)).json()).connections;
+    const readiness = async () => (await actualFetch(`${origin}/api/workspace-readiness`)).json();
+    const health = async () => (await readiness()).connections;
+    const deliveryReady = async () => (await readiness()).capabilities.delivery.checks
+      .some((item: { source: string; reason: string | null }) => item.source === "Settled delivery draft" && !item.reason);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(5000);
@@ -311,14 +314,17 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
     expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail send" });
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
+    expect(await deliveryReady()).toBe(false);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: "2026-12-06", confirmed: true })).status).toBe(400);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
     const delivery = await (await post({ action: "draft-delivery", id: lead.id })).json();
     expect(delivery.body).toContain("ABC,10.00,12.50");
+    expect(await deliveryReady()).toBe(true);
     uncertain = true;
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
     uncertain = false;
     expect(sends).toBe(3);
+    expect(await deliveryReady()).toBe(false);
     const mismatched = new Database(path.join(home, "sales.db"));
     try {
       mismatched.prepare("UPDATE sales_orders SET inputFingerprint=? WHERE orderId=?").run("other-approved-inputs", invoice.id);
@@ -495,7 +501,9 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(() => reserveGrowthWorker({ jobId: "another-proposal", agentId: "other-worker", method: 9,
       reference: third.invoiceId, maxSpend: 100 })).toThrow();
     const beforeReversalSends = sends;
+    expect(await deliveryReady()).toBe(true);
     expect((await payment({ action: "reverse", id: third.id, reason: "Fixture reversal", confirmed: true })).status).toBe(200);
+    expect(await deliveryReady()).toBe(false);
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(beforeReversalSends);

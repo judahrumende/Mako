@@ -4,6 +4,7 @@ import type Database from "better-sqlite3";
 // empty relations in queries, not by opening the ledger for migration.
 const legacyTables = {
   bank_details: "name bsb accountNumber",
+  bank_confirmation: "confirmedAt",
   business_identity: "name abn contact gst",
   purchase_budget: "id seedCents reserveCents reinvestPercent minimumReturnPercent",
   purchase_requests: "id agent merchant checkout reason amountCents expectedRevenueCents actualCents status createdAt",

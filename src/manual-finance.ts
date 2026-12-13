@@ -232,6 +232,9 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
   db.exec(`
     CREATE TABLE IF NOT EXISTS bank_details (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL,
       bsb TEXT NOT NULL, accountNumber TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS bank_confirmation (id INTEGER PRIMARY KEY CHECK (id = 1), confirmedAt INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS bank_changed AFTER UPDATE ON bank_details BEGIN DELETE FROM bank_confirmation; END;
+    CREATE TRIGGER IF NOT EXISTS bank_replaced AFTER INSERT ON bank_details BEGIN DELETE FROM bank_confirmation; END;
     CREATE TABLE IF NOT EXISTS business_identity (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL,
       abn TEXT NOT NULL, contact TEXT NOT NULL, gst TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS purchase_budget (id INTEGER PRIMARY KEY CHECK (id = 1), seedCents INTEGER NOT NULL,
@@ -280,7 +283,10 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       const bsb = text(input.bsb, "BSB", 7).replace(/-/g, "");
       const accountNumber = text(input.accountNumber, "account number", 10);
       if (!/^\d{6}$/.test(bsb) || !/^\d{5,10}$/.test(accountNumber)) throw new Error("Enter a six-digit BSB and a valid account number.");
-      db.prepare("INSERT OR REPLACE INTO bank_details VALUES (1, ?, ?, ?)").run(name, bsb, accountNumber);
+      db.transaction(() => {
+        db.prepare("INSERT OR REPLACE INTO bank_details VALUES (1, ?, ?, ?)").run(name, bsb, accountNumber);
+        db.prepare("INSERT INTO bank_confirmation VALUES (1, ?)").run(Date.now());
+      })();
     },
     budget, cashCapital,
     ...financePaymentReads(db),

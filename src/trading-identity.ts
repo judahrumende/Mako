@@ -26,6 +26,15 @@ export function tradingIdentityStore(db: Database.Database, legacy: () => Busine
     id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES trading_identities(revision),
     reference TEXT UNIQUE NOT NULL, checkedAt INTEGER NOT NULL, status TEXT NOT NULL, evidence TEXT NOT NULL
   )`);
+  return identityOperations(db, legacy);
+}
+
+export function readTradingIdentity(db: Database.Database) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trading_identities'").get()) return null;
+  return identityOperations(db, () => undefined).tradingIdentity().tradingIdentity;
+}
+
+function identityOperations(db: Database.Database, legacy: () => BusinessIdentity | undefined) {
   const current = db.prepare<[], Revision>("SELECT * FROM trading_identities ORDER BY revision DESC LIMIT 1");
   const latest = db.prepare<[number], Check>(`SELECT reference,checkedAt,status FROM trading_checks
     WHERE revision=? ORDER BY id DESC LIMIT 1`);
