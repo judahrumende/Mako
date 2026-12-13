@@ -1,12 +1,12 @@
 import { financeReadSchema } from "../finance-read-schema.js";
-import { readFinanceDatabase, readFinanceOverview } from "../manual-finance.js";
-import { operatingMandate, type MandateTerms } from "../operating-mandate.js";
+import { readFinanceDatabase, readOperatingFunds } from "../manual-finance.js";
+import { operatingMandate, remainingFleetUsdNanos, type MandateTerms } from "../operating-mandate.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { remainingMonthlyAllowance, usageToReview } from "../state/provider-usage.js";
-import { monthlyCommitments } from "../state/provider-commitments.js";
-import { agentIds } from "../fleet-paths.js";
+import { minimumReservationNanos } from "../inference/chatgpt.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { braveSearchSettings } from "../integrations/brave-search.js";
@@ -71,7 +71,7 @@ function policyCheck(now: number) {
   const current = saved?.current;
   const evidence = saved ? confirmation("Operating mandate", 180, () => current?.confirmedAt,
     "Review mandate", policy, now) : unavailable("Operating mandate", "Review mandate", policy);
-  const terms = current?.terms;
+  const terms = current?.policyVersion === saved?.policyVersion ? current?.terms : undefined;
   function permission(key: string, allowed: (terms: MandateTerms) => boolean, reason: string): Check {
     if (!current || evidence.reason) return evidence;
     if (saved?.policyVersion !== current.policyVersion) {
@@ -94,47 +94,49 @@ function local(source: string, result: string | null | undefined, remedy: string
 function runtime(now: number): Check {
   const observations = dispatcherObservations(now).filter(record => record.automatic && record.lastObservedAt !== null);
   const latest = observations.sort((a, b) => Number(b.lastObservedAt) - Number(a.lastObservedAt))[0];
-  if (fleetPaused()) return { ...local("Fleet", "The fleet is paused.", "Review fleet pause", "/workspace", now),
-    lastSuccessAt: latest?.lastObservedAt ?? null };
   return { key: "dispatcher", source: "Automatic dispatcher", verification: "automatic", lastSuccessAt: latest?.lastObservedAt ?? null,
     freshness: latest?.fresh ? "current" : latest ? "stale" : "missing",
     reason: latest?.fresh ? null : "No current automatic dispatcher heartbeat.",
     remedy: "Check dispatcher activity", href: "/live" };
 }
 
-function modelCheck(now: number) {
-  const reason = observe(() => readAgentSnapshot(chiefId, (db, config, directory) => {
+function modelCheck(now: number, fleetNanos: number | undefined) {
+  const model = observe(() => readAgentSnapshot(chiefId, (db, config, directory) => {
     const { policy, canAuthorizeWork } = providerCapabilities(config, directory);
-    if (!canAuthorizeWork || policy.monetary?.provider !== "openai") return "Capped Chief work is not enabled.";
-    if (usageToReview(db).length) return "Resolve unconfirmed model charges.";
-    return remainingMonthlyAllowance(db, policy.monetary.budget) > 0 ? null : "The Chief’s API allowance is exhausted.";
+    if (policy.monetary?.provider !== "openai") return { reason: "Capped Chief work is not enabled." };
+    if (usageToReview(db).length) return { reason: "Resolve unconfirmed model charges." };
+    const { budget } = policy.monetary;
+    const agentNanos = remainingMonthlyAllowance(db, budget);
+    const request = Math.min(agentNanos, budget.maxRequestNanos);
+    const reason = !canAuthorizeWork ? "Capped Chief work is not enabled."
+      : request < minimumReservationNanos ? "The Chief’s API allowance cannot cover a request." : null;
+    return { reason, chiefRemainingNanos: fleetNanos === undefined ? null : Math.min(agentNanos, fleetNanos),
+      chiefRequestNanos: fleetNanos === undefined ? null : Math.min(request, fleetNanos) };
   }));
-  return local("Chief spending", reason, "Review model costs", "/finance?tab=model-costs&agent=chief-of-staff", now);
+  return { check: local("Chief spending", model?.reason, "Review model costs", "/finance?tab=model-costs&agent=chief-of-staff", now),
+    chiefRemainingNanos: model?.chiefRemainingNanos ?? null, chiefRequestNanos: model?.chiefRequestNanos ?? null };
 }
 
 function fleetAllowance(terms: MandateTerms | undefined, now: number) {
   const budget = observe(() => {
-    const tools = businessSalesStatus();
+    const tools = businessSalesStatus(now);
     if (!terms || tools.unreportedReadCalls || tools.unreportedCalls || tools.pending) return;
-    const used = agentIds().reduce((sum, id) => sum + readAgentSnapshot(id, db => monthlyCommitments(db, now)), 0);
-    const balance = terms.monthlyUsdCents * 10_000_000 - used;
-    if (balance <= 0) return { remaining: 0, costs: tools.costs };
-    // Tool reservations are cumulative. They bound this month's spend but cannot date it.
-    const remaining = balance - Math.max(tools.reservedMills, tools.reportedMills) * 1_000_000;
-    return remaining > 0 ? { remaining, costs: tools.costs } : undefined;
+    return { remaining: remainingFleetUsdNanos(terms, tools, now), undated: tools.undatedMills > 0, costs: tools.costs };
   });
   function blocker(id: Connections["search"]["id"]) {
     if (!budget) return;
     const { remaining, costs } = budget;
+    if (!remaining && budget.undated) return "Undated tool costs limit the fleet’s monthly USD allowance.";
     if (!remaining) return "The monthly fleet USD ceiling is exhausted.";
     const covered = id === "agentmail" ? remaining >= costs.send * 1_000_000
-      : remaining > (id === "tavily" ? costs.search * 1_000_000 : 0);
-    return covered ? null : "The fleet cannot cover this tool within its USD ceiling.";
+      : remaining >= minimumReservationNanos + (id === "tavily" ? costs.search * 1_000_000 : 0);
+    return covered ? null : "The fleet cannot cover this work within its USD ceiling.";
   }
-  return (item: Connections["search"]) => ({
+  const check = (item: Connections["search"]) => ({
     ...local("Fleet USD allowance", blocker(item.id), "Review fleet costs", "/finance?tab=model-costs", now),
     key: `fleet-${item.id}`,
   });
+  return { check, remaining: terms?.monthlyUsdCents === 0 ? 0 : budget?.undated ? undefined : budget?.remaining };
 }
 
 function toolAllowance(item: Connections["search"], now: number) {
@@ -243,13 +245,10 @@ async function deliveryCheck(mailbox: Connections["mailbox"], inboundOnly: boole
 }
 
 function availableFunds(terms: MandateTerms | undefined, now: number) {
-  return local("Available funds", observe(() => {
-    const { budget } = readFinanceOverview(null);
-    if (budget.reserveShortfallCents === null) return undefined;
-    if (!budget.configured) return "No operating funds are configured.";
-    const extraReserve = Math.max(0, (terms?.reserveAudCents ?? 0) - budget.reserveCents);
-    return budget.availableCents > extraReserve ? null : "No funds are available above reserves and commitments.";
-  }), "Review spending limits", "/finance?tab=purchases", now);
+  const funds = observe(() => readOperatingFunds(terms, now));
+  const reason = funds === undefined ? undefined : !funds.configured ? "No operating funds are configured."
+    : funds.availableAudCents > 0 ? null : "No funds are available above reserves, commitments and the AUD ceiling.";
+  return { check: local("Available funds", reason, "Review spending limits", "/finance?tab=purchases", now), funds };
 }
 
 async function mailReadiness(connections: Connections, configured: Check, { terms, permission }: ReturnType<typeof policyCheck>,
@@ -259,7 +258,7 @@ async function mailReadiness(connections: Connections, configured: Check, { term
     const paid = mailbox.id === "agentmail";
     const mail = [configured, permission(`mail-policy-${mailbox.id}`, t => t.customerReplies && t.supplierAudits &&
       (!paid || t.agentMail && t.monthlyUsdCents > 0), "Buyer contact or the mailbox is not authorised."),
-      access(mailbox), toolAllowance(mailbox, now), ...(paid ? [allowance(mailbox)] : [])];
+      access(mailbox), toolAllowance(mailbox, now), ...(paid ? [allowance.check(mailbox)] : [])];
     const recipient = salesPermission(mailbox, inboundOnly, now);
     const draft = await deliveryCheck(mailbox, inboundOnly, now);
     function route(scope: string, evidence: Check) {
@@ -277,22 +276,38 @@ async function mailReadiness(connections: Connections, configured: Check, { term
   return { contact: select("contact"), delivery: select("delivery") };
 }
 
-export async function commercialReadiness(chief: "configured" | "missing" | "unavailable", connections: Connections,
+type ChiefStatus = "configured" | "missing" | "unavailable";
+
+function chiefDispatch(chief: ChiefStatus, now: number) {
+  if (chief !== "configured") return local("Chief", chief === "unavailable" ? undefined : "Set up a Chief first.",
+    "Review Chief setup", chief === "missing" ? "/agents/new" : "/agents", now);
+  if (fleetPaused()) return local("Fleet", "The fleet is paused.", "Review fleet pause", "/workspace", now);
+  return local("Chief", observe(() => readAgentSnapshot(chiefId, db => new JobStore(db, false).pauseReason() ? "The Chief is paused." : null)),
+    "Review Chief pause", "/agents/chief-of-staff", now);
+}
+
+export async function commercialReadiness(chief: ChiefStatus, connections: Connections,
   mode: "real" | "fixture" | "off", now = Date.now()) {
   const mandate = policyCheck(now);
   const { terms, permission } = mandate;
   const allowance = fleetAllowance(terms, now);
-  const configured = local("Chief", chief === "unavailable" ? undefined : chief === "missing" ? "Set up a Chief first." : null,
-    "Review Chief setup", chief === "missing" ? "/agents/new" : "/agents", now);
+  const configured = chiefDispatch(chief, now);
   const bank = confirmation("Receiving bank", 90, () => readFinanceDatabase(db =>
     db.prepare<[], number>(financeReadSchema(db).sql(
       "SELECT confirmedAt FROM bank_confirmation CROSS JOIN bank_details")).pluck().get()),
   "Review deposit details", invoices, now);
-  const research = stage("Chief research with public search", [configured, runtime(now),
+  const model = modelCheck(now, allowance.remaining);
+  const { check: cashCheck, funds } = availableFunds(terms, now);
+  const spending = terms ? {
+    remainingUsdNanos: allowance.remaining ?? null, chiefRemainingNanos: model.chiefRemainingNanos,
+    chiefRequestNanos: model.chiefRequestNanos, remainingAudCents: funds?.remainingAudCents ?? null,
+    availableAudCents: funds?.availableAudCents ?? null, protectedAudCents: funds?.protectedAudCents ?? null,
+  } : null;
+  const research = { spending, ...stage("Chief research with public search", [configured, runtime(now),
     permission("research-policy", t => t.research && t.openAi && t.monthlyUsdCents > 0 && (connections.search.id !== "tavily" || t.tavily),
       "Research, its tools or USD spending are not authorised."),
-    access(connections.api), modelCheck(now), availableFunds(terms, now), access(connections.search), toolAllowance(connections.search, now),
-    allowance(connections.search), discovery(now)], "ready");
+    access(connections.api), model.check, cashCheck, access(connections.search), toolAllowance(connections.search, now),
+    allowance.check(connections.search), discovery(now)], "ready") };
   const { contact, delivery } = await mailReadiness(connections, configured, mandate, allowance, now);
   const trading = observe(() => readFinanceDatabase(readTradingIdentity) ?? null);
   const billing = "/finance?tab=checkout";

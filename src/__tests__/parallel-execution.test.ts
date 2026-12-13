@@ -170,6 +170,14 @@ it("automatically dispatches independent opted-in workers with separate paid res
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
       body: JSON.stringify({}),
     })).status).toBe(200);
+    const setBusiness = (action: "pause" | "resume") => actualFetch(`${origin}/api/agents/alpha/${action}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "business" }),
+    });
+    expect((await setBusiness("pause")).status).toBe(200);
+    expect(await (await actualFetch(`${origin}/api/agents/alpha`)).json()).toMatchObject({
+      state: "running", pauses: { agent: true, business: true },
+    });
     release();
     await vi.waitFor(async () => {
       const alpha = await (await actualFetch(`${origin}/api/agents/alpha`)).json();
@@ -183,6 +191,14 @@ it("automatically dispatches independent opted-in workers with separate paid res
         expect.objectContaining({ prompt: "Another task.", state: "queued", error: "OpenAI API monthly spending limit reached." }),
       ]));
     }, { timeout: 6000 });
+    expect((await setBusiness("resume")).status).toBe(200);
+    expect((await actualFetch(`${origin}/api/agents/alpha/resume`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+    })).status).toBe(200);
+    expect(await (await actualFetch(`${origin}/api/agents/alpha`)).json()).toMatchObject({
+      state: "paused", reviews: [{ id: "initial-review", state: "needs_review" }],
+      pauses: { agent: false, business: false },
+    });
     expect(entered).toBe(2);
     expect(fallbackCalls).toBe(0);
     for (const directory of directories) {

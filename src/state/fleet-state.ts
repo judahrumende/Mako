@@ -1,6 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
+import type Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
+
+export const pauseKey = "archipelago_pause";
+export const ownerPauseKeys = { agent: "owner_agent_pause", business: "owner_business_pause" };
+export const legacyOwnerPause = "Paused by operator.";
+
+export function agentPauses(db: Database.Database) {
+  const rows = db.prepare<[string, string, string], { key: string; value: string }>(
+    "SELECT key, value FROM kv WHERE key IN (?, ?, ?)").all(pauseKey, ownerPauseKeys.agent, ownerPauseKeys.business);
+  const reason = rows.find(row => row.key === pauseKey)?.value;
+  return {
+    agent: reason === legacyOwnerPause || rows.some(row => row.key === ownerPauseKeys.agent),
+    business: rows.some(row => row.key === ownerPauseKeys.business),
+    recovery: reason === legacyOwnerPause ? undefined : reason,
+  };
+}
 
 export function fleetPaused(): boolean {
   return fs.existsSync(path.join(fleetDirectory(), "automation.paused"));

@@ -127,6 +127,8 @@ try {
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await blockers.getByText("No operating funds are configured.").waitFor({ state: "hidden" });
   assert.equal(await audit.evaluate(item => item === document.activeElement), true);
+  await main.getByText(/Fleet remaining this UTC month · AUD\s+0\.00 · USD\s+0\.00/).waitFor();
+  await main.getByText(/Available for purchases · AUD\s+0\.00 · Protected reserve · AUD\s+10\.00/).waitFor();
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const theme of ["light", "dark"]) {
     await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
@@ -196,6 +198,9 @@ try {
   await metric("Confirmed receipts", "AUD 0.00").waitFor();
   await text("No confirmed deposits in this period.").waitFor();
   await text("No owner decisions required right now.").waitFor();
+  const { current } = operatingMandate();
+  confirmOperatingMandate({ policyVersion: current.policyVersion, expectedRevision: current.revision, confirm: true,
+    terms: { ...current.terms, manageTeams: true, monthlyAudCents: 2000, monthlyUsdCents: 500 } });
   const workerDir = await createConfiguredAgent({ id: "supplier-audit", name: "Supplier audit", instructions: "Compare actual supplier prices.", openRouterKey: "fixture" });
   const db = createDatabase(stateFile(workerDir));
   const chiefDb = createDatabase(stateFile(chiefDir));
@@ -234,6 +239,9 @@ try {
     await metric("Paid purchases", "AUD 12.50").waitFor();
     await metric("Model costs", "USD 0.25").waitFor();
     await metric("Profit", "Unavailable").waitFor();
+    await commercial.press("Enter");
+    await main.getByText(/Fleet remaining this UTC month · AUD\s+7\.50 · USD\s+4\.75/).waitFor();
+    await commercial.press("Space");
     const active = main.getByRole("link", { name: "1 agent working" });
     await active.waitFor();
     const navigation = page.getByRole("navigation", { name: "Main navigation" });

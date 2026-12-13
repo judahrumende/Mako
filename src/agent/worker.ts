@@ -70,7 +70,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
   const result = await withWorkerLock(directory, async lease => {
     const config = loadAgent(directory);
     const policy = approvedModelSpending(config);
-    if (unattended && (fleetPaused() || !policy.monetary?.automatic)) return { state: "idle" as const };
+    if ((dispatch.kind === "queue" && fleetPaused()) || (unattended && !policy.monetary?.automatic)) return { state: "idle" as const };
     return withExecutionSlot(fleetDirectory(), async () => {
       const selection = dispatch.kind === "chief-chat" ? dispatch.modelSelection : undefined;
       const runWithProvider = (provider = () => providerOptions(config, directory)) =>
@@ -104,6 +104,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
       const now = Date.now();
       const supervised = dispatch.kind !== "queue";
+      if (!supervised && fleetPaused()) return { state: "idle" };
       const workerJobId = dispatch.kind === "worker-chat" && !isChief(id, config)
         ? supervisedJobId(dispatch.requestId, dispatch.kind) : undefined;
       const delegatedTask = workerJobId ? delegatedWorkerTask(db.raw, workerJobId) : undefined;
@@ -140,6 +141,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       db.setAgentState("running");
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
+        if (abort.signal.aborted || jobs.pauseReason() || fleetPaused()) {
+          throw new InferenceStop("limit", "Worker stopped or agent paused.");
+        }
         try {
           const reportBlock = reportJobExecutionBlock(id, job.id);
           if (reportBlock) throw new InferenceStop("limit", reportBlock);
@@ -158,9 +162,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const reason = delegatedPaymentBlock(id, delegatedTask.text);
           if (reason) throw new InferenceStop("limit", reason);
         }
-        if (abort.signal.aborted || jobs.pauseReason() || ((unattended || supervised) && fleetPaused())) {
-          throw new InferenceStop("limit", "Worker stopped or agent paused.");
-        }
+      };
+      const beforeEffect = () => {
+        active();
+        jobs.markEffect(job);
       };
       try {
         active();
@@ -202,7 +207,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
             authorizedProviders: config.providerChain,
-            active, beforeEffect: () => jobs.markEffect(job),
+            active, beforeEffect,
             clearDraft: jobActivity.clearDraft,
             activity: jobActivity.record,
             checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint, "collected-helpers"),
@@ -225,7 +230,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
-          active, beforeEffect: () => jobs.markEffect(job), checkpoint: jobs.checkpoint(job.id),
+          active, beforeEffect, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
             if (progress.kind === "done") {
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
@@ -244,11 +249,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
-        const fleetStop = unattended && fleetPaused();
-        const action = jobs.pauseReason() || kind === "auth" || kind === "budget" || kind === "usage"
-          ? "pause" : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
+        const action = kind === "auth" || kind === "budget" || kind === "usage"
+          ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
+          : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },
-          supervised ? "fail" : fleetStop && action === "fail" ? "retry" : action, config.maxJobRetries);
+          supervised ? "fail" : action, config.maxJobRetries);
         if (unattended && (state === "needs_review" || action === "pause")) {
           console.error(`Agent ${id} needs attention (${job.id}): ${description}`);
         }
