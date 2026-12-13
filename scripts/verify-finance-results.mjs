@@ -7,6 +7,7 @@ import { createDashboardServer } from "../src/dashboard/server.ts";
 import { withFinanceDatabase, withFinance } from "../src/manual-finance.ts";
 import { growthAccounting } from "../src/growth-accounting.ts";
 import { growthService } from "../src/commerce/growth-service.ts";
+import { privateWrite } from "../src/inference/chatgpt-session.ts";
 
 for (const engine of [chromium, webkit]) {
   const fixture = await createBrowserFixture({ prefix: "results-", allowPaid: "0" });
@@ -74,6 +75,21 @@ for (const engine of [chromium, webkit]) {
       assert.equal(report.capitalCents, 10000);
       if (theme === "light") withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
     }
+    privateWrite("business-sales.json", JSON.stringify({ market: "Australia", enabled: false, allowanceMills: 2000,
+      reservedMills: 8, reportedMills: 0, pending: { kind: "search", query: "private-query", mills: 8 },
+      mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() }));
+    await page.goto(`${origin}/finance`);
+    await page.getByText("Profit unknown", { exact: true }).waitFor();
+    await page.getByText("Profit and order contribution", { exact: true }).press("Enter");
+    const pendingDownload = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export results" }).press("Enter");
+    const pendingText = await readFile(await (await pendingDownload).path(), "utf8");
+    assert.doesNotMatch(pendingText, /private-query/);
+    const pending = JSON.parse(pendingText);
+    assert.equal(pending.providerExpenses.pending, true);
+    assert.equal(pending.providerExpenses.pendingMills, 8);
+    assert.equal(pending.providerExpenses.reservedMills, 8);
+    assert.equal(pending.results.profitCents, null);
     await page.route("**/api/finance-position", route => route.abort());
     await page.goto(`${origin}/workspace`);
     await page.getByText("Check reconciliation in Finance.").waitFor();
