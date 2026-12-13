@@ -8,7 +8,8 @@ export function mailNotice(from: string, subject: string, automatic: boolean): M
       /^(?:automatic reply|auto[- ]?reply|out of (?:the )?office|delivery status notification)\b/i.test(subject)) return "service";
 }
 
-export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string; failedDraftId?: string; gmailLeadId?: string }) {
+export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string;
+  failedDraftId?: string; gmailLeadId?: string; gmailFailure?: { originalId: string; account: string; recipient: string } }) {
   if (notice.failedDraftId && notice.from === notice.account && notice.failedRecipient) {
     db.prepare(`UPDATE sales_messages SET providerId=@id,threadId=@threadId,state='unconfirmed'
       WHERE id=@failedDraftId AND account=@account AND state IN ('sending','unconfirmed')
@@ -25,13 +26,16 @@ export function recordNotice(db: Database.Database, notice: MailNotice & { from:
     if (notice.from !== notice.account || notice.failedRecipient !== owner.email ||
         !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
           AND providerId=@id AND leadId=@leadId`).get({ ...notice, leadId: owner.leadId })) return;
-  } else if (commercialMailAddressKey(notice.from) !== commercialMailAddressKey(owner.email)) {
-    const localDaemon = notice.gmailLeadId === owner.leadId && /^(mailer-daemon|postmaster)@/.test(notice.from) &&
-      notice.from.split("@")[1] === notice.account.split("@")[1];
-    if (notice.kind !== "bounce" || !localDaemon ||
+  } else if (notice.gmailLeadId && notice.kind === "bounce") {
+    const failure = notice.gmailFailure;
+    const domain = (email: string) => commercialMailAddressKey(email).split("@")[1];
+    if (notice.gmailLeadId !== owner.leadId || !failure || failure.recipient !== owner.email ||
+        failure.account !== notice.account || !/^(mailer-daemon|postmaster)@/.test(notice.from) ||
+        domain(notice.from) !== domain(notice.account) ||
         !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
-          AND leadId=@leadId AND state='sent' AND sentAt<=@receivedAt`).get({ ...notice, leadId: owner.leadId })) return;
-  }
+          AND id=@originalId AND leadId=@leadId AND state='sent' AND sentAt<=@receivedAt`)
+          .get({ ...notice, originalId: failure.originalId, leadId: owner.leadId })) return;
+  } else if (commercialMailAddressKey(notice.from) !== commercialMailAddressKey(owner.email)) return;
   const inserted = db.prepare(`INSERT OR IGNORE INTO sales_mail_notices VALUES (@id,@account,@threadId,@leadId,@receivedAt,@kind)`)
     .run({ ...notice, leadId: owner.leadId });
   if (inserted.changes && notice.kind === "complaint") suppressContact(db, owner.email, notice.receivedAt);

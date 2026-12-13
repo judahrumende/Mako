@@ -62,6 +62,7 @@ interface SalesMessage {
   text: string;
   receivedAt: number;
   notice?: ReturnType<typeof mailNotice>;
+  gmailFailure?: ReturnType<typeof deliveryFailure>;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -653,6 +654,29 @@ export function readOrdinaryThread(threadId: string) {
   });
 }
 
+function deliveryFailure(payload: Record<string, unknown>, from: string) {
+  if (payload.mimeType !== "multipart/report" || !Array.isArray(payload.parts)) return;
+  const domain = from.toLowerCase().split("@")[1];
+  const auth = header(payload, "authentication-results").toLowerCase().split(";").map(part => part.trim());
+  if (auth[0] !== "mx.google.com" || !auth.some(part => /^dkim=pass\s/.test(part) &&
+      part.split(/\s+/).includes(`header.i=@${domain}`))) return;
+  const account = header(payload, "to").trim().toLowerCase();
+  const originalId = /^<([\w-]+)@archipelago\.local>$/.exec(header(payload, "in-reply-to").trim())?.[1];
+  if (!originalId || !emailAddress(account)) return;
+  const reports = payload.parts.map(object).filter(part => part.mimeType === "message/delivery-status");
+  if (reports.length !== 1) return;
+  const data = object(reports[0].body ?? {}).data;
+  if (typeof data !== "string" || data.length > maxText) return;
+  const fields = Buffer.from(data, "base64url").toString("utf8").split(/\r?\n/);
+  const field = (name: string) => {
+    const values = fields.filter(line => line.toLowerCase().startsWith(`${name}:`));
+    return values.length === 1 ? values[0].slice(name.length + 1).trim().toLowerCase() : "";
+  };
+  const recipient = /^rfc822;\s*(\S+)$/.exec(field("final-recipient"))?.[1];
+  if (!emailAddress(recipient) || field("action") !== "failed" || !/^5\.\d+\.\d+$/.test(field("status"))) return;
+  return { originalId, account, recipient };
+}
+
 function salesMessage(message: Record<string, unknown>): SalesMessage {
   const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
     ? Number(message.internalDate) : NaN;
@@ -663,8 +687,9 @@ function salesMessage(message: Record<string, unknown>): SalesMessage {
   const from = fromAddress(payload);
   const subject = header(payload, "subject");
   const automatic = header(payload, "auto-submitted").toLowerCase();
+  const notice = mailNotice(from, subject, !!automatic && automatic !== "no");
   return {
-    id: message.id, from, subject, notice: mailNotice(from, subject, !!automatic && automatic !== "no"),
+    id: message.id, from, subject, notice, gmailFailure: notice === "bounce" ? deliveryFailure(payload, from) : undefined,
     text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
   };
 }
