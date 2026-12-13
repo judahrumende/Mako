@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { connectionHealth } from "./connection-health.js";
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { agentIdPattern, jobPagePattern } from "./dashboard-paths.js";
 import { dashboardRunsEnabled, localHost, sendJson, type RouteContext } from "./dashboard-http.js";
@@ -79,7 +80,8 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
   if (request.method === "GET" && pathname === "/api/workspace-readiness") {
     const mode = process.env.ARCHIPELAGO_FIXTURE_URL ? "fixture"
       : dashboardRunsEnabled() ? "real" : "off";
-    return sendJson(response, 200, localHost(request) ? { mode, chief: chiefConfiguration() } : { mode });
+    return sendJson(response, 200, localHost(request)
+      ? { mode, chief: chiefConfiguration(), connections: connectionHealth() } : { mode });
   }
   return false;
 }

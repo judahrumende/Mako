@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -72,6 +73,18 @@ export function businessMcpConnected(): boolean {
   }
 }
 
+export function businessEvidence(inboxId?: string, saved = connection()) {
+  if (!saved) return;
+  const identity = [saved.key, saved.userId, saved.url];
+  return inboxId ? connectionEvidence("agentmail", ...identity, inboxId) : connectionEvidence("tavily", ...identity);
+}
+
+function projectFailure(saved: Connection, inboxId: string | undefined, rejected: boolean) {
+  const state = rejected ? "rejected" : "unavailable";
+  businessEvidence(undefined, saved)?.record(state, "Business tools");
+  if (inboxId) businessEvidence(inboxId, saved)?.record(state, "Business tools");
+}
+
 async function trustedFetch(url: string | URL, init?: RequestInit): Promise<Response> {
   const destination = trustedUrl(String(url));
   const deadline = AbortSignal.timeout(timeout);
@@ -127,14 +140,19 @@ async function verifiedTools(client: Client): Promise<Map<BusinessMcpTool, Tool>
 async function withSession<T>(
   saved: Connection,
   run: (client: Client, tools: Map<BusinessMcpTool, Tool>) => Promise<T>,
+  onRejected: () => void,
 ): Promise<T> {
   const client = new Client({ name: "Archipelago", version: "1.0.0" });
   const deadline = AbortSignal.timeout(timeout);
   const transport = new StreamableHTTPClientTransport(trustedUrl(saved.url), {
     requestInit: { headers: { "x-api-key": saved.key }, redirect: "error" },
-    fetch: (url, init) => trustedFetch(url, {
-      ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
-    }),
+    fetch: async (url, init) => {
+      const response = await trustedFetch(url, {
+        ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+      });
+      if (accessRejected(response.status)) onRejected();
+      return response;
+    },
     reconnectionOptions: {
       maxRetries: 0, initialReconnectionDelay: 1_000, maxReconnectionDelay: 1_000, reconnectionDelayGrowFactor: 1,
     },
@@ -151,9 +169,11 @@ export async function connectBusinessMcp(key: string, verification?: {
   expectedInbox: string;
   accountRead: (chargeMills: number | null) => void;
 }): Promise<void> {
+  let previous: Connection | undefined;
+  let rejected = false;
   try {
     if (!validKey(key)) throw new Error("Invalid business MCP credential.");
-    const previous = connection();
+    previous = connection();
     const userId = previous?.userId ?? `archipelago_${randomUUID()}`;
     const filters = {
       tavily: { enable: toolkits.tavily },
@@ -180,7 +200,10 @@ export async function connectBusinessMcp(key: string, verification?: {
         },
       }),
     });
-    if (!response.ok) throw new Error("Business MCP session creation failed.");
+    if (!response.ok) {
+      rejected = accessRejected(response.status);
+      throw new Error("Business MCP session creation failed.");
+    }
     const result: unknown = await response.json();
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
     const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href };
@@ -196,9 +219,10 @@ export async function connectBusinessMcp(key: string, verification?: {
           throw new Error("The project does not own the recorded business inbox.");
         }
       }
-    });
+    }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));
   } catch {
+    if (previous?.key === key) projectFailure(previous, verification?.expectedInbox, rejected);
     throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");
   }
 }
@@ -237,12 +261,15 @@ function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Co
   return { data, chargeMills };
 }
 
-export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>) {
+export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
+  let saved: Connection | undefined;
+  let rejected = false;
   try {
-    const saved = connection();
-    if (!saved) throw new Error("Business tools are not connected.");
-    return await withSession(saved, async (client, tools) => {
+    const current = connection();
+    if (!current) throw new Error("Business tools are not connected.");
+    saved = current;
+    return await withSession(current, async (client, tools) => {
       const selected = tools.get(tool);
       if (!selected ||
           Object.keys(args).some(key => !Object.hasOwn(selected.inputSchema.properties ?? {}, key)) ||
@@ -250,9 +277,12 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
         throw new Error("Invalid business MCP arguments.");
       }
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
-      return providerData(result, saved);
-    });
+      return providerData(result, current);
+    }, () => { rejected = true; });
   } catch {
+    if (saved && rejected) projectFailure(saved, inboxId, true);
+    else if (saved && tool === "TAVILY_SEARCH") businessEvidence(undefined, saved)?.record("unavailable");
+    else if (saved && inboxId) businessEvidence(inboxId, saved)?.record("unavailable", "Mail request");
     throw new Error("Business tool result could not be confirmed. Reconcile the previous action before trying again.");
   }
 }

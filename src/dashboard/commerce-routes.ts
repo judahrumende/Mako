@@ -1,4 +1,5 @@
 import { liveFeed } from "./live-feed.js";
+import { confirmOperatingMandate, MandateError, operatingMandate } from "../operating-mandate.js";
 import { salesService, salesDecisions } from "./sales-service.js";
 import { businessWatchlist } from "../tracked-funds.js";
 import { portfolioHistory } from "./portfolio-history.js";
@@ -9,6 +10,16 @@ import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/operating-mandate" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      return sendJson(response, 200, request.method === "GET" ? operatingMandate()
+        : confirmOperatingMandate(await readJsonBody(request)));
+    } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
+      return sendJson(response, 503, { error: "Could not verify the mandate. Reload before trying again." });
+    }
+  }
   if (pathname === "/api/live/feed" && request.method === "GET") {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
     try { return sendJson(response, 200, liveFeed(searchParams.get("agent"))); }
