@@ -8,6 +8,7 @@ import {
   qualifySalesLead, recordDemandEvidence, recordSalesReply, restartSalesDemandTest,
   salesDemandHistory, salesOfferTerms, salesLead,
 } from "../sales.js";
+import { withSales } from "../sales-store.js";
 
 let home: string;
 beforeEach(() => {
@@ -90,6 +91,33 @@ it("counts linked organizations once and retains suppression across their contac
     evidence: "Another contact at the same organization.", approved: true });
   const draft = defaultSalesDraft(third.id);
   expect(() => claimSalesMail(draft.id, "fixture-mail@example.net", true, true)).toThrow("opted out");
+});
+
+it("does not attribute a permission or reply from before the experiment window", () => {
+  const { lead } = addSalesLead({ organization: "Earlier buyer", sourceUrl: "https://earlier.example",
+    evidence: "Found in a prior review." });
+  const email = "buyer@earlier.example";
+  qualifySalesLead(lead.id, email, "Buyer confirmed contact.", { requestedAt: Date.now() - 86_400_000 }, "fixture-mail@example.net");
+  const prior = Date.now() - 60_000;
+  withSales(db => {
+    db.prepare(`INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,sentAt,providerId,threadId,account)
+      VALUES ('old-message',?,'Old offer','Old offer body','sent',?,?,?,'old-thread','fixture-mail@example.net')`)
+      .run(lead.id, prior, prior, "old-provider");
+    db.prepare(`INSERT INTO sales_response_permissions
+      (messageId,recipient,sender,channel,purpose,basis,proof,requestedAt,expiresAt)
+      VALUES ('old-message',?,'fixture-mail@example.net','email','quote','prior test','owner approval',?,?)`)
+      .run(email, prior, prior + 86_400_000);
+    db.prepare(`INSERT INTO sales_replies (id,leadId,"from",text,receivedAt)
+      VALUES ('old-reply',?,?,'Old reply',?)`).run(lead.id, email, prior);
+  });
+
+  restartSalesDemandTest({ hypothesis: "Measure current buyer interest", approved: true });
+  recordDemandEvidence({ action: "record-demand-evidence", kind: "research", leadId: lead.id,
+    sourceUrl: "https://earlier.example", evidence: "Research observed for this experiment.", approved: true });
+
+  expect(salesDemandHistory()[0].funnel).toMatchObject({
+    discoveredOrganizations: 1, permissionedOrganizations: 0, respondedOrganizations: 0,
+  });
 });
 
 it("pins a reduced paid scope only after a changed, approved experiment", () => {

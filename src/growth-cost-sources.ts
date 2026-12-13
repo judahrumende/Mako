@@ -41,10 +41,15 @@ export function growthCostSources() {
       db.close();
     }
   });
+  const business = businessSalesStatus();
   const { reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
-    statementMills, creditMills, reportedCharges, unmatchedReservations, research, emailCosts: email, outstandingInboxCharges } = businessSalesStatus();
+    statementMills, creditMills, reportedCharges, unmatchedReservations, research, emailCosts: email, outstandingInboxCharges } = business;
   return { usage, rejections, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview,
-    statementMills, creditMills, reportedCharges, unmatchedReservations, research, email, outstandingInboxCharges };
+    statementMills, creditMills, reportedCharges, unmatchedReservations, research, email, outstandingInboxCharges,
+    businessEligibility: {
+      connected: business.connected, enabled: business.enabled, allowanceMills: business.allowanceMills,
+      searchMills: business.costs.search, pending: business.pending != null,
+    } };
 }
 
 export function netToolNanos({ reportedMills, statementMills, creditMills }: ReturnType<typeof growthCostSources>) {
@@ -61,7 +66,7 @@ export function readGrowthCostSources() {
 
 export function growthCostFingerprint(source = readGrowthCostSources()): string | null {
   if (!source) return null;
-  const { unreportedReadCalls, rejections, ...costs } = source;
+  const { unreportedReadCalls, rejections, businessEligibility: _, ...costs } = source;
   const { pending, usage, reservedMills, unreportedCalls } = costs;
   if (pending || unreportedCalls || unreportedReadCalls || usage.some(agent => agent.charges.some(charge =>
     charge.status !== "actual" || charge.costNanos === null || !Number.isSafeInteger(charge.costNanos) ||

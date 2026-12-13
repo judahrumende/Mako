@@ -10,7 +10,7 @@ import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sou
 import { providerAllocations, providerId, separateExpense } from "../provider-allocations.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
-import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
+import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, sharedBraveConnection, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
 import { bankPayment, deliveryReview } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 import { createDatabase } from "../state/database.js";
@@ -42,6 +42,26 @@ function salesOrders() {
 }
 
 type Finance = Parameters<Parameters<typeof withFinanceDatabase>[0]>[1];
+
+type ExperimentToolFunding = "available" | "free" | "exhausted" | "blocked" | "unknown";
+
+function experimentToolFunding(test: { businessCeilingMills: number; businessMode: "free" | "paid" | null },
+  source: ReturnType<typeof readGrowthCostSources>, searchEligible: boolean): ExperimentToolFunding {
+  if (!source) return "unknown";
+  if (test.businessMode === "free") return "free";
+  if (test.businessMode !== "paid") return "unknown";
+  const business = source.businessEligibility;
+  if (business.connected) {
+    if (business.pending || !business.enabled || !searchEligible) return "blocked";
+    return Math.min(test.businessCeilingMills, business.allowanceMills) - source.reservedMills >= business.searchMills
+      ? "available" : "exhausted";
+  }
+  try {
+    return searchEligible && sharedBraveConnection().salesDiscovery.available > 0 ? "available" : "blocked";
+  } catch {
+    return "unknown";
+  }
+}
 
 function currentObligations(db: Database.Database, finance: Finance, now = Date.now()) {
   const payments = finance.orderPayments(chief, now);
@@ -100,10 +120,25 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const now = Date.now();
   const { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs, charges,
     costAllocations, costReferences, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
-  const heldCardReferences = finance.orderReversals(chief, now);
+  const bankReversedReferences = finance.reversed(chief);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
+  const heldCardReferences = finance.orderReversals(chief, now);
   const adjusted = new Map<string, number>();
   for (const debit of finance.cardAdjustmentHistory()) adjusted.set(debit.reference, (adjusted.get(debit.reference) ?? 0) + debit.refundCents);
+  const cardRefunds = new Map<string, { signedCents: number; verified: boolean }>();
+  for (const entry of finance.cardRefundEntries(chief, now)) {
+    const prior = cardRefunds.get(entry.reference);
+    cardRefunds.set(entry.reference, {
+      signedCents: (prior?.signedCents ?? 0) + entry.signedCents,
+      verified: prior ? prior.verified && entry.verified : entry.verified,
+    });
+  }
+  const refundByReference = new Map(orders.map(order => {
+    if (bankReversedReferences.has(order.invoiceId)) return [order.invoiceId, order.amountCents] as const;
+    const refund = cardRefunds.get(order.invoiceId);
+    if (!refund) return [order.invoiceId, 0] as const;
+    return [order.invoiceId, refund.verified ? Math.max(0, -refund.signedCents) : null] as const;
+  }));
   const reconciled = capital.reconciled;
   const outcomes = salesCustomerReview();
   const latestOutcomes = new Map(outcomes.map(outcome => [outcome.orderId, outcome]));
@@ -139,7 +174,8 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       };
     }),
   ];
-  const demand = salesSearchStatus().demandTest;
+  const salesSearch = salesSearchStatus();
+  const demand = salesSearch.demandTest;
   const experiments = salesDemandHistory();
   const attribution = new Map(salesDemandAttribution().map(link => [link.orderId, link.experimentId]));
   const providerCosts = source && source.usage.flatMap(agent => agent.charges.map(charge => {
@@ -147,7 +183,13 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     return { sourceId, agentId: agent.agent, jobId: charge.jobId, provider: charge.provider,
       costNanos: charge.costNanos, ...charges?.expected.get(sourceId) };
   }));
-  const acceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
+  const activeAcceptedByReference = new Map(sales.map(sale => [sale.reference, sale]));
+  const acceptedHistory = growthAccounting(db).acceptanceHistory().flatMap(sale => {
+    const order = orders.find(candidate => candidate.invoiceId === sale.reference);
+    return order ? [{ ...sale, amountCents: order.amountCents }] : [];
+  });
+  const groupedAcceptedHistory = groupServiceBuyers(acceptedHistory, orders);
+  const acceptedHistoryByReference = new Map(groupedAcceptedHistory.map(sale => [sale.reference, sale]));
   const firstAccepted = new Map<string, string>();
   for (const sale of [...sales].sort((a, b) => a.acceptedAt - b.acceptedAt || a.reference.localeCompare(b.reference))) {
     if (!firstAccepted.has(sale.customerId)) firstAccepted.set(sale.customerId, sale.reference);
@@ -157,41 +199,128 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const dueRenewals = new Map<string, boolean>();
   for (const order of orders) {
     const outcome = latestOutcomes.get(order.id);
-    const acceptance = acceptedByReference.get(order.invoiceId);
+    const acceptance = activeAcceptedByReference.get(order.invoiceId);
     if (!acceptance || !outcome?.nextUpdateOn || outcome.nextUpdateOn > today) continue;
     const key = `${acceptance.customerId}:${outcome.nextUpdateOn.slice(0, 7)}`;
     const renewed = orders.some(other => {
-      const sale = acceptedByReference.get(other.invoiceId);
+      const sale = activeAcceptedByReference.get(other.invoiceId);
       return other.id !== order.id && sale?.customerId === acceptance.customerId && sale.acceptedAt > acceptance.acceptedAt;
     });
     dueRenewals.set(key, Boolean(dueRenewals.get(key) || renewed));
   }
   const economics = orders.map(order => {
-    const sale = acceptedByReference.get(order.invoiceId);
+    const sale = acceptedHistoryByReference.get(order.invoiceId);
+    const activeSale = activeAcceptedByReference.get(order.invoiceId);
     const { directCost = 0, labor = 0, worker } = costs.get(order.invoiceId) ?? {};
-    return { reference: order.invoiceId, agentId: worker?.agentId ?? chief, customerId: sale?.customerId ?? null,
-      experimentId: attribution.get(order.id) ?? null, acceptedCents: sale?.amountCents ?? 0,
+    const recordedRefund = refundByReference.get(order.invoiceId);
+    const refundCents = recordedRefund === undefined ? 0 : recordedRefund;
+    const gstCents = !sale ? 0
+      : capital.missingTax.includes(order.invoiceId) ? null
+      : activeSale ? activeSale.gstCents ?? null
+      : refundCents === order.amountCents ? 0 : null;
+    return { reference: order.invoiceId, agentId: worker?.agentId ?? chief, customerId: activeSale?.customerId ?? null,
+      experimentId: attribution.get(order.id) ?? null, acceptedCents: activeSale?.amountCents ?? 0,
+      hasAcceptedHistory: Boolean(sale), refundCents, gstCents,
       directCostCents: directCost, attributedLaborCents: labor, ownerMinutes: ownerMinutes.get(order.id) ?? 0,
-      contributionBeforeSharedCostsCents: (sale?.amountCents ?? 0) - (sale?.gstCents ?? 0) - directCost - labor };
+      contributionBeforeSharedCostsCents: refundCents === null || gstCents === null ? null
+        : (sale?.amountCents ?? 0) - (sale ? refundCents : 0) - gstCents - directCost - labor };
   });
   const experimentEconomics = experiments.map(test => {
     const records = economics.filter(order => order.experimentId === test.id);
-    const customers = new Set(records.flatMap(order => order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : [])).size;
-    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`).reduce((sum, row) => sum + row.amountCents, 0);
-    return { id: test.id, hypothesis: test.hypothesis, customers, acquisitionCents, ownerMinutes: test.minutes,
-      acquisitionCostPerCustomerCents: customers && reconciled && unallocatedCash === 0 && unallocatedLabor === 0 && budget.spentCents === 0
-        ? Math.ceil(acquisitionCents / customers) : null,
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) - acquisitionCents };
+    const funnel = test.funnel ?? { discoveredOrganizations: 0, permissionedOrganizations: 0, respondedOrganizations: 0 };
+    const acquiredCustomers = new Set(records.flatMap(order =>
+      order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : []));
+    const acceptedSales = records.filter(order => order.customerId !== null);
+    const hasAcceptedHistory = records.some(order => order.hasAcceptedHistory);
+    const repeatCounts = new Map<string, number>();
+    for (const order of acceptedSales) {
+      if (order.customerId) repeatCounts.set(order.customerId, (repeatCounts.get(order.customerId) ?? 0) + 1);
+    }
+    const experimentOrders = orders.filter(order => attribution.get(order.id) === test.id);
+    const refundOrders = experimentOrders.filter(order => bankReversedReferences.has(order.invoiceId) ||
+      Boolean(cardRefunds.get(order.invoiceId)?.verified && cardRefunds.get(order.invoiceId)!.signedCents < 0));
+    const refundAmounts = experimentOrders.map(order => {
+      const recordedRefund = refundByReference.get(order.invoiceId);
+      return recordedRefund === undefined ? 0 : recordedRefund;
+    });
+    const refundsCents = refundAmounts.some(amount => amount === null) ? null
+      : refundAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
+    const costsComplete = policyInput.economicCostsComplete === true;
+    const searchEligible = Boolean(salesSearch.enabled && salesSearch.last?.day !== today);
+    const toolFunding = experimentToolFunding(test, source, searchEligible);
+    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`)
+      .reduce((sum, row) => sum + row.amountCents, 0);
+    const taxComplete = records.every(row => row.gstCents !== null);
+    const contributionKnown = costsComplete && refundsCents !== null && taxComplete &&
+      records.every(row => row.contributionBeforeSharedCostsCents !== null);
+    const contributionBeforeSharedCostsCents = contributionKnown
+      ? records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) - acquisitionCents
+      : null;
+    const recommendation = test.blocker
+      ? { action: "stop" as const, reason: test.blocker }
+      : refundsCents === null
+        ? { action: "inconclusive" as const, reason: "Experiment refund evidence is incomplete." }
+        : !taxComplete
+          ? { action: "inconclusive" as const, reason: "Experiment GST allocation is unresolved." }
+      : !costsComplete
+        ? { action: "inconclusive" as const, reason: "Experiment costs are not fully reconciled." }
+        : contributionBeforeSharedCostsCents === null
+          ? { action: "inconclusive" as const, reason: "Experiment contribution cannot be fully attributed." }
+        : !hasAcceptedHistory
+          ? toolFunding === "available" || toolFunding === "free"
+            ? { action: "continue" as const, reason: toolFunding === "free"
+              ? "Continue the free pilot without paid business-tool spend."
+              : "The test has eligible discovery permission and funding within its approved limits." }
+            : toolFunding === "unknown"
+              ? { action: "inconclusive" as const, reason: "Current discovery funding and permission are unavailable." }
+            : { action: "blocked" as const, reason: toolFunding === "exhausted"
+                ? "The approved business-tool ceiling is exhausted."
+                : "Discovery is not currently permitted or funded." }
+          : contributionBeforeSharedCostsCents <= 0
+            ? { action: "revise" as const, reason: "Verified accepted sales have non-positive contribution before shared costs." }
+            : toolFunding === "available" || toolFunding === "free"
+              ? { action: "continue" as const, reason: "Verified accepted sales have positive contribution before shared costs and current acquisition remains eligible." }
+              : toolFunding === "unknown"
+                ? { action: "inconclusive" as const, reason: "Contribution is positive, but current acquisition funding and permission are unavailable." }
+                : { action: "blocked" as const, reason: toolFunding === "exhausted"
+                  ? "The approved business-tool ceiling is exhausted."
+                  : "Discovery is not currently permitted or funded." };
+    return {
+      id: test.id, hypothesis: test.hypothesis, market: test.market, channel: test.channel,
+      customers: acquiredCustomers.size, ownerMinutes: test.minutes, acquisitionCents,
+      metrics: {
+        research: test.observationCounts.research ?? 0,
+        buyerRequests: test.observationCounts["buyer-request"] ?? 0,
+        discoveredOrganizations: funnel.discoveredOrganizations,
+        permissionedOrganizations: funnel.permissionedOrganizations,
+        respondedOrganizations: funnel.respondedOrganizations,
+        conversations: test.conversations, offers: test.offers, acceptedQuotes: test.accepted,
+        acceptedSales: acceptedSales.length, refundedOrders: refundOrders.length, refundsCents,
+        repeatBuyers: [...repeatCounts.values()].filter(count => count > 1).length,
+      },
+      costs: {
+        complete: costsComplete, acquisitionCents: costsComplete ? acquisitionCents : null,
+        contributionBeforeSharedCostsCents: costsComplete ? contributionBeforeSharedCostsCents : null,
+      },
+      contributionBeforeSharedCostsCents: costsComplete ? contributionBeforeSharedCostsCents : null,
+      acquisitionCostPerCustomerCents: acquiredCustomers.size && costsComplete
+        ? Math.ceil(acquisitionCents / acquiredCustomers.size) : null,
+      limits: { timeLimitMinutes: test.timeLimitMinutes, minutes: test.minutes, lossLimitCents: test.lossLimitCents,
+        businessCeilingMills: test.businessCeilingMills, businessToolFunding: toolFunding, blocker: test.blocker },
+      recommendation,
+    };
   });
   const agentEconomics = [...new Set(economics.map(row => row.agentId))].map(agentId => {
     const records = economics.filter(row => row.agentId === agentId);
     return { agentId, acceptedCents: records.reduce((sum, row) => sum + row.acceptedCents, 0),
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) };
+      contributionBeforeSharedCostsCents: records.some(row => row.contributionBeforeSharedCostsCents === null) ? null :
+        records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) };
   });
   const customerEconomics = [...new Set(economics.flatMap(row => row.customerId ? [row.customerId] : []))].map(customerId => {
     const records = economics.filter(row => row.customerId === customerId);
     return { customerId, acceptedCents: records.reduce((sum, row) => sum + row.acceptedCents, 0),
-      contributionBeforeSharedCostsCents: records.reduce((sum, row) => sum + row.contributionBeforeSharedCostsCents, 0) };
+      contributionBeforeSharedCostsCents: records.some(row => row.contributionBeforeSharedCostsCents === null) ? null :
+        records.reduce((sum, row) => sum + (row.contributionBeforeSharedCostsCents ?? 0), 0) };
   });
   const demandNextAction = !demand ? "Approve a bounded demand test with a reachable buyer."
     : !demand.conversations ? "Find a willing buyer or an authorized request before preparing a quote."

@@ -117,6 +117,7 @@ function financePaymentReads(db: Database.Database, sql = (query: string) => que
     exactPayment: (terms: Parameters<typeof exactPayment>[1], now = Date.now()) =>
       exactPayment(activePayments(db, now, terms, sql), terms),
     orderReversals: (agent: string, now = Date.now()) => new Set([...reversed(agent), ...cards.reversed(agent, now).map(row => row.reference)]),
+    cardRefundEntries: (agent: string, now = Date.now()) => cards.refundEntries(agent, now),
     reversed,
   };
 }
