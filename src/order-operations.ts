@@ -160,14 +160,15 @@ export function deliveryReview(agent: string, jobs: JobStore, invoiceId: string)
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   const job = jobs.get(invoiceId);
   const output = job?.state === "succeeded" && !jobResolvedByOwner(job) ? job.output : null;
-  const blocker = `Delivery blocked for ${invoiceId}. Check the active payment, agreed terms, original files and report against the approved comparison. This review sent no message.`;
+  const blocked = (reason = "The order evidence is unavailable.") =>
+    ({ blocker: `Delivery blocked for ${invoiceId}. ${reason} This review sent no message.` });
   try {
     const status = readOrdersDb(file, db => readOrderStore(db, agent).reviewCatalog(invoiceId, output));
     if (status === "delivered") return;
-    if (status !== "verified") return { blocker };
+    if (status !== "verified") return blocked(status);
     return { output: `Paid report ${invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. This review sent no message.` };
-  } catch {
-    return { blocker };
+  } catch (error) {
+    return blocked(error instanceof AgreementReview ? error.message : undefined);
   }
 }
 

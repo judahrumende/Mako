@@ -166,15 +166,20 @@ export function readOrderStore(db: Database.Database, agent: string) {
   return {
     reviewCatalog(invoiceId: string, output: Job["output"]) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(invoiceId);
-      if (!row || invoiceId !== orderInvoiceId(agent, row.id)) return "blocked";
+      if (!row || invoiceId !== orderInvoiceId(agent, row.id)) return "The original order could not be verified.";
       if (row.deliveryReceipt) return "delivered";
       if (row.jobId !== invoiceId || !output || output !== row.catalogArtifact ||
-          (row.artifact !== null && row.artifact !== output)) return "blocked";
+          (row.artifact !== null && row.artifact !== output)) return "No successful report matches the approved comparison.";
+      if (!row.catalogBefore || !row.catalogAfter) return "An approved file is missing. Restore both original exports.";
       requireReportAgreement(agent, row);
-      const audit = auditFor(row, output);
-      if (!audit || (row.deliveryDigest && row.deliveryDigest !== deliveryDigest(row, audit))) return "blocked";
+      try {
+        const audit = auditFor(row, output);
+        if (!audit || (row.deliveryDigest && row.deliveryDigest !== deliveryDigest(row, audit))) return "The reserved report cannot be verified.";
+      } catch {
+        return "The files or results no longer match the approved comparison. Check the original exports.";
+      }
       const payment = readFinancePayments(finance => paymentProjection(agent, finance)(row));
-      return payment?.state === "paid" ? "verified" : "blocked";
+      return payment?.state === "paid" ? "verified" : "No active payment could be verified.";
     },
     deliveredCatalog(input: CatalogExport) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(input.orderId);

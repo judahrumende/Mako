@@ -14,10 +14,13 @@ import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchSta
 import { bankPayment, deliveryReview } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore } from "../state/jobs.js";
+import { JobStore, type Job } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 
 const chief = "chief-of-staff";
+const deliveryAction = "Check delivery for ";
+const deliveryKey = (invoiceId: string) => `followup-report-${invoiceId}`;
+const followUpId = (key: string, blocked: boolean) => `sales-${digest(key + (blocked ? "-blocked" : ""))}`;
 
 type Report = { id: string; invoiceId: string; amountCents: number; deliveryReceipt: string | null };
 
@@ -123,8 +126,8 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       };
     }),
     ...orders.filter(order => order.paid && !order.deliveryReceipt).map(order => ({
-      key: `followup-report-${order.invoiceId}`,
-      action: `Check delivery for ${order.invoiceId}`,
+      key: deliveryKey(order.invoiceId),
+      action: deliveryAction + order.invoiceId,
       order,
     })),
     ...dueFollowUps.map(order => {
@@ -332,6 +335,17 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
   ].join("\n\n");
 }
 
+export function currentDeliveryReview(jobs: JobStore, job: Job) {
+  if (job.trigger !== "followup" || !job.prompt.startsWith(deliveryAction)) return;
+  const invoiceId = job.prompt.slice(deliveryAction.length);
+  const current = deliveryReview(chief, jobs, invoiceId);
+  if (!current) return { jobId: invoiceId, status: "Delivery recorded" };
+  const reviewId = followUpId(deliveryKey(invoiceId), "blocker" in current);
+  const jobId = jobs.get(reviewId)?.id ?? invoiceId;
+  return "blocker" in current ? { jobId, status: current.blocker } :
+    { jobId, status: "Completed", outcome: current.output };
+}
+
 function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"]) {
   if (!items.length) return false;
   requireChiefDispatch();
@@ -343,7 +357,7 @@ function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"])
       for (const item of items) {
         const result = "order" in item ? deliveryReview(chief, jobs, item.order.invoiceId) : item;
         if (!result) continue;
-        const id = `sales-${digest(item.key + ("blocker" in result ? "-blocked" : ""))}`;
+        const id = followUpId(item.key, "blocker" in result);
         if (jobs.get(id)) continue;
         if ("blocker" in result) {
           jobs.enqueueOnce(id, item.action, undefined, "followup");

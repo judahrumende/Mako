@@ -14,7 +14,7 @@ import { ProviderUsageLedger, remainingMonthlyAllowance } from "../state/provide
 import { fleetCopyMarker, fleetPaused } from "../state/fleet-state.js";
 import { connectivity } from "../state/connectivity.js";
 import { activeMandate } from "../operating-mandate.js";
-import { deliveryReview } from "../order-operations.js";
+import { currentDeliveryReview } from "./growth-service.js";
 import { demandReads, demandStore } from "../sales-demand.js";
 import { readSales, withSales } from "../sales-store.js";
 
@@ -324,13 +324,8 @@ export function chiefWork() {
     if (job.state === "running") return { ...info, status: executionStatus(job) === "fresh" ? "Working" : "Execution unconfirmed" };
     if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner", finished: true };
     if (job.state === "needs_review") return { ...info, status: job.error ?? "Outcome unconfirmed. Review this Job before continuing." };
-    const invoiceId = job.trigger === "followup" && /^Check delivery for (AP[0-9A-F]{14})$/.exec(job.prompt)?.[1];
-    if (invoiceId) {
-      const current = deliveryReview(chief, jobs, invoiceId);
-      if (!current) return { ...info, status: "Delivery recorded", finished: true };
-      if ("blocker" in current) return { ...info, status: current.blocker, finished: true };
-      return { ...info, status: "Completed", outcome: current.output, finished: true };
-    }
+    const delivery = currentDeliveryReview(jobs, job);
+    if (delivery) return { ...info, ...delivery, finished: true };
     return { ...info, status: job.state === "failed" ? job.error ?? "Job failed" : "Completed",
       outcome: job.output?.slice(0, 400), finished: true };
   });
