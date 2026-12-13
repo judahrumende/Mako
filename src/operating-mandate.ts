@@ -40,7 +40,9 @@ const policy = {
   restrictions: [
     originalPolicy.restrictions[0],
     "The Principal may act only within the selected activities. Settle customer and financial obligations before closing a Business. Closure does not retire a Worker.",
-    "Chiefs may recruit, review, reassign and retire Workers only within their own Team and its capacity. The managing Chief must recheck the evidence and present a defence before the Principal adjudicates. Only the managing Chief may retire a Worker after an adverse ruling and after settling or transferring obligations.",
+    "Chiefs may recruit, review, reassign and retire Workers only within their own Team and its capacity. Retirement requires repeated role-specific findings on comparable assignments during review and a follow-up period. Exclude lack of work, outages and upstream failures. Time alone never justifies retirement.",
+    "During follow-up, the managing Chief must try improvement or reassignment, then recheck the evidence and present the strongest case for keeping the Worker. The Principal adjudicates. Defer the decision until a Principal is in place. Keep the Worker on a tie or weak evidence.",
+    "After an adverse ruling, the managing Chief must stop new work for the Worker and settle or transfer outstanding obligations before retirement. Only the managing Chief may retire the Worker and must remove active access and preserve required history.",
     "For enquiries, quotes, negotiations, support, requested follow-ups and delivery, recheck documented recipient permission and provider rules at dispatch. Honour opt-outs. Require active settlement before work and delivery.",
     "Price within approved limits based on demand, costs and capacity. Decline work the fleet cannot afford or deliver.",
     "Refund only verified eligible transactions under a defined refund policy and provider authority, through the original payment route. Total refunds must not exceed the original receipt. Prevent duplicates, protect reserves and hold disputed or uncertain cases. Reconcile uncertain outcomes before another attempt.",

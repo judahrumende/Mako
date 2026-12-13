@@ -180,7 +180,11 @@ it("shows the confirmed labels and restrictions separately from the replacement 
     expect(review).not.toContain(original);
     expect(review).toContain("Total refunds must not exceed the original receipt");
     expect(review).toContain("Prevent duplicates, protect reserves and hold disputed or uncertain cases");
-    expect(review).toContain("present a defence before the Principal adjudicates");
+    expect(review).toContain("repeated role-specific findings on comparable assignments");
+    expect(review).toContain("Exclude lack of work, outages and upstream failures");
+    expect(review).toMatch(/try improvement or reassignment.*recheck the evidence.*strongest case for keeping the Worker.*Principal adjudicates/s);
+    expect(review).toContain("Keep the Worker on a tie or weak evidence");
+    expect(review).toMatch(/After an adverse ruling.*stop new work.*settle or transfer.*remove active access.*preserve required history/s);
     await panel.getByRole("button", { name: "Confirm mandate" }).click();
     await panel.getByText(/Effective revision 2/).waitFor();
     await page.reload();
@@ -189,6 +193,7 @@ it("shows the confirmed labels and restrictions separately from the replacement 
     expect(await history.innerText()).toContain(original);
     expect(await history.innerText()).toContain("Respect Team capacity and require review before retirement.");
     expect(await history.innerText()).not.toContain("Total refunds");
+    expect(await history.innerText()).not.toContain("role-specific findings");
   } finally {
     await browser.close();
   }
