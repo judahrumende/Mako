@@ -5,6 +5,7 @@ import { delegationContext, stableDelegationId } from "../conversations/delegati
 import { agentIds } from "../fleet-paths.js";
 import { chiefPromotion, requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
 import { readTeamHandover } from "../conversations/team-handover.js";
+import { principalRecall } from "../conversations/company-recall.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
@@ -82,6 +83,12 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
   if (context.kind !== "assignment") return entries;
   if (principal) {
     const chiefs = [principal.firstChief, principal.secondChief];
+    const recall = principalRecall(db, scope);
+    if (recall) register(definition("recall_company",
+      "Start with {} for current and former Chiefs. Use managerId to find assignments, inherited receipts and public requests (next as before). Use workerId for management and strategy, add an exact invoiceId or delegationId for its history. " +
+      "Cite sources and corrections. Withhold disputed, stale or unavailable facts. No authority to contact, spend or repeat an action.",
+      [], { managerId: { type: "string" }, before: { type: "integer" }, workerId: worker,
+        invoiceId: { type: "string" }, delegationId: { type: "string" } }), recall);
     register(definition("request_team_help",
       "Ask a Team Chief to consider a public topic in their next conversation. No free text or Worker commands.",
       ["managerId", "topic"], { managerId: { type: "string", enum: chiefs }, topic: { type: "string", enum: teamTopics } }), raw => {

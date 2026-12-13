@@ -148,21 +148,41 @@ function paymentProjection(agent: string, finance: Pick<ReturnType<typeof financ
   });
 }
 
+type ReportReference = Pick<OrderRow, "id" | "invoiceId" | "amountCents" | "jobId"> & { delivering: number };
+const reportFields = "id, invoiceId, amountCents, jobId, connectorId IS NOT NULL AS delivering";
+
+function verifyReference(agent: string, { id, invoiceId, jobId }: ReportReference) {
+  if (invoiceId !== orderInvoiceId(agent, id) || (jobId !== null && jobId !== invoiceId)) {
+    throw new Error("Unverified report identity.");
+  }
+}
+
+export function reportEvidence(db: Database.Database, agent: string, invoiceId: string) {
+  const row = db.prepare<[string], ReportReference & { delivered: number }>(
+    `SELECT ${reportFields}, deliveryReceipt IS NOT NULL AS delivered FROM bank_report_orders WHERE invoiceId=?`).get(invoiceId);
+  if (!row) return;
+  verifyReference(agent, row);
+  const payment = readFinancePayments(finance => paymentProjection(agent, finance)(row));
+  if (!payment) return;
+  const source = { source: "bank_report_orders", invoiceId, amountCents: row.amountCents };
+  if (payment.state === "reversed") return { ...source, state: "reversed", supersedes: "payment" };
+  if (payment.state === "awaiting") return { ...source, state: "awaiting_payment" };
+  if (!row.jobId) return { ...source, state: "paid" };
+  return { ...source, jobId: row.jobId, state: row.delivered ? "delivered" : row.delivering ? "delivering" : "queued" };
+}
+
 export function openReportCommitments(db: Database.Database, agent: string, before?: string) {
-  type Row = Pick<OrderRow, "id" | "invoiceId" | "amountCents" | "jobId"> & { delivering: number };
-  type Commitment = Pick<Row, "invoiceId" | "amountCents"> & (
+  type Commitment = Pick<ReportReference, "invoiceId" | "amountCents"> & (
     Extract<Progress, { state: "awaiting_payment" | "paid" | "queued" }> | { state: "delivering"; jobId: string });
   const commitments: Commitment[] = [];
   const payment = readFinancePayments(finance => paymentProjection(agent, finance));
   if (!payment) throw new Error("Report payment evidence unavailable.");
-  const records = db.prepare<[string | null, string | null], Row>(`
-    SELECT id, invoiceId, amountCents, jobId, connectorId IS NOT NULL AS delivering
-    FROM bank_report_orders WHERE deliveryReceipt IS NULL AND (? IS NULL OR invoiceId < ?) ORDER BY invoiceId DESC`);
+  const records = db.prepare<[string | null, string | null], ReportReference>(`
+    SELECT ${reportFields} FROM bank_report_orders
+    WHERE deliveryReceipt IS NULL AND (? IS NULL OR invoiceId < ?) ORDER BY invoiceId DESC`);
   for (const row of records.iterate(before ?? null, before ?? null)) {
     const { invoiceId, amountCents, jobId } = row;
-    if (invoiceId !== orderInvoiceId(agent, row.id) || (jobId !== null && jobId !== invoiceId)) {
-      throw new Error("Unverified report identity.");
-    }
+    verifyReference(agent, row);
     const { state } = payment(row);
     if (state === "reversed") continue;
     if (commitments.length === 20) return { commitments, next: commitments.at(-1)?.invoiceId };

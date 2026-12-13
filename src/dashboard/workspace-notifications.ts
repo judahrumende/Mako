@@ -14,6 +14,7 @@ import { workspaceOwnerDecisions } from "./chief-service.js";
 import { businessEvents } from "./live-feed.js";
 import { getRevenueGoals } from "./revenue-goals.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
+import { parseBriefPeriod, workspaceBrief } from "./workspace-briefing.js";
 
 export type WorkspaceNotification = {
   id: string;
@@ -22,6 +23,13 @@ export type WorkspaceNotification = {
   occurredAt: number;
   reviewUrl: string;
 };
+
+function isFailureGroup(id: string) {
+  return id.split(":").some(segment => {
+    try { return decodeURIComponent(segment).startsWith("failures:"); }
+    catch { return false; }
+  });
+}
 
 function withHistory<T>(run: (db: Database.Database) => T): T {
   const home = fleetDirectory();
@@ -44,6 +52,9 @@ export function recordNotifications(events: readonly (WorkspaceNotification & { 
     const insert = db.prepare(`INSERT INTO notifications (id, kind, message, occurredAt, reviewUrl)
       VALUES (@id, @kind, @message, @occurredAt, @reviewUrl) ON CONFLICT(id) DO NOTHING`);
     const resolve = db.prepare("UPDATE notifications SET resolved = 1 WHERE id = ? AND resolved = 0");
+    const refreshFailureGroup = db.prepare(`UPDATE notifications
+      SET message = ?, occurredAt = ?, reviewUrl = ?
+      WHERE id = ? AND kind = 'critical' AND resolved = 0`);
     return db.transaction(() => events.filter(event => {
       const url = URL.parse(event.reviewUrl, "http://localhost");
       if (!event.reviewUrl.startsWith("/") || url?.origin !== "http://localhost" ||
@@ -51,6 +62,9 @@ export function recordNotifications(events: readonly (WorkspaceNotification & { 
         throw new Error("Invalid notification destination");
       }
       const added = insert.run(event).changes > 0;
+      if (!added && !event.resolved && isFailureGroup(event.id)) {
+        refreshFailureGroup.run(event.message, event.occurredAt, event.reviewUrl, event.id);
+      }
       if (event.resolved) resolve.run(event.id);
       return added && !event.resolved;
     }))();
@@ -124,7 +138,30 @@ function pendingReviews(history: ReturnType<typeof notificationHistory>, now: nu
   const agents = agentIds();
   const reviews = reviewIndex(agents, now);
   for (const agent of agents) {
-    try { reconcile(`agent:${agent}`, reviews(agent)); }
+    try {
+      const items = reviews(agent);
+      const failures = new Map<string, WorkspaceNotification[]>();
+      const other = items.filter(item => {
+        if (item.kind !== "critical") return true;
+        const category = item.message.includes("Job paused after a failure") ? "paused" : "review";
+        failures.set(category, [...(failures.get(category) ?? []), item]);
+        return false;
+      });
+      for (const [category, grouped] of failures) {
+        const latest = grouped.reduce((current, item) => item.occurredAt >= current.occurredAt ? item : current);
+        const count = grouped.length;
+        other.push({
+          id: `failures:${category}`,
+          kind: "critical",
+          occurredAt: latest.occurredAt,
+          message: category === "paused"
+            ? `${latest.message.split(" · ")[0]} · ${count} ${count === 1 ? "Job paused after a failure" : "Jobs paused after failures"}`
+            : `${latest.message.split(" · ")[0]} · ${count} ${count === 1 ? "interrupted Job needs review" : "interrupted Jobs need review"}`,
+          reviewUrl: latest.reviewUrl,
+        });
+      }
+      reconcile(`agent:${agent}`, other);
+    }
     catch { continue; }
   }
   return notices;
@@ -180,13 +217,27 @@ function refreshNotifications() {
       reviewUrl: "/finance?tab=goals",
     });
   }
-  const updates = notices.filter(item => item.resolved || !known.has(item.id));
+  const byId = new Map(previous.items.map(item => [item.id, item]));
+  const updates = notices.filter(item => {
+    if (item.resolved || !known.has(item.id)) return true;
+    const prior = byId.get(item.id);
+    return isFailureGroup(item.id) &&
+      (prior?.message !== item.message || prior.reviewUrl !== item.reviewUrl || prior.occurredAt !== item.occurredAt);
+  });
   if (updates.length) recordNotifications(updates);
   const history = updates.length ? notificationHistory() : previous;
   return { unread: history.unread, items: history.items.map(item => ({ ...item, payment: payments.get(item.id) })) };
 }
 
 export const notificationRoutes: RouteHandler = async ({ request, response, pathname }) => {
+  if (pathname === "/api/notifications/brief") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    if (request.method !== "GET") return sendJson(response, 405, { error: "Use GET." });
+    const period = parseBriefPeriod(new URL(request.url ?? "/", "http://localhost").searchParams.get("period"));
+    if (!period) return sendJson(response, 400, { error: "Choose day, week or month." });
+    try { return sendJson(response, 200, workspaceBrief(period)); }
+    catch { return sendJson(response, 503, { error: "Daily briefing unavailable." }); }
+  }
   if (pathname !== "/api/notifications") return false;
   if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
   try {

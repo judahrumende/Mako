@@ -18,6 +18,7 @@ const labels = {
   respond: { label: "Response received", kind: "result" },
   collectHelpers: { label: "Collecting helper results", kind: "tool" },
   finances: { label: "Checking business finances", kind: "tool" },
+  companyRecall: { label: "Checking Team history", kind: "tool" },
   sales: { label: "Reviewing sales records", kind: "tool" },
   auditPreview: { label: "Previewing the supplier audit", kind: "tool" },
   files: { label: "Checking workspace files", kind: "file" },
