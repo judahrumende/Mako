@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
-import { agentDirectory, fleetDirectory, isAgentId } from "./fleet-paths.js";
-import { requireMandate } from "./operating-mandate.js";
+import { agentDirectory, fleetDirectory, isAgentId, stateFile } from "./fleet-paths.js";
+import { requireChiefDispatch, requireMandate } from "./operating-mandate.js";
 import { parseBusinessAssignment, type BusinessAssignment } from "./business-playbook.js";
 import { approvedModelSpending, openAiLimits } from "./inference/approved-model-spending.js";
 
-export { agentDirectory, fleetDirectory, legacyDirectory } from "./fleet-paths.js";
+export { agentDirectory, fleetDirectory, legacyDirectory, stateFile } from "./fleet-paths.js";
 
 export interface AgentConfig {
   name: string;
@@ -124,13 +124,6 @@ export function loadAgent(directory: string): LoadedAgentConfig {
   };
 }
 
-export function stateFile(directory: string): string {
-  const file = path.join(directory, "state.db");
-  const info = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (info && (!info.isFile() || info.nlink !== 1)) throw new Error("Agent database must be a dedicated regular file.");
-  return file;
-}
-
 export function setUnattended(directory: string, limits?:
   { monthlyLimitNanos: number; maxRequestNanos: number } |
   { dailyLimitNanos: number; lifetimeLimitNanos: number; maxRequestNanos: number }): void {
@@ -230,7 +223,8 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     }
     fs.chmodSync(stateFile(temporary), 0o600);
     if (fs.existsSync(directory)) throw new Error("Agent already exists.");
-    if (id !== "chief-of-staff" && !from) requireMandate("manageTeams");
+    if (proposalJobId) requireChiefDispatch("manageTeams");
+    else if (id !== "chief-of-staff" && !from) requireMandate("manageTeams");
     fs.renameSync(temporary, directory);
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

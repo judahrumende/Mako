@@ -84,10 +84,8 @@ export async function agentOperation(id: string, action: string, payload: unknow
   const db = createDatabase(stateFile(directory));
   try {
     const jobs = new JobStore(db.raw, false);
-    if (action === "pause") jobs.pause("Paused by operator.");
-    else if (action === "resume") {
-      if (jobs.reviews().length) throw new Error("Resolve pending job reviews before resuming.");
-      jobs.resume();
+    if (action === "pause" || action === "resume") {
+      jobs.changePause(id, action, data.scope);
     } else if (action === "review" && typeof data.jobId === "string" && (data.state === "succeeded" || data.state === "failed")) {
       jobs.review(data.jobId, data.state);
     } else if (action === "reconcile" && typeof data.attemptId === "string" && typeof data.costNanos === "number") {
