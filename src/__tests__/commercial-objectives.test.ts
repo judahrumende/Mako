@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { work } from "../agent/worker.js";
 import { dispatchQueue } from "../supervisor.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
-import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
+import Database from "better-sqlite3";
+import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { admitObjective, chiefWork, commercialObjectives, recordObjective, setObjectiveStatus } from "../commerce/objectives.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
@@ -17,10 +18,10 @@ import { agentOperation } from "../dashboard/agent-operations.js";
 import { readFinanceOverview, withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
 import { agentIds } from "../fleet-paths.js";
-import { addSalesLead, qualifySalesLead, queueSalesReview, recordBusinessInbound, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import { addSalesLead, qualifySalesLead, queueSalesReview, recordBusinessInbound, restartSalesDemandTest, salesDemandHistory, salesLeads, saveSalesSearch } from "../sales.js";
 import { withdrawPermission } from "../sales-permission.js";
 import { salesService, salesTick } from "../dashboard/sales-service.js";
-import { digest } from "../sales-store.js";
+import { digest, withSales } from "../sales-store.js";
 import { chromium, webkit } from "playwright";
 
 const localFetch = globalThis.fetch;
@@ -142,6 +143,87 @@ it("turns a real loss into one bounded review across concurrent ticks and restar
   expect(commercialObjectives()).toHaveLength(1);
   expect(requests).toHaveLength(1);
   expect(chiefWork()).toMatchObject({ finished: true, outcome: "Demand remains unverified." });
+});
+
+async function legacyExperiment(queued: boolean) {
+  const input = await experimentOutcome();
+  const [test] = salesDemandHistory();
+  const [review] = commercialObjectives();
+  const [row] = test.observations;
+  const output = [
+    `${test.market}, ${test.channel}, ${test.offerVersion} audit. ${test.hypothesis}`,
+    `${test.conversations} conversations, ${test.offers} offers, ${test.accepted} acceptances. No payment inferred.`,
+    `${row.kind} ${row.id} for ${row.leadId}: ${row.evidence}`,
+  ].join("\n");
+  const jobId = `objective-${review.id}`;
+  if (queued) admitObjective(review.id);
+  const db = new Database(stateFile(agentDirectory(chief)));
+  try {
+    db.prepare("UPDATE agent_jobs SET output=? WHERE id=?").run(output, review.evidenceJobId);
+    if (queued) db.prepare("UPDATE agent_jobs SET prompt=replace(prompt,?,?) WHERE id=?").run(row.id, output, jobId);
+  } finally { db.close(); }
+  return { input, review, jobId, output, row };
+}
+
+function restartExperiment() {
+  return execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { salesTick } from "./src/dashboard/sales-service.ts";
+     import { chiefWork } from "./src/commerce/objectives.ts";
+     await salesTick(); console.log(chiefWork().status);`], { encoding: "utf8" });
+}
+
+it.each([false, true])("resumes the original legacy experiment once after restart, queued=%s", async queued => {
+  const { input, review, jobId, output } = await legacyExperiment(queued);
+  const prompt = workspaceJob(chief, jobId)?.prompt;
+  await salesService({ ...input, evidence: "Newer loss for the same buyer" });
+  expect(restartExperiment()).not.toContain("unavailable");
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([chief]);
+  expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId });
+  expect(requests).toHaveLength(1);
+  const sent = JSON.stringify(requests);
+  expect(sent.split(input.evidence)).toHaveLength(2);
+  expect(sent).not.toContain("Newer loss");
+  expect(sent).not.toContain(input.leadId);
+  expect(workspaceJob(chief, review.evidenceJobId)?.output).toBe(output);
+  if (queued) expect(workspaceJob(chief, jobId)?.prompt).toBe(prompt);
+  else expect(workspaceJob(chief, jobId)?.prompt).not.toContain(input.evidence);
+  expect(restartExperiment()).toContain("Completed");
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+});
+
+it.each(["missing", "ambiguous", "withdrawn"])("withholds a legacy experiment with %s evidence after restart", async reason => {
+  const { input, review, jobId, output, row } = await legacyExperiment(true);
+  await salesService({ ...input, evidence: "Other loss" });
+  if (reason === "missing") {
+    withSales(db => db.prepare("DELETE FROM demand_observations WHERE id=?").run(row.id));
+  } else if (reason === "ambiguous") {
+    const [other] = salesDemandHistory()[0].observations;
+    const db = new Database(stateFile(agentDirectory(chief)));
+    try {
+      db.prepare("UPDATE agent_jobs SET output=? WHERE id=?")
+        .run(`${output}\nloss ${other.id} for ${other.leadId}: ${other.evidence}`, review.evidenceJobId);
+    } finally { db.close(); }
+  } else {
+    await salesService({ action: "decline", id: input.leadId });
+  }
+  expect(restartExperiment()).toContain("unavailable");
+  const provider = vi.spyOn(globalThis, "fetch");
+  expect(await work(chief, true)).toMatchObject({ state: "failed", jobId });
+  expect(provider).not.toHaveBeenCalled();
+  expect(workspaceJob(chief, jobId)?.attempts).toEqual([]);
+});
+
+it("never retries an uncertain legacy experiment after restart", async () => {
+  const { jobId } = await legacyExperiment(true);
+  const provider = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ input_tokens: 40 }))
+    .mockRejectedValueOnce(new Error("Response lost"));
+  expect(await work(chief, true)).toMatchObject({ state: "needs_review", jobId });
+  expect(restartExperiment()).toMatch(/reconcil/);
+  await dispatchQueue([chief], "dashboard");
+  await work(chief, true);
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(workspaceJob(chief, jobId)?.state).toBe("needs_review");
 });
 
 it("skips a declined buyer before planning a demand review", async () => {
