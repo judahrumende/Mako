@@ -15,7 +15,7 @@ import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
 import {
-  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail,
   salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
@@ -146,8 +146,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     if (repeatOffer?.period && db.prepare("SELECT 1 FROM sales_orders WHERE leadId=? AND period=?").get(id, repeatOffer.period)) {
       throw new Error("This monitoring month already has an accepted offer.");
     }
-    const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
-    const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
+    const { latest, reply, blocker } = salesDraftContext(db, id);
     const repeatTerms = repeatOffer ? JSON.stringify(repeatOffer) : null;
     if (repeatOffer) {
       if (latest?.repeatOffer && latest.replyId === reply?.id && repeatTermsEqual(latest.repeatOffer, repeatOffer, repeatOffer.currency ?? "USD")) return latest;
@@ -158,10 +157,8 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
         throw new Error("Wait for a fresh buyer request before drafting a repeat offer.");
       }
     }
-    if (latest?.state === "draft") throw new Error("Review the existing draft first.");
-    if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
-      throw new Error("Wait for a new reply before preparing a follow-up.");
-    }
+    if (blocker === "draft") throw new Error("Review the existing draft first.");
+    if (blocker === "reply") throw new Error("Wait for a new reply before preparing a follow-up.");
     const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
