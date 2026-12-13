@@ -142,6 +142,15 @@ function invoiceFor(db: Database.Database, reference: string) {
   return row;
 }
 
+export function pendingCheckouts() {
+  const file = path.join(fleetDirectory(), "onlinepay.db");
+  if (!fs.existsSync(file)) return 0;
+  const db = new Database(privateFile("onlinepay.db"), { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare<[], number>("SELECT count(*) FROM merchant_invoices WHERE state='creating'").pluck().get();
+  } finally { db.close(); }
+}
+
 export function linkedCheckoutStatus(reference: string) {
   if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return null;
   const db = privateDatabase();

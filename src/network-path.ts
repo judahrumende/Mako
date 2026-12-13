@@ -1,9 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { networkInterfaces } from "node:os";
 
 export interface Network {
   online(): boolean;
-  watch(change: () => void): () => void;
+  watch(change: (online: boolean) => void): () => void;
   notify(resume: () => void): void;
 }
 
@@ -55,9 +56,33 @@ answer;`;
 export const systemNetwork: Network = {
   online: hasRoute,
   watch(change) {
-    const timer = setInterval(change, 3000);
-    timer.unref();
-    return () => clearInterval(timer);
+    if (process.platform !== "darwin") {
+      const timer = setInterval(() => change(hasRoute()), 3000);
+      timer.unref();
+      return () => clearInterval(timer);
+    }
+    let stopped = false;
+    let retry: NodeJS.Timeout | undefined;
+    function start() {
+      const child = spawn("/usr/sbin/scutil", ["-W", "-r", "0.0.0.0"], { stdio: ["ignore", "pipe", "ignore"] });
+      const lines = createInterface({ input: child.stdout });
+      lines.on("line", line => {
+        if (!stopped && /^(Not )?Reachable\b/.test(line.trim())) change(line.trim().startsWith("Reachable"));
+      });
+      child.once("error", () => { if (!stopped) change(false); });
+      child.once("close", () => {
+        if (stopped) return;
+        change(false);
+        retry = setTimeout(() => { observer = start(); }, 1000);
+      });
+      return child;
+    }
+    let observer = start();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      observer.kill();
+    };
   },
   notify(resume) {
     if (process.platform !== "darwin") return;

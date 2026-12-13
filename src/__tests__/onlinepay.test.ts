@@ -31,6 +31,7 @@ describe("OnlinePay checkout", () => {
   let creates: number;
   let lostResponse: boolean;
   let expectedAmount: number;
+  let pathChanged: (online: boolean) => void;
 
   beforeEach(async () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-onlinepay-"));
@@ -73,7 +74,11 @@ describe("OnlinePay checkout", () => {
       if (url.pathname.endsWith("/v2/transactions")) return Response.json([transaction, ...related]);
       throw new Error(`Unexpected fixture request: ${url.pathname}`);
     });
-    server = createDashboardServer();
+    server = createDashboardServer({
+      online: () => true,
+      watch(change) { pathChanged = change; return () => {}; },
+      notify() {},
+    });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected the dashboard port.");
@@ -102,6 +107,14 @@ describe("OnlinePay checkout", () => {
     lostResponse = true;
     const first = await (await post(draft)).json();
     expect(first.invoices[0].state).toBe("creating");
+    pathChanged(false);
+    pathChanged(true);
+    const url = `${origin}/api/connectivity`;
+    const { outage } = await (await fetch(url)).json();
+    const continued = await fetch(url, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ outage }) });
+    expect(await continued.json()).toMatchObject({ state: "online", review: { pendingCheckouts: 1 } });
+    expect(creates).toBe(1);
     expect((await post({ ...draft, id: randomUUID() })).status).toBe(400);
     const recovered = await (await post(draft)).json();
     expect(recovered.invoices[0].state).toBe("awaiting");

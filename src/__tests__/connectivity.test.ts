@@ -14,6 +14,10 @@ import { JobStore } from "../state/jobs.js";
 import { growthReviewPrompt } from "../commerce/growth-service.js";
 import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
 import { work } from "../agent/worker.js";
+import { privateWrite } from "../private-storage.js";
+import { confirmOperatingMandate, operatingMandate, withUsdReservation } from "../operating-mandate.js";
+import { businessSalesStatus } from "../integrations/business-sales.js";
+import { salesService } from "../dashboard/sales-service.js";
 
 const servers = new Set<ReturnType<typeof createDashboardServer>>();
 let home: string;
@@ -39,8 +43,9 @@ function fixture(notifications = true) {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   let connected = false;
   const alerts: Array<() => void> = [];
-  const watchers = new Set<() => void>();
+  const watchers = new Set<(online: boolean) => void>();
   let disconnectAtReview = false;
+  let observerAvailable = true;
   async function start() {
     const server = createDashboardServer({
       online() {
@@ -51,7 +56,8 @@ function fixture(notifications = true) {
         }
         return connected;
       },
-      watch(change: () => void) {
+      watch(change: (online: boolean) => void) {
+        if (!observerAvailable) throw new Error("Observer unavailable");
         watchers.add(change);
         return () => watchers.delete(change);
       },
@@ -68,16 +74,37 @@ function fixture(notifications = true) {
     const url = `${origin}/api/connectivity`;
     return {
       origin,
+      stop: () => new Promise<void>(resolve => server.close(() => { servers.delete(server); resolve(); })),
       status: async () => (await fetch(url)).json(),
       resume: (outage: string) => fetch(url, { method: "POST", body: JSON.stringify({ outage }),
         headers: { Origin: origin, "Content-Type": "application/json" } }),
     };
   }
-  return { alerts, start, loseDuringReview() { disconnectAtReview = true; }, change(online: boolean) {
+  return { alerts, start, loseDuringReview() { disconnectAtReview = true; },
+    observer(available: boolean) { observerAvailable = available; }, change(online: boolean) {
     connected = online;
-    for (const change of watchers) change();
+    for (const change of watchers) change(online);
+  }, burst() {
+    connected = true;
+    for (const change of watchers) {
+      change(false);
+      change(true);
+    }
   } };
 }
+
+it("fences probes when a brief path loss was already over at event delivery", async () => {
+  const network = fixture();
+  network.change(true);
+  const app = await network.start();
+  network.burst();
+  const status = await app.status();
+  expect(status.state).toBe("awaiting");
+  const probe = async () => new Response(null, { status: 503 });
+  await expect(checkCredential("fixture", probe)).rejects.toThrow(/paused/i);
+  expect((await app.resume(status.outage)).status).toBe(200);
+  await expect(checkCredential("fixture", probe)).rejects.toThrow(/503/);
+});
 
 it("keeps online jobs queued while a permitted local review finishes, then uses the original job", async () => {
   const network = fixture();
@@ -108,6 +135,36 @@ it("keeps online jobs queued while a permitted local review finishes, then uses 
     expect(calls).toBe(1);
   } finally { db.close(); }
 });
+
+it("blocks dispatch without an observer and requires Continue after recovery", async () => {
+  const network = fixture();
+  network.change(true);
+  network.observer(false);
+  const app = await network.start();
+  expect((await app.status()).state).toBe("unavailable");
+  await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
+  network.observer(true);
+  await vi.waitFor(async () => expect((await app.status()).state).toBe("awaiting"), { timeout: 3000 });
+  expect((await app.resume((await app.status()).outage)).status).toBe(200);
+});
+
+it("keeps observing between dashboard owners and takes over the current outage", async () => {
+  const network = fixture();
+  network.change(true);
+  const primary = await network.start();
+  const standby = await network.start();
+  await primary.stop();
+  network.change(false);
+  await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
+  network.change(true);
+  await vi.waitFor(async () => expect((await standby.status()).state).toBe("awaiting"), { timeout: 3000 });
+  const { outage } = await standby.status();
+  const next = await network.start();
+  await standby.stop();
+  await vi.waitFor(async () => expect((await next.status()).outage).toBe(outage), { timeout: 3000 });
+  expect((await next.resume(outage)).status).toBe(200);
+  expect((await next.resume(outage)).status).toBe(409);
+}, 10_000);
 
 it("invalidates a notification if the network drops during revalidation", async () => {
   const network = fixture();
@@ -179,11 +236,67 @@ it("rechecks the latest mandate and available money, not the amounts at disconne
   });
 });
 
-it("rejects a backed-up outage on another host", async () => {
+function approveTools() {
+  confirmOperatingMandate({
+    confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 0, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 0 },
+  });
+}
+
+it("permits inbox reconciliation after Continue without releasing unknown spending", async () => {
+  const network = fixture();
+  const app = await network.start();
+  approveTools();
+  const now = Date.now();
+  const sessionId = "trs_original";
+  const email = "fixture@composio.agentmail.to";
+  const mailbox = { id: `${email}.fixture`, email, expiresAt: now + 86400000 };
+  privateWrite("business-mcp.json", JSON.stringify({ key: "original", userId: "archipelago_fixture",
+    sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
+    mailbox, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(now).toISOString(),
+    inboxBills: [{ sessionId, logId: "log_read", mailboxId: mailbox.id, started: now, finished: now,
+      reserved: 0, actual: null, recovered: false }],
+  }));
+  network.change(true);
+  const response = await app.resume((await app.status()).outage);
+  expect(await response.json()).toMatchObject({ state: "online", review: { pendingTools: true, remainingUsdNanos: 0 } });
+  const reserve = () => withUsdReservation(businessSalesStatus, check => check(1));
+  expect(reserve).toThrow(/verified USD/);
+  vi.stubGlobal("fetch", async (input: string) => {
+    expect(String(input)).toBe("https://backend.composio.dev/api/v3.1/logs/tool_execution/log_read");
+    return Response.json({ id: "log_read", timestamp: new Date(now).toISOString(), type: "tool.execution",
+      status: "success", metadata: { credential_source: "instant_account", session_id: sessionId, instant_charge: "0" } });
+  });
+  await expect(salesService({ action: "reconcile-inbox-cost" })).resolves.toMatchObject({ unreportedReadCalls: 0 });
+  expect(reserve).not.toThrow();
+});
+
+it("isolates an unreadable agent but keeps the fleet spending hold", async () => {
+  const network = fixture();
+  const app = await network.start();
+  approveTools();
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft", openRouterKey: "fixture" });
+  fs.writeFileSync(stateFile(agentDirectory("alpha")), "damaged snapshot");
+  network.change(true);
+  const response = await app.resume((await app.status()).outage);
+  expect(await response.json()).toMatchObject({
+    state: "online", review: { unavailableAgents: ["alpha"], remainingUsdNanos: 0 },
+  });
+  expect(() => withUsdReservation(businessSalesStatus, check => check(1))).toThrow(/verified USD/);
+  expect(await app.status()).toMatchObject({ review: { unavailableAgents: ["alpha"] } });
+  await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/503/);
+});
+
+it.each([true, false])("fences a restored host even when the backed-up outage was cleared: %s", async cleared => {
   const network = fixture();
   const app = await network.start();
   network.change(true);
   const { outage } = await app.status();
+  if (cleared) expect((await app.resume(outage)).status).toBe(200);
   await close();
   const restored = path.join(home, "copy");
   const backup = path.join(home, "backup");
@@ -193,7 +306,32 @@ it("rejects a backed-up outage on another host", async () => {
   const copy = await network.start();
   expect((await copy.status()).state).toBe("inactive");
   expect((await copy.resume(outage)).status).toBe(409);
+  await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
 });
+
+it.each([chromium, webkit])("keeps focus visible after external Continue on Home and Live", async engine => {
+  const network = fixture();
+  const app = await network.start();
+  const browser = await engine.launch();
+  try {
+    const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 320, height: 600 } });
+    page.setDefaultTimeout(7000);
+    await page.route("**/*", route => route.request().url().startsWith(`${app.origin}/`) ? route.continue() : route.abort());
+    for (const route of ["/workspace", "/live"]) {
+      network.change(false);
+      network.change(true);
+      await page.goto(app.origin + route);
+      const button = page.getByRole("button", { name: "Continue", exact: true });
+      await button.focus();
+      if (route === "/live") network.alerts.at(-1)?.();
+      else expect((await app.resume((await app.status()).outage)).status).toBe(200);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await button.waitFor({ state: "hidden" });
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe("status");
+      expect(await page.locator(":focus").isVisible()).toBe(true);
+    }
+  } finally { await browser.close(); }
+}, 40_000);
 
 it.each([chromium, webkit])("offers keyboard Continue on Home and Live when notifications are denied", async engine => {
   const network = fixture(false);

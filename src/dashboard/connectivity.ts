@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import { withFleetLock } from "../dispatch-lock.js";
 import { agentIds, fleetDirectory } from "../fleet-paths.js";
 import type { Network } from "../network-path.js";
-import { connectivity, continueOnline, observePath, onCurrentHost } from "../state/connectivity.js";
+import { connectivity, connectivityStatus, continueOnline, observePath } from "../state/connectivity.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { activeMandate, remainingFleetUsdNanos } from "../operating-mandate.js";
@@ -14,6 +14,7 @@ import { readSales } from "../sales-store.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { connectionHealth } from "./connection-health.js";
 import { pendingOrdinaryMail } from "../state/ordinary-mail.js";
+import { pendingCheckouts } from "./onlinepay.js";
 
 function review() {
   const now = Date.now();
@@ -24,23 +25,31 @@ function review() {
     "SELECT count(*) FROM sales_messages WHERE state IN ('sending','unconfirmed')").pluck().get()) ?? 0);
   let pendingJobs = 0;
   let pausedAgents = 0;
-  for (const id of agentIds()) readAgentSnapshot(id, db => {
-    const jobs = new JobStore(db, false);
-    if (jobs.pauseReason()) pausedAgents++;
-    if (jobs.running()?.effectStarted || jobs.reviews().length || usageToReview(db).length) pendingJobs++;
-  });
+  const unavailableAgents: string[] = [];
+  for (const id of agentIds()) {
+    try {
+      readAgentSnapshot(id, db => {
+        const jobs = new JobStore(db, false);
+        if (jobs.pauseReason()) pausedAgents++;
+        if (jobs.running()?.effectStarted || jobs.reviews().length || usageToReview(db).length) pendingJobs++;
+      });
+    } catch { unavailableAgents.push(id); }
+  }
+  const usdUnverified = tools.unreportedReadCalls > 0 || unavailableAgents.length > 0;
   return {
-    paused: fleetPaused(), pausedAgents, pendingMail, pendingJobs,
+    paused: fleetPaused(), pausedAgents, pendingMail, pendingJobs, unavailableAgents, usdUnverified,
+    pendingCheckouts: pendingCheckouts(),
     pendingTools: !!tools.pending || tools.unreportedReadCalls > 0 || tools.unreportedCalls > 0,
     mandateRevision: mandate?.revision ?? null,
     availableCents: funds.configured ? funds.availableAudCents : null,
-    remainingUsdNanos: mandate ? remainingFleetUsdNanos(mandate.terms, tools, now) : null,
+    remainingUsdNanos: !mandate ? null : usdUnverified ? 0 : remainingFleetUsdNanos(mandate.terms, tools, now),
     verifiedRoutes: Object.values(connectionHealth()).filter(route => route.state === "verified").map(route => route.id),
   };
 }
 
 export function connectivityRoutes(server: Server, network?: Network): RouteHandler {
   let active = false;
+  let stop: (() => void) | undefined;
   let notified: string | undefined;
   function resume(outage: string) {
     if (!network || !active) return false;
@@ -50,12 +59,12 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
     }
     return continueOnline(outage, review, () => network.online());
   }
-  function observe() {
+  function observe(online: boolean) {
     if (!network) return;
     try {
-      observePath(network.online());
+      observePath(online);
       const saved = connectivity();
-      if (saved?.state !== "awaiting" || !onCurrentHost(saved) || notified === saved.outage) return;
+      if (!active || saved?.state !== "awaiting" || notified === saved.outage) return;
       notified = saved.outage;
       network.notify(() => {
         try { resume(saved.outage); } catch { /* Home and Live retain the action. */ }
@@ -64,16 +73,31 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
   }
   server.once("listening", () => {
     if (!network) return;
-    void withFleetLock(fleetDirectory(), "connectivity", async () => {
-      active = true;
-      observe();
-      const stop = network.watch(observe);
-      await new Promise<void>(resolve => server.once("close", () => {
+    let retry: NodeJS.Timeout | undefined;
+    const closed = new Promise<void>(resolve => server.once("close", () => {
+      active = false;
+      clearTimeout(retry);
+      stop?.();
+      resolve();
+    }));
+    async function acquire(path: Network) {
+      try {
+        if (!stop) {
+          stop = path.watch(observe);
+          observe(path.online());
+        }
+        await withFleetLock(fleetDirectory(), "connectivity", async () => {
+          active = true;
+          observe(path.online());
+          await closed;
+        });
+      } catch {
         active = false;
-        stop();
-        resolve();
-      }));
-    }).catch(() => { active = false; });
+        observe(false);
+      }
+      if (server.listening) retry = setTimeout(() => void acquire(path), 500);
+    }
+    void acquire(network);
   });
   return async ({ request, response, pathname }) => {
     if (pathname !== "/api/connectivity") return false;
@@ -85,10 +109,9 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
         if (!result) return sendJson(response, 409, { error: "No matching outage on this host." });
         return sendJson(response, 200, { state: "online", review: result });
       } else if (request.method !== "GET") return sendJson(response, 405, {});
-      const saved = connectivity();
-      if (!saved) return sendJson(response, 200, { state: "online" });
-      if (!active || !onCurrentHost(saved)) return sendJson(response, 200, { state: "inactive" });
-      sendJson(response, 200, saved.state === "offline" ? { state: "offline" } : { state: "awaiting", outage: saved.outage });
+      if (network && !stop) return sendJson(response, 200, { state: "unavailable" });
+      const saved = connectivityStatus();
+      sendJson(response, 200, !active && saved.state === "awaiting" ? { state: "inactive" } : saved);
     } catch {
       sendJson(response, 503, { error: "Unable to verify online work." });
     }

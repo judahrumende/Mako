@@ -21,10 +21,25 @@ function lost(db: Database.Database, host: string) {
     .run(randomUUID(), host, Date.now());
 }
 
-export function connectivity() {
-  if (!fs.lstatSync(file(), { throwIfNoEntry: false })) return;
+type ConnectivityStatus = { state: "online"; review?: unknown } | { state: "inactive" | "offline" } |
+  { state: "awaiting"; outage: string };
+
+export function connectivityStatus(): ConnectivityStatus {
+  if (!fs.lstatSync(file(), { throwIfNoEntry: false })) return { state: "online" };
   const db = new Database(file(), { readonly: true, fileMustExist: true });
-  try { return current(db); } finally { db.close(); }
+  try {
+    const last = db.prepare<[], Outage & { review: string; continued: number | null }>(
+      "SELECT outage, host, state, continued, review FROM outages ORDER BY rowid DESC LIMIT 1").get();
+    if (!last) return { state: "online" };
+    if (!onCurrentHost(last)) return { state: "inactive" };
+    if (last.continued !== null) return { state: "online", review: JSON.parse(last.review) };
+    return last.state === "offline" ? { state: "offline" } : { state: "awaiting", outage: last.outage };
+  } finally { db.close(); }
+}
+
+export function connectivity() {
+  const status = connectivityStatus();
+  return status.state === "online" ? undefined : status;
 }
 
 export class OnlineWorkPaused extends Error {}
@@ -38,13 +53,14 @@ export const onlineFetch: typeof fetch = async (input, init) => {
   return fetch(input, init);
 };
 
-export function onCurrentHost(outage: Outage) {
+function onCurrentHost(outage: Outage) {
   const host = privateRead(identity);
   return Boolean(host && outage.host === fingerprint(host));
 }
 
 export function observePath(online: boolean) {
   const previous = connectivity();
+  if (previous?.state === "inactive") return;
   if (online ? previous?.state !== "offline" : previous?.state === "offline") return;
   fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
   const db = new Database(file());

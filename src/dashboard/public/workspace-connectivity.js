@@ -16,11 +16,21 @@ export function connectivityNotice(changed = () => {}) {
 
   function render(data) {
     changed(data.state);
+    if (data.state === "online" && (outage || data.review?.unavailableAgents?.length || notice.contains(document.activeElement))) {
+      const review = data.review;
+      cleared = ["Connectivity pause cleared.", [
+        review?.paused ? "The fleet was paused at Continue." : "Only eligible work can continue.",
+        review?.pendingJobs || review?.pendingMail || review?.pendingTools ? "Check unconfirmed actions before retrying." : "",
+        review?.pendingCheckouts ? "Check unconfirmed payment links in Finance before issuing another invoice." : "",
+        review?.unavailableAgents?.length ? `Continue couldn’t read ${review.unavailableAgents.join(", ")}. Check the agent records in Agents and repair local access.` : "",
+        review?.usdUnverified ? "Verify costs in Sales and Finance before spending USD." : "",
+      ].filter(Boolean).join(" ")];
+    }
     outage = data.state === "awaiting" ? data.outage : undefined;
     const message = {
       offline: ["Offline", "Online work is paused. Permitted local checks can continue. Reconnect to see Continue."],
       awaiting: ["Back online", "Continue eligible work after checking permissions, funds and pending actions. Other pauses stay in place."],
-      inactive: ["Online work paused", "Use Continue on the active host after reconnecting."],
+      inactive: ["Online work paused", "Use Continue on the active dashboard. Restored copies cannot take ownership here."],
       unavailable: ["Connection status unavailable", "Checking again before enabling Continue."],
       online: cleared,
     }[data.state];
@@ -49,11 +59,6 @@ export function connectivityNotice(changed = () => {}) {
     try {
       const result = await get("/api/connectivity", { method: "POST",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ outage }) });
-      const { paused, pendingJobs, pendingMail, pendingTools } = result.review;
-      cleared = ["Connectivity pause cleared.", [
-        paused ? "The fleet is still paused." : "Only eligible work can continue.",
-        pendingJobs || pendingMail || pendingTools ? "Unconfirmed actions still need review." : "",
-      ].join(" ").trim()];
       render(result);
     } catch {
       render({ state: "unavailable" });
