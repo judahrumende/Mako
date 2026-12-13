@@ -99,6 +99,17 @@ it("handles a customer reply and deadline before an older prospect, even after r
   expect(requests).toHaveLength(3);
 });
 
+it("does not ask for an OpenAI connection for a legacy Chief's queued reply", async () => {
+  vi.stubEnv("ARCHIPELAGO_HOME", path.join(home, "legacy"));
+  await createConfiguredAgent({ id: chief, name: "Chief", instructions: "Review replies.", openRouterKey: "fixture" });
+  setUnattended(agentDirectory(chief), {
+    dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 20_000_000,
+  });
+  queueSalesReview("reply-legacy", "Review the reply.");
+  expect(chiefWork()).toMatchObject({ action: "Review customer reply", status: "Queued" });
+  expect(requests).toHaveLength(0);
+});
+
 it("defers daily discovery until the deadline review finishes, then searches once", async () => {
   saveSalesSearch({ key: "fixture-secret", market: "Australia", enabled: true });
   restartSalesDemandTest({ hypothesis: "Check supplier audit demand", approved: true });

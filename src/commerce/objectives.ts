@@ -92,11 +92,15 @@ export function setObjectiveStatus(id: string, status: Objective["status"]) {
   });
 }
 
-function allowance(db: Database.Database, config: LoadedAgentConfig) {
-  const jobs = new JobStore(db, false);
+function executionBlock(jobs: JobStore) {
   if (fleetCopyMarker()) return "backup or restored copy";
   if (fleetPaused() || jobs.pauseReason() || jobs.reviews().length) return "paused";
   if (connectivity()) return "online work paused";
+}
+
+function allowance(db: Database.Database, config: LoadedAgentConfig) {
+  const block = executionBlock(new JobStore(db, false));
+  if (block) return block;
   const { monetary } = approvedModelSpending(config);
   if (monetary?.provider !== "openai" || !monetary.automatic || !openAiStatus().connected) return "provider unavailable";
   const terms = activeMandate()?.terms;
@@ -241,11 +245,20 @@ export function chiefWork() {
     const plan = db.prepare<[string], Objective>("SELECT * FROM commercial_objectives WHERE jobId=?").get(job.id);
     const info = { ...describeJob(job, plan), jobId: job.id };
     if (job.state === "queued") {
-      const available = allowance(db, config);
-      const result = plan ? eligibility(db, plan, available) : available;
-      const status = typeof result === "string" ? objectiveBlocker(result, jobs)
-        : "shortage" in result ? objectiveBlocker("unaffordable", jobs) : dispatchWait(config) ?? job.error ?? "Queued";
-      return { ...info, status };
+      if (plan) {
+        const result = eligibility(db, plan, allowance(db, config));
+        if (typeof result === "string") return { ...info, status: objectiveBlocker(result, jobs) };
+        if ("shortage" in result) return { ...info, status: objectiveBlocker("unaffordable", jobs) };
+      } else {
+        const block = executionBlock(jobs);
+        if (block) return { ...info, status: objectiveBlocker(block, jobs) };
+        const { monetary } = approvedModelSpending(config);
+        if (!monetary?.automatic) return { ...info, status: "Automatic model spending is disabled." };
+        if (monetary.provider === "openai" && !openAiStatus().connected) {
+          return { ...info, status: objectiveBlocker("provider unavailable", jobs) };
+        }
+      }
+      return { ...info, status: dispatchWait(config) ?? job.error ?? "Queued" };
     }
     if (job.state === "running") return { ...info, status: executionStatus(job) === "fresh" ? "Working" : "Execution unconfirmed" };
     if (jobResolvedByOwner(job)) return { ...info, status: "Resolved by Owner" };
