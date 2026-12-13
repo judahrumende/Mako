@@ -43,3 +43,15 @@ export function financeReadSchema(db: Database.Database) {
       (!tables.has("bank_card_adjustments") || tables.has("bank_card_allocations")),
   };
 }
+
+export function verifyFinanceReads(db: Database.Database) {
+  const schema = financeReadSchema(db);
+  if (!schema.paymentEvidenceAvailable) throw new Error("Incompatible payment evidence.");
+  for (const [table, columns] of Object.entries(legacyTables)) {
+    try {
+      db.prepare(schema.sql(`SELECT ${columns.replaceAll(" ", ",")} FROM ${table} LIMIT 0`));
+    } catch {
+      throw new Error(`Incompatible finance records in ${table}.`);
+    }
+  }
+}

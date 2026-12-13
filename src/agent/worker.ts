@@ -14,7 +14,7 @@ import { providerOptions } from "./provider.js";
 import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { fleetPaused, requireExecutionHost } from "../state/fleet-state.js";
 import { isChief, transferredQueueRevision, tryTeamClaim, workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
@@ -66,6 +66,7 @@ type WorkResult = {
 };
 
 export async function work(id: string, unattended = false, dashboardRun?: DashboardRun): Promise<WorkResult> {
+  requireExecutionHost();
   const dispatch: Dispatch = dashboardRun?.kind ? dashboardRun
     : dashboardRun ? { ...dashboardRun, kind: "dashboard" } : { kind: "queue" };
   const directory = agentDirectory(id);
