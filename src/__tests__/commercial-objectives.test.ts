@@ -213,6 +213,18 @@ it.each(["missing", "ambiguous", "withdrawn"])("withholds a legacy experiment wi
   expect(workspaceJob(chief, jobId)?.attempts).toEqual([]);
 });
 
+it("does not disclose withdrawn legacy experiment evidence through a different objective", async () => {
+  const { input, review } = await legacyExperiment(false);
+  recordObjective({ ...plan, evidenceJobId: review.evidenceJobId });
+  await salesService({ action: "decline", id: input.leadId });
+  restartExperiment();
+  const provider = vi.spyOn(globalThis, "fetch");
+  const dispatch = await dispatchQueue([chief], "dashboard");
+  if (dispatch.ids.includes(chief)) await work(chief, true);
+  expect(provider).not.toHaveBeenCalled();
+  expect(dispatch.ids).toEqual([]);
+});
+
 it("never retries an uncertain legacy experiment after restart", async () => {
   const { jobId } = await legacyExperiment(true);
   const provider = vi.spyOn(globalThis, "fetch")
