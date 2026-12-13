@@ -9,6 +9,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
+import { reconcileUsage } from "../state/provider-usage.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 
 let home: string;
@@ -66,11 +67,11 @@ it("traces a card deposit and partial refund without counting the settlement or 
   });
 });
 
-function recordDollarCharge(id: string) {
+function recordCharge(id: string, costNanos: number | null) {
   const db = new Database(stateFile(agentDirectory(id)));
   try {
     db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos)
-      VALUES (?,?,'agent_turn','fixture','actual',?)`).run("charge", new Date().toISOString(), 1_000_000_000);
+      VALUES (?,?,'agent_turn','fixture','actual',?)`).run("charge", new Date().toISOString(), costNanos);
   } finally { db.close(); }
 }
 
@@ -80,7 +81,15 @@ it("requires current converted provider costs and never adds the same expense tw
   const review = { action: "reconcile", approved: true, evidence: "Fixture statement",
     cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
   growthService(review);
-  recordDollarCharge(agent);
+  recordCharge(agent, null);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  await stopDashboard();
+  await startDashboard();
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  const db = new Database(stateFile(agentDirectory(agent)));
+  try { reconcileUsage(db, "charge", 1_000_000_000); } finally { db.close(); }
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
@@ -95,7 +104,7 @@ it("requires current converted provider costs and never adds the same expense tw
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
-  recordDollarCharge("worker");
+  recordCharge("worker", 1_000_000_000);
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
   const file = stateFile(agentDirectory(agent));
