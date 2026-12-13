@@ -133,6 +133,12 @@ it("rechecks Chief research authority, allowance, runtime and access independent
     settlement: { state: "blocked" }, delivery: { state: "blocked" }, unattended: { state: "blocked" },
   });
   await manualPayments(null, bank);
+  const chiefAction = (action: string) => localFetch(`${origin}/api/agents/chief-of-staff/${action}`, {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+  });
+  expect((await chiefAction("pause")).status).toBe(200);
+  expect(await capabilities()).toMatchObject({ research: { state: "blocked" }, settlement: { state: "manual" } });
+  expect((await chiefAction("resume")).status).toBe(200);
   pauseFleet(true);
   expect(await capabilities()).toMatchObject({ research: { state: "blocked" }, settlement: { state: "manual" } });
   pauseFleet(false);

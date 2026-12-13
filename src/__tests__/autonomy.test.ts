@@ -52,6 +52,8 @@ it("runs coalesced recurring jobs and uses a workflow learned from two verified 
       jobs.schedule("report", "Write the report.", 300_000, start - 900_000);
       pauseFleet(true);
       expect((await work("alpha", true)).state).toBe("idle");
+      expect((await work("alpha")).state).toBe("idle");
+      expect(requests).toHaveLength(0);
       pauseFleet(false);
       for (let occurrence = 0; occurrence < 3; occurrence++) {
         clock.mockReturnValue(start + occurrence * 300_000);

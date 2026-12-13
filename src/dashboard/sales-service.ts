@@ -23,7 +23,7 @@ import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
 import { customerRecords } from "../customer-records.js";
 import { readFinancePayments, withFinance, withFinanceDatabase } from "../manual-finance.js";
-import { MandateError } from "../operating-mandate.js";
+import { MandateError, requireChiefDispatch } from "../operating-mandate.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
@@ -241,6 +241,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 export async function salesTick() {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
+    try { requireChiefDispatch(); } catch { return; }
     await discoverSalesLeads(lease).catch(() => {});
     await checkReplies(lease).catch(() => {});
   });
@@ -262,7 +263,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     try {
       const config = loadAgent(agentDirectory(chiefId));
       chiefConfigured = true;
-      automatic = canRunUnattended(config) && !fleetPaused();
+      requireChiefDispatch();
+      automatic = canRunUnattended(config);
     } catch {}
     const business = businessSalesStatus();
     const gmail = mailStatus();

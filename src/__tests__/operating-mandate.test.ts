@@ -184,6 +184,38 @@ it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i 
   });
 });
 
+it("rechecks Owner pauses at mail dispatch and purchase approval, not when recording an existing payment", async () => {
+  for (const id of ["alpha", "beta", "chief-of-staff"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review work.", openRouterKey: "fixture" });
+  }
+  const change = async (path: string, body: object) => {
+    const response = await fetch(`${origin}/api/${path}`, { method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect(response.status).toBe(200);
+  };
+  const { lead } = addSalesLead({ organization: "Approved", sourceUrl: "https://approved.example.org", evidence: "Requested audit" });
+  qualifySalesLead(lead.id, "buyer@example.org", "Buyer requested an offer");
+  const mail = claimSalesMail(defaultSalesDraft(lead.id).id, "owner@example.org", true);
+  withFinance(finance => {
+    finance.saveBudget({ seedCents: 5000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    for (const agent of ["alpha", "beta"]) finance.propose({ id: agent, agent, merchant: "Data shop",
+      checkout: "https://example.com/checkout", reason: "Data for an audit", amountCents: 800, expectedRevenueCents: 2000 });
+  });
+  await change("agents/alpha/pause", { scope: "business" });
+  const approve = (id: string) => withFinance(finance => finance.decide(id, "approved"));
+  expect(() => approve("alpha")).toThrow(/Business paused/i);
+  expect(approve("beta").status).toBe("approved");
+  await change("agents/chief-of-staff/pause", {});
+  expect(mail.beforeSend).toThrow(/Agent paused/i);
+  await change("fleet/pause", { paused: true });
+  await change("agents/chief-of-staff/resume", {});
+  expect(mail.beforeSend).toThrow(/Fleet paused/i);
+  expect(withFinance(finance => finance.decide("beta", "paid", 800)).status).toBe("paid");
+  await change("fleet/pause", { paused: false });
+  expect(mail.beforeSend).not.toThrow();
+  expect(() => approve("alpha")).toThrow(/Business paused/i);
+});
+
 it("counts prior approvals and payments across agents and mandate revisions", async () => {
   expect((await post(first)).status).toBe(200);
   withFinance(finance => {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
-import { requireMandate } from "../operating-mandate.js";
+import { requireChiefDispatch, requireMandate } from "../operating-mandate.js";
 import { audCents, withFinance } from "../manual-finance.js";
 import { salesInvoiceDraft } from "../sales-orders.js";
 import { withFleetLock } from "../dispatch-lock.js";
@@ -296,6 +296,9 @@ async function createInvoice(db: Database.Database, fields: Record<string, unkno
   const unresolved = db.prepare("SELECT 1 FROM merchant_invoices WHERE mode = ? AND checkoutId IS NULL AND state <> 'failed' AND reference <> ? LIMIT 1")
     .get(mode, reference);
   if (unresolved) throw new Error("Check the unconfirmed checkout before creating another invoice.");
+  if (!db.prepare("SELECT 1 FROM merchant_invoices WHERE reference = ?").get(reference)) {
+    requireChiefDispatch();
+  }
   if (order) withFinance(finance => finance.bindCardRoute({ reference: order.invoiceId, agent: "chief-of-staff", merchantReference: reference, amountCents }));
   const inserted = db.prepare(`INSERT INTO merchant_invoices (reference, mode, entityId, contractId, threeDsId, description, amountCents, state, checkedAt, message,orderReference,orderId,createdAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'creating', ?, 'Creating payment link…',?,?,?) ON CONFLICT(reference) DO NOTHING`)

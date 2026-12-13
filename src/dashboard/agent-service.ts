@@ -73,6 +73,7 @@ export interface AgentDetail {
   name: string;
   avatar: string;
   state: AgentSummary["state"];
+  pauses: ReturnType<JobStore["pauses"]> & { fleet: boolean };
   fresh: boolean;
   execution: AgentSummary["execution"];
   providerChain: ProviderId[];
@@ -322,6 +323,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         id,
         ...profileIdentity(config),
         state,
+        pauses: { ...jobs.pauses(), fleet: fleetPaused() },
         fresh: execution === "fresh", execution,
         providerChain: config.providerChain,
         preferredProvider: policy.preferred,

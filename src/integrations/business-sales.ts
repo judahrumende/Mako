@@ -1,4 +1,4 @@
-import { requireMandate, withUsdReservation } from "../operating-mandate.js";
+import { requireChiefDispatch, withUsdReservation } from "../operating-mandate.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -224,8 +224,8 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   function checkAuthority() {
     const cost = { usdNanos: mills * 1_000_000 };
-    if (pending.kind === "search") requireMandate("research", "tavily", cost);
-    else requireMandate("agentMail", cost);
+    if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
+    else requireChiefDispatch("agentMail", cost);
   }
   checkAuthority();
   const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => withUsdReservation(businessSalesStatus, check => {
@@ -301,11 +301,11 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null, execut
 
 async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
   assertSalesLease(lease);
-  requireMandate("agentMail");
+  requireChiefDispatch("agentMail");
   const s = read();
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
   requireBillingSpace(s);
-  const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => requireMandate("agentMail"), s.mailbox?.id);
+  const { data, chargeMills, execution } = await businessMcpCall(tool, args, () => requireChiefDispatch("agentMail"), s.mailbox?.id);
   accountReadCharge(lease, chargeMills, execution);
   return data;
 }
@@ -435,7 +435,7 @@ export async function searchBusiness(lease: SalesLease, query: string) {
 }
 
 export function requireBusinessSendBudget() {
-  requireMandate("agentMail", { usdNanos: costs.send * 1_000_000 });
+  requireChiefDispatch("agentMail", { usdNanos: costs.send * 1_000_000 });
   const s = read();
   activeMailbox();
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
@@ -494,7 +494,7 @@ function inbound(value: unknown): BusinessInbound | null {
 export async function checkBusinessMail(lease: SalesLease, force: boolean, record: (message: BusinessInbound) => void) {
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
-  requireMandate("agentMail");
+  requireChiefDispatch("agentMail");
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };

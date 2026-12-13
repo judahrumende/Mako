@@ -6,7 +6,7 @@ import { loadAgent, canRunUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore } from "./state/jobs.js";
 import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, searchBraveForSales } from "./integrations/brave-search.js";
-import { MandateError, requireMandate, requireSalesContact } from "./operating-mandate.js";
+import { MandateError, requireChiefDispatch, requireSalesContact } from "./operating-mandate.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
@@ -647,8 +647,8 @@ export async function discoverSalesLeads(lease: SalesLease) {
   const business = businessSalesStatus();
   const selected = business.connected ? business : braveSearchSettings();
   if (!selected?.enabled) return { added: 0, skipped: true };
-  if (business.connected) requireMandate("research", "tavily", { usdNanos: business.costs.search * 1_000_000 });
-  else requireMandate("research");
+  if (business.connected) requireChiefDispatch("research", "tavily", { usdNanos: business.costs.search * 1_000_000 });
+  else requireChiefDispatch("research");
   const day = new Date().toISOString().slice(0, 10);
   const claimed = withSales(db => db.transaction(() => {
     demandStore(db).closeIfBlocked();

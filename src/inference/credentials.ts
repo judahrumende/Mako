@@ -11,6 +11,7 @@ import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { chatGptStatus } from "./chatgpt-session.js";
 import { openAiStatus } from "./openai-session.js";
 import { approvedModelSpending } from "./approved-model-spending.js";
+import { requireDispatch } from "../operating-mandate.js";
 
 export function configuredCredential(directory: string, provider: ProviderId) {
   if (provider !== "openrouter") throw new Error("ChatGPT uses account sign-in.");
@@ -171,7 +172,8 @@ export async function probeModel(id: string, provider: ProviderId, key: string) 
     const db = createDatabase(stateFile(directory));
     try {
       checkKeyAssignment(id, key, false);
-      const inference = createOpenRouter({ db: db.raw, ...config, apiKey: key, verifyCap: true });
+      requireDispatch(id);
+      const inference = createOpenRouter({ db: db.raw, ...config, apiKey: key, verifyCap: true, beforeDispatch: () => requireDispatch(id) });
       const response = await inference.chat([{ role: "user", content: "Reply OK." }],
         { purpose: "credential_probe", maxTokens: 32 });
       return { model: response.model, usage: response.usage };

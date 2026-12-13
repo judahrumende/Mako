@@ -47,6 +47,7 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       return sendJson(response, 200, await salesService(request.method === "POST"
         ? await readJsonBody(request, 1_100_000) : undefined, `http://${request.headers.host}`, searchParams));
     } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
       const message = error instanceof Error ? error.message : "";
       return sendJson(response, 400, { error: /^(Enter|Use|Choose|Confirm|Check|Lead|This|Keep|Review|Wait|Approve|Connect|The|Message|A sales|Could not|Open|Invalid|Old file|New file|Gmail)/.test(message)
         ? message : "Could not complete the sales action. Check its saved state before retrying." });
@@ -60,6 +61,7 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       const { onlinePay } = await import("./onlinepay.js");
       return sendJson(response, 200, await onlinePay(request.method === "POST" ? await readJsonBody(request) : undefined));
     } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
       const message = error instanceof Error ? error.message : "";
       return sendJson(response, 400, { error: /^(Enter|Choose|Connect|Keep|Live|OnlinePay|This invoice|Check the unconfirmed)/.test(message)
         ? message : "Could not complete the OnlinePay action. Check the current state before retrying." });

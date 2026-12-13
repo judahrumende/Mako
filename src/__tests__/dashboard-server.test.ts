@@ -125,6 +125,79 @@ describe("local agent dashboard server", () => {
     }
   });
 
+  it("keeps independent Business, agent and fleet pauses across dashboard restarts", async () => {
+    let origin = await startServer();
+    for (const id of ["alpha", "beta", "chief-of-staff"]) {
+      await createConfiguredAgent({ id, name: id, instructions: "Check a report.", openRouterKey: "test-key" });
+    }
+    const change = (path: string, body: object) => fetch(`${origin}/api/${path}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }).then(response => response.status);
+    const detail = (id: string) => fetch(`${origin}/api/agents/${id}`).then(response => response.json());
+    try {
+      expect(await change("agents/alpha/pause", { scope: "business" })).toBe(200);
+      expect(await detail("alpha")).toMatchObject({ state: "paused", pauses: { business: true, agent: false } });
+      expect(await change("agents/chief-of-staff/pause", { scope: "business" })).toBe(400);
+      expect(await change("agents/alpha/resume", { scope: "unknown" })).toBe(400);
+      expect(await change("agents/alpha/pause", {})).toBe(200);
+      expect(await change("fleet/pause", { paused: true })).toBe(200);
+      await new Promise<void>(resolve => servers.pop()!.close(() => resolve()));
+      origin = await startServer();
+      expect(await detail("alpha")).toMatchObject({ pauses: { fleet: true, business: true, agent: true } });
+      expect(await change("fleet/pause", { paused: false })).toBe(200);
+      expect(await detail("beta")).toMatchObject({ state: "idle" });
+      for (let i = 0; i < 2; i++) expect(await change("agents/alpha/resume", {})).toBe(200);
+      expect(await detail("alpha")).toMatchObject({ state: "paused", pauses: { business: true, agent: false } });
+      expect(await change("agents/alpha/resume", { scope: "business" })).toBe(200);
+      expect(await detail("alpha")).toMatchObject({ state: "idle" });
+      const db = new Database(path.join(testHome, "agents/alpha/state.db"));
+      try {
+        const jobs = new JobStore(db);
+        jobs.pause("Paused by operator.");
+        jobs.pause("Provider unavailable.");
+      } finally { db.close(); }
+      expect(await detail("alpha")).toMatchObject({ pauses: { agent: true, recovery: "Provider unavailable." } });
+      for (let i = 0; i < 2; i++) expect(await change("agents/alpha/resume", {})).toBe(200);
+      expect(await detail("alpha")).toMatchObject({ state: "paused", pauses: { agent: false, recovery: "Provider unavailable." } });
+      expect(await change("agents/alpha/resume", { scope: "recovery" })).toBe(200);
+      expect(await detail("alpha")).toMatchObject({ state: "idle" });
+    } finally { pauseFleet(false); }
+  });
+
+  it("shows each active pause and keeps the other controls usable on agent details", async () => {
+    const origin = await startServer();
+    await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Check work.", openRouterKey: "test-key" });
+    const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 320, height: 600 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(4000);
+      await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+      const control = (name: string) => page.getByRole("button", { name, exact: true });
+      await page.goto(`${origin}/agents?agent=alpha`);
+      await control("Pause Business").press("Enter");
+      await control("Resume Business").waitFor();
+      expect(await control("Resume Business").evaluate(node => document.activeElement === node)).toBe(true);
+      page.once("dialog", dialog => dialog.accept());
+      await control("Pause future jobs").press("Enter");
+      await control("Resume jobs").waitFor();
+      pauseFleet(true);
+      await page.evaluate(() => localStorage.setItem("archipelago.theme", "light"));
+      await page.reload();
+      await page.getByText("Paused: fleet, agent, Business", { exact: true }).waitFor();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await control("Resume Business").click();
+      await page.getByText("Paused: fleet, agent", { exact: true }).waitFor();
+      await page.route("**/api/agents/alpha/resume", route => route.abort());
+      await control("Resume jobs").click();
+      await page.getByText(/Pause change unconfirmed/).waitFor();
+      expect(await control("Resume jobs").isVisible()).toBe(true);
+    } finally {
+      pauseFleet(false);
+      await browser.close();
+    }
+  }, 30_000);
+
   it("requires both saved AI connections for a guided Autopilot launch", async () => {
     const origin = await startServer();
     const launch = () => fetch(`${origin}/api/agents`, {
