@@ -9,7 +9,9 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
-import { withFinance } from "../manual-finance.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { growthAccounting } from "../growth-accounting.js";
+import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, qualifySalesLead } from "../sales.js";
 
 let home: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -144,6 +146,53 @@ function installLegacyDecision({ version = 1, terms = JSON.stringify(first.terms
     db.close();
   }
 }
+
+it("does not treat a Chief's freeform or conflicting price as the approved AUD 299 offer", async () => {
+  const terms = { ...first.terms, supplierAudits: true, customerReplies: true, inboundOnly: false };
+  expect((await post({ ...first, terms })).status).toBe(200);
+  const customer = (name: string) => {
+    const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Requested audit" });
+    qualifySalesLead(lead.id, `${name}@example.org`, "Buyer requested an offer");
+    return lead.id;
+  };
+  const valid = defaultSalesDraft(customer("approved"));
+  const cheaper = draftSalesMail(customer("cheaper"), "Audit", "We can do this audit for AUD $99.");
+  const conflicting = draftSalesMail(customer("conflict"), "Audit", `${valid.body}\nActually AUD $99.`, undefined,
+    { currency: "USD", version: "standard", expiresAt: Date.now() + 86400000 });
+  for (const draft of [cheaper, conflicting]) {
+    expect(() => claimSalesMail(draft.id, "owner@example.org", true)).toThrow(/revision 1.*AUD 299/);
+  }
+  expect(claimSalesMail(valid.id, "owner@example.org", true).body).toBe(valid.body);
+});
+
+it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i percent", async (growthPercent, expected) => {
+  expect((await post({ ...first, terms: { ...first.terms, growthPercent } })).status).toBe(200);
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget({ seedCents: 1000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    finance.confirm({ reference: "audit", agent: "chief-of-staff", statementId: "bank", amountCents: 10000, receivedAt: Date.now() - 1000 });
+    const growth = growthAccounting(db);
+    growth.accept({ reference: "audit", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Accepted report", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 0 });
+    growth.reconcile({ evidence: "Verified statement", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
+      otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint: "reviewed", usdRateCents: 160 });
+    expect(growth.capital(finance.budget(), "reviewed").growthAllocationCents).toBe(expected);
+  });
+});
+
+it("counts prior approvals and payments across agents and mandate revisions", async () => {
+  expect((await post(first)).status).toBe(200);
+  withFinance(finance => {
+    finance.saveBudget({ seedCents: 5000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+    for (const agent of ["alpha", "beta"]) finance.propose({ id: agent, agent, merchant: "Data shop",
+      checkout: "https://example.com/checkout", reason: "Data for an audit", amountCents: 800, expectedRevenueCents: 2000 });
+    finance.decide("alpha", "approved");
+    expect(() => finance.decide("beta", "approved")).toThrow(/revision 1.*monthly ceiling/i);
+    finance.decide("alpha", "paid", 800);
+  });
+  expect((await post({ ...first, expectedRevision: 1 })).status).toBe(200);
+  expect(() => withFinance(finance => finance.decide("beta", "approved"))).toThrow(/revision 2.*monthly ceiling/i);
+  expect(withFinance(finance => finance.budget()).committedCents).toBe(800);
+});
 
 it("keeps recorded-only authority until adoption and applies narrower limits to pending purchases", async () => {
   installLegacyDecision({ version: 2, terms: JSON.stringify({ ...first.terms, monthlyAudCents: 0 }) });

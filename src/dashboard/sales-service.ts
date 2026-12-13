@@ -153,7 +153,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let receipt;
   try {
     const outgoing = {
-      to: draft.to, subject: draft.subject, body: draft.body, contact: draft.contact,
+      to: draft.to, subject: draft.subject, body: draft.body, beforeSend: draft.beforeSend,
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));

@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { MandateError } from "./operating-mandate.js";
+import { MandateError, requireMandate } from "./operating-mandate.js";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
@@ -122,12 +122,14 @@ export function bankPayment(statementId: string, amount: unknown, date: unknown)
   return { statementId, amountCents: audCents(amount), receivedAt: Date.parse(`${date}T00:00:00${offset}`) };
 }
 
-export function reportJobPaymentActive(agent: string, jobId: string) {
+export function reportJobPaymentActive(agent: string, jobId: string, purpose: "execution" | "settlement" = "settlement") {
   if (!/^AP[0-9A-F]{14}$/.test(jobId)) return true;
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
     if (!hasTable(db, "bank_report_orders")) return false;
-    const order = db.prepare<[string], { amountCents: number }>("SELECT amountCents FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    const order = db.prepare<[string], { amountCents: number; catalog: number }>(
+      "SELECT amountCents, catalogArtifact IS NOT NULL AS catalog FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    if (purpose === "execution" && order?.catalog) requireMandate({ auditCents: order.amountCents });
     return Boolean(order && readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents })));
   }) ?? false;
 }

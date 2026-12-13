@@ -10,7 +10,7 @@ import type { JobCheckpoint } from "../state/jobs.js";
 import { roleSkills, type Role } from "../skills/role-skills.js";
 import { catalogInputs, catalogReportFile, compareCatalogs } from "../skills/catalog-report.js";
 import { withFinance } from "../manual-finance.js";
-import { salesLeads, draftSalesMail } from "../sales.js";
+import { salesLeads, defaultSalesDraft } from "../sales.js";
 import { growthStatusForAgent } from "../commerce/growth-service.js";
 import { toolActivity, type ActivityKind } from "../state/chief-activity.js";
 
@@ -139,11 +139,11 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
         }))),
     });
     tools.set("draft_sales_message", {
-      description: "Prepare one outreach or reply draft for a qualified, consented sales lead. The owner must approve and send it. Use the fixed AUD $299 supplier audit offer, accurate scope, truthful claims and an opt-out. Never assume a customer's acceptance.",
-      fields: { lead_id: "string", subject: "string", body: "string" },
+      description: "Prepare the current fixed supplier audit offer for a qualified, consented sales lead. The owner must approve and send it. Never assume a customer's acceptance.",
+      fields: { lead_id: "string" },
       run: args => {
         beforeEffect();
-        const draft = draftSalesMail(text(args, "lead_id", 80), text(args, "subject", 150), text(args, "body", 3000));
+        const draft = defaultSalesDraft(text(args, "lead_id", 80));
         return `Saved draft ${draft.id}. Open Work → Sales for owner review. No message was sent.`;
       },
     });

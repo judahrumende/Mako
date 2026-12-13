@@ -129,6 +129,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       if (inputBytes > 80_000) throw new InferenceStop("limit", "Model input exceeds job limit.");
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
+      options.beforeDispatch?.();
       requireModelAuthority("openrouter", requestCeilingNanos ?? lifetimeLimitNanos);
       const maxOutput = reserve(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
       try {

@@ -172,17 +172,25 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
   }).immediate());
 }
 
+function quoteBody(lead: Lead, currency: CatalogCurrency, version: AuditVersion, expiresOn: string) {
+  return `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
+}
+
 export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
   const { lead, version } = withSales(db => ({ lead: requireLead(db, id), version: demandStore(db).current()?.offerVersion ?? "standard" }));
   const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
-  return draftSalesMail(id, "Supplier price-change audit", `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, undefined,
+  return draftSalesMail(id, "Supplier price-change audit", quoteBody(lead, currency, version, expiresOn), undefined,
     { currency, version, expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
 }
 
-export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
+function repeatBody(terms: OfferTerms, currency: CatalogCurrency) {
   const offer = salesOffers[terms.offer];
   const description = terms.offer === "audit" ? "another supplier price-change audit" : `one prepaid monitoring month (${terms.period}, UTC)`;
-  return draftSalesMail(id, "Repeat supplier comparison", `Hello,\n\nThanks for your reply. We can offer ${description} for AUD $${offer.amountAud}. ${salesScope(terms.offer, currency)}\n\nPlease confirm the scope and price if you wish to proceed, and provide the fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, currency === "AUD" ? { ...terms, currency } : terms);
+  return `Hello,\n\nThanks for your reply. We can offer ${description} for AUD $${offer.amountAud}. ${salesScope(terms.offer, currency)}\n\nPlease confirm the scope and price if you wish to proceed, and provide the fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
+}
+
+export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
+  return draftSalesMail(id, "Repeat supplier comparison", repeatBody(terms, currency), currency === "AUD" ? { ...terms, currency } : terms);
 }
 
 export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
@@ -197,7 +205,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const prior = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? AND state = 'sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
-    const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, message) };
+    const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, lead, message) };
     requireSalesContact(contact);
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
@@ -229,16 +237,37 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     }
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
     db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
-    return { ...message, to: lead.email, contact, threadId: prior?.threadId ?? enquiry?.threadId,
+    function beforeSend() {
+      const permitted = withSales(db => {
+        const current = requireLead(db, lead.id);
+        return current.stage === lead.stage && current.email === lead.email && liveQuotePermission(current) &&
+          !demandStore(db).organizationSuppressed(lead.id) &&
+          db.prepare("SELECT 1 FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
+            .get(id, account, Date.now());
+      });
+      if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
+      requireSalesContact(contact);
+    }
+    return { ...message, to: lead.email, beforeSend, threadId: prior?.threadId ?? enquiry?.threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
 }
 
-function salesMessagePrice(db: Database.Database, message: Exclude<Message, { kind: "unknown" }>) {
-  if (message.kind === "quote") return auditOfferVersions[message.quoteVersion ?? "standard"].amountCents;
+function salesMessagePrice(db: Database.Database, lead: Lead, message: Exclude<Message, { kind: "unknown" }>) {
+  if (message.kind === "quote") {
+    const { quoteCurrency, quoteVersion, quoteExpiresAt } = message;
+    if (!quoteCurrency || !quoteVersion || !quoteExpiresAt || quoteExpiresAt <= Date.now()) return 0;
+    const date = new Date(quoteExpiresAt).toISOString().slice(0, 10);
+    if (quoteExpiresAt !== Date.parse(date) + 86_400_000 - 1 ||
+        message.body !== quoteBody(lead, quoteCurrency, quoteVersion, date) ||
+        (!message.replyId && message.subject !== "Supplier price-change audit")) return 0;
+    return auditOfferVersions[quoteVersion].amountCents;
+  }
   if (message.kind === "repeat") {
-    const audit = repeatTermsEqual(message.repeatOffer, { offer: "audit", period: null }, message.quoteCurrency ?? "USD");
-    return audit ? salesOffers.audit.amountCents : salesOffers.monitoring.amountCents;
+    const currency = message.quoteCurrency ?? "USD";
+    const audit = { offer: "audit", period: null } satisfies OfferTerms;
+    return repeatTermsEqual(message.repeatOffer, audit, currency) && message.body === repeatBody(audit, currency)
+      ? salesOffers.audit.amountCents : 0;
   }
   return orderHistory(db, message.leadId).find(row => row.orderId === message.orderId)?.amountCents ?? 0;
 }

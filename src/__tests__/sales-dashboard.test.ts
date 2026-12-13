@@ -22,6 +22,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   let sends = 0;
   let repliesAvailable = false;
   let threadStatus = 200;
+  let expireDuringRead = false;
   let sendStatus = 200;
   let sentLookupStatus = 200;
   let modelTurns = 0;
@@ -108,6 +109,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         } });
       }
       if (url.pathname.endsWith("/threads/sales-thread")) {
+        if (expireDuringRead) vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86_400_000);
         if (threadStatus !== 200) return new Response("fixture-mail", { status: threadStatus });
         return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
       }
@@ -244,6 +246,16 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const invoice = (await (await actualFetch(`${origin}/api/payments/chief-of-staff`)).json()).orders[0];
     expect(invoice).toMatchObject({ amountCents: 29_900, state: "awaiting_payment" });
     expect(record.messages.at(-1).body).toContain(invoice.invoiceId);
+    expireDuringRead = true;
+    try {
+      const denied = await post("/api/sales", { action: "send", id: record.messages.at(-1).id, approved: true });
+      expect(await denied.text()).toMatch(/permission/i);
+      expect(sends).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      expireDuringRead = false;
+    }
+    expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).leads[0].messages.at(-1).state).toBe("sent");

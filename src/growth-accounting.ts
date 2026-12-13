@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { operatingMandate } from "./operating-mandate.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -139,8 +140,11 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
       sales.every(sale => sale.acceptedAt <= review.reconciledAt));
+    const mandate = operatingMandate().current;
+    const share = mandate && mandate.policyVersion >= 3
+      ? Math.min(policy.reinvestPercent, mandate.terms.growthPercent) : policy.reinvestPercent;
     const growthAllocationCents = reconciled
-      ? Math.floor(Math.max(0, contributionCents - holdsCents) * policy.reinvestPercent / 100)
+      ? Math.floor(Math.max(0, contributionCents - holdsCents) * share / 100)
       : 0;
     const seedAfterOperatingCostsCents = Math.max(0, seedRiskCents - operatingExpenseCents);
     const discretionaryCommittedCents = policy.committedCents + workerPaidCents + workerReservedCents;

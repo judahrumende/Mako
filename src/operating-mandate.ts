@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
-import { fleetDirectory } from "./fleet-paths.js";
+import { agentDirectory, agentIds, fleetDirectory } from "./fleet-paths.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -112,7 +112,7 @@ type Permission = { [K in keyof MandateTerms]: MandateTerms[K] extends boolean ?
 type Requirement = Exclude<Permission, "inboundOnly"> | "outboundContact"
   | { auditCents: number }
   | { usdNanos: number }
-  | { audCents: number; remainingCashCents: number };
+  | { monthlyAudCents: number; remainingCashCents: number };
 
 function blockedField(terms: MandateTerms, requirement: Requirement): keyof MandateTerms | undefined {
   if (requirement === "outboundContact") return terms.inboundOnly ? "inboundOnly" : undefined;
@@ -123,7 +123,7 @@ function blockedField(terms: MandateTerms, requirement: Requirement): keyof Mand
   if ("usdNanos" in requirement) {
     return requirement.usdNanos <= terms.monthlyUsdCents * 10_000_000 ? undefined : "monthlyUsdCents";
   }
-  if (requirement.audCents > terms.monthlyAudCents) return "monthlyAudCents";
+  if (requirement.monthlyAudCents > terms.monthlyAudCents) return "monthlyAudCents";
   if (requirement.remainingCashCents < terms.reserveAudCents) return "reserveAudCents";
 }
 
@@ -141,7 +141,58 @@ export function requireMandate(...requirements: Requirement[]) {
   }
 }
 
-export type SalesContact = { inbound: boolean; auditCents: number };
+function modelCommitments(db: Database.Database, month: string) {
+  const usage = db.prepare<[string], { nanos: number; unknown: number }>(`
+    SELECT COALESCE(SUM(COALESCE(cost_nanos, reserved_cost_nanos)), 0) AS nanos,
+      COUNT(*) - COUNT(COALESCE(cost_nanos, reserved_cost_nanos)) AS unknown
+    FROM provider_usage WHERE status <> 'rejected' AND started_at >= ?
+  `).get(month);
+  if (!usage || usage.unknown || !Number.isSafeInteger(usage.nanos) || usage.nanos < 0) throw new Error("Unverified model cost.");
+  return usage.nanos;
+}
+
+type BusinessCosts = { reservedMills: number; unreportedReadCalls?: number };
+
+function monthlyUsdCommitments(business: BusinessCosts, current?: Database.Database) {
+  if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
+  const month = new Date().toISOString().slice(0, 7);
+  let nanos = business.reservedMills * 1_000_000;
+  if (current) nanos += modelCommitments(current, month);
+  for (const id of agentIds()) {
+    const file = path.join(agentDirectory(id), "state.db");
+    if (current?.name === file) continue;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid agent ledger.");
+    const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+    try { nanos += modelCommitments(db, month); } finally { db.close(); }
+  }
+  return nanos;
+}
+
+export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number) => void) => T,
+  current?: Database.Database): T {
+  const active = operatingMandate().current;
+  if (!active || active.policyVersion < 3) return reserve(() => {});
+  const db = new Database(file(), { fileMustExist: true });
+  try {
+    return db.transaction(() => {
+      const [decision] = decisions(db);
+      return reserve(nanos => {
+        let total;
+        try {
+          total = monthlyUsdCommitments(business(), current) + nanos;
+        } catch {
+          throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
+        }
+        if (!Number.isSafeInteger(total) || total > decision.terms.monthlyUsdCents * 10_000_000) {
+          throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
+        }
+      });
+    }).immediate();
+  } finally { db.close(); }
+}
+
+type SalesContact = { inbound: boolean; auditCents: number };
 
 export function requireSalesContact(contact: SalesContact) {
   if (contact.inbound) requireMandate("customerReplies", contact);

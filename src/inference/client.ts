@@ -26,6 +26,7 @@ export function requireModelAuthority(provider: "openai" | "openrouter", usdNano
 
 export interface ProviderRequestContext {
   db: Database.Database;
+  beforeDispatch?: () => void;
   jobId?: string;
   jobBudget?: {
     maxCalls: number;

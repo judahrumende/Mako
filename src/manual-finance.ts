@@ -51,6 +51,24 @@ export type BusinessIdentity = { name: string; abn: string; contact: string; gst
 type Budget = { seedCents: number; reserveCents: number; reinvestPercent: number; minimumReturnPercent: number };
 type Receipt = { reference: string; agent: string; statementId: string; amountCents: number; receivedAt: number; confirmedAt: number };
 
+export function monthlyAudCommitments(db: Database.Database) {
+  const month = new Date();
+  month.setUTCDate(1);
+  month.setUTCHours(0, 0, 0, 0);
+  const total = db.prepare<{ start: number }, { cents: number }>(`
+    SELECT COALESCE(SUM(cents), 0) AS cents FROM (
+      SELECT CASE WHEN status='approved' THEN amountCents ELSE COALESCE(actualCents, amountCents) END AS cents
+      FROM purchase_requests LEFT JOIN purchase_payments USING(id)
+      WHERE status='approved' OR (status='paid' AND (at IS NULL OR at >= @start))
+      UNION ALL
+      SELECT CASE WHEN closedAt IS NULL THEN MAX(amountCents, actualCents) ELSE actualCents END
+      FROM growth_worker_commitments WHERE closedAt IS NULL OR closedAt >= @start
+    )
+  `).get({ start: month.getTime() });
+  if (!total || !Number.isSafeInteger(total.cents) || total.cents < 0) throw new Error("Cannot verify monthly commitments.");
+  return total.cents;
+}
+
 export function withFinance<T>(action: (finance: ReturnType<typeof financeStore>) => T): T {
   return withFinanceDatabase((_db, finance) => action(finance));
 }
@@ -416,7 +434,8 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
         const cash = cashFirst ? cashCapital() : undefined;
         const policy = cash?.budget ?? baseBudget();
         const available = cash?.capital.unrestrictedCashCents ?? policy.availableCents;
-        requireMandate({ audCents: row.amountCents, remainingCashCents: policy.reserveCents + available - row.amountCents });
+        requireMandate({ monthlyAudCents: monthlyAudCommitments(db) + row.amountCents,
+          remainingCashCents: policy.reserveCents + available - row.amountCents });
         if (row.amountCents > policy.availableCents) throw new Error("This purchase would exceed the available budget.");
         if (row.expectedRevenueCents * 100 < row.amountCents * policy.minimumReturnPercent) {
           throw new Error("The estimated return is below the budget minimum.");

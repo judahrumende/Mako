@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
+import { MandateError, withUsdReservation } from "../operating-mandate.js";
+import { businessSalesStatus } from "../integrations/business-sales.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -254,14 +256,21 @@ export class ProviderUsageLedger {
   }
 
   reserve<T>(prepare: () => { reservation: Reservation; value: T }, parallel: boolean): T {
-    const { reservation, value } = this.db.transaction(() => {
-      this.assertResolved();
-      const prepared = prepare();
-      this.insert(prepared.reservation);
-      return prepared;
-    }).immediate();
-    if (parallel) this.live.add(reservation.id);
-    return value;
+    try {
+      const { reservation, value } = withUsdReservation(businessSalesStatus, check => this.db.transaction(() => {
+        this.assertResolved();
+        const prepared = prepare();
+        const { provider, reservedCostNanos } = prepared.reservation;
+        if (provider !== "chatgpt") check(reservedCostNanos ?? Infinity);
+        this.insert(prepared.reservation);
+        return prepared;
+      }).immediate(), this.db);
+      if (parallel) this.live.add(reservation.id);
+      return value;
+    } catch (error) {
+      if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
+      throw error;
+    }
   }
 
   private insert(reservation: Reservation) {

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory } from "../fleet-paths.js";
 import { requireMandate } from "../operating-mandate.js";
-import { cents, withFinanceDatabase } from "../manual-finance.js";
+import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources.js";
 import { evaluateGrowth } from "../growth-policy.js";
@@ -246,6 +246,7 @@ export function growthProposalAuthority() {
     return {
       configured: budget.configured, stage: policy.stage, availableCents: capital.availableCents,
       remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - capital.reserveShortfallCents,
+      monthlyAudCents: monthlyAudCommitments(db),
       orders, workers: capital.workers, review: capital.review,
       authority: growthWorkerAuthority({ ...capital, orders, pilots, ...policy }, now),
     };
@@ -268,7 +269,7 @@ export function reserveGrowthWorkerInTransaction(db: Database.Database, finance:
   }
   const audCents = Math.ceil(input.maxSpend * (authority.rate ?? 0) / 100);
   requireMandate("manageTeams", { usdNanos: input.maxSpend * 10_000_000 },
-    { audCents, remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - audCents });
+    { monthlyAudCents: monthlyAudCommitments(db) + audCents, remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - audCents });
   growthAccounting(db).reserveWorker(input.jobId, input.agentId, input.reference, audCents);
   return true;
 }

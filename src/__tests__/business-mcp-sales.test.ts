@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
-import { salesOrderHistory } from "../sales.js";
+import { closeSalesLead, salesOrderHistory } from "../sales.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
@@ -37,7 +37,7 @@ const required: Record<string, string[]> = {
   AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
 };
 
-it.each(["legacy", "mandate"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
+it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -46,7 +46,7 @@ it.each(["legacy", "mandate"])("gates discovery, inbox provisioning and approved
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = null;
+  let replacementCharge: string | null = mode === "withdrawal" || mode === "mandate" ? "0" : null;
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
@@ -258,7 +258,7 @@ it.each(["legacy", "mandate"])("gates discovery, inbox provisioning and approved
     const beforeRecovery = (await state()).business;
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
-      unreportedReadCalls: beforeRecovery.unreportedReadCalls + 1, reservedMills: beforeRecovery.reservedMills });
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls + Number(replacementCharge === null), reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
@@ -276,12 +276,31 @@ it.each(["legacy", "mandate"])("gates discovery, inbox provisioning and approved
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
     const draft = await (await post({ action: "draft", id: lead.id })).json();
-    if (mode === "mandate") revise({});
+    if (mode !== "legacy") revise({});
+    if (mode === "unverified") {
+      await expect(withSalesLock(home, lease => searchBusiness(lease, "Australia"))).rejects.toThrow(/revision 1.*USD headroom/);
+      expect(searches).toBe(1);
+      expect((await state()).business.reservedMills).toBe(2008);
+      return;
+    }
     expect((await post({ action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
+    if (mode === "withdrawal") {
+      let sessions = 0;
+      revokeOnSend = () => {
+        if (++sessions === 2) closeSalesLead(lead.id);
+      };
+      const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await denied.text()).toMatch(/permission/i);
+      expect(sends).toBe(0);
+      const after = await state();
+      expect(after.business.pending).toBeNull();
+      expect(after.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("draft");
+      return;
+    }
     if (mode === "mandate") {
       revise({ customerReplies: false });
       const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });

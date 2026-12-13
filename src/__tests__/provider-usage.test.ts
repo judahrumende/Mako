@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,6 +28,35 @@ afterEach(() => {
 });
 
 const messages = [{ role: "user" as const, content: "Draft the local fixture." }];
+
+it("shares pending USD reservations across agents and releases a definitive rejection", async () => {
+  confirmOperatingMandate({ confirm: true, policyVersion: operatingMandate().policyVersion, expectedRevision: 0,
+    terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+      openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+      monthlyAudCents: 5000, monthlyUsdCents: 500, reserveAudCents: 0, growthPercent: 30 } });
+  const calls: string[] = [];
+  const agents = ["alpha", "beta"].map(id => {
+    const directory = path.join(home, "agents", id);
+    mkdirSync(directory, { recursive: true });
+    const db = createDatabase(path.join(directory, "state.db"));
+    const inference = createOpenRouter({ db: db.raw, apiKey: "fixture", dailyLimitNanos: 5_000_000_000,
+      lifetimeLimitNanos: 5_000_000_000, requestCeilingNanos: 3_000_000_000, boundRequestCost: true,
+      transport: async () => {
+        calls.push(id);
+        return new Response(null, { status: 429 });
+      } });
+    return { db, inference };
+  });
+  try {
+    const results = await Promise.allSettled(agents.map(agent => agent.inference.chat(messages)));
+    expect(calls).toEqual(["alpha"]);
+    expect(results[1]).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/revision 1.*USD/) } });
+    await expect(agents[1].inference.chat(messages)).rejects.toThrow(/429/);
+    expect(calls).toEqual(["alpha", "beta"]);
+  } finally {
+    for (const agent of agents) agent.db.close();
+  }
+});
 
 it("rechecks the fleet mandate after token counting and before a new agent spends", async () => {
   const terms = { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,

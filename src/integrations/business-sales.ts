@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { requireMandate, requireSalesContact, type SalesContact } from "../operating-mandate.js";
+import { requireMandate, withUsdReservation } from "../operating-mandate.js";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { publicSource } from "../sales-store.js";
@@ -166,7 +166,7 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
 }
 
 type PaidAction = Exclude<Pending, { kind: "send" | "read-charge" }>
-  | (Extract<Pending, { kind: "send" }> & { contact: SalesContact });
+  | (Extract<Pending, { kind: "send" }> & { beforeSend: () => void });
 
 async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: PaidAction,
   confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
@@ -179,15 +179,16 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
     if (pending.kind === "search") requireMandate("research", "tavily", cost);
     else {
       requireMandate("agentMail", cost);
-      if (pending.kind === "send") requireSalesContact(pending.contact);
+      if (pending.kind === "send") pending.beforeSend();
     }
   }
   checkAuthority();
-  const { data, chargeMills } = await businessMcpCall(tool, args, () => {
+  const { data, chargeMills } = await businessMcpCall(tool, args, () => withUsdReservation(read, check => {
     checkAuthority();
+    check(mills * 1_000_000);
     save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
       mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
-  }, s.mailbox?.id);
+  }), s.mailbox?.id);
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
@@ -349,7 +350,7 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { contact: SalesContact }) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { beforeSend: () => void }) {
   const mailbox = activeMailbox();
   const evidence = businessEvidence(mailbox.id);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
@@ -358,7 +359,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { co
     ...common, message_id: input.replyId, to: input.to, reply_all: false,
   } : {
     ...common, to: [input.to], subject: input.subject,
-  }, { kind: "send", messageId: input.messageId, contact: input.contact, mills: costs.send }, data => {
+  }, { kind: "send", messageId: input.messageId, beforeSend: input.beforeSend, mills: costs.send }, data => {
     const response = object(data);
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");

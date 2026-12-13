@@ -13,6 +13,7 @@ export class PrimaryUnavailable extends ProviderUnavailable {}
 const inputNanos = 125;
 const outputNanos = 500;
 const minimumPaidOutputTokens = 16;
+const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
 
 function workerStopped(worker: AbortSignal | undefined, request: AbortSignal) {
   return worker?.aborted && request.reason === worker.reason;
@@ -113,7 +114,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       priceBasis: "Luna Standard, conservative cache-write input rate",
       requestCeilingNanos: paid.maxRequestNanos,
       remainingAllowanceNanos: remainingMonthlyAllowance(db, paid),
-      minimumReservationNanos: inputNanos + minimumPaidOutputTokens * outputNanos,
+      minimumReservationNanos,
       reservation: "token-count",
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
@@ -138,7 +139,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
       let estimatedInput = inputBytes;
       if (paid) {
-        requireModelAuthority("openai", 1);
+        requireModelAuthority("openai", minimumReservationNanos);
         // The token-count endpoint measures the same input and tools before
         // generation. It does not run a model completion.
         const timeout = AbortSignal.timeout(15_000);
@@ -168,6 +169,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       }
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
+      options.beforeDispatch?.();
       const { outputLimit, reserved } = ledger.reserve(() => {
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
