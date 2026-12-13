@@ -348,9 +348,11 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
         throw new Error("This budget would leave existing purchases unfunded.");
       }
       if (cashFirst) {
-        const source = growthCostFingerprint();
-        const current = growth.capital(previous, source);
-        const proposed = growth.capital({ ...previous, seedCents: seed, reserveCents: reserve, reinvestPercent: reinvest }, source);
+        const costs = readGrowthCostSources();
+        const source = growthCostFingerprint(costs);
+        const now = Date.now();
+        const current = growth.capital(previous, source, now, costs);
+        const proposed = growth.capital({ ...previous, seedCents: seed, reserveCents: reserve, reinvestPercent: reinvest }, source, now, costs);
         const outstandingWorker = current.workers.some(worker => worker.closedAt === null && worker.actualCents < worker.amountCents);
         if ((outstandingWorker || committedCents > previous.spentCents || (current.review?.otherCommitmentsCents ?? 0) > 0) &&
             proposed.reserveShortfallCents > current.reserveShortfallCents) {

@@ -64,7 +64,8 @@ export function financeResults(accounting: Accounting, capital: Capital, posting
     const laborCents = direct.some(row => row.category === "labor") ? total(direct, "labor") : null;
     const workerCents = worker && !worker.evidence ? null : worker?.actualCents ?? 0;
     const assignedDelivery = workerCents === null ? null : total(direct, "cash") + workerCents;
-    const deliveryCents = original && assignedDelivery !== null && assignedDelivery >= original.deliveryCostCents ? assignedDelivery : null;
+    const deliveryFloor = capital.deliveryCosts.get(reference);
+    const deliveryCents = deliveryFloor !== undefined && assignedDelivery !== null && assignedDelivery >= deliveryFloor ? assignedDelivery : null;
     const gstCents = capital.missingTax.includes(reference) ? null : sale?.gstCents ?? (refundsCents === grossCents ? 0 : null);
     const missing = [];
     if (!sale && refundsCents !== grossCents) missing.push("Active settlement and delivery acceptance");

@@ -6,13 +6,16 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { work } from "../agent/worker.js";
-import { withFinance } from "../manual-finance.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { growthAccounting } from "../growth-accounting.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
 import { growthService } from "../commerce/growth-service.js";
+import { financePosition } from "../finance-position.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
 
 let home: string;
@@ -415,6 +418,59 @@ async function issue(name: string) {
   return { actor: { kind: "customer", leadId: lead.id, email } as const,
     key: { leadId: lead.id, orderId: order.orderId }, fingerprint: order.inputFingerprint };
 }
+
+it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receives a credit on an accepted report", async billed => {
+  const agent = "chief-of-staff";
+  withFinance(finance => finance.saveBudget({ seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+  const { key } = await issue("alpha");
+  const reports = orderOperations(agent);
+  const { invoiceId } = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  if (billed === "worker") {
+    await createConfiguredAgent({ id: billed, name: "Worker", instructions: "Check.", openRouterKey: "fixture" });
+    withFinanceDatabase(db => growthAccounting(db).reserveWorker("job", billed, invoiceId, 200));
+  }
+  const db = new Database(stateFile(agentDirectory(billed)));
+  try {
+    db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('charge',?,'agent_turn','fixture','actual',1000000000,?,'fixture')`).run(new Date().toISOString(), invoiceId);
+  } finally { db.close(); }
+  await reports.prepareDelivery(key.orderId);
+  await reports.recordDelivery(key.orderId, "receipt");
+  const acceptance = { action: "accept", id: key.orderId, customerId: "alpha", approved: true,
+    deliveryCostCents: billed === "worker" ? 150 : 200, evidence: "Buyer accepted" };
+  growthService(acceptance);
+  const review = (cashExpensesCents: number) => growthService({ action: "reconcile", approved: true,
+    evidence: "Statement", usdRateCents: 150, cashExpensesCents, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const allocate = (sourceId: string, amountCents: number, target = invoiceId, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, sourceId, category, target, amountCents, evidence: "Receipt" });
+  const workerCost = (actualCents: number) => growthService({ action: "worker-cost", approved: true, jobId: "job",
+    agentId: billed, actualCents, evidence: "Worker statement" });
+  if (billed === "worker") workerCost(150);
+  review(billed === "worker" ? 0 : 200);
+  if (billed === agent) allocate(`provider:${agent}:charge`, 150);
+  allocate("time", 0, invoiceId, "labor");
+  allocate("ads", 0, `acquisition:${invoiceId}`);
+  await agentOperation(billed, "reconcile", { attemptId: "charge", currency: "USD",
+    statementLine: "credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
+  if (billed === "worker") {
+    review(0);
+    workerCost(120);
+  } else {
+    review(120);
+    allocate(`provider:${agent}:charge`, 120);
+    expect(financePosition()).toMatchObject({ expensesCents: 170, results: { profitCents: null } });
+    review(170);
+    allocate("other", 50);
+  }
+  const net = billed === "worker" ? 120 : 170;
+  growthService(acceptance);
+  expect(() => growthService({ ...acceptance, deliveryCostCents: net })).toThrow(/different recorded acceptance/);
+  expect(growthService()).toMatchObject({ economics: [{ directCostCents: net }] });
+  expect(financePosition()).toMatchObject({ expensesCents: net, results: { profitCents: 29900 - net,
+    orders: [{ deliveryCents: net, contributionCents: 29900 - net }] } });
+  await reports.reverse(key.orderId, "Refund");
+  expect(financePosition()).toMatchObject({ results: { profitCents: -net, orders: [{ contributionCents: -net }] } });
+});
 
 it("counts two linked contacts and one independent buyer as two customers after delivery acceptance", async () => {
   const first = await issue("first");

@@ -63,8 +63,7 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
   const attributedLabor = costAllocations.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0);
   const unallocatedCash = Math.max(0, (capital.review?.cashExpensesCents ?? 0) - attributedCash);
   const unallocatedLabor = Math.max(0, (capital.review?.laborCents ?? 0) - attributedLabor);
-  const historicalAcceptance = new Map(growthAccounting(db).acceptanceHistory().map(sale => [sale.reference, sale]));
-  const costReferences = new Set([...orders.map(order => order.invoiceId), ...historicalAcceptance.keys()]);
+  const costReferences = new Set([...orders.map(order => order.invoiceId), ...capital.deliveryCosts.keys()]);
   const charges = source && providerAllocations(source, capital.reconciled && capital.review ? capital.review.usdRateCents : null,
     capital.workers, costReferences);
   const costs = new Map(orders.map(order => {
@@ -72,7 +71,7 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
     const worker = capital.workers.find(row => row.reference === order.invoiceId);
     const cash = allocations.filter(row => row.category === "cash").reduce((sum, row) => sum + row.amountCents, 0);
     const labor = allocations.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0);
-    const directCost = Math.max(historicalAcceptance.get(order.invoiceId)?.deliveryCostCents ?? 0, cash + (worker?.actualCents ?? 0)) +
+    const directCost = Math.max(capital.deliveryCosts.get(order.invoiceId) ?? 0, cash + (worker?.actualCents ?? 0)) +
       (fees.get(order.invoiceId) ?? 0);
     return [order.invoiceId, { directCost, labor, worker }] as const;
   }));
@@ -379,7 +378,7 @@ export function growthService(payload?: unknown) {
         const charge = charges.expected.get(row.sourceId);
         return charge && charge.amountCents !== null && !charges.matches(row);
       });
-      accounting.reconcile(review, corrections);
+      accounting.reconcile(review, corrections, source);
     } else if (input.action === "allocate-cost" || input.action === "assign-cost") {
       const { capital, charges, costReferences } = growthAuthorityFacts(db, finance, now);
       if (!capital.reconciled) throw new Error("Reconcile verified costs before allocating them.");

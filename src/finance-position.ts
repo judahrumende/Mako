@@ -12,8 +12,8 @@ function providerExpenses(source: ReturnType<typeof growthCostSources>, rate: nu
     sourceHash: sourceHash(providerId(agent, charge.attemptId)),
     audCents: charge.costNanos === null ? null : convertedCents(BigInt(charge.costNanos), rate) })));
   const unmatched = models.filter(model => model.costNanos === null).length + source.unreportedCalls + source.unreportedReadCalls;
-  const toolCents = convertedCents(netToolNanos(source), rate);
-  const audCents = unmatched || source.pending || !rate || toolCents === null ? null :
+  const toolCents = source.pending || source.unreportedCalls || source.unreportedReadCalls ? null : convertedCents(netToolNanos(source), rate);
+  const audCents = unmatched || !rate || toolCents === null ? null :
     models.reduce<number | null>((sum, model) => sum === null || model.audCents === null ? null : sum + model.audCents, toolCents);
   const { reservedMills, reportedMills, research, email, outstandingInboxCharges, unreportedCalls, unreportedReadCalls } = source;
   const tools = { reservedMills, reportedMills, statementMills: source.statementMills, creditMills: source.creditMills, research, email,
