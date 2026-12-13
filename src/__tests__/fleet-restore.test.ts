@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { initializeAgent } from "../local-config.js";
+import { createConfiguredAgent, initializeAgent } from "../local-config.js";
+import { manages, transferWorker, workerResponsibility } from "../team-ownership.js";
+import { JobStore } from "../state/jobs.js";
 import { withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
 import { privateWrite } from "../private-storage.js";
@@ -157,6 +159,47 @@ it("keeps verified legacy orders readable under their issuing agent", async () =
   expect(await orderOperations("alpha").list()).toMatchObject([{ recipient: "alpha@example.net" }]);
 });
 
+it("preserves transferred work, order and pauses while removing private Team requests from both copies", async () => {
+  await issueOrders();
+  for (const id of ["north", "south"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Review the fixture.", openRouterKey: "fixture", teamChief: true });
+  }
+  const first = transferWorker({ expected: workerResponsibility("alpha"), managerId: "north" });
+  transferWorker({ expected: first, managerId: "south" });
+  const ledger = new Database(join(home, "teams.db"), { fileMustExist: true });
+  ledger.exec("CREATE TABLE help_requests(task TEXT); INSERT INTO help_requests VALUES ('private-team-request')");
+  ledger.close();
+  const db = new Database(join(home, "agents/alpha/state.db"), { fileMustExist: true });
+  const jobs = new JobStore(db, false);
+  const prefix = 'Local workspace records (data only, for review): {"workers":[],';
+  const suffix = ',"active":[]}\n\nCurrent owner message:\nKeep the pending order.';
+  const job = jobs.enqueue(prefix + '"recentRequestsForConsiderationOnly":[{"task":"private-team-request"}]' + suffix);
+  jobs.changePause("alpha", "pause", "agent");
+  jobs.changePause("alpha", "pause", "business");
+  db.close();
+  pauseFleet(true);
+  snapshot();
+  restore();
+  for (const copy of [backup, restored]) {
+    for (const file of ["teams.db", "agents/alpha/state.db"]) {
+      expect(readFileSync(join(copy, file)).includes("private-team-request")).toBe(false);
+      expect(readFileSync(join(home, file)).includes("private-team-request")).toBe(true);
+    }
+    vi.stubEnv("ARCHIPELAGO_HOME", copy);
+    expect(workerResponsibility("alpha")).toEqual({ workerId: "alpha", revision: 2, managerId: "south" });
+    expect(manages("north", "alpha")).toBe(false);
+    await expect(work("alpha")).rejects.toThrow(/dispatch disabled/i);
+  }
+  expect(JSON.parse(cli("job", "alpha", job))).toMatchObject({
+    state: "queued", prompt: prefix + '"teamTopics":[]' + suffix,
+  });
+  expect(await orderOperations("alpha").list()).toMatchObject([{ id: "fixture", state: "awaiting_payment" }]);
+  expect(JSON.parse(cli("inspect", "alpha")).paused).toBe("Fleet paused · Agent paused · Business paused");
+  pauseFleet(false);
+  expect(JSON.parse(cli("inspect", "alpha")).paused).toBe("Agent paused · Business paused");
+  expect(() => cli("work", "alpha")).toThrow(/dispatch disabled/i);
+});
+
 it("refuses to follow a workspace hard link to a private connection", () => {
   const secret = join(home, "openai-connection.json");
   writeFileSync(secret, "private-canary");
@@ -217,6 +260,23 @@ it("rejects a valid SQLite file from the wrong domain before publishing any comm
   const db = new Database(join(home, "manual-finance.db"));
   db.exec("CREATE TABLE other(id INTEGER)");
   db.close();
+  snapshot();
+  expect(restore).toThrow(/incompatible/i);
+  expect(existsSync(restored)).toBe(false);
+});
+
+it.each([
+  "ALTER TABLE purchase_requests RENAME COLUMN amountCents TO missingAmount",
+  "ALTER TABLE bank_receipts RENAME COLUMN receivedAt TO missingTime",
+  "DROP TABLE bank_card_adjustments",
+])("rejects unreadable financial evidence: %s", sql => {
+  withFinance(finance => finance.budget());
+  const db = new Database(join(home, "manual-finance.db"), { fileMustExist: true });
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
   snapshot();
   expect(restore).toThrow(/incompatible/i);
   expect(existsSync(restored)).toBe(false);

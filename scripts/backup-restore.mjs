@@ -133,6 +133,9 @@ async function verifyFleetDatabases(root, entries, restoring) {
       } else if (name === "bank-orders.db") {
         orders ??= await tsImport("../src/orders.ts", import.meta.url);
         orders.verifyOrderOwnership(db, path.basename(path.dirname(file)));
+      } else if (name === "manual-finance.db") {
+        const finance = await tsImport("../src/finance-read-schema.ts", import.meta.url);
+        finance.verifyFinanceReads(db);
       }
     } finally {
       db.close();
