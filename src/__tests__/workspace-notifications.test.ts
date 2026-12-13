@@ -272,11 +272,19 @@ it("uses durable confirmed card history for briefing receipts and reports unread
 
     withFinance(finance => finance.recordCardAdjustment({
       statementId: "brief-refund", reference: "CARD-BRIEF-138", receivedAt: now,
-      refundCents: 29900, feeCents: 0, evidence: "Verified refund",
+      refundCents: 25900, feeCents: 0, evidence: "Verified partial refund",
     }));
-    const reversed = await briefing();
-    expect(reversed).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
-    expect(reversed.unavailable).not.toContain("Money");
+    const partiallyRefunded = await briefing();
+    expect(partiallyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 4000 } });
+    expect(partiallyRefunded.unavailable).not.toContain("Money");
+
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund-remainder", reference: "CARD-BRIEF-138", receivedAt: now,
+      refundCents: 4000, feeCents: 0, evidence: "Verified final refund",
+    }));
+    const fullyRefunded = await briefing();
+    expect(fullyRefunded).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(fullyRefunded.unavailable).not.toContain("Money");
 
     writeFileSync(join(home, "manual-finance.db"), "unreadable finance history");
     expect(await briefing()).toMatchObject({
