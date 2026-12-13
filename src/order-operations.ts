@@ -10,7 +10,7 @@ import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore, type Job } from "./state/jobs.js";
 import { audCents, readFinancePayments } from "./manual-finance.js";
-import { createOrderStore, readOrderStore, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
+import { createOrderStore, openReportCommitments, readOrderStore, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
 
@@ -149,6 +149,11 @@ export function reportJobExecutionBlock(agent: string, jobId: string) {
 
 function hasTable(db: Database.Database, name: string) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+}
+
+export function reportCommitments(agent: string, before?: string) {
+  const file = path.join(agentDirectory(agent), "bank-orders.db");
+  return readOrdersDb(file, db => openReportCommitments(db, agent, before)) ?? { commitments: [] };
 }
 
 export function invoiceJobReferences(agent: string) {
