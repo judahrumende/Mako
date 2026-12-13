@@ -88,6 +88,34 @@ it("reports the first accepted order as a fleet customer, not a payment or a Wor
   expect(liveFeed("alpha").events).toEqual([]);
 });
 
+it("keeps delegations on a fresh Live read when Chief jobs are unavailable and recovers on refresh", async () => {
+  const chief = await agent("chief-of-staff");
+  try {
+    const jobs = new JobStore(chief.raw);
+    const id = jobs.enqueue("Review sales");
+    jobs.complete(jobs.claim(now, now + 60_000)!, "Assigned review.");
+    chief.raw.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES ('chat','Sales',?)").run(now);
+    chief.raw.exec("INSERT INTO work_sessions(id,conversationId,grouping) VALUES ('session','chat','new-work')");
+    chief.raw.prepare(`INSERT INTO chief_delegations
+      (id,originConversationId,originJobId,originSessionId,workerId,workerName,task,workIdentity,
+       workerMessageId,workerJobId,resultMessageId,state,createdAt,updatedAt)
+      VALUES ('review','chat',?,'session','alpha','Alpha','Review sales','sales',
+       'message','job','result','queued',?,?)`).run(id, now, now);
+    chief.raw.exec("ALTER TABLE agent_jobs RENAME TO unavailable_jobs");
+    const delegation = { kind: "delegation", workerId: "alpha", href: `/jobs/chief-of-staff/${id}` };
+    const partial = liveFeed();
+    expect(partial.unavailable).toContain("Agents");
+    expect(partial.events).toMatchObject([delegation]);
+
+    chief.raw.exec("ALTER TABLE unavailable_jobs RENAME TO agent_jobs");
+    const recovered = liveFeed();
+    expect(recovered.unavailable).not.toContain("Agents");
+    expect(recovered.events).toMatchObject([delegation, { kind: "completed", href: delegation.href }]);
+  } finally {
+    chief.close();
+  }
+});
+
 it("keeps simultaneous outcomes in stable order and shows only committed Chief commentary", async () => {
   const chief = await agent("chief-of-staff");
   const worker = await agent("alpha");
