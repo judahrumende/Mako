@@ -23,6 +23,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
   const results = new Map<string, string[]>();
   let rejectRead = false;
   let includeNewThread = false;
+  let vendorRevision = "42";
   let expiresIn = 1;
   let refreshes = 0;
   const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -50,8 +51,20 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
       expect(url.searchParams.get("q")).toContain("office delivery");
       expect(Number(url.searchParams.get("maxResults"))).toBeLessThanOrEqual(10);
       const threads = [{ id: "shared-thread", snippet: "Delivery date" }];
-      if (includeNewThread) threads.push({ id: "new-thread", snippet: "Private buyer follow-up" });
+      if (includeNewThread) return Response.json({ threads: [
+        ...threads,
+        { id: "new-thread", snippet: "Private buyer follow-up" },
+        { id: "vendor-thread", historyId: vendorRevision, snippet: "Delivery Friday" },
+      ] });
       return Response.json({ threads });
+    }
+    if (url.pathname.endsWith("/threads/vendor-thread")) {
+      return Response.json({ id: "vendor-thread", historyId: "42", messages: [
+        { id: "vendor-message", threadId: "vendor-thread", payload: {
+          headers: [{ name: "From", value: "vendor@example.com" }, { name: "To", value: mailbox }],
+          mimeType: "text/plain", body: { data: Buffer.from("Delivery Friday").toString("base64url") },
+        } },
+      ] });
     }
     expect(url.pathname).toBe("/gmail/v1/users/me/threads/shared-thread");
     expect(url.searchParams.get("format")).toBe("full");
@@ -92,6 +105,8 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
       subject: "Delivery confirmation", body: owner === "alpha" ? "alpha-only draft" : "Confirm Tuesday.",
       ...(owner === "commercial" ? {} : { threadId: "shared-thread" }) };
     const steps = owner.includes("Recorded outcome:") ? []
+      : owner === "Check vendor delivery" ? [["gmail_read_thread", { threadId: "vendor-thread" }],
+        ["gmail_search", { query: "office delivery" }], ["gmail_search", { query: "office delivery" }]]
       : owner === "Delegate mailbox review" ? [["delegate_work", { workerId: "beta", task: "Review office delivery" }]]
       : owner === "Review office delivery" ? [["gmail_search", { query: "office delivery" }], ["gmail_read_thread", { threadId: "shared-thread" }]]
       : owner === "commercial" || owner === "unread-thread" ? [["gmail_prepare_draft", draft]]
@@ -99,6 +114,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
       : [["gmail_search", { query: "office delivery" }], ["gmail_read_thread", { threadId: "shared-thread" }],
         ["gmail_prepare_draft", draft], ["gmail_send", draft]];
     const step = steps[seen.length];
+    if (owner === "Check vendor delivery" && seen.length === 2) vendorRevision = "43";
     const calls = step ? [{ id: randomUUID(), type: "function",
       function: { name: step[0], arguments: JSON.stringify(step[1]) } }] : [];
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -228,6 +244,17 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     await reports.prepareDelivery(key.orderId);
     await reports.recordDelivery(key.orderId, "receipt");
     includeNewThread = true;
+    await waitFinished(await submit("beta", "Check vendor delivery"));
+    const vendor = results.get("Check vendor delivery") ?? [];
+    expect(vendor[0]).toContain("Delivery Friday");
+    expect(JSON.parse(vendor[1]).threads).toEqual([
+      { threadId: "new-thread", snippet: "" }, { threadId: "vendor-thread", snippet: "Delivery Friday" },
+    ]);
+    expect(JSON.parse(vendor[2]).threads).toEqual([
+      { threadId: "new-thread", snippet: "" }, { threadId: "vendor-thread", snippet: "" },
+    ]);
+    expect(requests).toHaveLength(11);
+    vendorRevision = "42";
     const guessed = await submit("chief-of-staff", "Delegate mailbox review");
     await waitFinished(guessed);
     const [assignment] = (await read(guessed.messages)).messages[0].delegations;
@@ -246,7 +273,9 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect(salesOutcomes()).toEqual([]);
     await vi.waitFor(() => expect(results.get("Review office delivery")).toHaveLength(2), { timeout: 8000 });
     const previews = results.get("Review office delivery") ?? [];
-    expect(JSON.parse(previews[0]).threads).toEqual([{ threadId: "new-thread", snippet: "" }]);
+    expect(JSON.parse(previews[0]).threads).toEqual([
+      { threadId: "new-thread", snippet: "" }, { threadId: "vendor-thread", snippet: "" },
+    ]);
     expect(previews[1]).not.toContain("Delivery Tuesday");
     expect((await read(`/api/agents/beta/context?conversation=${assignment.workerConversationId}`)).mail).toEqual(expect.arrayContaining([
       expect.objectContaining({ operation: "gmail_read_thread", status: "blocked" }),
