@@ -17,8 +17,8 @@ export function growthCostSources() {
           db.close();
         }
       });
-    const { reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls } = businessSalesStatus();
-    return { usage, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls };
+    const { reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview } = businessSalesStatus();
+    return { usage, reservedMills, reportedMills, unreportedCalls, pending, unreportedReadCalls, inboxReview };
 }
 
 export function readGrowthCostSources() {

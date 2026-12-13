@@ -16,7 +16,7 @@ import {
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail, sharedMailConnection } from "../sales-mail.js";
 import {
   acknowledgeBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
-  provisionBusinessInbox, recoverBusinessInbox, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
+  provisionBusinessInbox, recoverBusinessInbox, reconcileInboxCost, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
 import { compareOrderExports } from "../skills/supplier-export.js";
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
@@ -281,6 +281,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     });
     if (input.action === "provision-business-inbox") return provisionBusinessInbox(lease, input.approved);
     if (input.action === "recover-business-inbox") return recoverBusinessInbox(lease);
+    if (input.action === "reconcile-inbox-cost") return reconcileInboxCost(lease);
     if (input.action === "renew-business-inbox") return renewBusinessInbox(lease, input.approved);
     if (input.action === "acknowledge-business-cost") {
       acknowledgeBusinessCost(lease, input.approved);

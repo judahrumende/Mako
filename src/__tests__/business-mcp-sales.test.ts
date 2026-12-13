@@ -14,24 +14,7 @@ import { JobStore } from "../state/jobs.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
-
-const schemas = {
-  TAVILY_SEARCH: { query: "string", max_results: "integer", search_depth: "string", include_answer: "boolean", include_raw_content: "boolean", include_images: "boolean" },
-  AGENT_MAIL_CREATE_INBOX: { months: "integer", client_id: "string", display_name: "string", username: "string" },
-  AGENT_MAIL_EXTEND_INBOX: { inbox_id: "string", months: "integer" },
-  AGENT_MAIL_LIST_POD_INBOXES: { limit: "integer", page_token: "string" },
-  AGENT_MAIL_LIST_MESSAGES: { inbox_id: "string", limit: "integer", page_token: "string", labels: "array", ascending: "boolean", after: "string", before: "string" },
-  AGENT_MAIL_GET_THREAD: { inbox_id: "string", thread_id: "string", limit: "integer" },
-  AGENT_MAIL_GET_MESSAGE: { inbox_id: "string", message_id: "string" },
-  AGENT_MAIL_SEND_MESSAGE: { inbox_id: "string", to: "array", subject: "string", text: "string", attachments: "array", headers: "object", labels: "array" },
-  AGENT_MAIL_REPLY_TO_MESSAGE: { inbox_id: "string", message_id: "string", to: "string", text: "string", attachments: "array", headers: "object", labels: "array", reply_all: "boolean" },
-};
-const required: Record<string, string[]> = {
-  TAVILY_SEARCH: ["query"], AGENT_MAIL_EXTEND_INBOX: ["inbox_id", "months"],
-  AGENT_MAIL_LIST_MESSAGES: ["inbox_id"], AGENT_MAIL_GET_THREAD: ["inbox_id", "thread_id"],
-  AGENT_MAIL_GET_MESSAGE: ["inbox_id", "message_id"], AGENT_MAIL_SEND_MESSAGE: ["inbox_id"],
-  AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
-};
+import { tools } from "./fixtures/business-tools.js";
 
 it("connects one fleet MCP session and gates discovery, inbox provisioning and approved mail on the shared allowance", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
@@ -66,10 +49,6 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     extracted_text: "We accept the AUD $299 audit and the scope.", timestamp: acceptanceAt });
   const repeatReplies: ReturnType<typeof acceptance>[] = [];
   const receivedMessages = () => received ? [inbound(), ...(accepted ? [acceptance()] : []), ...repeatReplies] : [];
-  const tools = Object.entries(schemas).map(([name, fields]) => ({
-    name, inputSchema: { type: "object", properties: Object.fromEntries(Object.entries(fields).map(([field, type]) =>
-      [field, type === "array" ? { type, items: { type: "string" } } : { type }])), required: required[name] ?? [] },
-  }));
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);

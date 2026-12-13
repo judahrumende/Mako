@@ -5,6 +5,10 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { growthService, growthSnapshot } from "../commerce/growth-service.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { salesService } from "../dashboard/sales-service.js";
+import { tools } from "./fixtures/business-tools.js";
+import { withSalesLock } from "../dispatch-lock.js";
+import { checkBusinessMail } from "../integrations/business-sales.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
@@ -35,6 +39,7 @@ async function stopDashboard() {
 }
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await stopDashboard();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
@@ -138,12 +143,122 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
   expect(() => growthService(review)).toThrow(/unavailable provider cost/);
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
-  privateWrite("business-sales.json", JSON.stringify({ ...inbox, reservedMills: 1000, reportedMills: 1000 }));
+  await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
+  await salesService({ action: "acknowledge-business-cost", approved: true });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
-  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
-  growthService({ ...review, cashExpensesCents: 150 });
-  expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8850 });
-  expect(await position()).toMatchObject({ status: "ready", availableCents: 8850, expensesCents: 150 });
+});
+
+it.each(["0", "0.01"])("matches inbox bills after restart and requires a new review for a USD %s read", async readCharge => {
+  const actualFetch = fetch;
+  let timestamp = "";
+  let session = "trs_fixture";
+  let amount: string | undefined;
+  let mailbox: { email: string; inbox_id: string; deactivate_at: string } | undefined;
+  let logId = "log_create";
+  let returnedId = logId;
+  let polls = 0;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return actualFetch(input, init);
+    expect(target.origin).toBe("https://backend.composio.dev");
+    if (target.pathname === "/api/v3.1/tool_router/session") {
+      return Response.json({ session_id: session, mcp: { url: `${target.origin}/mcp/fixture` } });
+    }
+    if (target.pathname === `/api/v3.1/logs/tool_execution/${logId}`) {
+      expect(new Headers(init?.headers).get("x-api-key")).toBe(logId === "log_create" ? "fixture-key" : "replacement-key");
+      return Response.json({ id: returnedId, timestamp, type: "tool.execution", status: "success",
+        metadata: { credential_source: "instant_account", session_id: session, instant_charge: amount } });
+    }
+    expect(target.pathname).toBe("/mcp/fixture");
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    timestamp = new Date().toISOString();
+    if (request.params.name === "AGENT_MAIL_LIST_MESSAGES") {
+      return respond({ content: [{ type: "text", text: JSON.stringify({
+        successful: true, log_id: `log_${++polls}_${"x".repeat(220)}`, data: { messages: [] },
+        instant_charge: { currency: "USD", amount: "0" },
+      }) }] });
+    }
+    if (request.params.name === "AGENT_MAIL_LIST_POD_INBOXES") {
+      return respond({ content: [{ type: "text", text: JSON.stringify({
+        successful: true, log_id: logId, data: { inboxes: [mailbox] },
+      }) }] });
+    }
+    expect(request.params.name).toBe("AGENT_MAIL_CREATE_INBOX");
+    expect(mailbox).toBeUndefined();
+    const email = `${request.params.arguments.username}@composio.agentmail.to`;
+    mailbox = { email, inbox_id: `${email}.fixture`, deactivate_at: new Date(Date.now() + 86400000).toISOString() };
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: "log_create", data: mailbox }) }] });
+  });
+  withFinance(finance => finance.saveBudget(policy));
+  const review = { action: "reconcile", approved: true, evidence: "Fixture statement", usdRateCents: 150,
+    cashExpensesCents: 300, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 };
+  await salesService({ action: "connect-business", key: "fixture-key" });
+  await salesService({ action: "configure-business", market: "Australia", allowance: "2", enabled: false, approved: true });
+  expect(await salesService({ action: "provision-business-inbox", approved: true })).toMatchObject({
+    reservedMills: 2000, reportedMills: 0, unreportedCalls: 1,
+  });
+  await stopDashboard();
+  await startDashboard();
+  const check = () => salesService({ action: "reconcile-inbox-cost" });
+  await expect(check()).rejects.toThrow();
+  amount = "2";
+  session = "trs_other";
+  await expect(check()).rejects.toThrow();
+  session = "trs_fixture";
+  const original = timestamp;
+  timestamp = "2020-01-01T00:00:00Z";
+  await expect(check()).rejects.toThrow();
+  timestamp = original;
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  const attempts = await Promise.allSettled([check(), check()]);
+  expect(attempts.filter(item => item.status === "fulfilled")).toHaveLength(1);
+  await expect(check()).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { reservedMills: 2000, reportedMills: 2000, unreportedCalls: 0 } });
+  growthService(review);
+  expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  session = "trs_replacement";
+  logId = "log_read";
+  expect(await salesService({ action: "connect-business", key: "replacement-key" })).toMatchObject({ unreportedReadCalls: 1 });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  amount = readCharge;
+  await expect(check()).rejects.toThrow();
+  returnedId = logId;
+  await stopDashboard();
+  await startDashboard();
+  const charged = readCharge !== "0";
+  expect(await check()).toMatchObject({ reportedMills: charged ? 2010 : 2000, reservedMills: charged ? 2010 : 2000,
+    unreportedReadCalls: 0, pending: charged ? { operation: "Unexpected charge for inbox read", mills: 10 } : null });
+  await stopDashboard();
+  await startDashboard();
+  await expect(check()).rejects.toThrow();
+  if (charged) {
+    expect(() => growthService({ ...review, cashExpensesCents: 302 })).toThrow(/unavailable provider cost/);
+    await salesService({ action: "acknowledge-business-cost", approved: true });
+    growthService(review);
+  }
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(growthSnapshot().reconciled).toBe(false);
+  growthService({ ...review, cashExpensesCents: charged ? 302 : 300 });
+  expect(await position()).toMatchObject({ status: "ready", availableCents: charged ? 8698 : 8700 });
+  if (!charged) {
+    await withSalesLock(home, async lease => {
+      for (let poll = 0; poll < 180; poll++) await checkBusinessMail(lease, true, () => {});
+    });
+    expect(polls).toBe(180);
+    expect(await position()).toMatchObject({ status: "ready", availableCents: 8700 });
+  }
+  await expect(salesService({ action: "connect-business", key: "duplicate-key" })).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { unreportedReadCalls: 1, reportedMills: charged ? 2010 : 2000 } });
+  await expect(check()).rejects.toThrow();
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
 });
 
 it("withholds availability until reconciliation, and rejects incomplete or duplicate evidence", async () => {
