@@ -954,7 +954,9 @@ describe("local agent dashboard server", () => {
       expect((await fetch(base + "/save-check/review", { method: "POST", headers,
         body: JSON.stringify({ jobId: id, state: "succeeded" }) })).status).toBe(200);
       expect((await fetch(base + "/save-check/reconcile", { method: "POST", headers,
-        body: JSON.stringify({ attemptId: "fixture-charge", costNanos: 120 }) })).status).toBe(200);
+        body: JSON.stringify({
+          attemptId: "fixture-charge", statementLine: "fixture-statement-line", costNanos: 120,
+        }) })).status).toBe(200);
       expect(await check("review", id, "succeeded")).toEqual({ status: "saved" });
       expect(await check("review", id, "failed")).toEqual({ status: "unknown" });
       expect(await check("reconcile", "fixture-charge", "120")).toEqual({ status: "saved" });
@@ -1020,7 +1022,7 @@ describe("local agent dashboard server", () => {
     const [confirmed] = withFinance(finance => finance.receipts("research"));
     if (!confirmed) throw new Error("Fixture deposit missing.");
     const day = Math.floor(confirmed.receivedAt / 86_400_000);
-    expect(withFinance(finance => finance.receiptTrend(day, day + 1))).toEqual([{ day, cents: 250 }]);
+    expect(withFinance(finance => finance.receiptTrend(day, day + 1))).toEqual([{ day, cents: 250, count: 1 }]);
     const trend = await (await fetch(`${origin}/api/finance-receipts-trend?days=7`)).json();
     expect(trend.points).toHaveLength(7);
     expect(trend.points.every((point: { cents: number }) => point.cents === 0)).toBe(true);

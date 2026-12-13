@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -9,6 +9,7 @@ import { getRevenueGoals } from "../dashboard/revenue-goals.js";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { JobStore } from "../state/jobs.js";
 import { withFinance } from "../manual-finance.js";
+import { withSales } from "../sales-store.js";
 
 let home: string;
 beforeEach(() => {
@@ -188,6 +189,259 @@ it("retains workflow-confirmed resolution through stale replay without inferring
   expect(notificationHistory()).toMatchObject({
     unread: 1, items: [{ read: false, dismissed: false, resolved: true }],
   });
+});
+
+it("summarises the selected UTC day without exposing buyer message details", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-13T00:00:00.000Z"));
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  withFinance(finance => finance.confirm({
+    reference: "AP138", agent: "chief-of-staff", statementId: "bank-138", amountCents: 29900,
+    receivedAt: Date.parse("2026-12-13T00:00:00.000Z"),
+  }));
+  clock.mockReturnValue(Date.parse("2026-12-14T00:00:00.000Z"));
+  withFinance(finance => finance.confirm({
+    reference: "AP138-next-day", agent: "chief-of-staff", statementId: "bank-138-next-day", amountCents: 19900,
+    receivedAt: Date.parse("2026-12-14T00:00:00.000Z"),
+  }));
+  clock.mockReturnValue(now);
+  withSales(db => {
+    db.prepare(`INSERT INTO sales_leads
+      (id,organization,sourceUrl,evidence,discoveredAt,stage,email,consent,consentAt,orderId,acceptedReplyId)
+      VALUES ('lead-138','Private buyer','https://example.test','synthetic',?, 'qualified',
+        'buyer@example.test','permission',?,NULL,NULL)`).run(now - 60_000, now - 60_000);
+    db.prepare(`INSERT INTO sales_replies (id,leadId,"from",text,receivedAt)
+      VALUES ('reply-138','lead-138','buyer@example.test','private message body',?)`).run(now - 30_000);
+  });
+
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=day`);
+    expect(response.status).toBe(200);
+    const brief = await response.json();
+    expect(brief).toMatchObject({
+      period: { start: Date.parse("2026-12-13T00:00:00.000Z"), end: Date.parse("2026-12-14T00:00:00.000Z") },
+      receipts: { count: 1, amountCents: 29900 },
+      replies: { count: 1 },
+      costs: { count: 0, amountCents: 0 },
+      unavailable: [],
+    });
+    expect(JSON.stringify(brief)).not.toContain("Private buyer");
+    expect(JSON.stringify(brief)).not.toContain("private message body");
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("uses durable confirmed card history for briefing receipts and reports unreadable Money history", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  withFinance(finance => {
+    const sale = {
+      reference: "CARD-BRIEF-138", merchantReference: "brief-138", transactionId: "brief-transaction",
+      grossCents: 29900, feeCents: 419, verifiedAt: now,
+    };
+    finance.bindCardRoute({ ...sale, agent: "chief-of-staff", amountCents: sale.grossCents });
+    finance.settleCardBatch({
+      batchId: "brief-batch", statementId: "brief-bank-statement", amountCents: sale.grossCents - sale.feeCents,
+      receivedAt: now, rows: [sale],
+    });
+    finance.bindCardRoute({ reference: "CARD-CAPTURE-ONLY", agent: "chief-of-staff",
+      merchantReference: "capture-only", amountCents: 19900 });
+  });
+  clock.mockReturnValue(now + 10 * 60_000);
+
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const briefing = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=day`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    const confirmed = await briefing();
+    expect(confirmed).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
+    expect(confirmed.unavailable).not.toContain("Money");
+
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund", reference: "CARD-BRIEF-138", receivedAt: now,
+      refundCents: 25900, feeCents: 0, evidence: "Verified partial refund",
+    }));
+    const partiallyRefunded = await briefing();
+    expect(partiallyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
+    expect(partiallyRefunded.unavailable).not.toContain("Money");
+
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund-remainder", reference: "CARD-BRIEF-138", receivedAt: now,
+      refundCents: 4000, feeCents: 0, evidence: "Verified final refund",
+    }));
+    const fullyRefunded = await briefing();
+    expect(fullyRefunded).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
+    expect(fullyRefunded.unavailable).not.toContain("Money");
+
+    writeFileSync(join(home, "manual-finance.db"), "unreadable finance history");
+    expect(await briefing()).toMatchObject({
+      receipts: { count: 0, amountCents: 0 },
+      unavailable: expect.arrayContaining(["Money"]),
+    });
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("dates confirmed receipts by Finance receipt date and keeps linked refunds out of receipt flows", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  withFinance(finance => {
+    finance.confirm({
+      reference: "AP-BRIEF-DELAYED", agent: "chief-of-staff", statementId: "bank-brief-delayed",
+      amountCents: 12000, receivedAt: Date.parse("2026-12-12T23:59:00.000Z"),
+    });
+    const sale = {
+      reference: "CARD-BRIEF-REFUND", merchantReference: "brief-refund", transactionId: "brief-refund-transaction",
+      grossCents: 29900, feeCents: 419, verifiedAt: now,
+    };
+    finance.bindCardRoute({ ...sale, agent: "chief-of-staff", amountCents: sale.grossCents });
+    finance.settleCardBatch({
+      batchId: "brief-refund-batch", statementId: "brief-refund-bank", amountCents: sale.grossCents - sale.feeCents,
+      receivedAt: Date.parse("2026-12-12T23:58:00.000Z"), rows: [sale],
+    });
+  });
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const briefing = async (period: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=${period}`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await briefing("day")).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(await briefing("week")).toMatchObject({ receipts: { count: 2, amountCents: 41481 } });
+
+    withFinance(finance => finance.reverse("AP-BRIEF-DELAYED", "chief-of-staff", "Verified full reversal."));
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund-later", reference: "CARD-BRIEF-REFUND", receivedAt: now,
+      refundCents: 10000, feeCents: 0, evidence: "Verified later partial refund",
+    }));
+    expect(await briefing("day")).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(await briefing("week")).toMatchObject({ receipts: { count: 1, amountCents: 29481 } });
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("rejects an unsupported briefing period without refreshing notification state", async () => {
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=forever`);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Choose day, week or month." });
+    expect(notificationHistory().items).toEqual([]);
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("groups repeated failures by responsible agent and links the newest Job", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review.", openRouterKey: "fixture" });
+  const db = new Database(stateFile(directory));
+  const jobs = new JobStore(db);
+  const failed: string[] = [];
+  try {
+    for (const prompt of ["First", "Second"]) {
+      const id = jobs.enqueue(prompt, now);
+      const claimed = jobs.claim(now, now + 60_000, false, id);
+      if (!claimed) throw new Error("Expected the disposable Job to start.");
+      clock.mockReturnValue(now + failed.length + 1);
+      jobs.interrupt(claimed, "private failure detail", "fail");
+      failed.push(id);
+    }
+  } finally {
+    db.close();
+  }
+
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=day`);
+    expect(response.status).toBe(200);
+    const brief = await response.json();
+    expect(brief.problems).toMatchObject([
+      { label: expect.stringContaining("Failed Jobs"), count: 2, href: `/jobs/alpha/${encodeURIComponent(failed[1])}` },
+    ]);
+    expect(JSON.stringify(brief)).not.toContain("private failure detail");
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("stores one actionable notification for repeated interrupted Jobs", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Review.", openRouterKey: "fixture" });
+  const interrupted: string[] = [];
+  function interrupt(prompt: string) {
+    const db = new Database(stateFile(directory));
+    try {
+      const jobs = new JobStore(db);
+      const id = jobs.enqueue(prompt, now);
+      const claimed = jobs.claim(now, now + 60_000, false, id);
+      if (!claimed) throw new Error("Expected the disposable Job to start.");
+      jobs.markEffect(claimed);
+      clock.mockReturnValue(now + interrupted.length + 1);
+      jobs.interrupt(claimed, "private failure detail", "fail");
+      interrupted.push(id);
+    } finally { db.close(); }
+  }
+  interrupt("First");
+
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const endpoint = `http://127.0.0.1:${address.port}/api/notifications`;
+    const first = await fetch(endpoint);
+    expect(first.status).toBe(200);
+    const initial = await first.json();
+    const firstAlert = initial.items.find((item: WorkspaceNotification) => item.kind === "critical");
+    expect(firstAlert).toMatchObject({ message: "Alpha · 1 interrupted Job needs review" });
+
+    interrupt("Second");
+    interrupt("Third");
+    const response = await fetch(endpoint);
+    expect(response.status).toBe(200);
+    const history = await response.json();
+    const alerts = history.items.filter((item: WorkspaceNotification) => item.kind === "critical");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      id: firstAlert.id,
+      message: "Alpha · 3 interrupted Jobs need review",
+      reviewUrl: `/jobs/alpha/${encodeURIComponent(interrupted[2])}`,
+      read: false,
+      resolved: false,
+    });
+    expect(JSON.stringify(history)).not.toContain("private failure detail");
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
 });
 
 it.each(["//example.org", "/jobs/../api/payments", "javascript:void(0)"])(

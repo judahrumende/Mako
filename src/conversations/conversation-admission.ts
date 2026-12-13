@@ -123,7 +123,7 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
       ? ownerInterventionLink(db, agentId, conversationId, id)
       : undefined;
     const hasHistory = db.prepare("SELECT 1 FROM chief_messages WHERE conversationId=? LIMIT 1").get(conversationId);
-    const prompt = conversationPrompt({ db, agentId, conversationId, message, delegated: Boolean(delegation) });
+    const prompt = conversationPrompt({ db, agentId, conversationId, message, delegated: Boolean(delegation), followup: Boolean(ownerLink) });
     persistConversationTurn(db, agentId, {
       id, conversationId, text: message, prompt, createdAt: now, modelSelection: savedSelection, requestRouting,
       delegationId: delegation?.id ?? ownerLink?.delegationId ?? null,

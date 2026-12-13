@@ -76,7 +76,7 @@ it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enq
   const fields = { ...await form(), email: "person@gmail.com", organization: "Unverified Name" };
   expect((await submit(fields)).status).toBe(202);
   const [lead] = salesLeads();
-  const message = enquiry(from);
+  const message = { ...enquiry(from), text: "Private enquiry fixture text" };
   recordBusinessInbound(mailbox, message);
   await site.close();
   site = await previewEnquiries();
@@ -87,8 +87,9 @@ it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enq
       enquiry: { ...message, account: mailbox }, messages: [], replies: [] }],
     orders: [], customers: 0, summary: { qualified: 0, drafts: 0 },
   });
-  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent()))
-    .toMatchObject([{ prompt: expect.stringContaining("Review the incoming enquiry") }]);
+  const [queuedReview] = readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent());
+  expect(queuedReview.prompt).toBe(`Review incoming sales mail for ${lead.id}`);
+  expect(queuedReview.prompt).not.toContain(message.text);
   expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
 });
 

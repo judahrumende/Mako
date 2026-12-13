@@ -54,8 +54,9 @@ for (const engine of [chromium, webkit]) {
     settle("AP02", 95000);
     await reconnect();
     await bell(3).waitFor();
-    await page.getByText(/Revenue milestone.*1 week/).waitFor();
-    await page.getByText(/AUD\s*950\.00/).waitFor();
+    const milestoneToast = page.locator("[data-sonner-toast]");
+    await milestoneToast.getByText(/Revenue milestone.*1 week/).waitFor();
+    await milestoneToast.getByText(/AUD\s*950\.00/).waitFor();
     await page.waitForFunction(() => window.tones.length >= 2);
     assert.equal(new Set(await tones()).size, 2);
     await reconnect();

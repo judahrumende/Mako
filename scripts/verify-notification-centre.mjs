@@ -71,7 +71,8 @@ try {
       await modal.waitFor({ state: "hidden" });
       assert.ok(await bell(1).evaluate(node => node === document.activeElement));
       await page.goto(`${origin}/agents`);
-      await bell(1).click();
+      await bell(1).focus();
+      await page.keyboard.press("Enter");
       await search.fill(decision.message);
       await modal.getByText(/Dismissed.*Pending/).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -87,6 +88,17 @@ try {
       await modal.getByRole("button", { name: "Retry" }).click();
       await modal.getByRole("link", { name: decision.message }).waitFor();
       assert.ok(await search.evaluate(node => node === document.activeElement));
+      const briefFailure = { ...decision, id: `brief-failure:${name}`, message: `Notifications survive briefing failure ${name}` };
+      recordNotifications([briefFailure]);
+      await page.route("**/api/notifications/brief*", route => route.fulfill({ status: 503, json: {} }));
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await bell(1).waitFor();
+      await modal.getByText("Daily briefing unavailable.").waitFor();
+      const availableNotice = modal.getByRole("link", { name: briefFailure.message });
+      await availableNotice.waitFor();
+      await modal.getByRole("button", { name: "Mark as read" }).click();
+      await bell(0).waitFor();
+      await page.unroute("**/api/notifications/brief*");
       await context.close();
       console.log(name, theme, "passed");
     }

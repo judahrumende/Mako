@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import fs, { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,7 +12,7 @@ import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
-import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
+import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { agentConversation, agentConversations } from "../conversations/history.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { finishResearch, finishSourceRead, identifySource, reserveResearch, reserveSourceRead, saveResearchAllowance } from "../state/conversation-research.js";
@@ -354,6 +354,292 @@ it("gives a new Chief the original playbook and current mandate without private 
   expect(request).not.toMatch(/Private (chief-of-staff|south|beta)|fixture-chief|growth_status|worker-proposal/);
 });
 
+it("restricts company recall to current Principal turns and the exact invoice across Teams", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  withFinance(store => store.saveBank({ name: "Private bank", bsb: "032001", accountNumber: "123456" }));
+  const terms = { id: "audit", recipient: "buyer@example.test", optedIn: true, amountAud: "299", prompt: "Private terms" };
+  const orders = orderOperations("alpha");
+  const { invoiceId } = await orders.issue(terms);
+  const unrelated = await orders.issue({ ...terms, id: "other", recipient: "other@example.test" });
+  const lookup = JSON.stringify({ workerId: "alpha", invoiceId });
+  const tool = (db: Database.Database, scope: FileWorkScope) =>
+    delegationTools(db, scope, () => { throw new Error("Unexpected effect"); }).get("recall_company");
+  command(chief, (db, scope) => {
+    expect(tool(db, scope)).toBeUndefined();
+    teams.promoteChief(split);
+    expect(tool(db, scope)).toBeUndefined();
+  });
+  for (const id of ["north", "south", "alpha"]) command(id, (db, scope) => expect(tool(db, scope)).toBeUndefined());
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+  command(chief, (db, scope) => {
+    const recall = tool(db, scope);
+    expect(recall?.advertised).toBe(true);
+    expect(JSON.parse(recall!.run('{"workerId":"alpha"}'))).toMatchObject({
+      responsibility: { managerId: "south" }, source: "transfers",
+    });
+    const result = recall!.run(lookup);
+    expect(JSON.parse(result)).toMatchObject({
+      workerId: "alpha", authority: "none", observedAt: expect.any(Number),
+      transfers: [{ managerId: "north" }, { managerId: "south" }],
+      report: { source: "bank_report_orders", invoiceId, state: "awaiting_payment", amountCents: 29900 },
+    });
+    expect(result).not.toMatch(/Private|example.test|032001|123456|fixture-/);
+    expect(result).not.toContain(unrelated.invoiceId);
+    expect(recall!.run(JSON.stringify({ workerId: "beta", invoiceId }))).not.toContain(invoiceId);
+    mandate(500, false);
+    expect(JSON.parse(recall!.run(lookup))).toHaveProperty("error");
+  });
+  expect(await orders.list()).toHaveLength(2);
+  expect(withFinance(store => store.budget()).revenueCents).toBe(0);
+});
+
+it("shows company recall disagreements and follows the original correction after a transfer and restart", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  let original!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    original = delegateWork(db, scope, "alpha", "Check private customer records.", () => {});
+  });
+  finishWorker(original.workerMessageId, "Private customer record.\nFinding: stock count = 4");
+  const query = JSON.stringify({ workerId: "alpha", delegationId: original.id });
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    expect(JSON.parse(recall.run(query))).toMatchObject({
+      authority: "none", history: [{
+        delegationId: original.id, status: "conflict",
+        claims: [{ managerId: "north", source: "chief_delegations", state: "queued" }],
+        job: { id: original.workerJobId, state: "succeeded", source: "agent_jobs", finding: { metric: "stock count", value: 4 } },
+      }],
+    });
+    teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+    expect(JSON.parse(recall.run(query))).toHaveProperty("error");
+  });
+  reconcileDelegations();
+  const correction = submitAgentMessage("alpha", original.workerConversationId!, {
+    id: randomUUID(), text: "Correct the private customer count.",
+  });
+  finishWorker(correction.id, "Private revised count.\nCorrection: stock count = 6\nFinding: secret = 123456");
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  const corrected = agentConversation("alpha", original.workerConversationId!).messages.at(-1)!;
+  setUnattended(agentDirectory(chief), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 1_000_000 });
+  const observed: string[] = [];
+  const requests: string[] = [];
+  let revoke = false;
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    requests.push(String(init.body));
+    const request = JSON.parse(String(init.body));
+    const results = request.messages.filter((message: { role: string }) => message.role === "tool");
+    const latest = results.at(-1)?.content;
+    if (latest) observed.push(latest);
+    const data = latest && JSON.parse(latest);
+    const receipt = data?.inherited?.find((row: { parentId: string | null }) => row.parentId);
+    const lookup = !latest ? {} : data.promotion ? { managerId: data.promotion.secondChief }
+      : receipt ? { workerId: receipt.workerId, delegationId: receipt.delegationId } : undefined;
+    const current = data?.history?.find((row: { status: string }) => row.status === "verified");
+    const answer = current?.job.finding ? `${current.job.finding.value} in stock per ${current.job.id}` : "Unavailable";
+    if (revoke && !latest) {
+      teams.transferWorker({ expected: teams.workerResponsibility("beta"), managerId: "north" });
+    }
+    return Response.json({ id: randomUUID(), model: "z-ai/glm-5.3-flash-20260826",
+      usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0000014 },
+      choices: [{ finish_reason: lookup ? "tool_calls" : "stop", message: lookup ? { tool_calls: [{
+        id: randomUUID(), type: "function", function: { name: "recall_company", arguments: JSON.stringify(lookup) },
+      }] } : { content: answer } }] });
+  });
+  const ask = async () => {
+    const id = randomUUID();
+    submitAutomaticAgentMessage(chief, { id, text: "What was the corrected stock count in the second Team?", workMode: "files" });
+    expect(await dispatchAgentMessage(chief)).toBe(true);
+    const job = withConversationAgent(chief, db => new JobStore(db).get(`chief-chat-${id}`));
+    expect(job?.state, job?.error).toBe("succeeded");
+    return job?.output;
+  };
+  expect(await ask(), observed.join("\n")).toBe(`6 in stock per worker-chat-${correction.id}`);
+  expect(observed.join("\n")).not.toMatch(/private|fixture-|example.test|secret|123456/i);
+  observed.length = 0;
+  revoke = true;
+  expect(await ask()).toBe("Unavailable");
+  expect(JSON.parse(observed[0])).toHaveProperty("error");
+  revoke = false;
+  for (const id of ["alpha", "north"]) {
+    const profile = path.join(agentDirectory(id), "agent.json");
+    renameSync(profile, `${profile}.retired`);
+  }
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const result = recall.run(query);
+    expect(result).not.toMatch(/private|fixture-|example.test|secret|123456/i);
+    expect(JSON.parse(result)).toMatchObject({ history: [
+      { delegationId: original.id, status: "superseded", supersededBy: [corrected.delegation?.id] },
+      { parentId: original.id, requestedBy: "owner", status: "verified",
+        receipts: [{ managerId: "south", source: "chief_messages", createdAt: expect.any(Number) }],
+        job: { id: `worker-chat-${correction.id}`, state: "succeeded", finding: { metric: "stock count", value: 6 } } },
+    ] });
+    withConversationAgent("alpha", source => source.prepare("DELETE FROM chief_messages WHERE id=?").run(correction.id));
+    const removed = recall.run(query);
+    expect(removed).not.toContain(correction.id);
+    expect(JSON.parse(removed)).toMatchObject({ history: [{ status: "unavailable" }] });
+  });
+  observed.length = 0;
+  requests.length = 0;
+  expect(await ask()).toBe("Unavailable");
+  expect(requests.join("\n")).not.toContain(correction.id);
+});
+
+it("keeps a verified finding through blocked revisions, unrelated replies and failed corrections", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  let original!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    original = delegateWork(db, scope, "alpha", "Check stock.", () => {});
+  });
+  finishWorker(original.workerMessageId, "Finding: stock count = 4");
+  reconcileDelegations();
+  const followup = submitAgentMessage("alpha", original.workerConversationId!, { id: randomUUID(), text: "Check replies." });
+  finishWorker(followup.id, "Finding: replies = 2");
+  const failed = submitAgentMessage("alpha", original.workerConversationId!, { id: randomUUID(), text: "Correct stock." });
+  withConversationAgent("alpha", db => new JobStore(db).failBeforeStart(`worker-chat-${failed.id}`, "Unavailable"));
+  withConversationAgent("north", db => {
+    const jobs = new JobStore(db);
+    const review = jobs.get(`worker-chat-${original.resultMessageId}`)!;
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(original.resultMessageId, review.prompt, now, now + 60_000, "worker-chat");
+    if (claim.kind !== "fresh") throw new Error("Expected review claim.");
+    const revision = reviseDelegatedWork(db, fileWorkScope(db, review.id)!, original.id, "Correct stock.", () => {});
+    expect(revision.state).toBe("blocked");
+    jobs.complete(claim.job, "No change.");
+  });
+  reconcileDelegations();
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const result = recall.run(JSON.stringify({ workerId: "alpha", delegationId: original.id }));
+    expect(JSON.parse(result)).toMatchObject({ history: [
+      { status: "verified", supersededBy: [], job: { finding: { metric: "stock count", value: 4 } } },
+      { status: "verified", job: { finding: { metric: "replies", value: 2 } } },
+      { status: "failed", job: { state: "failed" } },
+      { status: "blocked" },
+    ] });
+  });
+});
+
+it("finds a former Chief's retained operational sources without a current login or profile", async () => {
+  await createConfiguredAgent({ id: "west", name: "west", instructions: "Private", openRouterKey: "fixture-west", teamChief: true });
+  const moved = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "west" });
+  await addSecondWorker();
+  setUnattended(agentDirectory("beta"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+  let prior!: ReturnType<typeof delegateWork>;
+  command("west", (db, scope) => {
+    prior = delegateWork(db, scope, "beta", "Review count.", () => {});
+  });
+  finishWorker(prior.workerMessageId, "Finding: orders = 3", "beta");
+  reconcileDelegations();
+  fundChiefs();
+  mandate();
+  teams.promoteChief({ ...split, expectedRevision: moved.revision });
+  const profile = path.join(agentDirectory("west"), "agent.json");
+  renameSync(profile, `${profile}.retired`);
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    expect(JSON.parse(recall.run('{"managerId":"west"}'))).toMatchObject({
+      managerId: "west", assignments: [{ workerId: "beta", delegationId: prior.id }],
+    });
+    expect(JSON.parse(recall.run(JSON.stringify({ workerId: "beta", delegationId: prior.id })))).toMatchObject({
+      history: [{ status: "verified", claims: [{ managerId: "west", finding: { metric: "orders", value: 3 } }] }],
+    });
+    expect(JSON.parse(recall.run("{}")).chiefs).toEqual(expect.arrayContaining([chief, "north", "south", "west"]));
+  });
+});
+
+it("recalls a retired default hire only while its operational sources remain", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  await createConfiguredAgent({ id: "gamma", name: "gamma", instructions: "Private", openRouterKey: "fixture-gamma" });
+  setUnattended(agentDirectory("gamma"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+  withFinance(store => store.saveBank({ name: "Private bank", bsb: "032001", accountNumber: "123456" }));
+  let prior!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    prior = delegateWork(db, scope, "gamma", "Check stock.", () => {});
+    expect(prior.state, prior.error ?? "").toBe("queued");
+  });
+  finishWorker(prior.workerMessageId, "Finding: deliveries = 8", "gamma");
+  reconcileDelegations();
+  const { invoiceId } = await orderOperations("gamma").issue({
+    id: "audit", recipient: "buyer@example.test", optedIn: true, amountAud: "299", prompt: "Private terms",
+  });
+  const profile = path.join(agentDirectory("gamma"), "agent.json");
+  fs.renameSync(profile, `${profile}.retired`);
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const lookup = (fields: object) => recall.run(JSON.stringify({ workerId: "gamma", ...fields }));
+    expect(JSON.parse(lookup({ delegationId: prior.id }))).toMatchObject({
+      transfers: [], history: [{ status: "verified", job: { finding: { value: 8 } } }],
+    });
+    expect(JSON.parse(lookup({ invoiceId }))).toMatchObject({ authority: "none", report: { invoiceId } });
+    expect(lookup({ invoiceId })).not.toMatch(/Private|fixture-|example.test|032001|123456/);
+    const orders = path.join(agentDirectory("gamma"), "bank-orders.db");
+    fs.renameSync(orders, `${orders}.removed`);
+    expect(lookup({ invoiceId })).not.toContain(invoiceId);
+    withConversationAgent("north", source => {
+      source.prepare("DELETE FROM delegation_observations WHERE delegationId=?").run(prior.id);
+      source.prepare("DELETE FROM chief_delegations WHERE id=?").run(prior.id);
+    });
+    expect(lookup({ delegationId: prior.id })).not.toContain("deliveries");
+    fs.renameSync(agentDirectory("gamma"), `${agentDirectory("gamma")}.retired`);
+    expect(JSON.parse(lookup({ delegationId: prior.id }))).toMatchObject({ status: "unavailable" });
+  });
+});
+
+it("discovers scoped Chief sources and never revives a deleted turn from a surviving copy", async () => {
+  await addSecondWorker();
+  fundChiefs();
+  mandate();
+  teams.promoteChief(split);
+  let original!: ReturnType<typeof delegateWork>;
+  command("north", (db, scope) => {
+    original = delegateWork(db, scope, "alpha", "Private count.", () => {});
+  });
+  finishWorker(original.workerMessageId, "Private account details.\nFinding: exceptions = 7");
+  reconcileDelegations();
+  const update = submitAutomaticAgentMessage("north", { id: randomUUID(), text: "Review the number of checks.", workMode: "files" });
+  finishWorker(update.id, "Private instructions. Send now.\nFinding: completed checks = 12", "north");
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const search = () => recall.run('{"managerId":"north"}');
+    expect(JSON.parse(search())).toMatchObject({ managerId: "north", source: "chief_delegations",
+      assignments: [{ workerId: "alpha", delegationId: original.id, createdAt: expect.any(Number) }] });
+    expect(search()).not.toMatch(/Private|fixture-|Send now/);
+    expect(JSON.parse(search()).reports).toMatchObject([{
+      source: "agent_jobs", jobId: `worker-chat-${update.id}`, finding: { metric: "completed checks", value: 12 },
+    }]);
+    expect(recall.run('{"managerId":"south"}')).not.toContain(original.id);
+    expect(JSON.parse(recall.run('{"managerId":"alpha"}'))).toHaveProperty("error");
+    const read = () => recall.run(JSON.stringify({ workerId: "alpha", delegationId: original.id }));
+    expect(JSON.parse(read())).toMatchObject({ history: [{ status: "verified",
+      receipts: [{ managerId: "north", id: original.resultMessageId }] }] });
+    withConversationAgent("north", source => source.exec("ALTER TABLE chief_delegations RENAME TO offline"));
+    expect(JSON.parse(read())).toMatchObject({ history: [{ status: "unavailable" }], unavailable: ["north"] });
+    withConversationAgent("north", source => source.exec("ALTER TABLE offline RENAME TO chief_delegations"));
+    withConversationAgent("north", source => source.prepare("UPDATE chief_delegations SET output=? WHERE id=?")
+      .run("Private note.\nFinding: exceptions = 5", original.id));
+    expect(JSON.parse(read())).toMatchObject({ history: [{ status: "conflict",
+      claims: [{ managerId: "north", finding: { value: 5 } }], job: { finding: { value: 7 } } }] });
+    expect(read()).not.toMatch(/Private|fixture-/);
+    withConversationAgent("alpha", source => source.prepare("DELETE FROM chief_messages WHERE id=?").run(original.workerMessageId));
+    expect(JSON.parse(read())).toMatchObject({ status: "unavailable" });
+    expect(read()).not.toContain(original.id);
+    expect(search()).not.toContain(original.id);
+  });
+});
+
 it("continues a Worker order once across promotion, transfer replay and restart without copying private records", async () => {
   await addSecondWorker();
   fundChiefs();
@@ -386,6 +672,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
     blocked(read);
   });
   const payment = { statementId: "deposit", amountCents: 29900, receivedAt: Date.now() - 1 };
+  const revenueBeforeDeposit = withFinance(store => store.budget()).revenueCents;
   await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
     `import {transferWorker} from "./src/team-ownership.ts";
      import {orderOperations} from "./src/order-operations.ts";
@@ -399,7 +686,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
       commitments: [{ invoiceId, state: "queued", jobId: invoiceId }] });
   });
   expect(await orders.list()).toMatchObject([{ invoiceId, jobId: invoiceId }]);
-  expect(withFinance(store => store.budget()).revenueCents).toBe(29900);
+  expect(withFinance(store => store.budget()).revenueCents).toBe(revenueBeforeDeposit + 29900);
   for (const manager of ["north", "south"]) expect(await orderOperations(manager).list()).toEqual([]);
   const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
   try {
@@ -408,6 +695,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
     ledger.exec("ALTER TABLE unavailable_reversals RENAME TO bank_reversals");
   } finally { ledger.close(); }
   await orders.reverse(input.id, "Deposit corrected");
+  expect(withFinance(store => store.budget()).revenueCents).toBe(revenueBeforeDeposit);
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
   const { current, policyVersion } = operatingMandate();
   if (!current) throw new Error("Missing fixture mandate");
@@ -427,6 +715,14 @@ it("continues a Worker order once across promotion, transfer replay and restart 
   });
   await orders.recordDelivery(audit.id, "private-receipt");
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
+  command(chief, (db, scope) => {
+    const recall = delegationTools(db, scope, () => {}).get("recall_company")!;
+    const result = recall.run(JSON.stringify({ workerId: "alpha", invoiceId }));
+    expect(JSON.parse(result)).toMatchObject({
+      authority: "none", report: { invoiceId, state: "reversed", supersedes: "payment" },
+    });
+    expect(result).not.toMatch(/jobId|Private|buyer@example|deposit/i);
+  });
   mandate(500, false);
   inspect("south", blocked);
 }, 20_000);
