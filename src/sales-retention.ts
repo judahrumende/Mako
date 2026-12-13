@@ -48,6 +48,7 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 }
 
 const maxLocal = 64;
+const blockBreak = /\r?\n(?=[ \t]*(?:\r?\n|\||#{1,6}[ \t]|[-+*][ \t]|\d+[.)][ \t]|`{3}|~{3}))/;
 
 function* mailAddresses(content: string) {
   const markers = [...content.matchAll(/[*_`~]+/g)];
@@ -60,8 +61,11 @@ function* mailAddresses(content: string) {
     // Reading backwards keeps only the nearest matching run. A new opening cancels a later close.
     while (marker && marker.index >= end) {
       const opening = [...marker[0]].reverse().join("");
-      if (/\s/.test(content[marker.index - 1])) closing.delete(opening);
-      else closing.set(opening, marker.index);
+      const before = content[marker.index - 1];
+      const after = content[marker.index + marker[0].length] ?? "";
+      const intraword = opening.startsWith("_") && /[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after);
+      if (/\s/.test(before)) closing.delete(opening);
+      else if (!intraword) closing.set(opening, marker.index);
       marker = markers.pop();
     }
     const table = local.startsWith("|") || /^[*_`~]*\|/.test(content.slice(end));
@@ -92,7 +96,10 @@ export function removedAddress(db: Database.Database, email: string, content = "
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
   if (known(email)) return true;
   if (!content.includes("@")) return false;
-  for (const address of mailAddresses(content)) if (known(address)) return true;
+  for (const block of content.split(blockBreak)) {
+    if (!block.includes("@")) continue;
+    for (const address of mailAddresses(block)) if (known(address)) return true;
+  }
   return false;
 }
 
