@@ -153,6 +153,35 @@ it("keeps the full manual report when the combined formats exceed the email limi
   await expect(salesService({ action: "draft-delivery", id: lead.id, orderId })).rejects.toThrow(/email limit/);
   expect(salesLead(lead.id).messages.some(message => message.kind === "delivery")).toBe(false);
   expect((await reports.prepareDelivery(orderId)).audit?.printable).toContain("SKU949 | Changed | 10.00 | 12.00");
+  await reports.recordDelivery(orderId, "fixture-receipt");
+  await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
+    kind: "correction", evidence: "Buyer requested correction.", minutes: 5, approved: true });
+  const correction = { ...invoice, action: "draft-correction", orderId, evidence: "Buyer approved new prices",
+    before: prices(10), after: prices(11) };
+  const prepared = await salesService(correction);
+  expect(prepared).toMatchObject({ state: "manual", revision: expect.any(String) });
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  await expect(reopened(correction)).resolves.toEqual(prepared);
+  await expect(reopened({ ...correction, evidence: "Changed" })).rejects.toThrow(/different approved evidence/);
+  await expect(reopened({ ...correction, after: correction.after + ".00" })).rejects.toThrow(/different approved evidence/);
+  expect(salesLead(lead.id).messages.some(message => message.kind === "correction")).toBe(false);
+  const [{ inputFingerprint }] = salesLead(lead.id).orderHistory;
+  const original = { action: "export-report", id: lead.id, orderId, inputFingerprint, format: "printable" };
+  await expect(reopened(original)).resolves.toEqual({ content: expect.stringContaining("SKU949 | Changed | 10.00 | 12.00") });
+  const file = { ...original, revision: prepared.revision };
+  await expect(reopened(file)).resolves.toEqual({ content: expect.stringContaining("SKU949 | Changed | 10.00 | 11.00") });
+  await expect(reopened({ ...file, revision: "unknown" })).rejects.toThrow();
+  await expect(reopened({ ...file, id: buyer("beta").lead.id })).rejects.toThrow();
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.prepare("UPDATE sales_leads SET email='other@example.org' WHERE id=?").run(lead.id);
+    await expect(reopened(file)).rejects.toThrow();
+    db.prepare("UPDATE sales_leads SET email='alpha@example.org' WHERE id=?").run(lead.id);
+  } finally { db.close(); }
+  await reports.reverse(orderId, "Bank reversal");
+  await expect(reopened(file)).rejects.toThrow();
+  await expect(reopened(correction)).rejects.toThrow();
 });
 
 it("posts all verified report formats to the approved connector once", async () => {
