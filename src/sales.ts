@@ -222,13 +222,16 @@ export function staleOffer(message: Message) {
 export function replaceSalesDraft(leadId: string, draftId: string, repeatSender: string | null) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
-    const { latest } = salesDraftContext(db, leadId);
+    const { latest, reply, thread } = salesDraftContext(db, leadId);
     if (!latest || latest.id !== draftId || latest.state !== "draft" || latest.account || latest.sentAt !== null ||
         latest.providerId || latest.threadId || db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('sending','unconfirmed')").get(leadId)) {
       throw new Error("Only an undispatched draft can be replaced.");
     }
     const offer = staleOffer(latest);
-    if (!offer || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") ||
+    const anchorChanged = Boolean((latest.kind === "quote" || latest.kind === "repeat") && !latest.orderId && reply && thread?.account &&
+      thread.threadId && latest.replyId !== reply.id &&
+      replyOnThread(db, reply.id, { ...latest, account: thread.account, threadId: thread.threadId }));
+    if ((!offer && !anchorChanged) || offer === null || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") ||
         !lead.email || suppressed(db, lead.email) || (latest.kind !== "repeat" && !liveQuotePermission(lead))) {
       throw new Error("Check the draft and current recipient permission.");
     }
@@ -236,11 +239,19 @@ export function replaceSalesDraft(leadId: string, draftId: string, repeatSender:
       if (!repeatSender || lastSentMail(db, leadId)?.account !== repeatSender) throw new Error("Use the original mailbox.");
       responsePermission(db, lead, latest, repeatSender);
     }
-    const id = `mail-${digest(draftId)}`;
-    const date = quoteExpiryDate();
-    const body = quoteBody(latest.kind === "repeat" ? repeatIntroduction : introductionFor(lead), id, date, offer.text);
-    db.prepare(`UPDATE sales_messages SET id=?,body=?,createdAt=?,quoteCurrency=?,quoteVersion=?,quoteExpiresAt=?
-      WHERE id=? AND state='draft'`).run(id, body, Date.now(), offer.currency, offer.version, Date.parse(date) + 86_400_000 - 1, draftId);
+    if (anchorChanged && !latest.body.includes(draftId)) throw new Error("Review this draft before refreshing its buyer reply.");
+    const id = `mail-${digest(anchorChanged ? `${draftId}:${reply?.id}` : draftId)}`;
+    if (db.prepare("SELECT 1 FROM sales_messages WHERE id=?").get(id)) throw new Error("The replacement draft already exists.");
+    const date = offer ? quoteExpiryDate() : latest.quoteExpiresAt
+      ? new Date(latest.quoteExpiresAt).toISOString().slice(0, 10) : undefined;
+    if (!date) throw new Error("Review the original quote validity before replacing it.");
+    const body = offer
+      ? quoteBody(latest.kind === "repeat" ? repeatIntroduction : introductionFor(lead), id, date, offer.text)
+      : latest.body.replaceAll(draftId, id);
+    const expiresAt = offer ? Date.parse(date) + 86_400_000 - 1 : latest.quoteExpiresAt;
+    db.prepare(`UPDATE sales_messages SET id=?,body=?,createdAt=?,replyId=?,quoteCurrency=?,quoteVersion=?,quoteExpiresAt=?
+      WHERE id=? AND state='draft'`).run(id, body, Date.now(), anchorChanged ? reply?.id : latest.replyId,
+        offer?.currency ?? latest.quoteCurrency, offer?.version ?? latest.quoteVersion, expiresAt, draftId);
     return { id, body };
   }).immediate());
 }
@@ -329,6 +340,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) throw new Error("This recipient has opted out.");
     const prior = lastSentMail(db, lead.id);
     const enquiry = latestEnquiry(db, lead.id);
+    const latestReplyId = salesDraftContext(db, lead.id).reply?.id ?? (!prior ? enquiry?.id : null);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
     const threadId = prior?.threadId ?? enquiry?.threadId;
     const bounced = (db: Database.Database) => db.prepare("SELECT 1 FROM sales_mail_notices WHERE leadId=? AND kind='bounce'").get(lead.id);
@@ -397,7 +409,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
       if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
       requireSalesContact(contact);
     };
-    return { ...message, to: lead.email, beforeSend, threadId,
+    return { ...message, to: lead.email, beforeSend, threadId, latestReplyId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
 }

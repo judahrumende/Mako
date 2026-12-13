@@ -423,8 +423,10 @@ export function replyOnThread(db: Database.Database, replyId: string, message: M
 
 export function salesDraftContext(db: Database.Database, id: string) {
   const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
-  const enquiry = latest ? undefined : latestEnquiry(db, id);
-  const thread = latest?.state === "sent" ? latest : enquiry;
+  const enquiry = latestEnquiry(db, id);
+  const thread = latest?.state === "sent" ? latest : db.prepare<[string], Message>(
+    "SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1",
+  ).get(id) ?? latestEnquiry(db, id);
   let reply: Reply | undefined;
   if (thread && hasReplyThreads(db)) {
     const scope = { id, account: thread.account, threadId: thread.threadId, enquiryAt: enquiry?.receivedAt ?? null };
@@ -445,7 +447,7 @@ export function salesDraftContext(db: Database.Database, id: string) {
       reply.id === latest.replyId)) {
     blocker = "reply";
   }
-  return { latest, reply, blocker };
+  return { latest, reply, blocker, thread };
 }
 
 export function latestEnquiry(db: Database.Database, leadId: string) {

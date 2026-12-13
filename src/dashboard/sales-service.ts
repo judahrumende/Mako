@@ -4,7 +4,7 @@ import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
-import { readSales } from "../sales-store.js";
+import { readSales, salesDraftContext } from "../sales-store.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
@@ -176,9 +176,14 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let receipt;
   let dispatched = false;
   try {
-    if (account.kind === "mcp" && draft.threadId && (draft.replyId
-      ? participants.get(draft.replyId) !== draft.to : !Array.from(participants.values()).includes(draft.to))) {
-      throw new Error("The original buyer could not be verified in the business thread.");
+    if (account.kind === "mcp" && draft.threadId) {
+      if (!draft.latestReplyId || participants.get(draft.latestReplyId) !== draft.to ||
+          draft.replyId && participants.get(draft.replyId) !== draft.to) {
+        throw new Error("The original buyer could not be verified in the business thread.");
+      }
+      if (draft.latestReplyId !== draft.remoteReplyId) {
+        throw new Error("A newer buyer reply arrived. Refresh the draft and approve its replacement before sending.");
+      }
     }
     const outgoing = {
       to: draft.to, sender: account.email, subject: draft.subject, body: draft.body,
@@ -297,18 +302,27 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const page = salesLeads(offset, query?.get("lead") ?? undefined);
-    const leads = readSales(db => page.map(lead => ({
-      ...lead, messages: lead.messages.map(message => message.state === "draft" && staleOffer(message)
-        ? { ...message, staleOffer: true } : message),
-      orderHistory: lead.orderHistory.map(order => {
-        const history = agreementHistory(db, order);
-        const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
-        const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
-          SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
-        return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
-          renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
-      }),
-    }))) ?? [];
+    const leads = readSales(db => page.map(lead => {
+      const { latest, reply } = salesDraftContext(db, lead.id);
+      return {
+        ...lead,
+        messages: lead.messages.map(message => ({
+          ...message,
+          ...(message.state === "draft" && staleOffer(message) ? { staleOffer: true } : {}),
+          ...(message.state === "draft" && message.id === latest?.id && message.replyId !== reply?.id &&
+            reply && !message.orderId && (message.kind === "quote" || message.kind === "repeat")
+            ? { staleReplyAnchor: true } : {}),
+        })),
+        orderHistory: lead.orderHistory.map(order => {
+          const history = agreementHistory(db, order);
+          const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
+          const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
+            SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
+          return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
+            renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
+        }),
+      };
+    })) ?? [];
     const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
     const orders = history.size ? (await reports.list()).flatMap(order => {
       const leadId = history.get(order.id);

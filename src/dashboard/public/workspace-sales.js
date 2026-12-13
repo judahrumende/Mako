@@ -72,6 +72,7 @@ async function perform(control, action, refresh) {
     else await load();
     $("sales-status").textContent = "Saved.";
   } catch (error) {
+    if (error.message.startsWith("A newer buyer reply arrived.")) await load();
     $("sales-status").textContent = error.message;
     const revision = { ...connectorRevision };
     await get("/api/connectors").then(connections => updateSharedConnections(connections, revision)).catch(() => {});
@@ -655,10 +656,10 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       } else {
         item.append(el("p", "ws-meta", "Use Prepare verified correction in Order history with the same approved files and evidence. Review the new draft before sending."));
       }
-    } else if (message.staleOffer && allowed) {
+    } else if ((message.staleOffer || message.staleReplyAnchor) && allowed) {
       const replace = () => post({ action: "replace-draft", id: lead.id, draftId: message.id });
       const showReplacement = (control, { id, body }) => {
-        const replacement = messagePanel({ ...message, id, body, staleOffer: false });
+        const replacement = messagePanel({ ...message, id, body, staleOffer: false, staleReplyAnchor: false });
         const restoreFocus = document.activeElement === control;
         item.replaceWith(replacement);
         if (!restoreFocus) return;
@@ -666,8 +667,11 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         terms.tabIndex = -1;
         terms.focus();
       };
-      item.append(el("p", "ws-meta", "These terms are out of date. Review and approve the replacement before sending."),
-        button("Replace outdated draft", event => perform(event.currentTarget, replace, showReplacement), "quiet"));
+      item.append(el("p", "ws-meta", message.staleReplyAnchor
+        ? "A buyer replied after this draft. Review the new reply and approve the replacement before sending."
+        : "These terms are out of date. Review and approve the replacement before sending."),
+        button(message.staleReplyAnchor ? "Refresh buyer reply" : "Replace outdated draft",
+          event => perform(event.currentTarget, replace, showReplacement), "quiet"));
     } else if (message.state === "draft" && message.kind === "quote" && message.orderId &&
         !history.some(order => order.renewalQuoteId === message.id)) {
       item.append(el("p", "ws-meta", "These terms are no longer current."));
