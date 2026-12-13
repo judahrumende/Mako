@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -231,6 +231,58 @@ it("summarises the selected UTC day without exposing buyer message details", asy
     });
     expect(JSON.stringify(brief)).not.toContain("Private buyer");
     expect(JSON.stringify(brief)).not.toContain("private message body");
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+it("uses durable confirmed card history for briefing receipts and reports unreadable Money history", async () => {
+  const now = Date.parse("2026-12-13T12:00:00.000Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Coordinate.", openRouterKey: "fixture" });
+  withFinance(finance => {
+    const sale = {
+      reference: "CARD-BRIEF-138", merchantReference: "brief-138", transactionId: "brief-transaction",
+      grossCents: 29900, feeCents: 419, verifiedAt: now,
+    };
+    finance.bindCardRoute({ ...sale, agent: "chief-of-staff", amountCents: sale.grossCents });
+    finance.settleCardBatch({
+      batchId: "brief-batch", statementId: "brief-bank-statement", amountCents: sale.grossCents - sale.feeCents,
+      receivedAt: now, rows: [sale],
+    });
+    finance.bindCardRoute({ reference: "CARD-CAPTURE-ONLY", agent: "chief-of-staff",
+      merchantReference: "capture-only", amountCents: 19900 });
+  });
+  clock.mockReturnValue(now + 10 * 60_000);
+
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const briefing = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications/brief?period=day`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    const confirmed = await briefing();
+    expect(confirmed).toMatchObject({ receipts: { count: 1, amountCents: 29900 } });
+    expect(confirmed.unavailable).not.toContain("Money");
+
+    withFinance(finance => finance.recordCardAdjustment({
+      statementId: "brief-refund", reference: "CARD-BRIEF-138", receivedAt: now,
+      refundCents: 29900, feeCents: 0, evidence: "Verified refund",
+    }));
+    const reversed = await briefing();
+    expect(reversed).toMatchObject({ receipts: { count: 0, amountCents: 0 } });
+    expect(reversed.unavailable).not.toContain("Money");
+
+    writeFileSync(join(home, "manual-finance.db"), "unreadable finance history");
+    expect(await briefing()).toMatchObject({
+      receipts: { count: 0, amountCents: 0 },
+      unavailable: expect.arrayContaining(["Money"]),
+    });
   } finally {
     await new Promise<void>(done => server.close(() => done()));
   }

@@ -1,5 +1,3 @@
-import { activePayments } from "../payment-evidence.js";
-import { readFinanceDatabase } from "../manual-finance.js";
 import { availableHistory } from "../finance-history.js";
 import { readSales } from "../sales-store.js";
 import { liveFeed, businessEvents } from "./live-feed.js";
@@ -24,14 +22,12 @@ export function workspaceBrief(period: BriefPeriod, now = Date.now()) {
   const range = bounds(period, now);
   const ledger = availableHistory(now);
   const { events, unavailable: eventUnavailable } = businessEvents(ledger);
-  const confirmed = new Set<string>();
-  if (ledger?.ordered.some(event => event.type === "payment")) {
-    try {
-      for (const row of readFinanceDatabase(db => activePayments(db, now)) ?? []) {
-        confirmed.add(`${row.rail === "card" ? "card" : "payment"}:${row.reference}`);
-      }
-    } catch {}
-  }
+  const reversed = new Set(ledger?.ordered
+    .filter(event => event.type === "reversal" && event.reference)
+    .map(event => event.reference));
+  const confirmed = new Set(ledger?.ordered
+    .filter(event => event.type === "payment" && event.reference && !reversed.has(event.reference))
+    .map(event => event.id));
 
   const inPeriod = (at: number) => at >= range.start && at < range.end;
   const totals = events.reduce((result, event) => {
