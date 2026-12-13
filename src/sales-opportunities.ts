@@ -47,13 +47,13 @@ export function salesOpportunities() {
     const demand = demandStore(db);
     const test = demand.current();
     if (!test || test.blocker) return [];
-    const candidates = db.prepare<[number, string, string], Candidate>(`
+    const candidates = test.channel !== "buyer-requests" ? [] : db.prepare<[number, string], Candidate>(`
       WITH sources AS (
         SELECT *, row_number() OVER (
           PARTITION BY sourceUrl ORDER BY kind='buyer-request' DESC, recordedAt DESC, rowid DESC
         ) AS position
         FROM demand_observations WHERE experimentId=? AND sourceUrl IS NOT NULL AND
-          (kind='buyer-request' OR (kind='research' AND ?='buyer-requests' AND json_extract(details,'$.verified')=0))
+          (kind='buyer-request' OR (kind='research' AND json_extract(details,'$.verified')=0))
       )
       SELECT CASE WHEN kind='research' THEN 'public-research' ELSE kind END AS kind,
         sources.id AS evidenceId, COALESCE(leadId,l.id) AS leadId, sources.sourceUrl AS source, recordedAt AS observedAt,
@@ -62,8 +62,8 @@ export function salesOpportunities() {
       WHERE position=1 AND (
         kind='research' OR (json_extract(details,'$.fit') IN ('supported','unknown')
           AND COALESCE(json_extract(details,'$.deadline'),'9999-12-31')>=?)
-      )`).all(test.id, test.channel, new Date().toISOString().slice(0, 10));
-    const enquiries = db.prepare<[number], Inbound & { leadId: string }>(`
+      )`).all(test.id, new Date().toISOString().slice(0, 10));
+    const enquiries = test.channel === "buyer-requests" ? [] : db.prepare<[number], Inbound & { leadId: string }>(`
       WITH recent AS (
         SELECT i.*, row_number() OVER (PARTITION BY i.leadId ORDER BY i.receivedAt DESC, i.rowid DESC) AS position
         FROM sales_inbound i JOIN sales_leads l ON l.id=i.leadId
@@ -71,8 +71,10 @@ export function salesOpportunities() {
       ) SELECT * FROM recent WHERE position=1`).all(test.startedAt);
     for (const enquiry of enquiries) {
       const text = `${enquiry.subject} ${enquiry.text}`;
+      const referral = /\b(referral|referred|introducing)\b/i.test(text);
+      if (test.channel !== "inbound" && !referral) continue;
       candidates.push({
-        kind: /\b(referral|referred|introducing)\b/i.test(text) ? "referral-signal" : "inbound",
+        kind: referral ? "referral-signal" : "inbound",
         source: `mailto:${enquiry.from}`, observedAt: enquiry.receivedAt,
         evidenceId: enquiry.id, leadId: enquiry.leadId,
         fit: /\b(supplier audit|price lists?|supplier (?:prices?|exports?))\b/i.test(text) ? "possible" : "unknown",
