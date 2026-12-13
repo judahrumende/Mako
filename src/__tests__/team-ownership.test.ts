@@ -11,6 +11,7 @@ import { withConversationAgent } from "../conversations/conversation-records.js"
 import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
 import { agentConversation, agentConversations } from "../conversations/history.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
+import { finishResearch, finishSourceRead, identifySource, reserveResearch, reserveSourceRead, saveResearchAllowance } from "../state/conversation-research.js";
 import { JobStore, conversationJobKind, conversationJobPrefix } from "../state/jobs.js";
 import { readUsage, spendingTotals } from "../state/provider-usage.js";
 import { work } from "../agent/worker.js";
@@ -111,6 +112,15 @@ it("lets the successor inspect only current turns and the transferred commitment
     closed = delegateWork(db, scope, "alpha", "Review private zebra records.", () => {});
     open = delegateWork(db, scope, "alpha", "Draft the count.", () => {});
   });
+  saveResearchAllowance(true, 5);
+  for (const [assignment, title] of [[closed, "Prior Team catalogue"], [open, "Open count catalogue"]] as const) {
+    const scope = { agentId: "alpha", conversationId: assignment.workerConversationId!, jobId: assignment.workerJobId };
+    const source = { title, url: `https://example.test/${assignment.id}`, snippet: "Catalogue" };
+    finishResearch(reserveResearch(scope, title).id, { status: "succeeded", sources: [source] });
+    const read = reserveSourceRead(scope, identifySource(scope, source).sourceId);
+    if (read.status !== "pending") throw new Error(read.detail);
+    finishSourceRead(read.id, { status: "read", accessedUrl: source.url, excerpt: "Six items." });
+  }
   finishWorker(closed.workerMessageId, "Confidential zebra answer.");
   reconcileDelegations();
   teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
@@ -127,11 +137,14 @@ it("lets the successor inspect only current turns and the transferred commitment
     delegation: expect.objectContaining({ parentId: closed.id }),
   }));
   expect(agentConversation(chief, closed.originConversationId).messages).toHaveLength(2);
+  expect(agentConversation("alpha", closed.workerConversationId!).messages[0].sources[0].title).toBe("Prior Team catalogue");
   command("north", (db, scope) => {
     const tools = delegationTools(db, scope, () => {});
     const list = tools.get("list_worker_conversations")!.run('{"workerId":"alpha"}');
     const read = (conversationId: string) => tools.get("read_worker_conversation")!.run(JSON.stringify({ workerId: "alpha", conversationId }));
     expect(read(open.workerConversationId!)).toContain("Stock count.");
+    expect(read(open.workerConversationId!)).toContain("Open count catalogue");
+    expect(read(closed.workerConversationId!)).not.toContain("Prior Team catalogue");
     expect(read(closed.workerConversationId!)).toContain("Corrected to six.");
     const prompt = new JobStore(db).get(scope.jobId)!.prompt;
     expect(prompt).toContain("Corrected to six.");
