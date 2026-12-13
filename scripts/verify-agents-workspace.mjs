@@ -217,10 +217,21 @@ try {
   assert.equal(cloudRoles.workingRole, cloudRoles.series4, "working status on a Cloud surface uses the shared Files color role");
   assert.equal(cloudRoles.attentionRole, cloudRoles.series4, "attention status on a Cloud surface uses the shared Files color role");
   assertSelectedAgentIsDistinct(cloudRoles, "dark");
-  const selectedFillCanary = await page.addStyleTag({ content: '#ws-agent-tree .agents-bot-row[aria-current="true"] { background: transparent !important; }' });
-  const canaryRoles = await readCloudRoles();
-  assert.throws(() => assertSelectedAgentIsDistinct(canaryRoles, "dark canary"), /nontransparent fill/);
-  await selectedFillCanary.evaluate(node => node.remove());
+  const selectedFill = await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate(node => {
+    const previousValue = node.style.getPropertyValue("background-color");
+    const previousPriority = node.style.getPropertyPriority("background-color");
+    node.style.setProperty("background-color", "transparent", "important");
+    return { previousValue, previousPriority };
+  });
+  try {
+    const canaryRoles = await readCloudRoles();
+    assert.throws(() => assertSelectedAgentIsDistinct(canaryRoles, "dark canary"), /nontransparent fill/);
+  } finally {
+    await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate((node, previous) => {
+      if (previous.previousValue) node.style.setProperty("background-color", previous.previousValue, previous.previousPriority);
+      else node.style.removeProperty("background-color");
+    }, selectedFill);
+  }
   assert.equal(cloudRoles.activeTabAccent, cloudRoles.activeTabAccentRole, "active work tab uses the shared Cloud accent role");
   const reference = await context.newPage();
   const cloudReference = pathToFileURL(resolve("design-reference/cloud-library/index.html")).href;
@@ -389,6 +400,21 @@ try {
   assert.equal(lightCloudRoles.workingRole, lightCloudRoles.series4, "light working status uses the shared Files color role");
   assert.equal(lightCloudRoles.attentionRole, lightCloudRoles.series4, "light attention status uses the shared Files color role");
   assertSelectedAgentIsDistinct(lightCloudRoles, "light");
+  const lightSelectedFill = await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate(node => {
+    const previousValue = node.style.getPropertyValue("background-color");
+    const previousPriority = node.style.getPropertyPriority("background-color");
+    node.style.setProperty("background-color", "transparent", "important");
+    return { previousValue, previousPriority };
+  });
+  try {
+    const lightCanaryRoles = await readCloudRoles();
+    assert.throws(() => assertSelectedAgentIsDistinct(lightCanaryRoles, "light canary"), /nontransparent fill/);
+  } finally {
+    await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate((node, previous) => {
+      if (previous.previousValue) node.style.setProperty("background-color", previous.previousValue, previous.previousPriority);
+      else node.style.removeProperty("background-color");
+    }, lightSelectedFill);
+  }
   assert.equal(lightCloudRoles.activeTabAccent, lightCloudRoles.activeTabAccentRole, "light active work tab uses the shared Cloud accent role");
   assert.deepEqual([lightCloudRoles.composerFill, lightCloudRoles.sendFill], fills, "light composer and send match the approved Cloud reference");
   await capture("agents-light");
