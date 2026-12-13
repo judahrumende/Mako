@@ -68,7 +68,38 @@ it("keeps Gmail service notices out of buyer replies and rechecks delivery failu
   messages.push(mail("failure", "mailer-daemon@example.org", "Delivery failed", "Mailbox unavailable"));
   await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow();
   expect(sends).toBe(0);
-  expect(reopenedLead()).toMatchObject({ notices: [{ kind: "service" }, { kind: "bounce" }] });
+  expect(reopenedLead()).toMatchObject({ notices: [{ kind: "service" }] });
+});
+
+it("only attributes authenticated Gmail failures for the original buyer and message", async () => {
+  const account = "sales@gmail.com";
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
+    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email: account, expiresAt: Date.now() + 120_000 }));
+  await salesService({ ...grant(), sender: account, id });
+  const first = defaultSalesDraft(id);
+  claimSalesMail(first.id, account, true).beforeSend();
+  finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
+  const failure = (message: string, recipient: string, original: string, auth = "pass") => ({
+    id: message, threadId: "thread", internalDate: String(Date.now()), payload: {
+      mimeType: "multipart/report", headers: [
+        { name: "From", value: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>" },
+        { name: "To", value: account },
+        { name: "Authentication-Results", value: `mx.google.com; dkim=${auth} header.i=@googlemail.com` },
+        { name: "In-Reply-To", value: `<${original}@archipelago.local>` },
+      ], parts: [{ mimeType: "message/delivery-status", body: {
+        data: Buffer.from(`Reporting-MTA: dns; googlemail.com\r\n\r\nFinal-Recipient: rfc822; ${recipient}\r\nAction: failed\r\nStatus: 5.1.1\r\n`).toString("base64url"),
+      } }],
+    },
+  });
+  const messages = [failure("wrongbuyer", "another@example.org", first.id), failure("wrongmail", email, "other"),
+    failure("spoof", email, first.id, "fail")];
+  vi.stubGlobal("fetch", async () => Response.json({ id: "thread", messages }));
+  await salesService({ action: "check-replies" });
+  expect(salesLead(id)).toMatchObject({ notices: [], replies: [] });
+  messages.push(failure("real", email, first.id));
+  await salesService({ action: "check-replies" });
+  await salesService({ action: "check-replies" });
+  expect(reopenedLead()).toMatchObject({ notices: [{ id: "real", kind: "bounce" }], replies: [] });
 });
 
 it("does not reconcile a Gmail timeout against another thread", async () => {
