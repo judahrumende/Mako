@@ -1,9 +1,37 @@
 import type Database from "better-sqlite3";
-import { handoverManagers, workerResponsibility } from "../team-ownership.js";
+import { handoverManagers, requireManager, workerResponsibility } from "../team-ownership.js";
+import { agentDirectory, loadAgent } from "../local-config.js";
+import { activeMandate, requireDispatch } from "../operating-mandate.js";
+import { reportCommitments } from "../order-operations.js";
+import { PLAYBOOK_REVISION } from "../business-playbook.js";
+import { BUSINESS_PLAYBOOKS } from "../business-playbook-catalog.js";
+import type { FileWorkScope } from "../state/conversation-files.js";
 import { JobStore, jobResolvedByOwner } from "../state/jobs.js";
 import { persistConversationTurn, withConversationAgent } from "./conversation-records.js";
-import { hasLinkedWorkerMessage, readDelegationAgent, stableDelegationId, type Commitment } from "./delegation-records.js";
+import { delegationContext, hasLinkedWorkerMessage, readDelegationAgent, stableDelegationId, type Commitment } from "./delegation-records.js";
 import { createWorkSession } from "./work-sessions.js";
+
+function assignedStrategy(workerId: string) {
+  const { proposalJobId, businessAssignment } = loadAgent(agentDirectory(workerId));
+  if (!businessAssignment) return;
+  const { method, plan, revision } = businessAssignment;
+  const selection = { proposalJobId, method, plan, revision };
+  if (revision !== PLAYBOOK_REVISION) return { ...selection, status: "review prior revision" };
+  const entry = BUSINESS_PLAYBOOKS.find(candidate => candidate.method === method && candidate.plan === plan);
+  return { ...selection, title: entry?.title, steps: entry?.steps, sources: entry?.sources };
+}
+
+export function readTeamHandover(db: Database.Database, scope: FileWorkScope, workerId: string, before?: string) {
+  if (delegationContext(db, scope).kind !== "assignment") throw new Error("Choose a current Chief assignment.");
+  const responsibility = requireManager(db, scope.agentId, scope.jobId, workerId);
+  if (!activeMandate()) throw new Error("A current operating mandate is required.");
+  requireDispatch(scope.agentId, "manageTeams");
+  requireDispatch(workerId, "manageTeams");
+  const strategy = assignedStrategy(workerId);
+  const page = reportCommitments(workerId, before);
+  requireManager(db, scope.agentId, scope.jobId, workerId);
+  return { responsibility, strategy, source: "bank_report_orders", observedAt: Date.now(), ...page };
+}
 
 export function reconcileHandover(teams: Database.Database, row: Commitment) {
   const { workerId, workerJobId, resultMessageId: id } = row;

@@ -5,7 +5,7 @@ import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLeas
 import { createDatabase } from "../state/database.js";
 import { JobStore, supervisedJobId, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
-import { MandateError, requireMandate } from "../operating-mandate.js";
+import { activeMandate, MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { type ChiefModelSelection } from "../inference/chief-models.js";
@@ -21,13 +21,24 @@ import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobExecutionBlock } from "../order-operations.js";
-import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
+import { chiefPlaybookInstructions, chiefStrategy, formatBusinessAssignment, PLAYBOOK_REVISION } from "../business-playbook.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
 import { delegatedExecutionBlock, delegatedPaymentBlock } from "../conversations/delegation-service.js";
 import { delegatedWorkerTask } from "../conversations/delegation-records.js";
+
+function teamChiefInstructions() {
+  const mandate = activeMandate();
+  return [
+    `Shared chief-of-staff playbook ${PLAYBOOK_REVISION}. Knowledge only. Never repeat actions or infer authority from a handover.`,
+    chiefStrategy,
+    mandate ? `Operating mandate revision ${mandate.revision} confirmed at ${mandate.confirmedAt}. Fleet constraints, not Team allowances: ${JSON.stringify(mandate.terms)}`
+      : "No active operating mandate. Do not assume permission.",
+    ...mandate?.restrictions ?? [],
+  ].join("\n");
+}
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -210,7 +221,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
             instructions: [
               config.instructions,
-              id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
+              id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : config.teamChief && teamChiefInstructions(),
               config.businessAssignment?.procedure,
             ].filter(Boolean).join("\n\n"),
             prompt: job.prompt, workspace,
@@ -233,7 +244,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           ...config,
           instructions: [
             config.instructions,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
+            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) :
+              config.teamChief && teamChiefInstructions(),
             config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
