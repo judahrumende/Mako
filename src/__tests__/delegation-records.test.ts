@@ -20,7 +20,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { work } from "../agent/worker.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
-import { transferWorker, workerResponsibility } from "../team-ownership.js";
+import { promoteChief, transferWorker, workerResponsibility } from "../team-ownership.js";
 
 const chief = "chief-of-staff";
 let home: string;
@@ -76,13 +76,24 @@ it.each(["mandate", "transfer"])("stops a delegated generation on a %s change du
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
   await createConfiguredAgent({ id: "beta", name: "Beta", instructions: "Draft locally.", provider: "openai" });
   await createConfiguredAgent({ id: "north", name: "North", instructions: "Supervise.", teamChief: true, openRouterKey: "fixture" });
+  if (change === "transfer") {
+    await createConfiguredAgent({ id: "south", name: "South", instructions: "Supervise.", teamChief: true, openRouterKey: "fixture" });
+    for (const id of ["north", "south"]) {
+      setUnattended(agentDirectory(id), { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+    }
+    confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+      terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+        openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+        monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30 } });
+  }
   const assignment = assign("Draft checklist.", chat, "beta");
   const prompt = withConversationAgent("beta", db => new JobStore(db).get(assignment.workerJobId)!.prompt);
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     requests.push(String(url));
     if (!String(url).endsWith("/input_tokens")) return new Response(null, { status: 403 });
-    if (change === "transfer") transferWorker({ expected: workerResponsibility("beta"), managerId: "north" });
+    if (change === "transfer") promoteChief({ expectedRevision: 0,
+      first: { managerId: "north", workers: ["beta"] }, second: { managerId: "south", workers: ["alpha"] } });
     else confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
       terms: { research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
         openAi: true, tavily: true, agentMail: true, inboundOnly: true,
