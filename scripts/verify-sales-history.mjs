@@ -37,15 +37,23 @@ try {
   await panel.getByText("Record opportunity", { exact: true }).press("Enter");
   await panel.getByLabel("Create or update").selectOption({ index: 1 });
   await panel.getByLabel("Opportunity name").fill("March audit");
-  const submitted = page.waitForRequest(request => request.method() === "POST" && request.url() === `${origin}/api/sales`);
-  const release = Promise.withResolvers();
-  await page.route("**/api/sales", async route => {
-    const response = await route.fetch();
-    await release.promise;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  await panel.getByRole("button", { name: "Save opportunity" }).click();
-  await submitted;
+  const save = panel.getByRole("button", { name: "Save opportunity" });
+  async function delaySave() {
+    const submitted = page.waitForRequest(request => request.method() === "POST" && request.url() === `${origin}/api/sales`);
+    const release = Promise.withResolvers();
+    await page.route("**/api/sales", async route => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await save.click();
+    await submitted;
+    return async () => {
+      release.resolve();
+      await page.locator('#sales-status:text-is("Saved.")').waitFor();
+    };
+  }
+  const finish = await delaySave();
   const other = page.locator(`[data-lead-id="${b}"]`);
   await other.locator(":scope > summary").press("Enter");
   await other.getByText("Organization history", { exact: true }).press("Enter");
@@ -59,13 +67,22 @@ try {
   }));
   const before = await position();
   assert.ok(before.focus && before.scroll.length > 0);
-  release.resolve();
-  await page.locator('#sales-status:text-is("Saved.")').waitFor();
+  await finish();
   assert.equal(await draft.isVisible(), true, "Keep the other editor open");
   assert.equal(await draft.inputValue(), "Unfinished draft");
   assert.deepEqual(await position(), before);
   await panel.getByText("March audit", { exact: true }).waitFor();
   await panel.getByText(/Earlier update/).waitFor();
+  await panel.getByLabel("Opportunity name").fill("April audit");
+  const finishEdit = await delaySave();
+  const loss = panel.getByLabel("Reason lost");
+  await loss.fill("New unsaved reason");
+  await loss.press("Tab");
+  assert.ok(await save.evaluate(node => node === document.activeElement));
+  await finishEdit();
+  assert.equal(await loss.inputValue(), "New unsaved reason");
+  assert.ok(await loss.isVisible());
+  await panel.getByText("April audit", { exact: true }).waitFor();
   await page.locator("#sales-reload").click();
   await page.locator('#sales-status:text-is("Saved.")').waitFor();
   assert.equal(await draft.isVisible(), true);
