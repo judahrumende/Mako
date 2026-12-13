@@ -6,7 +6,8 @@ const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
 const fixture = await createBrowserFixture({ prefix: "sales-history-", allowPaid: "0" });
 try {
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const { addSalesLead, qualifySalesLead, recordDemandEvidence } = await import("../src/sales.ts");
+  const { addSalesLead, qualifySalesLead, recordDemandEvidence, recordSalesReply, approvedSalesOrder, salesOfferTerms } =
+    await import("../src/sales.ts");
   const origin = await fixture.listen(createDashboardServer());
   await fixture.launchBrowser(engine);
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
@@ -21,6 +22,9 @@ try {
     return qualifySalesLead(lead.id, `${name}@example.org`, "Requested an audit").id;
   });
   recordDemandEvidence({ action: "link-demand-organization", leadId: b, organizationId: a, evidence: "Registry", approved: true });
+  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: "I accept the AUD 299 audit." });
+  const { acceptance } = approvedSalesOrder({ id: b, replyId: "accepted", approved: true, terms: salesOfferTerms("audit", null),
+    sourceDigest: "fixture-source", inputFingerprint: "fixture-exports", priorFingerprints: new Map() });
   await page.goto(`${origin}/work?view=sales&lead=${a}`);
   const panel = page.locator(`[data-lead-id="${a}"]`);
   const toggle = panel.getByText("Organization history", { exact: true });
@@ -83,13 +87,24 @@ try {
   assert.equal(await loss.inputValue(), "New unsaved reason");
   assert.ok(await loss.isVisible());
   await panel.getByText("April audit", { exact: true }).waitFor();
+  await loss.fill("");
+  await panel.getByLabel("Opportunity name").fill("May audit");
+  const finishOrder = await delaySave();
+  const order = other.locator("details").filter({ has: page.getByText(acceptance.orderId, { exact: true }) })
+    .filter({ has: page.locator("summary", { hasText: /^Audit ·/ }) }).last();
+  const heading = order.locator(":scope > summary");
+  await heading.press("Enter");
+  await order.getByText(acceptance.orderId, { exact: true }).waitFor();
+  await finishOrder();
+  assert.ok(await heading.evaluate(node => node === document.activeElement), "Keep focus on the other order");
+  assert.ok(await order.getByText(acceptance.orderId, { exact: true }).isVisible(), "Keep the other order open");
   await page.locator("#sales-reload").click();
   await page.locator('#sales-status:text-is("Saved.")').waitFor();
   assert.equal(await draft.isVisible(), true);
   assert.equal(await draft.inputValue(), "Unfinished draft");
   await page.reload();
   await toggle.press("Enter");
-  await panel.getByText("March audit", { exact: true }).waitFor();
+  await panel.getByText("May audit", { exact: true }).waitFor();
   for (const theme of ["light", "dark"]) {
     await page.evaluate(value => window.archipelagoTheme.setPreference(value), theme);
     for (const width of [1440, 1024, 768, 390, 320]) {
