@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -25,6 +26,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   let repliesAvailable = false;
   let threadStatus = 200;
   let expireDuringRead = false;
+  let duringRead: (() => void) | undefined;
   let sendStatus = 200;
   let sentLookupStatus = 200;
   let modelTurns = 0;
@@ -33,7 +35,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   const email = "sales@example.com";
   const customer = "buyer@example.net";
   const encode = (value: string) => Buffer.from(value).toString("base64url");
-  const replyText = "We accept the AUD $299 supplier audit and the two approved USD price lists.";
+  let replyText = "";
   const sentMessage = {
     id: "sent-1", internalDate: String(Date.now()), payload: { mimeType: "text/plain",
       headers: [{ name: "From", value: email }, { name: "Message-ID", value: "<previous@archipelago.local>" }],
@@ -111,6 +113,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         } });
       }
       if (url.pathname.endsWith("/threads/sales-thread")) {
+        duringRead?.();
         if (expireDuringRead) vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86_400_000);
         if (threadStatus !== 200) return new Response("fixture-mail", { status: threadStatus });
         return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
@@ -136,7 +139,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     });
     const sales = async () => (await actualFetch(`${origin}/api/sales`)).json();
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     const pageErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     await page.route("**/*", route => {
@@ -203,6 +206,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Supplier price-change audit", { exact: true }).last().waitFor();
     const draft = (await sales()).leads[0].messages[0];
     expect(draft.state).toBe("draft");
+    expect(draft.body).toContain("Terms revision");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     await page.getByLabel("Google OAuth client ID").fill("fixture-client");
@@ -232,6 +236,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sentBodies[0]).toContain("AUD $299");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
+    replyText = `I accept quote ${draft.id}`;
     repliesAvailable = true;
     await post("/api/sales", { action: "check-replies" });
     await post("/api/sales", { action: "check-replies" });
@@ -245,7 +250,10 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel("Old price list").setInputFiles({ ...before, name: "old.xlsx" });
     await page.getByLabel("New price list").setInputFiles(after);
     await page.getByLabel("Supplier", { exact: true }).fill("Fixture supplier");
-    await page.getByLabel("The customer accepted the scope and price.").check();
+    const confirmed = page.getByLabel("The buyer explicitly accepted the quoted scope, price and terms.");
+    expect(await confirmed.count()).toBe(1);
+    await confirmed.press("Space");
+    expect(await confirmed.isChecked()).toBe(true);
     await page.getByLabel("Both exports use identical supplier, selected currency, and unit sizes.").check();
     const rejected = page.waitForResponse(response => response.url().endsWith("/api/sales") && response.request().method() === "POST");
     await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
@@ -256,6 +264,15 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
     const record = (await sales()).leads[0];
     expect(record.stage).toBe("invoiced");
+    await page.getByText("Accepted terms", { exact: true }).click();
+    const terms = page.locator("details").filter({ has: page.getByText("Accepted terms", { exact: true }) }).last();
+    expect(await terms.innerText()).toContain(record.orderHistory[0].agreementText);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => Reflect.get(window, "archipelagoTheme").setPreference(value), theme);
+      await page.setViewportSize({ width: 320, height: 600 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     const invoice = (await (await actualFetch(`${origin}/api/payments/chief-of-staff`)).json()).orders[0];
     expect(invoice).toMatchObject({ amountCents: 29_900, state: "awaiting_payment" });
     expect(record.messages.at(-1).body).toContain(invoice.invoiceId);
@@ -307,6 +324,19 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await capabilities()).delivery).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
     expect(sends).toBe(2);
     fs.unlinkSync(path.join(home, "business-mcp.json"));
+    const salesDb = new Database(path.join(home, "sales.db"));
+    try {
+      duringRead = () => salesDb.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(invoice.id);
+      const delivery = (await sales()).leads[0].messages.at(-1);
+      const blocked = await post("/api/sales", { action: "send", id: delivery.id, approved: true });
+      expect(await blocked.text()).toMatch(/renewed agreement/);
+      expect(sends).toBe(2);
+      expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
+      salesDb.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(record.orderHistory[0].agreementText, invoice.id);
+    } finally {
+      duringRead = undefined;
+      salesDb.close();
+    }
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
