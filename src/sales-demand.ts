@@ -127,9 +127,9 @@ export function demandReads(db: Database.Database) {
     const link = db.prepare<[string, number], { leadId: string | null }>(
       "SELECT leadId FROM demand_job_links WHERE jobId=? AND experimentId=?").get(jobId, experimentId);
     if (!link || !reviewAllowed(link.leadId)) return;
-    if (observationId === "acceptance" && link.leadId === null) return { kind: "acceptance", evidence: "" };
-    return db.prepare<[string, number, string | null], Pick<Observation, "kind" | "evidence">>(
-      "SELECT kind,evidence FROM demand_observations WHERE id=? AND experimentId=? AND leadId IS ?")
+    if (observationId === "acceptance" && link.leadId === null) return { kind: "acceptance", evidence: "", source: null };
+    return db.prepare<[string, number, string | null], Pick<Observation, "kind" | "evidence"> & { source: string | null }>(
+      "SELECT kind,evidence,COALESCE(leadId,sourceUrl) AS source FROM demand_observations WHERE id=? AND experimentId=? AND leadId IS ?")
       .get(observationId, experimentId, link.leadId);
   }
   return { current, organization, organizationSuppressed, summary, hasConversation, reviewAllowed, reviewEvidence };
