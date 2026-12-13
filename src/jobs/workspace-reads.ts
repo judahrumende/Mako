@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { openRouterKeySource } from "../agent/provider.js";
-import { readProviderCredential } from "../local-config.js";
+import { managedRouterKeyStatus } from "../inference/credentials.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
 import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
@@ -487,13 +487,9 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     } };
   }));
 
-const routerKeyIndex = agentSummaryIndex(id => {
-  try {
-    readProviderCredential(agentDirectory(id), "openrouter");
-    return { value: true, expiresAt: Infinity };
-  } catch {
-    return { value: false, expiresAt: Infinity };
-  }
+const routerKeyIndex = agentSummaryIndex((id, now) => {
+  const value = managedRouterKeyStatus(agentDirectory(id));
+  return { value, expiresAt: value === "unavailable" ? now : Infinity };
 }, "openrouter");
 
 export function workspaceRoster() {
@@ -508,14 +504,21 @@ export function workspaceRoster() {
       const { counts, agentName, avatar, pauseReason, next, usageReviewCount, teamChief, providerChain, keyEnv, originalChat } = activity(id);
       const state = counts.running || counts.unconfirmed ? "running" : paused || pauseReason ? "paused"
         : counts.queued || counts.scheduled ? "queued" : "idle";
-      const needsKey = state !== "running" && providerChain.some(provider => {
-        if (provider === "chatgpt") return !(subscription ??= chatGptStatus().connected);
-        if (provider === "openai") return !(api ??= openAiStatus().connected);
-        return openRouterKeySource({ keyEnv }).kind === "managed" && !routerKey(id);
+      const keys = state === "running" ? [] : providerChain.map(provider => {
+        if (provider === "chatgpt") return (subscription ??= chatGptStatus().connected) ? "present" : "missing";
+        if (provider === "openai") return (api ??= openAiStatus().connected) ? "present" : "missing";
+        if (openRouterKeySource({ keyEnv }).kind !== "managed") return "external";
+        try {
+          return routerKey(id);
+        } catch {
+          return "unavailable";
+        }
       });
+      const needsKey = keys.includes("missing");
       return {
         id, name: agentName, teamChief, avatar, needsKey, originalChat,
-        state, fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
+        state: keys.includes("unavailable") ? "unavailable" : state,
+        fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
         attentionCount: counts.review + Number(needsKey), nextJobAt: next.length ? new Date(Math.min(...next.map(job => job.dueAt))).toISOString() : null,
       };
     } catch {

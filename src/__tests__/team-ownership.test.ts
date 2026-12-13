@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -24,6 +24,7 @@ import { delegationTools } from "../agent/delegation-tools.js";
 import { liveFeed } from "../dashboard/live-feed.js";
 import { chiefConversation, chiefConversations } from "../dashboard/chief-service.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { getAgentRoster, getFleetOverview } from "../dashboard/agent-service.js";
 import Database from "better-sqlite3";
 import * as teams from "../team-ownership.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
@@ -88,6 +89,45 @@ function fundChiefs() {
     setUnattended(agentDirectory(id), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
   }
 }
+
+it("recovers sidebar attention after a temporary managed key read failure without changing the file", async () => {
+  vi.stubEnv("ARCHIPELAGO_KEY_ALPHA", undefined);
+  vi.stubEnv("ARCHIPELAGO_SECRETS_DIR", undefined);
+  const key = path.join(agentDirectory("alpha"), "credentials/openrouter.key");
+  const open = fs.openSync;
+  let unavailable = true;
+  let reads = 0;
+  const files = vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
+    if (file === key) {
+      reads++;
+      if (unavailable) throw Object.assign(new Error("private read failure"), { code: "EIO" });
+    }
+    return open(file, flags, mode);
+  });
+  const worker = async (selected = "") => {
+    const roster = await getAgentRoster(selected);
+    expect(JSON.stringify(roster)).not.toMatch(/fixture-alpha|private read failure|openrouter\.key/);
+    return roster.agents.find(agent => agent.id === "alpha");
+  };
+  try {
+    const partial = { state: "unavailable", needsKey: false, attentionCount: 0 };
+    expect(await worker()).toMatchObject({ role: "worker", managerId: chief, ...partial });
+    expect(await worker("alpha")).toMatchObject(partial);
+    expect((await getFleetOverview()).agents.find(agent => agent.id === "alpha")).toMatchObject(partial);
+    unavailable = false;
+    reads = 0;
+    expect(await worker()).toMatchObject({ state: "idle", needsKey: false, attentionCount: 0 });
+    expect(reads).toBe(1);
+    expect(await worker()).toMatchObject({ state: "idle", needsKey: false, attentionCount: 0 });
+    expect(reads).toBe(1);
+    fs.renameSync(key, `${key}.old`);
+    expect(await worker()).toMatchObject({ needsKey: true, attentionCount: 1 });
+    fs.writeFileSync(key, "fixture-alpha-replacement", { mode: 0o600 });
+    expect(await worker()).toMatchObject({ needsKey: false, attentionCount: 0 });
+  } finally {
+    files.mockRestore();
+  }
+});
 
 it("requires an authorized, funded split on the Owner route and preserves the pinned conversation", async () => {
   await addSecondWorker();

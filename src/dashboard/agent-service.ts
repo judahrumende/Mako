@@ -11,7 +11,8 @@ import { OPENAI_MODEL } from "../inference/openai-session.js";
 import { LearnedSkills } from "../agent/learned-skills.js";
 import { executionStatus, JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
-import { connectionCheckedAt, credentialStatus } from "../inference/credentials.js";
+import { connectionCheckedAt, credentialStatus, managedRouterKeyStatus } from "../inference/credentials.js";
+import { openRouterKeySource } from "../agent/provider.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { parseProposalApproval, type ProposalApproval } from "../business-playbook.js";
 import { visibleJobPrompt, workspaceRoster } from "../jobs/workspace-reads.js";
@@ -190,18 +191,22 @@ async function summaryFor(id: string): Promise<{ agent: AgentSummary; finance: A
       const latest = jobs.recent()[0];
       const needsReview = jobs.reviews().length;
       const { policy, credential, canAuthorizeWork } = providerCapabilities(config, directory);
-      const key = !running ? config.providerChain.map(provider => provider === policy.monetary?.provider && credential
-        ? credential : credentialStatus(directory, provider))
-        .find(credential => credential.source === "managed" && !credential.configured) : undefined;
+      const keys = running ? [] : config.providerChain.map(provider => {
+        if (provider === policy.monetary?.provider && credential?.configured) return "present";
+        if (provider === "openrouter") {
+          return openRouterKeySource(config).kind === "managed" ? managedRouterKeyStatus(directory) : "external";
+        }
+        return credentialStatus(directory, provider).configured ? "present" : "missing";
+      });
+      const needsKey = keys.includes("missing");
       const usageReviewCount = usageToReview(db, execution === "fresh" ? running : undefined).length;
-      const attentionCount = needsReview + usageReviewCount +
-        Number(key?.source === "managed" && !key.configured);
+      const attentionCount = needsReview + usageReviewCount + Number(needsKey);
       const agent: AgentSummary = {
         id,
         ...profileIdentity(config),
         taskSummary: config.instructions.trim().split(/\r?\n|(?<=[.!?])\s/u, 1)[0]?.slice(0, 96) || null,
-        needsKey: key?.source === "managed" && !key.configured,
-        state,
+        needsKey,
+        state: keys.includes("unavailable") ? "unavailable" : state,
         fresh: execution === "fresh", execution, lastObservedAt: running?.lastObservedAt ?? null,
         providerChain: config.providerChain,
         preferredProvider: policy.preferred,
