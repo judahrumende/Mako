@@ -29,7 +29,10 @@ try {
     assert.equal((await fetch(`${origin}/${asset}`)).status, 200);
   }
   assert.deepEqual(await (await fetch(`${origin}/api/fleet/pause`)).json(), { paused: false });
-  const readiness = async () => (await fetch(`${origin}/api/workspace-readiness`)).json();
+  const readiness = async () => {
+    const { mode, chief } = await (await fetch(`${origin}/api/workspace-readiness`)).json();
+    return { mode, chief };
+  };
   assert.deepEqual(await readiness(), { mode: "off", chief: "missing" });
   const main = page.getByRole("main");
   const text = value => main.getByText(value, { exact: true });
@@ -43,6 +46,11 @@ try {
   await visit("/workspace");
   await text("You don’t have any agents yet.").waitFor();
   await text("Chief not set up · Dashboard execution off").waitFor();
+  const connectionSummary = main.locator("summary").filter({ hasText: "Connection health" });
+  assert.equal(await connectionSummary.count(), 1);
+  await connectionSummary.press("Enter");
+  await text("ChatGPT · Not configured").waitFor();
+  await connectionSummary.press("Space");
   assert.equal(await main.getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
   assert.equal(await main.getByRole("heading", { name: "Financial overview" }).isVisible(), false);
   assert.equal(await main.getByRole("button", { name: "Pause operations" }).isVisible(), false);
@@ -74,8 +82,53 @@ try {
   assert.deepEqual(await readiness(), { mode: "real", chief: "configured" });
   await visit();
   await text("Chief configured · Real execution mode").waitFor();
+  await connectionSummary.press("Enter");
+  await text("OpenAI API · Unverified").waitFor();
+  const apiRemedy = main.getByRole("link", { name: "Check the API key" });
+  assert.equal(await apiRemedy.getAttribute("href"), "/settings#connections");
+  await apiRemedy.focus();
+  assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
+  const { saveOpenAiKey } = await import("../src/inference/openai-session.ts");
+  const guardedFetch = globalThis.fetch;
+  const clock = Date.now;
+  try {
+    globalThis.fetch = (input, init) => input === "https://api.openai.com/v1/models/gpt-6-luna"
+      ? Promise.resolve(Response.json({ id: "gpt-6-luna" })) : guardedFetch(input, init);
+    Date.now = () => clock() - 16 * 60_000;
+    await saveOpenAiKey("fixture-only");
+  } finally {
+    Date.now = clock;
+    globalThis.fetch = guardedFetch;
+  }
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("OpenAI API · Stale").waitFor();
+  assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
+  await main.getByText("Only default replies", { exact: false }).waitFor();
+  await main.getByText("never use the subscription", { exact: false }).waitFor();
+  await page.route("**/api/workspace-readiness", route => route.abort());
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("Connection health unavailable. Home will check again automatically.").waitFor();
+  await page.unroute("**/api/workspace-readiness");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("OpenAI API · Stale").waitFor();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
+    for (const width of [1440, 1024, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 600 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    }
+    await capture(`connection-health-${theme}`);
+  }
+  await page.setViewportSize({ width: 1268, height: 789 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await text("Automation enabled").waitFor();
+  const inboxRemedy = main.getByRole("link", { name: "Review the inbox in Sales" });
+  await inboxRemedy.focus();
   await unlink(join(fixture.fleet, "openai-connection.json"));
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await text("OpenAI API · Not configured").waitFor();
+  assert.equal(await inboxRemedy.evaluate(link => link === document.activeElement), true);
   await visit();
   await text("Chief configured · Dashboard execution off").waitFor();
   await text("Automation enabled").waitFor();
