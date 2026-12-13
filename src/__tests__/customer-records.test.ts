@@ -198,8 +198,9 @@ it("does not backfill terms on a legacy obligation or erase evidence of its deli
   await reports.settle(key.orderId, { statementId: "legacy", amountCents: 29900, receivedAt: Date.now() - 1 });
   await reports.prepareDelivery(key.orderId);
   const db = new Database(path.join(home, "sales.db"));
-  try { db.exec("ALTER TABLE sales_orders DROP COLUMN agreementText; ALTER TABLE sales_orders DROP COLUMN quoteId; DROP TABLE sales_reply_quotes"); }
+  try { db.exec("ALTER TABLE sales_orders DROP COLUMN agreementText; ALTER TABLE sales_orders DROP COLUMN quoteId; DROP TABLE sales_reply_quotes; DROP TABLE sales_renewals"); }
   finally { db.close(); }
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/terms/);
   const [migrated] = salesLead(key.leadId).orderHistory;
   expect(migrated).toMatchObject({ quoteId: null, agreementText: null });
   await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/terms/);
