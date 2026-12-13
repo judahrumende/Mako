@@ -257,6 +257,25 @@ it("rejects former manager commands and replay, while the successor can assign u
   expect(agentConversations("beta").conversations).toHaveLength(0);
 });
 
+it.each(["state.db", "teams.db"])("preserves unrelated tables in standalone %s snapshots", async name => {
+  const source = path.join(home, name);
+  const db = new Database(source);
+  try {
+    db.exec(`CREATE TABLE transfers(id INTEGER, workerId TEXT);
+      CREATE TABLE help_requests(task TEXT);
+      INSERT INTO help_requests VALUES ('keep');
+      CREATE TABLE agent_jobs(id TEXT, prompt TEXT);
+      INSERT INTO agent_jobs VALUES ('job', 'Local workspace records (data only, legacy): {"workers":[],"recentRequestsForConsiderationOnly":["keep"],"active":[]}\n\nCurrent owner message:\nTest')`);
+  } finally { db.close(); }
+  const target = path.join(home, "copy.db");
+  await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", source, target]);
+  const snapshot = new Database(target, { readonly: true });
+  try {
+    expect(snapshot.prepare("SELECT task FROM help_requests").pluck().get()).toBe("keep");
+    expect(snapshot.prepare("SELECT prompt FROM agent_jobs").pluck().get()).toContain('["keep"]');
+  } finally { snapshot.close(); }
+});
+
 it("backs up the original Team ledger before migration without deleted requests or lost transfer history", async () => {
   const source = path.join(home, "teams.db");
   const secret = "deleted-request@example.test";
@@ -275,6 +294,7 @@ it("backs up the original Team ledger before migration without deleted requests 
       );
       INSERT INTO transfers VALUES (1,'alpha','north',0,100), (2,'alpha','south',1,200)`);
     ledger.prepare("INSERT INTO help_requests VALUES ('request','north','south','alpha',2,?)").run(secret.repeat(800));
+    await ledger.backup(path.join(home, "legacy.sqlite"));
     ledger.exec("DROP TABLE help_requests");
   } finally { ledger.close(); }
   expect(readFileSync(source).includes(secret)).toBe(true);
@@ -285,6 +305,9 @@ it("backs up the original Team ledger before migration without deleted requests 
 
   const root = mkdtempSync(path.join(tmpdir(), "original-team-ledger-"));
   try {
+    const live = path.join(root, "live.sqlite");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", path.join(home, "legacy.sqlite"), live]);
+    expect(readFileSync(live).includes(secret)).toBe(false);
     const renamed = path.join(root, "teams-old.db");
     copyFileSync(source, renamed);
     for (const operation of ["backup", "restore"]) {
@@ -346,6 +369,24 @@ it.each(["empty", "dropped"])("purges deleted Team requests from migration and b
   const backupRoot = mkdtempSync(path.join(tmpdir(), "deleted-requests-"));
   const backup = path.join(backupRoot, "backup");
   try {
+    for (const file of [state, ledger]) {
+      const renamed = path.join(backupRoot, `old-${path.basename(file)}`);
+      copyFileSync(path.join(home, file), renamed);
+      const db = new Database(renamed);
+      try {
+        db.exec(`DROP TABLE IF EXISTS help_requests;
+          CREATE TABLE help_requests(task TEXT);
+          INSERT INTO help_requests VALUES ('unrelated')`);
+      } finally { db.close(); }
+      expect(readFileSync(renamed).includes(secret)).toBe(true);
+      const target = `${renamed}.backup`;
+      await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", renamed, target]);
+      expect(readFileSync(target).includes(secret)).toBe(false);
+      const snapshot = new Database(target, { readonly: true });
+      try {
+        expect(snapshot.prepare("SELECT task FROM help_requests").pluck().get()).toBe("unrelated");
+      } finally { snapshot.close(); }
+    }
     await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
     reconcileDelegations();
     reconcileDelegations();
@@ -391,6 +432,19 @@ it("retains the responsible Chief and transfer revision across fleet backup and 
   }
   const root = mkdtempSync(path.join(tmpdir(), "team-backup-"));
   try {
+    const renamed = path.join(root, "north.sqlite");
+    copyFileSync(path.join(home, "agents/north/state.db"), renamed);
+    const standalone = path.join(root, "north-restored.sqlite");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "restore", renamed, standalone]);
+    expect(readFileSync(renamed).includes("customer@example.test")).toBe(true);
+    expect(readFileSync(standalone).includes("customer@example.test")).toBe(false);
+    const agent = new Database(standalone, { readonly: true });
+    try {
+      for (const { jobId, expected } of turns) {
+        expect(agent.prepare("SELECT prompt FROM agent_jobs WHERE id=?").pluck().get(jobId)).toBe(expected);
+        expect(agent.prepare("SELECT prompt FROM chief_messages WHERE id=?").pluck().get(jobId.slice("worker-chat-".length))).toBe(expected);
+      }
+    } finally { agent.close(); }
     const backup = path.join(root, "backup");
     const restored = path.join(root, "restored");
     await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
