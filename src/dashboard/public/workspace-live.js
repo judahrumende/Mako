@@ -10,7 +10,7 @@ import { executionPresentation } from "./workspace-run-activity.js";
 import { agentAvatar, agentSetupEmpty, el, get, jobPath, link, recordedTime, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";
 
 const setup = document.getElementById("live-setup");
-const capacity = capacityNotice();
+const capacity = capacityNotice(document.getElementById("live-fullscreen"));
 setup.before(connectivityNotice(), capacity.node);
 const layout = document.getElementById("live-layout");
 const list = document.getElementById("working-agents");

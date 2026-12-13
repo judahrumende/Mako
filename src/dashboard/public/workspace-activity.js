@@ -1,7 +1,7 @@
 import { get, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
 import { card, disclosure, label, meta } from "./workspace-library.js";
 
-export function capacityNotice() {
+export function capacityNotice(focusTarget) {
   const title = label("");
   const evidence = meta("");
   const requirement = meta("");
@@ -20,9 +20,7 @@ export function capacityNotice() {
     const until = dispatcher?.limitExpiresAt;
     const current = !data?.stale && !data?.partialAgents?.length && !dispatcher?.fleetPaused && until > Date.now();
     if ((!current || !run) && options.contains(document.activeElement)) {
-      const heading = document.querySelector("main h1");
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
+      focusTarget.focus({ preventScroll: true });
     }
     node.hidden = !current;
     options.hidden = !current || !run;

@@ -5,6 +5,30 @@ import { mock } from "node:test";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
 
+async function checkContinuation(page) {
+  const home = new URL(page.url()).pathname === "/";
+  const control = home ? page.locator("summary", { hasText: "Connection health" })
+    : page.getByRole("button", { name: "Enter fullscreen" });
+  const scroll = await page.evaluate(() => {
+    document.body.scrollTop = 24;
+    return document.body.scrollTop;
+  });
+  assert.ok(scroll > 0);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator("summary", { hasText: "Compare hardware" }).waitFor({ state: "hidden", timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.body.scrollTop), scroll);
+  assert.ok(await control.isVisible() && await control.isEnabled());
+  assert.ok(await control.evaluate(el => el === document.activeElement), `${page.url()} lost keyboard focus`);
+  await page.keyboard.press("Enter");
+  if (home) {
+    assert.ok(await control.evaluate(el => el.parentElement.open));
+  } else {
+    await page.getByRole("button", { name: "Exit fullscreen" }).waitFor({ timeout: 5000 });
+    await page.keyboard.press("Escape");
+    await control.waitFor({ timeout: 5000 });
+  }
+}
+
 const fixture = await createBrowserFixture({ prefix: "hardware-", allowPaid: "0" });
 try {
   const { initializeAgent, stateFile } = await import("../src/local-config.ts");
@@ -59,24 +83,31 @@ try {
       await refreshed;
       assert.ok(await summary.evaluate(el => document.activeElement === el && el.parentElement.open));
       await page.route("**/api/chief/overview", route => route.abort());
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await summary.waitFor({ state: "hidden", timeout: 5000 });
-      assert.equal(await page.evaluate(() => document.activeElement.tagName), "H1");
+      await checkContinuation(page);
       await page.unroute("**/api/chief/overview");
       await page.reload();
       await summary.waitFor({ timeout: 5000 });
       await summary.focus();
       await page.keyboard.press("Enter");
       await page.clock.setFixedTime(end + 20_000);
+      await checkContinuation(page);
+      await page.clock.setFixedTime(end);
+      await page.reload();
+      await summary.waitFor({ timeout: 5000 });
+      const unrelated = path === "/" ? page.locator('main a[href="/live#working"]').first()
+        : page.getByRole("button", { name: "Tracked funds", exact: true });
+      await unrelated.focus();
+      await page.clock.setFixedTime(end + 20_000);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await summary.waitFor({ state: "hidden", timeout: 5000 });
-      assert.equal(await page.evaluate(() => document.querySelector("main h1:focus")?.textContent), path === "/" ? "Home" : "Live");
+      assert.ok(await unrelated.evaluate(el => el === document.activeElement));
       await page.clock.setFixedTime(end);
       console.log(path, "hardware comparison, keyboard, both themes, narrow widths, expiry and failed refresh passed");
     }
     const live = await context.newPage();
+    live.on("pageerror", error => errors.push(error.message));
     await live.clock.setFixedTime(end);
-    const pages = [[page, "/", "Home"], [live, "/live", "Live"]];
+    const pages = [[page, "/"], [live, "/live"]];
     for (const [tab, path] of pages) {
       await tab.goto(origin + path);
       const summary = tab.locator("summary", { hasText: "Compare hardware" });
@@ -85,11 +116,7 @@ try {
       await tab.keyboard.press("Enter");
     }
     pauseFleet(true);
-    for (const [tab, , heading] of pages) {
-      await tab.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await tab.locator("summary", { hasText: "Compare hardware" }).waitFor({ state: "hidden", timeout: 5000 });
-      assert.equal(await tab.evaluate(() => document.querySelector("main h1:focus")?.textContent), heading);
-    }
+    for (const [tab] of pages) await checkContinuation(tab);
     pauseFleet(false);
     await live.close();
     recordCooldown("openrouter", "alpha", new Response(null, { status: 429 }));

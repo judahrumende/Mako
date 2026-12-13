@@ -307,7 +307,7 @@ export async function mountHome(root) {
     connection = state;
     renderHeader();
   });
-  const capacity = capacityNotice();
+  const capacity = capacityNotice(healthRegion.heading);
   showWorkspacePage(root, header, notice, capacity.node);
 
   function renderHeader() {
