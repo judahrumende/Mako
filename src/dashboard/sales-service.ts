@@ -2,6 +2,7 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { previewRetention, removeSalesRecords } from "../sales-retention.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, releaseUndispatchedMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
@@ -330,6 +331,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "card-checkout") return linkCardCheckout(input);
     if (input.action === "send") return sendApprovedDraft(input, lease);
     const id = salesText(input.id, "lead ID", 80);
+    if (input.action === "preview-retention") return previewRetention(id);
+    if (input.action === "remove-records") return removeSalesRecords(lease, id, input);
     if (input.action === "qualify") {
       if (input.approved !== true) throw new Error("Confirm the recipient gave permission to receive this offer.");
       const lead = qualifySalesLead(id, input.email, input.consent, input.expiry);

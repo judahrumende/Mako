@@ -123,6 +123,15 @@ it("binds the issued order, acceptance and approved exports to the same customer
   }
 });
 
+it("retains invoice and buyer evidence even if the Owner closes a lead with outstanding work", async () => {
+  const { key, actor } = await issue("alpha");
+  const order = await customerRecords(actor).order(key);
+  await salesService({ action: "decline", id: key.leadId });
+  await expect(salesService({ action: "preview-retention", id: key.leadId })).resolves.toEqual({ status: "blocked", reason: "order" });
+  await expect(salesService({ action: "remove-records", id: key.leadId, revision: "invalid", approved: true })).rejects.toThrow(/preview/);
+  expect(await customerRecords(actor).order(key)).toEqual(order);
+});
+
 it("exports only the delivered file with its matching source and active payment", async () => {
   const a = await issue("alpha");
   const b = await issue("beta");
