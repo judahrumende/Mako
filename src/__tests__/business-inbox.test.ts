@@ -19,6 +19,7 @@ let home: string;
 const received: (typeof enquiry)[] = [];
 let thread: (typeof enquiry)[];
 const sent: Record<string, unknown>[] = [];
+let receipt: Record<string, unknown> | undefined;
 const check = () => salesService({ action: "check-replies" });
 
 beforeEach(() => {
@@ -54,6 +55,7 @@ beforeEach(() => {
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
       sent.push({ message_id: "receipt", thread_id: "original", labels: ["sent", ...args.labels],
         from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text });
+      if (receipt) return result({ ...sent[0], ...receipt });
       throw new Error("Timeout after acceptance");
     }
     throw new Error("Unexpected fixture call");
@@ -62,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   sent.length = received.length = 0;
+  receipt = undefined;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
@@ -171,5 +174,16 @@ it("matches a provider complaint to the actual sent receipt, not another thread 
   await check();
   await check();
   expect(salesLeads()[0]).toMatchObject({ stage: "declined", notices: [{ id: "receipt", kind: "complaint" }] });
+  expect(sent).toHaveLength(1);
+});
+
+it("does not mark a mismatched or bounced provider receipt as delivered", async () => {
+  const { id } = await draft();
+  receipt = { to: ["stranger@example.org"] };
+  await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
+  sent[0].labels = ["sent", `${id}@archipelago.local`, "bounced"];
+  await expect(salesService({ action: "check-sent", id })).rejects.toThrow();
+  await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
+  expect(salesLeads()[0].messages).toMatchObject([{ state: "unconfirmed" }]);
   expect(sent).toHaveLength(1);
 });

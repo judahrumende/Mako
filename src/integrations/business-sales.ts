@@ -836,6 +836,20 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
+function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, detail: "receipt" | "message") {
+  requireInbox(item, mailbox);
+  if (input.threadId && item.thread_id !== input.threadId) return false;
+  if ([item.cc, item.bcc, item.attachments].some(field => field != null && (!Array.isArray(field) || field.length))) return false;
+  if (Array.isArray(item.labels) && item.labels.some(label => ["blocked", "bounced", "complained"].includes(label))) return false;
+  const exact = detail === "message";
+  if (exact && (!Array.isArray(item.labels) || !item.labels.includes("sent") || !item.labels.includes(input.messageId))) return false;
+  if ((exact || item.from !== undefined) && fromAddress(item.from) !== mailbox.email) return false;
+  if ((exact || item.to !== undefined) && (!Array.isArray(item.to) || item.to.length !== 1 || fromAddress(item.to[0]) !== input.to)) return false;
+  if ((exact || item.subject !== undefined) && item.subject !== input.subject) return false;
+  const normalize = (value: string) => value.replace(/\r\n/g, "\n");
+  return !exact && item.text === undefined || typeof item.text === "string" && normalize(item.text) === normalize(input.body);
+}
+
 export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void }) {
   const mailbox = activeMailbox();
   if (mailbox.email !== input.sender) throw new Error("Use the approved sender mailbox.");
@@ -848,9 +862,8 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { se
     ...common, to: [input.to], subject: input.subject,
   }, { kind: "send", messageId: input.messageId, beforeSend: input.beforeSend, mills: costs.send }, data => {
     const response = object(data);
-    requireInbox(response, mailbox);
+    if (!matchesReceipt(response, mailbox, input, "receipt")) throw new Error("The sent conversation identity is unconfirmed.");
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
-    if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
     evidence?.record("verified", "Mail send");
     return receipt;
   });
@@ -968,16 +981,9 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   requireInbox(candidate, mailbox);
   const id = text(candidate.message_id);
   const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
-  requireInbox(item, mailbox);
-  const normalize = (value: string) => value.replace(/\r\n/g, "\n");
-  if (item.message_id !== id || !Array.isArray(item.labels) || !item.labels.includes("sent") ||
-      candidate.thread_id !== undefined && candidate.thread_id !== item.thread_id ||
-      [item.cc, item.bcc, item.attachments].some(field => field != null && (!Array.isArray(field) || field.length)) ||
-      !item.labels.includes(input.messageId) || fromAddress(item.from) !== mailbox.email ||
-      !Array.isArray(item.to) || item.to.length !== 1 || fromAddress(item.to[0]) !== input.to ||
-      item.subject !== input.subject || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
+  if (item.message_id !== id || candidate.thread_id !== undefined && candidate.thread_id !== item.thread_id ||
+      !matchesReceipt(item, mailbox, input, "message")) return null;
   const receipt = { id, threadId: text(item.thread_id) };
-  if (input.threadId && receipt.threadId !== input.threadId) return null;
   evidence?.record("verified", "Mail request");
   const pending = read().pending;
   if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
