@@ -780,8 +780,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${accepted.issuedAt === null ? "Invoice pending" : orderStage(report)}`));
       agreementControls(row, lead, accepted);
+      for (const correction of accepted.correctionHistory ?? []) {
+        row.append(el("p", "ws-meta",
+          `Correction ${correction.revision} · deadline ${correction.deadline ?? "not recorded"} · predecessor ${correction.predecessorRevision ?? "original or legacy unknown"}`),
+        correction.agreementText ? el("p", "ws-meta", `Agreed scope: ${correction.agreementText}`) : null,
+        correction.agreementEvidence ? el("p", "ws-meta", `Buyer agreement evidence: ${correction.agreementEvidence}`) : null);
+      }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
+          outcome.correctionDeadline ? el("p", "ws-meta", `Agreed correction deadline ${outcome.correctionDeadline}`) : null,
+          outcome.correctionRevision ? el("p", "ws-meta", `Correction version ${outcome.correctionRevision}`) : null,
+          outcome.agreementEvidence ? el("p", "ws-meta", `Agreement evidence · ${outcome.agreementEvidence}`) : null,
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
       }
       if (report?.state === "delivered") {
@@ -813,6 +822,8 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         if (latestCorrection?.kind === "correction") row.append(disclosure("Prepare verified correction",
           form("Prepare correction draft", [
             field("Correction evidence", "evidence", { value: latestCorrection.evidence, max: 1200 }),
+            field("Agreed correction deadline", "correctionDeadline", { type: "date", value: latestCorrection.correctionDeadline }),
+            field("Buyer evidence agreeing to this deadline and original scope", "agreementEvidence", { value: latestCorrection.agreementEvidence, max: 1200 }),
             field("Corrected old price list", "before", { type: "file" }),
             field("Corrected new price list", "after", { type: "file" }),
             field("The buyer approved these corrected files for the original scope.", "approvedFiles", { type: "checkbox" }),
@@ -824,10 +835,15 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         const kind = el("select");
         kind.name = "kind";
         kind.append(new Option("Feedback", "feedback"), new Option("Correction requested", "correction"), new Option("Correction resolved", "resolved"));
+        const latestCorrectionMessage = lead.messages.filter(message => message.orderId === accepted.orderId &&
+          message.kind === "correction" && message.state === "sent").at(-1);
         row.append(disclosure("Record customer outcome",
           form("Save outcome", [
             el("label", "ws-stack-small", "Outcome", kind),
             field("Buyer feedback or correction evidence", "evidence", { multiline: true, max: 1200 }),
+            field("Agreed correction deadline", "correctionDeadline", { type: "date", required: false }),
+            field("Buyer evidence agreeing to deadline and original scope", "agreementEvidence", { max: 1200, required: false }),
+            field("Exact correction version accepted", "correctionRevision", { value: latestCorrectionMessage?.correctionVersion ?? "", required: false }),
             field("Actual support minutes", "minutes", { type: "number", value: "0" }),
             field("Next supplier update", "nextUpdateOn", { type: "date", required: false }),
             field("Follow-up request time (local)", "followUpRequestedAt", { type: "datetime-local", required: false }),

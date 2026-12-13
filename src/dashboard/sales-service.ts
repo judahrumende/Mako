@@ -323,22 +323,29 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return {
         ...lead,
         messages: lead.messages.map(message => {
-          if (message.state !== "draft") return message;
+          const correction = message.kind === "correction" && message.orderId
+            ? readSales(db => db.prepare<[string], { revision: string; deadline: string; agreementEvidence: string }>(`
+              SELECT h.revision,h.deadline,h.agreementEvidence FROM sales_correction_sources s
+              JOIN sales_correction_history h ON h.revision=s.revision WHERE s.messageId=?`).get(message.id))
+            : undefined;
+          const withCorrection = correction ? { ...message, correctionVersion: correction.revision,
+            correctionDeadline: correction.deadline, agreementEvidence: correction.agreementEvidence } : message;
+          if (message.state !== "draft") return withCorrection;
           const stale = staleOffer(message);
           const staleReplyAnchor = message.id === latest?.id && message.replyId !== reply?.id &&
             Boolean(reply && !message.orderId && (message.kind === "quote" || message.kind === "repeat"));
           if (message.kind !== "delivery" && message.kind !== "correction") {
             return stale || staleReplyAnchor
-              ? { ...message, ...(stale ? { staleOffer: true } : {}), ...(staleReplyAnchor ? { staleReplyAnchor: true } : {}) }
-              : message;
+              ? { ...withCorrection, ...(stale ? { staleOffer: true } : {}), ...(staleReplyAnchor ? { staleReplyAnchor: true } : {}) }
+              : withCorrection;
           }
           const order = lead.orderHistory.find(row => row.orderId === message.orderId);
-          if (!order || !order.issuedAt) return { ...message, reportNeedsReview: true };
+          if (!order || !order.issuedAt) return { ...withCorrection, reportNeedsReview: true };
           try {
             verifyReportMail(db, order, lead.email, message);
-            return message;
+            return withCorrection;
           } catch {
-            return { ...message, reportNeedsReview: true };
+            return { ...withCorrection, reportNeedsReview: true };
           }
         }),
         orderHistory: lead.orderHistory.map(order => {
@@ -346,7 +353,11 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
           const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
           const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
             SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
-          return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
+          const correctionHistory = db.prepare<[string], { revision: string; predecessorRevision: string | null;
+            agreementText: string | null; deadline: string | null; agreementEvidence: string | null; createdAt: number }>(`
+            SELECT revision,predecessorRevision,agreementText,deadline,agreementEvidence,createdAt
+            FROM sales_correction_history WHERE orderId=? ORDER BY createdAt,rowid`).all(order.orderId);
+          return { ...order, ...history, manualCorrections, correctionHistory, agreementStatus: acceptedAgreement(order).status,
             renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
         }),
       };

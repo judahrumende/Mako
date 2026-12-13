@@ -414,7 +414,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.setViewportSize({ width: 390, height: 800 });
     await checkDownloads(page);
     expect((await post("/api/sales", { action: "record-outcome", id: lead.id, orderId: invoice.id,
-      kind: "correction", requestId: "fixture-correction", minutes: 5, approved: true, evidence: "Replacement files approved." })).status).toBe(200);
+      kind: "correction", requestId: "fixture-correction", minutes: 5, approved: true, evidence: "Replacement files approved.",
+      correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      agreementEvidence: "Buyer agreed to the original report scope and correction deadline." })).status).toBe(200);
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Prepare verified correction", { exact: true }).click();
     const prices = (price: number) => Buffer.from("sku,unit_price\n" + Array.from({ length: 950 }, (_, index) => `SKU${index},${price}`).join("\n"));

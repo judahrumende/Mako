@@ -98,7 +98,9 @@ it("regenerates only unclaimed legacy report drafts and invalidates old approval
   for (const kind of ["delivery", "correction"] as const) {
     if (kind === "correction") {
       await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
-        kind, evidence: "Buyer requested correction.", minutes: 5, approved: true });
+        kind, evidence: "Buyer requested correction.", minutes: 5, approved: true,
+        correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+        agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
     }
     const request = { ...invoice, orderId, action: `draft-${kind}`, after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
     await salesService(request);
@@ -268,7 +270,9 @@ it("checks corrections against the approved replacement sources before sending a
   await reports.prepareDelivery(orderId);
   await reports.recordDelivery(orderId, "original");
   await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
-    kind: "correction", evidence: "Requested correction", minutes: 5, approved: true });
+    kind: "correction", evidence: "Requested correction", minutes: 5, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
   const request = { ...invoice, orderId, action: "draft-correction", after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
   const draft = await salesService(request);
   vi.resetModules();
@@ -306,7 +310,9 @@ it("requires fresh correction approval when a buyer resolves and reopens a reque
   await reports.prepareDelivery(orderId);
   await reports.recordDelivery(orderId, "original");
   const outcome = { action: "record-outcome", id: lead.id, orderId, kind: "correction",
-    evidence: "Buyer requested correction", minutes: 5, approved: true };
+    evidence: "Buyer requested correction", minutes: 5, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." };
   await salesService({ ...outcome, requestId: "first" });
   const request = { ...invoice, orderId, action: "draft-correction", after: "sku,unit_price\nalpha,11", evidence: "Approved change" };
   const draft = await salesService(request);
@@ -349,7 +355,9 @@ it("keeps the full manual report when the combined formats exceed the email limi
   expect((await reports.prepareDelivery(orderId)).audit?.printable).toContain("SKU949 | Changed | 10.00 | 12.00");
   await reports.recordDelivery(orderId, "fixture-receipt");
   await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "fix",
-    kind: "correction", evidence: "Buyer requested correction.", minutes: 5, approved: true });
+    kind: "correction", evidence: "Buyer requested correction.", minutes: 5, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
   const correction = { ...invoice, action: "draft-correction", orderId, evidence: "Buyer approved new prices",
     before: prices(10), after: prices(11) };
   const prepared = await salesService(correction);
@@ -382,7 +390,9 @@ it("keeps the full manual report when the combined formats exceed the email limi
     db.prepare("UPDATE sales_leads SET email='alpha@example.org' WHERE id=?").run(lead.id);
   } finally { db.close(); }
   await salesService({ action: "record-outcome", id: lead.id, orderId, requestId: "recheck",
-    kind: "correction", evidence: "Buyer requested another check.", minutes: 5, approved: true });
+    kind: "correction", evidence: "Buyer requested another check.", minutes: 5, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
   await expect(reopened(file)).rejects.toThrow(/correction/);
   const refreshed = await reopened(correction);
   expect(refreshed.revision).not.toBe(prepared.revision);
@@ -482,7 +492,9 @@ it("recovers a pending order and drafts its correction with the original mapped 
   await reports.prepareDelivery(orderId);
   await reports.recordDelivery(orderId, "fixture-receipt");
   await reopened({ action: "record-outcome", id: lead.id, orderId, requestId: "fixture-correction",
-    kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true });
+    kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to the original scope and correction deadline." });
   await expect(reopened(correction)).resolves.toMatchObject({
     kind: "correction", state: "draft", body: expect.stringContaining("1 changed, 0 added, 0 removed, 1 unchanged"),
   });
