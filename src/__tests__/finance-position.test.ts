@@ -326,6 +326,13 @@ it.each([false, true])("recovers a rejected pending Worker attempt after restart
       expect(growthSnapshot().availableCents).toBe(0);
       return new Response(null, { status: 429 });
     })).rejects.toThrow(/429/);
+    db.exec("UPDATE provider_usage SET job_id='other' WHERE status='rejected'");
+    expect(growthSnapshot().availableCents).toBe(0);
+    expect(adjust).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET job_id=NULL, cost_nanos=10000 WHERE status='rejected'");
+    expect(growthSnapshot().availableCents).toBe(0);
+    expect(adjust).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET cost_nanos=NULL WHERE status='rejected'");
   } finally { db.close(); }
   await stopDashboard();
   await startDashboard();
