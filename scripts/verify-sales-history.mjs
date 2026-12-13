@@ -26,7 +26,7 @@ try {
   const quote = defaultSalesDraft(b);
   claimSalesMail(quote.id, "sales@example.org", true);
   finishSalesMail(quote.id, { id: "sent-quote", threadId: "fixture-thread" });
-  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: "I accept the AUD 299 audit and its terms." });
+  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: `I accept quote ${quote.id}` });
   const { acceptance } = approvedSalesOrder({ id: b, replyId: "accepted", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "fixture-source", inputFingerprint: "fixture-exports", priorFingerprints: new Map() });
   await page.goto(`${origin}/work?view=sales&lead=${a}`);

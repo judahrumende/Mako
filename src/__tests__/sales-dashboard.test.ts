@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -25,6 +26,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   let repliesAvailable = false;
   let threadStatus = 200;
   let expireDuringRead = false;
+  let duringRead: (() => void) | undefined;
   let sendStatus = 200;
   let sentLookupStatus = 200;
   let modelTurns = 0;
@@ -33,7 +35,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
   const email = "sales@example.com";
   const customer = "buyer@example.net";
   const encode = (value: string) => Buffer.from(value).toString("base64url");
-  const replyText = "We accept the AUD $299 supplier audit, its terms and the two approved USD price lists.";
+  let replyText = "";
   const sentMessage = {
     id: "sent-1", internalDate: String(Date.now()), payload: { mimeType: "text/plain",
       headers: [{ name: "From", value: email }, { name: "Message-ID", value: "<previous@archipelago.local>" }],
@@ -111,6 +113,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         } });
       }
       if (url.pathname.endsWith("/threads/sales-thread")) {
+        duringRead?.();
         if (expireDuringRead) vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86_400_000);
         if (threadStatus !== 200) return new Response("fixture-mail", { status: threadStatus });
         return Response.json({ id: "sales-thread", messages: [sentMessage, ...(repliesAvailable ? [replyMessage()] : [])] });
@@ -228,6 +231,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sentBodies[0]).toContain("AUD $299");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
+    replyText = `I accept quote ${draft.id}`;
     repliesAvailable = true;
     await post("/api/sales", { action: "check-replies" });
     await post("/api/sales", { action: "check-replies" });
@@ -315,6 +319,19 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await capabilities()).delivery).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
     expect(sends).toBe(2);
     fs.unlinkSync(path.join(home, "business-mcp.json"));
+    const salesDb = new Database(path.join(home, "sales.db"));
+    try {
+      duringRead = () => salesDb.prepare("UPDATE sales_orders SET agreementText=NULL WHERE orderId=?").run(invoice.id);
+      const delivery = (await sales()).leads[0].messages.at(-1);
+      const blocked = await post("/api/sales", { action: "send", id: delivery.id, approved: true });
+      expect(await blocked.text()).toMatch(/renewed agreement/);
+      expect(sends).toBe(2);
+      expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
+      salesDb.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(record.orderHistory[0].agreementText, invoice.id);
+    } finally {
+      duringRead = undefined;
+      salesDb.close();
+    }
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");

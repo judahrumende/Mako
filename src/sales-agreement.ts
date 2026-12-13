@@ -26,16 +26,11 @@ function evidence(quote: Message, reply: Reply) {
     reply.id, reply.from, reply.text, reply.receivedAt]));
 }
 
-function identifiedQuote(db: Database.Database, reply: Reply) {
-  const quotes = db.prepare<[string, number], Message>(`SELECT * FROM sales_messages WHERE leadId=? AND kind IN ('quote','repeat')
-    AND state='sent' AND sentAt<=?`).all(reply.leadId, reply.receivedAt);
-  const acceptance = /^I accept quote (\S+)$/i.exec(reply.text.trim());
-  if (acceptance) return quotes.find(quote => quote.id === acceptance[1]);
-  if (quotes.length === 1 && !/accept quote |Terms revision /i.test(reply.text)) return quotes[0];
-}
-
 export function bindReplyQuote(db: Database.Database, reply: Reply) {
-  const quote = identifiedQuote(db, reply);
+  const quoteId = /^I accept quote (\S+)$/.exec(reply.text)?.[1];
+  if (!quoteId) return;
+  const quote = db.prepare<[string, string, number], Message>(`SELECT * FROM sales_messages WHERE leadId=? AND id=?
+    AND kind IN ('quote','repeat') AND state='sent' AND sentAt<=?`).get(reply.leadId, quoteId, reply.receivedAt);
   if (quote) db.prepare("INSERT INTO sales_reply_quotes (replyId,quoteId,evidence) VALUES (?,?,?)")
     .run(reply.id, quote.id, evidence(quote, reply));
 }
@@ -44,7 +39,7 @@ function originalQuote(db: Database.Database, reply: Reply) {
   const quote = db.prepare<[string, string], Message & { evidence: string }>(`SELECT m.*,link.evidence FROM sales_reply_quotes link
     JOIN sales_messages m ON m.id=link.quoteId AND m.state='sent'
     WHERE link.replyId=? AND m.leadId=?`).get(reply.id, reply.leadId);
-  return quote && evidence(quote, reply) === quote.evidence && identifiedQuote(db, reply)?.id === quote.id ? quote : undefined;
+  return quote && reply.text === `I accept quote ${quote.id}` && evidence(quote, reply) === quote.evidence ? quote : undefined;
 }
 
 export function agreementForReply(db: Database.Database, reply: Reply, terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
@@ -67,6 +62,9 @@ export class AgreementReview extends Error {}
 type Renewal = Pick<SalesAcceptance, "replyId" | "acceptedAt"> & { agreementText: string; quoteId: string };
 
 export function agreementHistory(db: Database.Database, order: SalesAcceptance) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sales_renewals'").get()) {
+    return { renewals: [], activeTerms: null };
+  }
   const renewals = db.prepare<[string], Renewal>(`SELECT quoteId,replyId,acceptedAt,agreementText
     FROM sales_renewals WHERE orderId=? ORDER BY rowid`).all(order.orderId);
   const renewal = renewals.at(-1);
@@ -111,7 +109,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
       ORDER BY rowid DESC LIMIT 1`).get(orderId);
     if (!replyId) {
       if (latest && latest.id !== last?.quoteId && latest.body.endsWith(`\n\n${terms.text}`) &&
-          (latest.state !== "sent" || (latest.quoteExpiresAt ?? 0) > Date.now())) return latest;
+          (latest.quoteExpiresAt ?? 0) > Date.now()) return latest;
       if (db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('sending','unconfirmed')").get(leadId)) {
         throw new Error("Check the original mailbox before preparing another message.");
       }
@@ -126,7 +124,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
     const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE leadId=? AND id=?").get(leadId, replyId);
     const quote = reply && originalQuote(db, reply);
     if (!reply || !quote?.providerId || quote.orderId !== orderId || latest?.id !== quote.id ||
-        reply.from.toLowerCase() !== lead.email || reply.text !== `I accept quote ${quote.id}` ||
+        reply.from.toLowerCase() !== lead.email ||
         reply.receivedAt < (last?.acceptedAt ?? order.acceptedAt) || reply.receivedAt > (quote.quoteExpiresAt ?? 0) ||
         !quote.body.endsWith(`\n\n${terms.text}`)) throw new Error("Choose the buyer's explicit reply to this order's current renewal quote.");
     const renewal = { quoteId: quote.id, replyId, agreementText: terms.text, acceptedAt: Date.now() };

@@ -260,6 +260,7 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
     if (!order || lead.stage !== "invoiced" || !lead.email) throw new Error("Choose the original paid customer order.");
+    requireCurrentAgreement(db, order);
     const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
       ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
     if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");

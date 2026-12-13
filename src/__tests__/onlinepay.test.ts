@@ -262,7 +262,7 @@ describe("OnlinePay checkout", () => {
     const quote = defaultSalesDraft(id);
     claimSalesMail(quote.id, "mail@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
-    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: "Accept AUD 299.", receivedAt: Date.now() });
+    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
     const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true,
       beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
@@ -384,9 +384,9 @@ describe("OnlinePay checkout", () => {
     const lead = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested a quote." }).lead;
     qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.");
     const quote = defaultSalesDraft(lead.id);
-    claimSalesMail(quote.id, "mail@example.net", true);
+    claimSalesMail(quote.id, "sales@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
-    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: "Accept AUD 299 and the exact scope.", receivedAt: Date.now() });
+    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
     const api = (route: string, body: object) => fetch(`${origin}${route}`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
@@ -434,9 +434,14 @@ describe("OnlinePay checkout", () => {
         vi.setSystemTime(Date.now() + 6 * 60_000);
         return Promise.resolve(Response.json({ access_token: "new", expires_in: 3600, token_type: "Bearer" }));
       }
+      if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/threads/thread")) {
+        return Promise.resolve(Response.json({ id: "thread", messages: [
+          { payload: { headers: [{ name: "Message-ID", value: "<sent-quote@example.net>" }] } },
+        ] }));
+      }
       if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages/send")) {
         sends++;
-        return Promise.resolve(Response.json({ id: "fixture-delivery", threadId: "fixture-thread" }));
+        return Promise.resolve(Response.json({ id: "fixture-delivery", threadId: "thread" }));
       }
       return merchantFetch(input, init);
     });

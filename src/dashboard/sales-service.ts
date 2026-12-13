@@ -2,7 +2,7 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { acceptedAgreement, agreementHistory, renewAgreement } from "../sales-agreement.js";
+import { acceptedAgreement, agreementHistory, AgreementReview, renewAgreement } from "../sales-agreement.js";
 import { readSales } from "../sales-store.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
@@ -92,7 +92,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const id = salesText(input.id, "message ID", 80);
   const account = chooseMailbox(salesMailAccount(id));
   const draft = unconfirmedSalesMail(id, account.email);
-  if (draft.orderId) await records.order({ leadId: draft.leadId, orderId: draft.orderId });
+  if (draft.orderId && draft.kind !== "quote") await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
   const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
@@ -156,7 +156,11 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     const outgoing = {
       to: draft.to, subject: draft.subject, body: draft.body,
       beforeSend() {
-        draft.beforeSend();
+        try { draft.beforeSend(); }
+        catch (error) {
+          if (error instanceof AgreementReview) throw new MandateError(error.message);
+          throw error;
+        }
         if (payment && !readFinancePayments(finance => finance.exactPayment(payment))) {
           throw new MandateError("Check the report payment and any card verification before sending.");
         }

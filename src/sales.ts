@@ -15,7 +15,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
-import { bindReplyQuote, offeredAgreement, renewalBody } from "./sales-agreement.js";
+import { bindReplyQuote, offeredAgreement, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
   salesScope, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
@@ -188,12 +188,21 @@ export function repeatSalesDraft(id: string, terms: OfferTerms, currency: Catalo
   return draftSalesMail(id, "Repeat supplier comparison", repeatIntroduction, currency === "AUD" ? { ...terms, currency } : terms);
 }
 
+function requireMailAgreement(db: Database.Database, message: Message) {
+  if (message.kind === "invoice") requireInvoiceIdentity(db, message);
+  if (message.kind === "delivery" || message.kind === "correction") {
+    const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId && row.issuedAt !== null);
+    if (!order) throw new Error("Review the original report order.");
+    requireCurrentAgreement(db, order);
+  }
+}
+
 export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
   if (!approved) throw new Error("Approve the exact message and recipient before sending.");
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
     if (!message || message.state !== "draft" || message.kind === "unknown") throw new Error("The message was already sent, claimed or needs review.");
-    if (message.kind === "invoice") requireInvoiceIdentity(db, message);
+    requireMailAgreement(db, message);
     const lead = requireLead(db, message.leadId);
     const orderDraft = lead.stage === "invoiced" && (message.orderId !== null || message.repeatOffer !== null);
     if ((lead.stage !== "qualified" && !orderDraft) || !lead.email || !lead.consentAt) throw new Error("The recipient is no longer approved.");
@@ -233,17 +242,23 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     }
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
     db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
-    function beforeSend() {
+    const beforeSend = () => {
       const permitted = withSales(db => {
         const current = requireLead(db, lead.id);
-        return current.stage === lead.stage && current.email === lead.email && liveQuotePermission(current) &&
-          !demandStore(db).organizationSuppressed(lead.id) &&
-          db.prepare("SELECT 1 FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
-            .get(id, account, Date.now());
+        if (current.stage !== lead.stage || current.email !== lead.email || !liveQuotePermission(current) ||
+            demandStore(db).organizationSuppressed(lead.id)) return false;
+        const sending = db.prepare<[string, string, number], Message>(
+          "SELECT * FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
+          .get(id, account, Date.now());
+        if (!sending || sending.kind !== message.kind || sending.orderId !== message.orderId || sending.leadId !== lead.id ||
+            sending.body !== message.body || sending.subject !== message.subject ||
+            salesMessagePrice(db, current, sending) !== contact.auditCents) return false;
+        requireMailAgreement(db, sending);
+        return true;
       });
       if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
       requireSalesContact(contact);
-    }
+    };
     return { ...message, to: lead.email, beforeSend, threadId: prior?.threadId ?? enquiry?.threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());

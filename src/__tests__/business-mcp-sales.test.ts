@@ -59,8 +59,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     from: customer, to: [email], subject: "Request a supplier audit",
     extracted_text: "Please send us information about the AUD $299 audit.", timestamp: firstAt,
   });
+  let acceptedQuote = "";
   const acceptance = () => ({ ...inbound(), message_id: "<acceptance@example.net>",
-    extracted_text: "We accept the AUD $299 audit and the scope.", timestamp: acceptanceAt });
+    extracted_text: `I accept quote ${acceptedQuote}`, timestamp: acceptanceAt });
   const repeatReplies: ReturnType<typeof acceptance>[] = [];
   const receivedMessages = () => received ? [inbound(), ...(accepted ? [acceptance()] : []), ...repeatReplies] : [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -324,6 +325,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect(JSON.stringify(final)).not.toContain(signedId);
     expect(fs.statSync(path.join(home, "business-mcp.json")).mode & 0o077).toBe(0);
     uncertain = false;
+    acceptedQuote = draft.id;
     accepted = true;
     acceptanceAt = new Date().toISOString();
     await post({ action: "check-replies" });
@@ -501,14 +503,20 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     const oldPolicy = priorOrder.agreement.text!.split("\n").slice(1).join("\n").replace(/^Privacy:.*$/m, "Privacy: We retain files for 30 days.");
     const oldRevision = createHash("sha256").update(oldPolicy).digest("hex").slice(0, 32);
     const oldTerms = `Terms revision ${oldRevision}\n${oldPolicy}`;
-    const archived = new Database(path.join(home, "sales.db"));
-    try {
-      archived.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(oldTerms, second.id);
-      archived.prepare("UPDATE sales_messages SET body=replace(body,?,?) WHERE id=? OR id=?")
-        .run(priorOrder.agreement.text, oldTerms, offerDraft.id, secondInvoiceDraft.id);
-    } finally { archived.close(); }
+    let renewalSessions = 0;
+    revokeOnSend = () => {
+      if (++renewalSessions !== 2) return;
+      revokeOnSend = undefined;
+      const archived = new Database(path.join(home, "sales.db"));
+      try {
+        archived.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(oldTerms, second.id);
+        archived.prepare("UPDATE sales_messages SET body=replace(body,?,?) WHERE id=? OR id=?")
+          .run(priorOrder.agreement.text, oldTerms, offerDraft.id, secondInvoiceDraft.id);
+      } finally { archived.close(); }
+    };
     const sendsBeforeRenewal = sends;
-    expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(400);
+    const held = await post({ action: "send", id: corrected.id, approved: true });
+    expect(await held.text()).toMatch(/renewed agreement/);
     expect(sends).toBe(sendsBeforeRenewal);
     const anotherCorrection = { ...correctionRequest, after: "sku,unit_price\nABC,13.30" };
     expect((await post(anotherCorrection)).status).toBe(400);
@@ -547,7 +555,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await growth({ ...expense, sourceId: "fixture-overallocated", amountCents: 1001 })).status).toBe(400);
     expect((await (await growth()).json()).economics.find((row: { reference: string }) => row.reference === invoice.invoiceId))
       .toMatchObject({ acceptedCents: 29900, directCostCents: 1000, contributionBeforeSharedCostsCents: 28900 });
-    await page.reload();
+    await page.goto(`${origin}/finance?tab=growth`);
     await page.getByRole("heading", { name: "Repeat paid work", exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);

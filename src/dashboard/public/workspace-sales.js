@@ -541,6 +541,29 @@ function organizationLink(lead, page) {
   return disclosure("Link same organization", editor);
 }
 
+function agreementControls(row, lead, order) {
+  if (order.agreementText) row.append(disclosure("Accepted terms", el("p", "sales-message-text", order.agreementText)));
+  else row.append(el("p", "ws-meta", "No terms revision recorded. Review the original agreement."));
+  for (const renewal of order.renewals) {
+    row.append(disclosure(`Renewed terms · ${localTime(renewal.acceptedAt)}`, el("p", "sales-message-text", renewal.agreementText)));
+  }
+  if (order.activeTerms || lead.stage === "declined") return;
+  const key = { id: lead.id, orderId: order.orderId };
+  row.append(el("p", "ws-meta", order.agreementStatus === "revised" ? "Terms changed. Obtain renewed agreement before further work."
+    : "Confirm updated terms for this order before further work. The files, price and payment stay the same."));
+  const quote = lead.messages.findLast(message => message.kind === "quote" && message.orderId === order.orderId);
+  const reply = quote?.state === "sent" && lead.replies.find(item => item.text === `I accept quote ${quote.id}` &&
+    item.receivedAt >= quote.sentAt && item.receivedAt <= quote.quoteExpiresAt);
+  if (reply && !order.renewals.some(item => item.quoteId === quote.id)) {
+    row.append(form("Record renewed agreement", [
+      el("p", "sales-message-text", reply.text),
+      field("The buyer accepted these updated terms for this order.", "approved", { type: "checkbox" }),
+    ], values => post({ action: "renew-agreement", ...key, replyId: reply.id, approved: values.has("approved") })));
+  } else if (quote && quote.quoteExpiresAt > Date.now() && !order.renewals.some(item => item.quoteId === quote.id)) {
+    row.append(el("p", "ws-meta", quote.state === "sent" ? "Waiting for the buyer to reply with the acceptance line." : "Review the updated terms email above."));
+  } else row.append(action("Prepare updated terms", { action: "draft-renewal", ...key }));
+}
+
 function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnabled, page, versions) {
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
@@ -587,7 +610,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       ], values => post({ action: "card-checkout", id: message.id, approved: values.has("approved") })));
     }
     const allowed = lead.stage === "qualified" || lead.stage === "invoiced" &&
-      (message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
+      (message.kind === "quote" && message.orderId || message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
     if (message.state === "draft" && connected && allowed) {
@@ -626,7 +649,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         field("The buyer requested another offer.", "approved", { type: "checkbox" }),
       ], values => post({ action: "draft-repeat", id: lead.id, approved: values.has("approved"), currency: values.get("currency"), ...offerValues(values) }))));
   }
-  if (["qualified", "invoiced"].includes(lead.stage) && freshReplies.length) {
+  if (["qualified", "invoiced"].includes(lead.stage) && freshReplies.length && (!pending || previous.activeTerms)) {
     const choices = el("select");
     choices.name = "replyId";
     for (const reply of freshReplies) choices.append(new Option(`${localTime(reply.receivedAt)} · ${reply.text.slice(0, 70)}`, reply.id));
@@ -675,20 +698,15 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     create.classList.add("sales-invoice");
     body.append(create);
   }
-  if (lead.orderId) {
-    body.append(link("Open invoice and confirm payment", "/finance?tab=invoices&agent=chief-of-staff", primary));
+  if (history.length) {
+    if (lead.orderId) body.append(link("Open invoice and confirm payment", "/finance?tab=invoices&agent=chief-of-staff", primary));
     body.append(el("h3", "", "Order history"));
-    for (const accepted of history.filter(item => item.issuedAt !== null).reverse()) {
+    for (const accepted of [...history].reverse()) {
       const report = orders.get(accepted.orderId);
       const row = el("div", "sales-message ws-stack-small",
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
-        el("p", "ws-meta", `${accepted.orderId} · ${orderStage(report)}`));
-      if (accepted.agreementStatus === "legacy") {
-        row.append(el("p", "ws-meta", "No terms revision recorded. Review the original agreement."));
-      } else {
-        if (accepted.agreementStatus === "revised") row.append(el("p", "ws-meta", "Terms changed. Obtain renewed agreement before further work."));
-        row.append(disclosure("Accepted terms", el("p", "sales-message-text", accepted.agreementText)));
-      }
+        el("p", "ws-meta", `${accepted.orderId} · ${accepted.issuedAt === null ? "Invoice pending" : orderStage(report)}`));
+      agreementControls(row, lead, accepted);
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
