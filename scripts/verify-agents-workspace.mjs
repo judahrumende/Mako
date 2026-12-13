@@ -61,6 +61,8 @@ try {
   const receipt = page.locator("#chief-history .ws-run-disclosure").last();
   await receipt.locator("summary").click();
   await receipt.getByText(/glm-5.3-flash/).waitFor();
+  await page.setViewportSize({ width: 1199, height: 789 });
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Sources" }).click();
   await page.getByText("No sources linked to this work.", { exact: true }).waitFor();
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
@@ -72,6 +74,7 @@ try {
   await page.getByRole("dialog", { name: "Chief of Staff profile" }).waitFor();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-profile-open");
+  await page.keyboard.press("Escape");
   const manageChats = page.getByRole("button", { name: "Manage chats" });
   await manageChats.click();
   await page.getByRole("button", { name: "Archived", exact: true }).click();
@@ -79,22 +82,76 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-conversations-open");
   const needs = page.locator('.agents-group[data-agents-key="Needs you"]');
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await needs.locator("summary").click();
   await page.getByRole("tab", { name: "Connectors", exact: true }).click();
   await page.locator(".agents-context-body").getByRole("link", { name: /Business tools.*Not configured/ }).waitFor();
   await page.getByRole("tab", { name: "Home", exact: true }).click();
   assert.equal(await needs.evaluate(node => node.open), false);
   await needs.locator("summary").click();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1268, height: 789 });
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page.getByRole("button", { name: "Open agent context" }).click();
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const bounds = selector => {
+      const node = document.querySelector(selector);
+      const box = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return {
+        left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+        width: box.width, height: box.height,
+        visible: style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0,
+      };
+    };
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
     const w = selector => Math.round(rect(selector).width);
     const h = selector => Math.round(rect(selector).height);
     const tokens = getComputedStyle(document.documentElement);
-    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer .mp-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
+    const tokenPx = value => {
+      const amount = parseFloat(value);
+      if (value.endsWith("rem")) return amount * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if (value.endsWith("vw")) return amount * innerWidth / 100;
+      return amount;
+    };
+    const clamp = (min, preferred, max) => Math.min(max, Math.max(min, preferred));
+    const navMin = tokenPx(tokens.getPropertyValue("--ac-nav-min").trim());
+    const navMax = tokenPx(tokens.getPropertyValue("--ac-nav-max").trim());
+    const navShare = tokenPx(tokens.getPropertyValue("--ac-nav-share").trim());
+    const contextMin = tokenPx(tokens.getPropertyValue("--ac-context-min").trim());
+    const contextMax = tokenPx(tokens.getPropertyValue("--ac-context-max").trim());
+    const contextShare = tokenPx(tokens.getPropertyValue("--ac-context-share").trim());
+    const layoutColumns = getComputedStyle(document.querySelector(".agents-layout")).gridTemplateColumns.split(/\s+/).map(parseFloat);
+    return {
+      left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"),
+      tabs: h(".agents-work-header"), footer: h(".agents-statusbar"),
+      navBounds: bounds("#ws-sidebar"), centerBounds: bounds(".agents-center"),
+      inspectorBounds: bounds(".agents-inspector"), composerBounds: bounds("#chief-composer .mp-composer"),
+      navExpanded: document.querySelector("#ws-expand").getAttribute("aria-expanded") === "true",
+      contextExpanded: document.querySelector(".agents-context-trigger").getAttribute("aria-expanded") === "true",
+      layoutColumns, expectedNav: clamp(navMin, navShare, navMax), expectedContext: clamp(contextMin, contextShare, contextMax),
+      contextMin, contextMax, viewport: { width: innerWidth, height: innerHeight },
+      overflow: { horizontal: document.documentElement.scrollWidth > innerWidth + 1, vertical: document.documentElement.scrollHeight > innerHeight + 1 },
+      canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"),
+      composer: color("#chief-composer .mp-composer"), send: color("#chief-send"),
+      selection: color(".agents-bot-row[aria-current]"),
+      working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(),
+      font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist'),
+    };
   });
   console.log("Geometry", geometry);
-  assert.deepEqual([geometry.left, geometry.center, geometry.inspector, geometry.tabs, geometry.footer], [272, 610, 386, 36, 24]);
+  assert.equal(geometry.navExpanded, true, "the navigation panel is open through its real control");
+  assert.equal(geometry.contextExpanded, true, "the context panel is open through its real control");
+  assert.ok(geometry.navBounds.visible && geometry.inspectorBounds.visible, "both opened panels are visible");
+  assert.ok(Math.abs(geometry.left - geometry.expectedNav) <= 1, "expanded navigation follows the documented width tokens");
+  assert.ok(Math.abs(geometry.layoutColumns[1] - geometry.expectedContext) <= 1, "the inspector track follows the documented width tokens");
+  assert.ok(geometry.inspector >= geometry.contextMin - 1 && geometry.inspector <= geometry.contextMax + 1, "the visible inspector stays within its documented width range");
+  assert.ok(geometry.navBounds.right <= geometry.centerBounds.left + 1, "navigation does not overlap the conversation");
+  assert.ok(geometry.centerBounds.right <= geometry.inspectorBounds.left + 1, "conversation does not overlap the inspector");
+  assert.ok(geometry.inspectorBounds.right <= geometry.viewport.width + 1, "inspector stays inside the viewport");
+  assert.ok(geometry.composerBounds.visible && geometry.composerBounds.bottom <= geometry.viewport.height + 1, "composer is visible inside the viewport");
+  assert.deepEqual(geometry.overflow, { horizontal: false, vertical: false }, "the opened desktop layout does not overflow the viewport");
   const reference = await context.newPage();
   await reference.setContent(await readFile("design-reference/library/index.html", "utf8"));
   const fills = await reference.locator(".mp-composer").evaluate(node =>
