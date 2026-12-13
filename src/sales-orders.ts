@@ -255,15 +255,15 @@ function saveReportMail(db: Database.Database, order: SalesAcceptance, mail: {
 }, previous?: Message) {
   const { kind, recipient, subject, body } = mail;
   const id = previous ? `${kind}-${digest(previous.id)}` : mail.id;
-  const message = db.prepare<[string, string, string, string, number, string, string, string], Message>(`
-    INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind,reportDigest)
-    VALUES (?,?,?,?,'draft',?,?,?,?) RETURNING *`)
-    .get(id, order.leadId, subject, body, Date.now(), order.orderId, kind, reportDigest(order.orderId, recipient, subject, body));
+  const hash = reportDigest(order.orderId, recipient, subject, body);
   if (previous) {
-    db.prepare("UPDATE sales_corrections SET messageId=? WHERE messageId=?").run(id, previous.id);
-    db.prepare("DELETE FROM sales_messages WHERE id=?").run(previous.id);
+    db.prepare("UPDATE sales_messages SET id=?,subject=?,body=?,createdAt=?,reportDigest=? WHERE id=?")
+      .run(id, subject, body, Date.now(), hash, previous.id);
+  } else {
+    db.prepare(`INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind,reportDigest)
+      VALUES (?,?,?,?,'draft',?,?,?,?)`).run(id, order.leadId, subject, body, Date.now(), order.orderId, kind, hash);
   }
-  return message;
+  return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
 }
 
 export function draftSalesDelivery(id: string, orderId: string, recipient: string, audit: ReturnType<typeof supplierReport>, artifact: string) {
@@ -282,7 +282,34 @@ export function draftSalesDelivery(id: string, orderId: string, recipient: strin
   }).immediate());
 }
 
-export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; sourceDigest: string; artifact: string; before: string; after: string; evidence: string; contract?: SupplierContract }) {
+type Correction = OrderKey & {
+  inputFingerprint: string; sourceDigest: string; artifact: string; before: string; after: string; evidence: string; contract?: SupplierContract;
+};
+
+function correctionRevision(input: Correction, recipient: string) {
+  return digest(JSON.stringify([input.leadId, input.orderId, recipient, input.inputFingerprint, input.sourceDigest, input.artifact, input.evidence]));
+}
+
+export function manualCorrection(input: OrderKey & { revision: string; recipient: string; contract?: SupplierContract }) {
+  return readSales(db => {
+    const order = orderHistory(db, input.leadId).find(row => row.orderId === input.orderId && row.issuedAt !== null);
+    const lead = requireLead(db, input.leadId);
+    if (!order || lead.stage !== "invoiced" || lead.email !== input.recipient || demandStore(db).organizationSuppressed(lead.id)) {
+      throw new Error("Review the original order and recipient.");
+    }
+    requireCurrentAgreement(db, order);
+    const saved = db.prepare<[string, string], Omit<Correction, "leadId" | "orderId" | "contract">>(`
+      SELECT inputFingerprint,sourceDigest,artifact,evidence,beforePrices AS "before",afterPrices AS "after"
+      FROM sales_corrections WHERE orderId=? AND revision=? AND sourceDigest IS NOT NULL`).get(input.orderId, input.revision);
+    if (!saved || correctionRevision({ ...input, ...saved }, lead.email) !== input.revision) {
+      throw new Error("Review the approved correction and recipient.");
+    }
+    const audit = supplierReport({ ...input, ...saved, currency: acceptedCurrency(order), fingerprint: saved.inputFingerprint });
+    return { ...audit, printable: `Corrected comparison\n${audit.printable}`, json: saved.artifact };
+  });
+}
+
+export function draftSalesCorrection(input: Correction) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
@@ -291,13 +318,18 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const correction = db.prepare<[string], SalesOutcome>(`SELECT * FROM sales_customer_outcomes WHERE orderId=? AND kind IN ('correction','resolved')
       ORDER BY recordedAt DESC,rowid DESC LIMIT 1`).get(order.orderId);
     if (correction?.kind !== "correction") throw new Error("Record the customer's requested correction first.");
-    const existing = db.prepare<[string, string], { messageId: string; artifact: string; evidence: string; sourceDigest: string | null }>(
-      "SELECT messageId,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
+    const existing = db.prepare<[string, string], { messageId: string | null; revision: string | null; artifact: string; evidence: string; sourceDigest: string | null }>(
+      "SELECT messageId,revision,artifact,evidence,sourceDigest FROM sales_corrections WHERE orderId=? AND inputFingerprint=?").get(order.orderId, input.inputFingerprint);
     let previous;
     if (existing) {
       if (!sameSupplierSource(existing, input) || existing.artifact !== input.artifact || existing.evidence !== input.evidence) {
         throw new Error("This correction already has different approved evidence.");
       }
+      if (existing.revision) {
+        if (existing.revision !== correctionRevision(input, lead.email)) throw new Error("Review the approved correction.");
+        return { state: "manual", revision: existing.revision };
+      }
+      if (!existing.messageId) throw new Error("Review the original correction message.");
       previous = db.prepare<[string, string, string], Message>(
         "SELECT * FROM sales_messages WHERE id=? AND leadId=? AND orderId=? AND kind='correction'").get(existing.messageId, lead.id, order.orderId);
       if (!previous) throw new Error("Review the original correction message.");
@@ -310,8 +342,17 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Corrected supplier comparison";
     const body = `Corrected comparison. The original report remains in your order history.\n\n${reportText(audit, input.artifact)}\n\nPlease confirm whether this resolves the requested correction.`;
+    if (body.length > maxOutgoingText) {
+      const revision = correctionRevision(input, lead.email);
+      db.prepare(`INSERT INTO sales_corrections (orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest,revision,beforePrices,afterPrices)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(orderId,inputFingerprint) DO UPDATE SET
+        messageId=NULL,revision=excluded.revision,beforePrices=excluded.beforePrices,afterPrices=excluded.afterPrices`)
+        .run(order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now(), input.sourceDigest, revision, input.before, input.after);
+      if (previous) db.prepare("DELETE FROM sales_messages WHERE id=?").run(previous.id);
+      return { state: "manual", revision };
+    }
     const message = saveReportMail(db, order, { kind: "correction", id, recipient: lead.email, subject, body }, previous);
-    if (!existing) db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?,?)")
+    if (!existing) db.prepare("INSERT INTO sales_corrections (messageId,orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest) VALUES (?,?,?,?,?,?,?)")
       .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now(), input.sourceDigest);
     return message;
   }).immediate());

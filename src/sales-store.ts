@@ -340,6 +340,23 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");
       }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='revision'").get()) {
+        db.exec(`
+          ALTER TABLE sales_corrections RENAME TO old_corrections;
+          CREATE TABLE sales_corrections (
+            orderId TEXT NOT NULL REFERENCES sales_orders(orderId), inputFingerprint TEXT NOT NULL,
+            artifact TEXT NOT NULL, evidence TEXT NOT NULL, createdAt INTEGER NOT NULL, sourceDigest TEXT,
+            messageId TEXT UNIQUE REFERENCES sales_messages(id) ON UPDATE CASCADE,
+            revision TEXT UNIQUE, beforePrices TEXT, afterPrices TEXT,
+            PRIMARY KEY(orderId,inputFingerprint),
+            CHECK ((messageId IS NOT NULL AND revision IS NULL AND beforePrices IS NULL AND afterPrices IS NULL)
+              OR (messageId IS NULL AND revision IS NOT NULL AND beforePrices IS NOT NULL AND afterPrices IS NOT NULL))
+          );
+          INSERT INTO sales_corrections (messageId,orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest)
+            SELECT messageId,orderId,inputFingerprint,artifact,evidence,createdAt,sourceDigest FROM old_corrections;
+          DROP TABLE old_corrections;
+        `);
+      }
       if (!orderColumns.some(column => column.name === "invoiceIdentity")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceIdentity TEXT");
       if (!orderColumns.some(column => column.name === "gstCents")) db.exec("ALTER TABLE sales_orders ADD COLUMN gstCents INTEGER");
       if (!orderColumns.some(column => column.name === "contractJson")) db.exec("ALTER TABLE sales_orders ADD COLUMN contractJson TEXT");

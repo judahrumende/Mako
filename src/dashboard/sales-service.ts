@@ -293,7 +293,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       orderHistory: lead.orderHistory.map(order => {
         const history = agreementHistory(db, order);
         const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
-        return { ...order, ...history, agreementStatus: acceptedAgreement(order).status,
+        const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
+          SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
+        return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
           renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
       }),
     }))) ?? [];
@@ -382,7 +384,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       if (format !== "printable" && format !== "csv" && format !== "json") throw new Error("Choose a report format.");
       const orderId = salesText(input.orderId, "order ID", 64);
       const inputFingerprint = salesText(input.inputFingerprint, "approved inputs", 64);
-      return { content: await records.exportReport({ leadId: id, orderId, inputFingerprint }, format) };
+      const revision = input.revision === undefined ? undefined : salesText(input.revision, "correction revision", 32);
+      return { content: await records.exportReport({ leadId: id, orderId, inputFingerprint, revision }, format) };
     }
     if (input.action === "preview-retention") return previewRetention(id);
     if (input.action === "remove-records") return removeSalesRecords(lease, id, input);

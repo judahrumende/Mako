@@ -1,6 +1,6 @@
 import { orderOperations } from "./order-operations.js";
 import { acceptedAgreement, agreementHistory } from "./sales-agreement.js";
-import { markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
+import { manualCorrection, markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
 import { demandStore } from "./sales-demand.js";
 import { withdrawPermission } from "./sales-permission.js";
 import {
@@ -74,12 +74,16 @@ export function customerRecords(actor: Actor) {
     if (!sent || (sent.kind !== "invoice" && source.state !== "delivered")) unavailable();
     return sent;
   }
-  async function exportReport(file: OrderKey & { inputFingerprint: string }, format: "json" | "csv" | "printable" = "json") {
+  async function exportReport(file: OrderKey & { inputFingerprint: string; revision?: string }, format: "json" | "csv" | "printable" = "json") {
     const source = await order(file);
     if (source.state !== "delivered" || file.inputFingerprint !== source.inputFingerprint) unavailable();
-    return await orderOperations(chief).deliveredCatalog({
+    const original = await orderOperations(chief).deliveredCatalog({
       orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint, format,
     }) ?? unavailable();
+    if (file.revision === undefined) return original;
+    if (!isFleetChief) unavailable();
+    return manualCorrection({ ...file, revision: file.revision, recipient: source.acceptance.from.toLowerCase(),
+      contract: source.contract })?.[format] ?? unavailable();
   }
   async function recordOutcome(key: OrderKey, input: Record<string, unknown>) {
     if (!isFleetChief) unavailable();
