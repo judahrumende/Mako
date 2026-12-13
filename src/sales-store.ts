@@ -170,8 +170,8 @@ function checkSalesFile(file: string, flags: number) {
   }
 }
 
-export function readSales<T>(action: (db: Database.Database) => T) {
-  const file = path.join(fleetDirectory(), "sales.db");
+export function readSales<T>(action: (db: Database.Database) => T, directory = fleetDirectory()) {
+  const file = path.join(directory, "sales.db");
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
   checkSalesFile(file, 0);
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
