@@ -13,15 +13,17 @@ import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conv
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { conversationJobKind, JobStore } from "../state/jobs.js";
-import { teamRevision, transferWorker, workerResponsibility } from "../team-ownership.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
+import { promoteChief, teamRevision, transferWorker, workerResponsibility } from "../team-ownership.js";
 import type Database from "better-sqlite3";
 
-const chief = "chief-of-staff";
+let chief: string;
 const day = 86_400_000;
 const start = Date.UTC(2026, 2, 1);
 let home: string;
 
 beforeEach(async () => {
+  chief = "chief-of-staff";
   home = mkdtempSync(path.join(tmpdir(), "chief-supervision-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -32,6 +34,20 @@ beforeEach(async () => {
   }
   vi.useFakeTimers({ toFake: ["Date"] });
 });
+
+async function formTeams() {
+  await createConfiguredAgent({ id: "south", name: "south", instructions: "Manage checks", openRouterKey: "fixture", teamChief: true });
+  setUnattended(agentDirectory("south"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+  const { fields, policyVersion } = operatingMandate();
+  const terms = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.options[0]]));
+  confirmOperatingMandate({ policyVersion, expectedRevision: 0, confirm: true,
+    terms: { ...terms, manageTeams: true, monthlyUsdCents: 500, openAi: true } });
+  promoteChief({ expectedRevision: 0,
+    first: { managerId: "south", workers: ["alpha", "beta"] },
+    second: { managerId: "north", workers: ["gamma"] },
+  });
+  chief = "south";
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -193,7 +209,8 @@ it.each([{ tighten: true }, { unlike: "role" }, { unlike: "workload" }])("reject
   expect(assess().kind).toBe("insufficient-evidence");
 });
 
-it.each([false, true])("dates a Worker throttle before next-day reconciliation, pending Owner review %s", pending => {
+it.each([false, true])("dates a Worker throttle before next-day reconciliation, pending Owner review %s", async pending => {
+  await formTeams();
   vi.setSystemTime(start);
   const id = randomUUID();
   submitAutomaticAgentMessage(chief, { id, text: "Check the batch", workMode: "files" });
@@ -222,7 +239,9 @@ it.each([false, true])("dates a Worker throttle before next-day reconciliation, 
   expect(assessChiefSupervision({ managerId: "north", periodMs: day }).kind).toBe("insufficient-evidence");
 });
 
-it("does not shrink a four-assignment baseline when its second Worker transfers out", () => {
+it("does not shrink a four-assignment baseline when its second Worker transfers out", async () => {
+  await formTeams();
+  transferWorker({ expected: workerResponsibility("gamma"), managerId: chief });
   const evidence = periods({ extraBaseline: true });
   evidence[3].sample.blockedMs.provider = 100;
   evidence[3].save();
@@ -259,6 +278,7 @@ it("does not diagnose pressure from caller claims without local source records",
 });
 
 it("exposes the diagnosis on the local Chief route only for comparable evidence", async () => {
+  await formTeams();
   assignedBatches();
   const server = createDashboardServer();
   try {
@@ -276,7 +296,8 @@ it("exposes the diagnosis on the local Chief route only for comparable evidence"
   }
 });
 
-it("rejects sparse periods, including a Worker transferred away and back", () => {
+it("rejects sparse periods, including a Worker transferred away and back", async () => {
+  await formTeams();
   assignedBatches();
   expect(assess().kind).toBe("management-pressure");
   expect(assessChiefSupervision({ managerId: chief, periodMs: day / 3 }).kind).toBe("insufficient-evidence");
