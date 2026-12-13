@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { agreementForReply, requireCurrentAgreement } from "./sales-agreement.js";
 import type { ReportOrder } from "./orders.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
+import { supplierReport } from "./skills/supplier-report.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { requireChiefDispatch } from "./operating-mandate.js";
@@ -233,21 +234,19 @@ export function salesDeliveryOrder(id: string, requestedOrderId: unknown) {
   });
 }
 
-export function draftSalesDelivery(id: string, orderId: string, recipient: string, artifact: string, contract?: SupplierContract) {
+function reportText(audit: ReturnType<typeof supplierReport>) {
+  return `${audit.summary}\n\nChanges (CSV)\nImport the SKU column as text to keep leading zeros. A blank price means the item was absent.\n\n${audit.csv}`;
+}
+
+export function draftSalesDelivery(id: string, orderId: string, recipient: string, audit: ReturnType<typeof supplierReport>) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     const order = orderHistory(db, id).find(order => order.orderId === orderId && order.issuedAt !== null);
     if (lead.stage !== "invoiced" || !order || lead.email !== recipient) throw new Error("The delivery does not match the accepted order.");
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Your supplier price-change audit";
-    const changes: { sku: string; beforeCents: number | null; afterCents: number | null }[] = JSON.parse(artifact);
-    const decimal = (cents: number | null) => cents === null ? "" : (cents / 100).toFixed(2);
-    const currency = acceptedCurrency(order).toLowerCase();
-    const csv = [`sku,old_${currency}_unit_price,new_${currency}_unit_price`, ...changes.map(row =>
-      `${row.sku},${decimal(row.beforeCents)},${decimal(row.afterCents)}`)].join("\n");
-    const reference = order.offer === "monitoring" ? `Order ${orderId} · Monitoring month ${order.period} (UTC)` : `Order ${orderId}`;
-    const contractText = contract ? `\nSupplier: ${contract.supplier}\nPrice unit: ${contract.unit}\nCurrency: ${contract.currency}\n` : "";
-    const body = `Thank you for your payment. Here is the verified comparison for the approved supplier price lists. Blank values identify added or missing items. Please review the changes against the original exports.\n\n${reference}${contractText}\n\n${csv}\n\nReply if any input or mapping needs correction.`;
+    const period = order.offer === "monitoring" ? `Monitoring month ${order.period} (UTC)\n` : "";
+    const body = `${period}${reportText(audit)}\n\nReply if any input or mapping needs correction.`;
     const messageId = orderMessageId(db, order, "delivery");
     db.prepare("INSERT OR IGNORE INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'delivery')")
       .run(messageId, id, subject, body, Date.now(), orderId);
@@ -255,7 +254,7 @@ export function draftSalesDelivery(id: string, orderId: string, recipient: strin
   }).immediate());
 }
 
-export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; sourceDigest: string; artifact: string; evidence: string; contract?: SupplierContract }) {
+export function draftSalesCorrection(input: { leadId: string; orderId: string; inputFingerprint: string; sourceDigest: string; artifact: string; before: string; after: string; evidence: string; contract?: SupplierContract }) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, input.leadId);
     const order = orderHistory(db, lead.id).find(row => row.orderId === input.orderId && row.issuedAt !== null);
@@ -275,15 +274,11 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     if (db.prepare(`SELECT 1 FROM sales_messages WHERE orderId=? AND kind='correction' AND state IN ('draft','sending','unconfirmed')`).get(order.orderId)) {
       throw new Error("Review the existing correction message first.");
     }
-    const changes: { sku: string; beforeCents: number | null; afterCents: number | null }[] = JSON.parse(input.artifact);
-    const decimal = (value: number | null) => value === null ? "" : (value / 100).toFixed(2);
-    const currency = acceptedCurrency(order).toLowerCase();
-    const csv = [`sku,old_${currency}_unit_price,new_${currency}_unit_price`, ...changes.map(row =>
-      `${row.sku},${decimal(row.beforeCents)},${decimal(row.afterCents)}`)].join("\n");
+    const audit = supplierReport({ ...input, currency: acceptedCurrency(order), fingerprint: input.inputFingerprint });
     const id = `correction-${digest(JSON.stringify([order.orderId, input.inputFingerprint]))}`;
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Corrected supplier comparison";
-    const body = `Here is the verified correction to order ${order.orderId}. The original report remains in your order history.\n${input.contract ? `Supplier: ${input.contract.supplier}\nPrice unit: ${input.contract.unit}\n` : ""}\n${csv}\n\nPlease review this corrected comparison and confirm whether the requested correction is resolved.`;
+    const body = `Corrected comparison. The original report remains in your order history.\n\n${reportText(audit)}\n\nPlease confirm whether this resolves the requested correction.`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'correction')")
       .run(id, lead.id, subject, body, Date.now(), order.orderId);
     db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?,?)")

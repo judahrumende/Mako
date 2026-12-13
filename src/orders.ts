@@ -5,6 +5,7 @@ import { exactPayment } from "./payment-evidence.js";
 import { requireReportAgreement } from "./sales-agreement.js";
 import { MandateError, requireDispatch } from "./operating-mandate.js";
 import type { Job } from "./state/jobs.js";
+import { supplierReport } from "./skills/supplier-report.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 
 const manualConnectorId = "manual";
@@ -51,6 +52,9 @@ type Progress =
   | { state: "delivered"; jobId: string; connectorId: string; deliveryReceipt: string };
 
 export type ReportOrder = Terms & Progress & { bank: BankDetails; catalog?: CatalogTerms; cardReference?: string };
+export type CatalogExport = {
+  orderId: string; recipient: string; inputFingerprint: string; format?: "json" | "csv" | "printable";
+};
 type PaymentStatus = { state: "paid" | "reversed" | "awaiting"; cardReference?: string };
 
 type OrderRow = Terms & {
@@ -68,9 +72,22 @@ type OrderRow = Terms & {
   maxDirectCostCents: number | null;
   catalogCurrency: CatalogCurrency;
   catalogContract: string | null;
+  catalogBefore: string | null;
+  catalogAfter: string | null;
 };
 
-type SavedOrderRow = Omit<OrderRow, "catalogCurrency" | "catalogContract"> & Partial<Pick<OrderRow, "catalogCurrency" | "catalogContract">>;
+type NewCatalogFields = "catalogCurrency" | "catalogContract" | "catalogBefore" | "catalogAfter";
+type SavedOrderRow = Omit<OrderRow, NewCatalogFields> & Partial<Pick<OrderRow, NewCatalogFields>>;
+
+function auditFor(order: SavedOrderRow, artifact: string) {
+  if (!order.catalogBefore || !order.catalogAfter || !order.catalogFingerprint) {
+    if (order.catalogBefore || order.catalogAfter) throw new Error("Review the incomplete supplier report inputs.");
+    return;
+  }
+  return supplierReport({ orderId: order.id, currency: catalogCurrency(order.catalogCurrency),
+    contract: supplierContract(order.catalogContract ? JSON.parse(order.catalogContract) : undefined),
+    before: order.catalogBefore, after: order.catalogAfter, fingerprint: order.catalogFingerprint, artifact });
+}
 
 function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrder {
   const { id, recipient, amountCents, prompt, invoiceId,
@@ -116,6 +133,14 @@ export function readOrderStore(db: Database.Database, agent: string) {
     return rows.map(order => orderView(order, payment?.(order) ?? { state: "awaiting" }));
   }
   return {
+    deliveredCatalog(input: CatalogExport) {
+      const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(input.orderId);
+      if (!row || row.recipient !== input.recipient || row.catalogFingerprint !== input.inputFingerprint ||
+          !row.artifact || row.artifact !== row.catalogArtifact || project([row])[0].state !== "delivered") return;
+      const audit = auditFor(row, row.artifact);
+      if (input.format === "csv" || input.format === "printable") return audit?.[input.format];
+      return row.artifact;
+    },
     get(id: string) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
       return row ? project([row])[0] : undefined;
@@ -178,6 +203,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       maxDirectCostCents INTEGER,
       catalogCurrency TEXT NOT NULL DEFAULT 'USD' CHECK(catalogCurrency IN ('USD','AUD')),
       catalogContract TEXT,
+      catalogBefore TEXT,
+      catalogAfter TEXT,
       CHECK (jobId IS NULL OR paid = 1),
       CHECK ((connectorId IS NULL) = (artifact IS NULL)),
       CHECK (artifact IS NULL OR jobId IS NOT NULL),
@@ -187,15 +214,17 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(column => column.name === "catalogCurrency")) {
     db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogCurrency TEXT NOT NULL DEFAULT 'USD' CHECK(catalogCurrency IN ('USD','AUD'))");
   }
-  if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(column => column.name === "catalogContract")) {
-    db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogContract TEXT");
+  for (const column of ["catalogContract", "catalogBefore", "catalogAfter"]) {
+    if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(field => field.name === column)) {
+      db.exec(`ALTER TABLE bank_report_orders ADD COLUMN ${column} TEXT`);
+    }
   }
   const find = db.prepare<[string], OrderRow>("SELECT * FROM bank_report_orders WHERE id = ?");
-  const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogArtifact" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
+  const insert = db.prepare<[Omit<OrderRow, "paid" | "jobId" | "connectorId" | "artifact" | "deliveryReceipt">]>(`
     INSERT INTO bank_report_orders (id, recipient, amountCents, prompt, invoiceId, bankName, bankBsb, bankAccount, deliveryKey,
-      catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency, catalogContract)
+      catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency, catalogContract, catalogBefore, catalogAfter)
     VALUES (@id, @recipient, @amountCents, @prompt, @invoiceId, @bankName, @bankBsb, @bankAccount, @deliveryKey,
-      @catalogFingerprint, @catalogArtifact, @maxDirectCostCents, @catalogCurrency, @catalogContract)
+      @catalogFingerprint, @catalogArtifact, @maxDirectCostCents, @catalogCurrency, @catalogContract, @catalogBefore, @catalogAfter)
     ON CONFLICT(id) DO NOTHING
   `);
 
@@ -242,7 +271,11 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     if (order.connectorId !== null && order.connectorId !== connectorId) {
       throw new Error("Delivery must resume with the original connector ID.");
     }
-    if (order.artifact !== null) return order;
+    const audit = order.catalogArtifact === null ? undefined : auditFor(order, order.catalogArtifact);
+    if (order.catalogContract && !audit && order.artifact === null) {
+      throw new Error("Review and resubmit the original approved files before preparing this report.");
+    }
+    if (order.artifact !== null) return { ...order, audit };
     const job = order.jobId ? jobs.get(order.jobId) : undefined;
     if (job?.state !== "succeeded") throw new Error("Only a successful report job can be delivered.");
     const artifact = job.output;
@@ -253,7 +286,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       throw new Error("The successful job must provide a non-empty text report up to 64 KiB.");
     }
     db.prepare("UPDATE bank_report_orders SET connectorId = ?, artifact = ? WHERE id = ?").run(connectorId, artifact, id);
-    return { ...order, connectorId, artifact };
+    return { ...order, connectorId, artifact, audit };
   });
   const prepareWithPayment = (id: string, connectorId: string) =>
     withFinanceDatabase((financeDb, finance) => financeDb.transaction(() => prepareDelivery.immediate(id, connectorId, finance)).immediate());
@@ -297,7 +330,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
         const bank = withFinance(finance => finance.bank());
         if (!bank) throw new Error("Enter your Westpac deposit details before creating invoices.");
         insert.run({ ...terms, bankName: bank.name, bankBsb: bank.bsb, bankAccount: bank.accountNumber,
-          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency: currency, catalogContract });
+          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency: currency, catalogContract,
+          catalogBefore: catalog?.before ?? null, catalogAfter: catalog?.after ?? null });
       }
       const order = requireOrder(terms.id);
       if (order.amountCents !== terms.amountCents ||
@@ -305,6 +339,10 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           order.catalogFingerprint !== catalogFingerprint || order.catalogArtifact !== catalogArtifact ||
           order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract) {
         throw new Error("Report order ID already exists with different terms.");
+      }
+      if (catalog && order.catalogBefore === null && order.catalogAfter === null) {
+        db.prepare(`UPDATE bank_report_orders SET catalogBefore=?, catalogAfter=?
+          WHERE id=? AND catalogBefore IS NULL AND catalogAfter IS NULL`).run(catalog.before, catalog.after, terms.id);
       }
       return orderView(order, paymentState(order));
     },
@@ -339,8 +377,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       const order = prepareWithPayment(id, connectorId);
       if (order.deliveryReceipt !== null) throw new Error("This report was already delivered.");
       if (order.artifact === null) throw new Error("No report artifact is ready for delivery.");
-      return { id, recipient: order.recipient, artifact: order.artifact,
-        ...(order.catalogContract && { contract: supplierContract(JSON.parse(order.catalogContract)) }) };
+      const contract = supplierContract(order.catalogContract ? JSON.parse(order.catalogContract) : undefined);
+      return { id, recipient: order.recipient, artifact: order.artifact, contract, audit: order.audit };
     },
     recordManualDelivery(id: string, receipt: string): ReportOrder {
       const order = requireOrder(id);

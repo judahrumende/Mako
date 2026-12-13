@@ -73,11 +73,11 @@ export function customerRecords(actor: Actor) {
     if (!sent || (sent.kind !== "invoice" && source.state !== "delivered")) unavailable();
     return sent;
   }
-  async function exportReport(file: OrderKey & { inputFingerprint: string }) {
+  async function exportReport(file: OrderKey & { inputFingerprint: string }, format: "json" | "csv" | "printable" = "json") {
     const source = await order(file);
     if (source.state !== "delivered" || file.inputFingerprint !== source.inputFingerprint) unavailable();
     return await orderOperations(chief).deliveredCatalog({
-      orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint,
+      orderId: source.orderId, recipient: source.acceptance.from.toLowerCase(), inputFingerprint: source.inputFingerprint, format,
     }) ?? unavailable();
   }
   async function recordOutcome(key: OrderKey, input: Record<string, unknown>) {

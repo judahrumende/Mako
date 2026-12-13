@@ -102,7 +102,7 @@ it("recovers a pending order and drafts its correction with the original mapped 
   await reopened({ action: "record-outcome", id: lead.id, orderId, requestId: "fixture-correction",
     kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true });
   await expect(reopened(correction)).resolves.toMatchObject({
-    kind: "correction", state: "draft", body: expect.stringContaining("alpha,10.00,12.00"),
+    kind: "correction", state: "draft", body: expect.stringMatching(/1 changed, 0 added, 0 removed, 0 unchanged.*alpha,10.00,12.00,Changed/s),
   });
 });
 
@@ -143,6 +143,43 @@ it("lets the buyer correct a pair that would exceed the report size limit", asyn
   await expect(salesService(invoice)).resolves.toMatchObject({ state: "awaiting_payment" });
 });
 
+it("rejects executable spreadsheet identifiers and keeps supplier labels out of CSV cells", async () => {
+  const { lead, invoice } = buyer("clean");
+  for (const sku of ["=1+1", "@SUM(1)", "-2+1", "+42", "\t=1", " =1", '"=2"']) {
+    await expect(salesService({ ...invoice, after: `sku,unit_price\n${sku},1` })).rejects.toThrow(/SKU/);
+  }
+  expect(salesLead(lead.id).orderHistory).toHaveLength(0);
+  await salesService({ ...invoice, contract: { ...fixtureContract, supplier: "=1+1", unit: "+box" },
+    before: "sku,unit_price\nclean,0.00", after: "sku,unit_price\nclean,0" });
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "clean", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const { audit } = await reports.prepareDelivery(orderId);
+  expect(audit?.csv).toBe("sku,old_usd_unit_price,new_usd_unit_price,status");
+  expect(audit?.summary).toContain("0 changed, 0 added, 0 removed, 1 unchanged");
+});
+
+it("holds a report with missing or altered source evidence before reserving delivery", async () => {
+  const { lead, invoice } = buyer("alpha");
+  await salesService(invoice);
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const db = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+  try {
+    for (const priceList of ['{"alpha":1201}', null]) {
+      db.prepare("UPDATE bank_report_orders SET catalogAfter=? WHERE id=?").run(priceList, orderId);
+      await expect(reports.prepareDelivery(orderId)).rejects.toThrow(/review/i);
+      expect(await reports.show(orderId)).toMatchObject({ state: "queued" });
+    }
+    db.prepare("UPDATE bank_report_orders SET catalogBefore=NULL WHERE id=?").run(orderId);
+  } finally { db.close(); }
+  await expect(salesService({ ...invoice, before: invoice.before + ".00" })).rejects.toThrow(/files/);
+  await salesService(invoice);
+  expect(await reports.list()).toHaveLength(1);
+  expect((await reports.prepareDelivery(orderId)).audit?.csv).toContain("alpha,10.00,12.00,Changed");
+});
+
 it("checks added and removed rows against the approved supplier, currency and unit before invoicing", async () => {
   const { lead, email, invoice } = buyer("alpha");
   const contract = { ...fixtureContract, before: { sku: "code", price: "cost" } };
@@ -167,6 +204,8 @@ it("checks added and removed rows against the approved supplier, currency and un
   expect(salesLead(lead.id).orderHistory).toEqual([]);
   await expect(salesService(request)).resolves.toMatchObject({ state: "awaiting_payment", catalog: { contract } });
   const [order] = salesLead(lead.id).orderHistory;
+  const delivery = { action: "draft-delivery", id: lead.id, orderId: order.orderId };
+  await expect(salesService(delivery)).rejects.toThrow(/payment/);
   vi.resetModules();
   const { salesService: reopened } = await import("../dashboard/sales-service.js");
   await expect(reopened({ ...request, after: request.after.replace("8.00", "8") })).rejects.toThrow(/files/);
@@ -174,10 +213,39 @@ it("checks added and removed rows against the approved supplier, currency and un
   expect(await reports.list()).toHaveLength(1);
   expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
   await reports.settle(order.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
-  await reports.prepareDelivery(order.orderId);
+  const prepared = await reports.prepareDelivery(order.orderId);
+  if (!prepared.audit) throw new Error("Missing customer audit");
+  const { summary, printable, csv } = prepared.audit;
+  expect(summary).toContain("Original items: 3. Updated items: 3.");
+  expect(summary).toContain("1 changed, 1 added, 1 removed, 1 unchanged");
+  expect(printable).toContain("Supplier: Fixture supplier\nPrice unit: each\nCurrency: USD");
+  expect(printable.split("\n\n")[1].split("\n")).toEqual([
+    "SKU | Status | Original | Updated",
+    "001 | Changed | 1.20 | 1.21",
+    "1 | Removed | 9.00 | Absent",
+    "002 | Added | Absent | 0.00",
+    "A | Unchanged | 8.00 | 8.00",
+  ]);
+  expect(printable).not.toMatch(/savings|impact|profit/i);
+  expect(csv.split("\r\n")).toEqual([
+    "sku,old_usd_unit_price,new_usd_unit_price,status",
+    "001,1.20,1.21,Changed",
+    "1,9.00,,Removed",
+    "002,,0.00,Added",
+  ]);
+  const draft = await reopened(delivery);
+  expect(draft).toMatchObject({ state: "draft", body: expect.stringContaining(summary) });
+  expect(draft).toMatchObject({ body: expect.stringContaining(csv) });
+  expect(await reopened(delivery)).toEqual(draft);
   await reports.recordDelivery(order.orderId, "fixture-receipt");
   const records = customerRecords({ kind: "customer", leadId: lead.id, email });
   if (!order.inputFingerprint) throw new Error("Missing approved inputs");
+  const file = { leadId: lead.id, orderId: order.orderId, inputFingerprint: order.inputFingerprint };
+  expect(await records.exportReport(file, "printable")).toEqual(printable);
+  expect(await records.exportReport(file, "csv")).toEqual(csv);
+  await expect(records.exportReport({ ...file, inputFingerprint: "wrong" }, "csv")).rejects.toThrow(/unavailable/);
+  await expect(customerRecords({ kind: "customer", leadId: lead.id, email: "other@example.org" })
+    .exportReport(file, "printable")).rejects.toThrow(/unavailable/);
   expect(JSON.parse(await records.exportReport({ leadId: lead.id, orderId: order.orderId, inputFingerprint: order.inputFingerprint })))
     .toEqual([
       { sku: "001", beforeCents: 120, afterCents: 121 },
@@ -509,6 +577,8 @@ it("exports only the delivered file with its matching source and active payment"
   await expect(customerRecords(b.actor).exportReport(file)).rejects.toThrow("Record unavailable");
   await reports.reverse(a.key.orderId, "Bank reversal");
   await expect(records.exportReport(file)).rejects.toThrow("Record unavailable");
+  await expect(records.exportReport(file, "csv")).rejects.toThrow("Record unavailable");
+  await expect(records.exportReport(file, "printable")).rejects.toThrow("Record unavailable");
 });
 
 it("rejects another buyer's complete order key even with a valid approved outcome", async () => {

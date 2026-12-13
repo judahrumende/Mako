@@ -201,8 +201,8 @@ async function draftCorrection(id: string, input: Record<string, unknown>) {
   }
   const { currency, contract } = order;
   const files = supplierFiles(input);
-  const { fingerprint, artifact } = compareOrderExports(files, currency, contract);
-  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, sourceDigest: files.sourceDigest,
+  const { fingerprint, artifact, before, after } = compareOrderExports(files, currency, contract);
+  return draftSalesCorrection({ leadId: id, orderId, inputFingerprint: fingerprint, artifact, before, after, sourceDigest: files.sourceDigest,
     evidence: salesText(input.evidence, "buyer correction evidence", 1200), contract });
 }
 
@@ -382,7 +382,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       const orderId = salesDeliveryOrder(id, input.orderId);
       await records.order({ leadId: id, orderId });
       const report = await reports.prepareDelivery(orderId);
-      return draftSalesDelivery(id, orderId, report.recipient, report.artifact, report.contract);
+      if (!report.audit) throw new Error("Review the original approved exports before drafting the report.");
+      return draftSalesDelivery(id, orderId, report.recipient, report.audit);
     }
     if (input.action === "record-outcome") {
       const orderId = salesText(input.orderId, "order ID", 64);
