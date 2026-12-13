@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
 import { exactPayment } from "./payment-evidence.js";
-import { requireReportAgreement, requireReportSources } from "./sales-agreement.js";
+import { AgreementReview, requireReportAgreement, requireReportSources } from "./sales-agreement.js";
 import { MandateError, requireDispatch } from "./operating-mandate.js";
 import type { Job } from "./state/jobs.js";
 import { supplierReport } from "./skills/supplier-report.js";
@@ -185,7 +185,7 @@ export function readOrderStore(db: Database.Database, agent: string) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
       if (!row || (state === "delivering" && row.connectorId !== manualConnectorId) || row.recipient !== recipient ||
           !fingerprint || row.catalogFingerprint !== fingerprint ||
-          project([row])[0].state !== state) throw new Error("Review the reserved report and active payment.");
+          project([row])[0].state !== state) throw new AgreementReview("Review the reserved report and active payment.");
       requireReportSources(agent, row);
       return pinnedReport(row);
     },
