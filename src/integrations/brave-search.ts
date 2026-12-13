@@ -4,6 +4,7 @@ import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
+import { connectionEvidence } from "../connection-evidence.js";
 
 type SearchEvidence = {
   result: "accepted" | "rejected" | "rate-limited" | "unavailable";
@@ -147,7 +148,11 @@ export async function connectBraveSearch(lease: SalesLease, candidate: unknown, 
   }
   assertSalesLease(lease);
   const keptPrior = checked.result !== "accepted" && !!prior && prior.key !== key;
-  if (!keptPrior) writeSettings({ ...settings, evidence: checked });
+  if (!keptPrior) {
+    writeSettings({ ...settings, evidence: checked });
+    connectionEvidence("brave", key).record(checked.result === "accepted" ? "verified"
+      : checked.result === "rejected" ? "rejected" : "unavailable");
+  }
   return { attempt: evidenceView(checked), keptPrior };
 }
 
@@ -158,7 +163,7 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   requireMandate("research");
   let results: unknown[];
   try {
-    results = await requestSearch(settings.key, query, 8);
+    results = await observedSearch(settings.key, query, 8);
   } catch (error) {
     assertSalesLease(lease);
     writeSettings({ ...settings, evidence: evidence("sales discovery", error ?? new Error()) });
@@ -167,6 +172,18 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   assertSalesLease(lease);
   writeSettings({ ...settings, evidence: evidence("sales discovery") });
   return results;
+}
+
+async function observedSearch(key: string, query: string, count: number) {
+  const observation = connectionEvidence("brave", key);
+  try {
+    const result = await requestSearch(key, query, count);
+    observation.record("verified");
+    return result;
+  } catch (error) {
+    observation.record(error instanceof SearchRejected && [401, 403, 422].includes(error.status) ? "rejected" : "unavailable");
+    throw error;
+  }
 }
 
 function discoveredSource(raw: unknown): DiscoveredSource[] {
@@ -203,7 +220,7 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   }
   let sources: DiscoveredSource[];
   try {
-    sources = (await requestSearch(settings.key, query, 5)).flatMap(discoveredSource);
+    sources = (await observedSearch(settings.key, query, 5)).flatMap(discoveredSource);
   } catch (error) {
     const detail = evidenceView(evidence("connection check", error ?? new Error())).detail;
     finishResearch(reservation.id, { status: "failed", detail });

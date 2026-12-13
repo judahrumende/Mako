@@ -7,7 +7,8 @@ import { readFinanceDatabase, readFinanceRecords } from "../manual-finance.js";
 import { workerApprovalStatuses } from "../worker-approval.js";
 import { activePayments } from "../payment-evidence.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
-import { executionStatus, JobStore } from "../state/jobs.js";
+import { agentSummaryIndex } from "../state/agent-summary.js";
+import { executionStatus, JobStore, nextExecutionChange } from "../state/jobs.js";
 import { usageToReview } from "../state/provider-usage.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
 import { businessEvents } from "./live-feed.js";
@@ -67,8 +68,8 @@ export function notificationHistory() {
 
 const aud = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", currencyDisplay: "code" });
 
-function agentReviews(agent: string, now: number) {
-  return readAgentSnapshot(agent, (db, config) => {
+const reviewIndex = agentSummaryIndex((agent, now) =>
+  readAgentSnapshot(agent, (db, config) => {
     const jobs = new JobStore(db, false);
     const running = jobs.running();
     const active = running && executionStatus(running, now) === "fresh" ? running : undefined;
@@ -88,9 +89,8 @@ function agentReviews(agent: string, now: number) {
         reviewUrl: `/jobs/${agent}/${encodeURIComponent(job.id)}`,
       });
     }
-    return reviews;
-  });
-}
+    return { value: reviews, expiresAt: running ? nextExecutionChange(running, now) : Infinity };
+  }));
 
 function pendingReviews(history: ReturnType<typeof notificationHistory>, now: number, decisions: ReturnType<typeof workspaceOwnerDecisions>) {
   const notices: (WorkspaceNotification & { resolved?: boolean })[] = [];
@@ -121,8 +121,10 @@ function pendingReviews(history: ReturnType<typeof notificationHistory>, now: nu
       message: `${item.action} · ${item.title}`, reviewUrl: item.href,
     })));
   }
-  for (const agent of agentIds()) {
-    try { reconcile(`agent:${agent}`, agentReviews(agent, now)); }
+  const agents = agentIds();
+  const reviews = reviewIndex(agents, now);
+  for (const agent of agents) {
+    try { reconcile(`agent:${agent}`, reviews(agent)); }
     catch { continue; }
   }
   return notices;

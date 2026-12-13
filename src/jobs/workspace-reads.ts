@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
-import { agentDirectory, agentIds } from "../fleet-paths.js";
-import { loadAgent, stateFile } from "../local-config.js";
-import { JobStore, conversationJobPrefix, executionFreshMs, executionStatus, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
+import { agentIds } from "../fleet-paths.js";
+import { agentSummaryIndex } from "../state/agent-summary.js";
+import { JobStore, conversationJobPrefix, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { jobExecutionEvidence, readEvidence, preserveEvidenceCoverage, type ExecutionJob } from "./job-execution-evidence.js";
@@ -299,14 +299,15 @@ export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
 
 export function workspacePendingProposals(limit = 30, observed?: ReturnType<typeof workerApprovalStatuses>) {
   if (!agentIds({ order: "filesystem" }).includes("chief-of-staff")) return [];
-  const approvals = observed ?? workerApprovalStatuses();
   return readAgent("chief-of-staff", db => {
+    let approvals = observed;
     const rows = db.prepare<[], Pick<JobRow, "id" | "dueAt" | "output">>(`SELECT id, due_at AS dueAt, output FROM agent_jobs
       WHERE state = 'succeeded' AND instr(output, 'worker-proposal') > 0
       ORDER BY due_at DESC, id DESC`);
     const proposals: { id: string; dueAt: number; name: string; needsResolution?: true }[] = [];
     for (const { id, dueAt, output } of rows.iterate()) {
       if (limit >= 0 && proposals.length >= limit) break;
+      approvals ??= workerApprovalStatuses();
       const approval = approvals.get(id);
       if (!workerProposalPending(approval) || !output) continue;
       try {
@@ -386,9 +387,99 @@ export function workspaceChiefEvidence(now = Date.now()): {
 type DispatchState = "manual" | "available" | "paused" | "unknown";
 const utcDayMs = 86_400_000;
 
+function firstActivityDay(checkedAt: number) {
+  return Math.floor(checkedAt / utcDayMs) * utcDayMs - 6 * utcDayMs;
+}
+
+const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
+  readAgentSnapshot(agentId, (db, config) => {
+    const recentSince = firstActivityDay(checkedAt);
+    const agentName = config.name;
+    const jobs = new JobStore(db, false);
+    const pauseReason = jobs.pauseReason();
+    const monetary = approvedModelSpending(config).monetary;
+    const automatic = monetary?.automatic ?? false;
+    const apiBackup = monetary?.provider === "openai";
+    const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
+      error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
+    const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
+      `SELECT ${fields} FROM agent_jobs WHERE ${where} ORDER BY ${order} LIMIT ${limit}`,
+    ).all();
+    const reader = jobExecutionEvidence(db, agentId, checkedAt);
+    const present = (row: WorkRow) => ({
+      id: row.id, state: row.state, dueAt: row.dueAt, title: row.title, agentId, agentName,
+      conversationId: messageForJob(db, row.id)?.conversationId,
+      ...reader.summary(row),
+    });
+    const counts = db.prepare<[], { state: JobState; count: number; scheduled: number; recent: number; undated: number; future: number | null }>(`
+      SELECT state, COUNT(*) AS count,
+        MIN(CASE WHEN finishedAt > ${checkedAt} THEN finishedAt END) AS future,
+        SUM(CASE WHEN dueAt > ${checkedAt} THEN 1 ELSE 0 END) AS scheduled,
+        SUM(CASE WHEN finishedAt >= ${recentSince} AND finishedAt <= ${checkedAt} THEN 1 ELSE 0 END) AS recent,
+        SUM(CASE WHEN finishedAt IS NULL THEN 1 ELSE 0 END) AS undated
+      FROM (SELECT due_at AS dueAt, state, ${jobEvidenceFields(db)} FROM agent_jobs) GROUP BY state`).all();
+    const days = db.prepare<[number, number], { day: string; completed: number; failed: number }>(`
+      SELECT date(finishedAt/1000,'unixepoch') AS day,
+        SUM(state='succeeded') AS completed, SUM(state='failed') AS failed
+      FROM (SELECT state, ${jobEvidenceFields(db)} FROM agent_jobs)
+      WHERE state IN ('succeeded','failed') AND finishedAt>=? AND finishedAt<=? GROUP BY day
+    `).all(recentSince, checkedAt);
+    const waiting = unlinkedConversationMessages(db, agentId, { limit: 20 });
+    const pending = waiting.map(message => ({
+      id: conversationJobId(agentId, message.id), title: message.text.slice(0, 96), dueAt: message.createdAt,
+      state: "queued" as const, agentId, agentName, conversationId: message.conversationId,
+      ...unlinkedTurnEvidence(message, checkedAt),
+    }));
+    const claims = read(`state='running' OR (state='queued' AND due_at<=${checkedAt})`,
+      "CASE WHEN state='running' THEN 0 ELSE 1 END,dueAt ASC,id", 30);
+    const active = [...claims.map(present), ...pending];
+    const running = active.filter(row => row.state === "running");
+    const freshJob = running.find(row => row.fresh);
+    const claim = claims.find(row => row.id === freshJob?.id);
+    const working = freshJob && claim
+      ? [{ ...freshJob, avatar: config.avatar ?? config.chiefProfile?.avatar,
+          expiresAt: executionFreshUntil(claim) }] : [];
+    const usageReviewCount = hasTable(db, "provider_usage") ? usageToReview(db, freshJob).length : 0;
+    const recent = read("state IN ('succeeded','failed')", "finishedAt IS NULL, finishedAt DESC, dueAt DESC, id DESC", 8).map(present);
+    const review = read("state='needs_review'", "dueAt ASC,id", 30).map(present);
+    const scheduled = read(`state='queued' AND due_at>${checkedAt}`, "dueAt ASC,id", 30).map(present);
+    const schedules = jobs.eligibleSchedules();
+    const upcoming = [
+      scheduled[0]?.dueAt, schedules.find(row => row.dueAt > checkedAt)?.dueAt,
+    ].filter((at): at is number => at !== undefined);
+    const nextJob = jobs.next();
+    const next = [
+      ...(nextJob ? [{ kind: "job" as const, id: nextJob.id, title: visibleJobPrompt(db, nextJob).slice(0, 96), dueAt: nextJob.dueAt }] : []),
+      ...pending.slice(0, 1).map(row => ({ kind: "job" as const, id: row.id, title: row.title, dueAt: row.dueAt })),
+      ...schedules.slice(0, 1).map(row => ({ kind: "schedule" as const, id: row.id, title: row.prompt.slice(0, 96), dueAt: row.dueAt })),
+    ];
+    const byState = (state: JobState) => counts.find(row => row.state === state);
+    const queued = byState("queued");
+    const completed = byState("succeeded");
+    const failed = byState("failed");
+    const pendingCount = countUndispatchedConversationMessages(db, agentId);
+    const runningCount = running.filter(row => row.fresh).length;
+    const unconfirmed = (byState("running")?.count ?? 0) - runningCount;
+    let expiresAt = Math.min(recentSince + 7 * utcDayMs, ...upcoming, completed?.future ?? Infinity, failed?.future ?? Infinity);
+    for (const row of claims) expiresAt = Math.min(expiresAt, nextExecutionChange(row, checkedAt));
+    // After clock rollback an earlier pending attempt can become current before the latest event.
+    if (running.some(row => row.lastEventAt !== null && row.lastEventAt > checkedAt)) expiresAt = checkedAt;
+    const totals = {
+      running: runningCount, unconfirmed,
+      queued: (queued?.count ?? 0) - (queued?.scheduled ?? 0) + pendingCount,
+      scheduled: (queued?.scheduled ?? 0) + schedules.length,
+      completed: completed?.recent ?? 0, failed: failed?.recent ?? 0,
+      undated: (completed?.undated ?? 0) + (failed?.undated ?? 0), review: (byState("needs_review")?.count ?? 0) + usageReviewCount,
+    };
+    return { expiresAt, value: {
+      agentName, pauseReason, automatic, apiBackup, working, upcoming, active, recent,
+      review, scheduled, next, days, usageReviewCount, counts: totals,
+    } };
+  }));
+
 export function workspaceActivity(at?: number) {
   const checkedAt = at ?? Date.now();
-  const recentSince = Math.floor(checkedAt / utcDayMs) * utcDayMs - 6 * utcDayMs;
+  const recentSince = firstActivityDay(checkedAt);
   const daily = Array.from({ length: 7 }, (_, index) => ({
     day: new Date(recentSince + index * utcDayMs).toISOString().slice(0, 10), completed: 0, failed: 0,
   }));
@@ -400,98 +491,31 @@ export function workspaceActivity(at?: number) {
   const summary = { running: 0, queued: 0, scheduled: 0, completed: 0, failed: 0, review: 0,
     unconfirmed: 0, undated: 0, recentSince, complete: true, historyComplete: true,
     daily: daily as typeof daily | null };
-  const agents = agentIds({ order: "filesystem" }).flatMap(agentId => {
+  const ids = agentIds({ order: "filesystem" });
+  const activity = activityIndex(ids, checkedAt);
+  let connected: boolean | undefined;
+  const agents = ids.flatMap(agentId => {
     try {
-      return readAgent(agentId, (db, agentName) => {
-        const jobs = new JobStore(db, false);
-        const config = loadAgent(agentDirectory(agentId));
-        const pauseReason = jobs.pauseReason();
-        const monetary = approvedModelSpending(config).monetary;
-        const automatic = monetary?.automatic ?? false;
-        const apiBackup = monetary?.provider === "openai";
-        const backupNeeded = automatic && apiBackup && !openAiStatus().connected;
-        const observed = automatic && supervisor.fresh && supervisor.automatic ? supervisor
-          : automatic && apiBackup ? dashboard : undefined;
-        const dispatcherState: DispatchState = paused || pauseReason || backupNeeded ? "paused"
-          : observed?.fresh && observed.automatic ? "available"
-          : !automatic || (dashboard.fresh && (!dashboard.automatic || !apiBackup)) ? "manual" : "unknown";
-        const chatBlocked = paused || !!pauseReason || jobs.reviews().length > 0;
-        const chatAvailable = !chatBlocked && dashboard.fresh && dashboard.chat;
-        const dispatcher = { agentId, agentName, state: dispatcherState, lastObservedAt: observed?.lastObservedAt ?? null,
-          pauseReason: pauseReason ?? (backupNeeded ? "Connect the capped OpenAI API backup in Settings." : null), pauseScope: paused ? "fleet" : pauseReason || backupNeeded ? "agent" : null,
-          chatAvailable };
-        const prefix = conversationJobPrefix(agentId);
-        const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
-          error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
-        const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
-          `SELECT ${fields} FROM agent_jobs WHERE ${where} ORDER BY ${order} LIMIT ${limit}`,
-        ).all();
-        const reader = jobExecutionEvidence(db, agentId, checkedAt);
-        const present = (row: WorkRow) => ({
-          id: row.id, state: row.state, dueAt: row.dueAt, title: row.title, agentId, agentName,
-          conversationId: messageForJob(db, row.id)?.conversationId,
-          ...reader.summary(row),
-        });
-        const counts = db.prepare<[], { state: JobState; count: number; scheduled: number; recent: number; undated: number }>(`
-          SELECT state, COUNT(*) AS count,
-            SUM(CASE WHEN dueAt > ${checkedAt} THEN 1 ELSE 0 END) AS scheduled,
-            SUM(CASE WHEN finishedAt >= ${recentSince} AND finishedAt <= ${checkedAt} THEN 1 ELSE 0 END) AS recent,
-            SUM(CASE WHEN finishedAt IS NULL THEN 1 ELSE 0 END) AS undated
-          FROM (SELECT due_at AS dueAt, state, ${jobEvidenceFields(db)} FROM agent_jobs) GROUP BY state`).all();
-        const days = db.prepare<[number, number], { day: string; completed: number; failed: number }>(`
-          SELECT date(finishedAt/1000,'unixepoch') AS day,
-            SUM(state='succeeded') AS completed, SUM(state='failed') AS failed
-          FROM (SELECT state, ${jobEvidenceFields(db)} FROM agent_jobs)
-          WHERE state IN ('succeeded','failed') AND finishedAt>=? AND finishedAt<=? GROUP BY day
-        `).all(recentSince, checkedAt);
-        const waiting = unlinkedConversationMessages(db, agentId, { limit: 20 });
-        const pending = waiting.map(message => ({
-          id: conversationJobId(agentId, message.id), title: message.text.slice(0, 96), dueAt: message.createdAt,
-          state: "queued" as const, agentId, agentName, conversationId: message.conversationId,
-          ...unlinkedTurnEvidence(message, checkedAt),
-        }));
-        const claims = read(`state='running' OR (state='queued' AND due_at<=${checkedAt})`,
-          "CASE WHEN state='running' THEN 0 ELSE 1 END,dueAt ASC,id", 30);
-        const active = [...claims.map(present), ...pending];
-        const running = active.filter(row => row.state === "running");
-        const freshJob = running.find(row => row.fresh);
-        const claim = claims.find(row => row.id === freshJob?.id);
-        const working = dispatcherState !== "paused" && freshJob && claim?.leaseUntil != null && freshJob.lastObservedAt != null
-          ? [{ ...freshJob, avatar: config.avatar ?? config.chiefProfile?.avatar,
-              expiresAt: Math.min(claim.leaseUntil, freshJob.lastObservedAt + executionFreshMs) }] : [];
-        const usageReviewCount = hasTable(db, "provider_usage") ? usageToReview(db, freshJob).length : 0;
-        const recent = read("state IN ('succeeded','failed')", "finishedAt IS NULL, finishedAt DESC, dueAt DESC, id DESC", 8).map(present);
-        const review = read("state='needs_review'", "dueAt ASC,id", 30).map(present);
-        const scheduled = read(`state='queued' AND due_at>${checkedAt}`, "dueAt ASC,id", 30).map(present);
-        const schedules = jobs.eligibleSchedules();
-        const upcoming = dispatcherState === "paused" ? [] : [
-          scheduled[0]?.dueAt, schedules.find(row => row.dueAt > checkedAt)?.dueAt,
-        ].filter((at): at is number => at !== undefined);
-        const nextJob = jobs.next();
-        const next = [
-          ...(nextJob ? [{ kind: "job" as const, id: nextJob.id, title: visibleJobPrompt(db, nextJob).slice(0, 96), dueAt: nextJob.dueAt }] : []),
-          ...pending.slice(0, 1).map(row => ({ kind: "job" as const, id: row.id, title: row.title, dueAt: row.dueAt })),
-          ...schedules.slice(0, 1).map(row => ({ kind: "schedule" as const, id: row.id, title: row.prompt.slice(0, 96), dueAt: row.dueAt })),
-        ].map(row => ({ ...row, agentId, agentName,
-          dispatcherState: row.kind === "job" && row.id.startsWith(prefix)
-            ? chatBlocked ? "paused" as const : chatAvailable ? "available" as const : "unknown" as const
-            : dispatcherState }));
-        const byState = (state: JobState) => counts.find(row => row.state === state);
-        const queued = byState("queued");
-        const completed = byState("succeeded");
-        const failed = byState("failed");
-        const pendingCount = countUndispatchedConversationMessages(db, agentId);
-        const runningCount = running.filter(row => row.fresh).length;
-        const unconfirmed = (byState("running")?.count ?? 0) - runningCount;
-        const nextScheduledAt = upcoming.length ? Math.min(...upcoming) : null;
-        return { dispatcher: { ...dispatcher, unconfirmed, nextScheduledAt }, working, upcoming, active, recent, review, scheduled, next, days, usageReviewCount, counts: {
-          running: runningCount, unconfirmed,
-          queued: (queued?.count ?? 0) - (queued?.scheduled ?? 0) + pendingCount,
-          scheduled: (queued?.scheduled ?? 0) + schedules.length,
-          completed: completed?.recent ?? 0, failed: failed?.recent ?? 0,
-          undated: (completed?.undated ?? 0) + (failed?.undated ?? 0), review: (byState("needs_review")?.count ?? 0) + usageReviewCount,
-        } };
-      });
+      const row = activity(agentId);
+      const { automatic, apiBackup, pauseReason, agentName } = row;
+      const backupNeeded = automatic && apiBackup && !(connected ??= openAiStatus().connected);
+      const observed = automatic && supervisor.fresh && supervisor.automatic ? supervisor
+        : automatic && apiBackup ? dashboard : undefined;
+      const state: DispatchState = paused || pauseReason || backupNeeded ? "paused"
+        : observed?.fresh && observed.automatic ? "available"
+        : !automatic || (dashboard.fresh && (!dashboard.automatic || !apiBackup)) ? "manual" : "unknown";
+      const chatBlocked = paused || !!pauseReason || row.review.length > 0;
+      const chatAvailable = !chatBlocked && dashboard.fresh && dashboard.chat;
+      const upcoming = state === "paused" ? [] : row.upcoming;
+      const dispatcher = { agentId, agentName, state, lastObservedAt: observed?.lastObservedAt ?? null,
+        pauseReason: pauseReason ?? (backupNeeded ? "Connect the capped OpenAI API backup in Settings." : null),
+        pauseScope: paused ? "fleet" : pauseReason || backupNeeded ? "agent" : null,
+        chatAvailable, unconfirmed: row.counts.unconfirmed, nextScheduledAt: upcoming.length ? Math.min(...upcoming) : null };
+      const next = row.next.map(job => ({ ...job, agentId, agentName,
+        dispatcherState: job.kind === "job" && job.id.startsWith(conversationJobPrefix(agentId))
+          ? chatBlocked ? "paused" as const : chatAvailable ? "available" as const : "unknown" as const
+          : state }));
+      return { ...row, dispatcher, upcoming, next, working: state === "paused" ? [] : row.working };
     } catch {
       partial.push(agentId);
       return [];
@@ -522,15 +546,16 @@ export function workspaceActivity(at?: number) {
     reason: paused ? "Fleet automation is paused." : state === "unknown" ? "Dispatcher status unknown."
       : state === "manual" ? "Explicit job launch required."
       : state === "paused" ? agentDispatchers.find(row => row.pauseReason)?.pauseReason ?? undefined : undefined };
+  const present = <T extends { checkedAt: number }>(row: T) => structuredClone({ ...row, checkedAt });
   return { checkedAt, summary, dispatcher, partial,
-    working: agents.flatMap(row => row.working).sort((a, b) => a.agentId.localeCompare(b.agentId)),
+    working: agents.flatMap(row => row.working).sort((a, b) => a.agentId.localeCompare(b.agentId)).map(present),
     nextScheduledAt: partial.length ? null : agents.flatMap(row => row.upcoming).sort((a, b) => a - b)[0] ?? null,
     chargeReviews: agents.filter(row => row.usageReviewCount > 0).map(row => ({
       agentId: row.dispatcher.agentId, agentName: row.dispatcher.agentName, count: row.usageReviewCount })),
     next: agents.flatMap(row => row.next).sort((a, b) => a.dueAt - b.dueAt)[0] ?? null,
-    active: agents.flatMap(row => row.active).sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || a.dueAt - b.dueAt).slice(0, 30),
-    recent: agents.flatMap(row => row.recent).sort((a, b) => (b.finishedAt ?? -1) - (a.finishedAt ?? -1) || b.dueAt - a.dueAt).slice(0, 8),
-    reviews: agents.flatMap(row => row.review).slice(0, 30),
-    scheduled: agents.flatMap(row => row.scheduled).sort((a, b) => a.dueAt - b.dueAt).slice(0, 30),
+    active: agents.flatMap(row => row.active).sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || a.dueAt - b.dueAt).slice(0, 30).map(present),
+    recent: agents.flatMap(row => row.recent).sort((a, b) => (b.finishedAt ?? -1) - (a.finishedAt ?? -1) || b.dueAt - a.dueAt).slice(0, 8).map(present),
+    reviews: agents.flatMap(row => row.review).slice(0, 30).map(present),
+    scheduled: agents.flatMap(row => row.scheduled).sort((a, b) => a.dueAt - b.dueAt).slice(0, 30).map(present),
   };
 }
