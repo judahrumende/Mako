@@ -40,6 +40,10 @@ function writeSaved(state) {
   }
 }
 
+export function pinnedAgents() {
+  return new Set(readSaved().agents);
+}
+
 export function pinControl(kind, key, name, current = readSaved()[kind].includes(key)) {
   const label = `${current ? "Unpin" : "Pin"} ${name}`;
   const control = button("", () => {
@@ -297,7 +301,7 @@ export function initializeSidebar(sidebar) {
     const refs = [...new Set([currentJob, ...saved.pinned, ...saved.recent.map(item => item.id)].filter(Boolean))].slice(0, 25);
     const params = new URLSearchParams(refs.map(ref => ["ref", ref]));
     const result = await Promise.allSettled([
-      get("/api/agents"),
+      get(agentWorkspace ? "/api/agents?roster=" : "/api/agents"),
       get("/api/jobs?group=review"),
       get("/api/purchase-notifications"),
       get("/api/inbox/proposals"),
@@ -358,7 +362,7 @@ export function initializeSidebar(sidebar) {
       navigationStatus = "Checking agent…";
       renderSearch();
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
-      const fleet = await get("/api/agents", { signal }).catch(() => null);
+      const fleet = await get(agentWorkspace ? "/api/agents?roster=" : "/api/agents", { signal }).catch(() => null);
       if (!search.open || request.signal.aborted) return;
       if (!fleet?.agents.some(agent => agent.id === agentId)) {
         navigationStatus = fleet ? "This agent is no longer available." : "Couldn’t check this agent. Try again.";

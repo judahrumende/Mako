@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -24,6 +24,7 @@ import { delegationTools } from "../agent/delegation-tools.js";
 import { liveFeed } from "../dashboard/live-feed.js";
 import { chiefConversation, chiefConversations } from "../dashboard/chief-service.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { getAgentRoster, getFleetOverview } from "../dashboard/agent-service.js";
 import Database from "better-sqlite3";
 import * as teams from "../team-ownership.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
@@ -89,6 +90,45 @@ function fundChiefs() {
   }
 }
 
+it("recovers sidebar attention after a temporary managed key read failure without changing the file", async () => {
+  vi.stubEnv("ARCHIPELAGO_KEY_ALPHA", undefined);
+  vi.stubEnv("ARCHIPELAGO_SECRETS_DIR", undefined);
+  const key = path.join(agentDirectory("alpha"), "credentials/openrouter.key");
+  const open = fs.openSync;
+  let unavailable = true;
+  let reads = 0;
+  const files = vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
+    if (file === key) {
+      reads++;
+      if (unavailable) throw Object.assign(new Error("private read failure"), { code: "EIO" });
+    }
+    return open(file, flags, mode);
+  });
+  const worker = async (selected = "") => {
+    const roster = await getAgentRoster(selected);
+    expect(JSON.stringify(roster)).not.toMatch(/fixture-alpha|private read failure|openrouter\.key/);
+    return roster.agents.find(agent => agent.id === "alpha");
+  };
+  try {
+    const partial = { state: "unavailable", needsKey: false, attentionCount: 0 };
+    expect(await worker()).toMatchObject({ role: "worker", managerId: chief, ...partial });
+    expect(await worker("alpha")).toMatchObject(partial);
+    expect((await getFleetOverview()).agents.find(agent => agent.id === "alpha")).toMatchObject(partial);
+    unavailable = false;
+    reads = 0;
+    expect(await worker()).toMatchObject({ state: "idle", needsKey: false, attentionCount: 0 });
+    expect(reads).toBe(1);
+    expect(await worker()).toMatchObject({ state: "idle", needsKey: false, attentionCount: 0 });
+    expect(reads).toBe(1);
+    fs.renameSync(key, `${key}.old`);
+    expect(await worker()).toMatchObject({ needsKey: true, attentionCount: 1 });
+    fs.writeFileSync(key, "fixture-alpha-replacement", { mode: 0o600 });
+    expect(await worker()).toMatchObject({ needsKey: false, attentionCount: 0 });
+  } finally {
+    files.mockRestore();
+  }
+});
+
 it("requires an authorized, funded split on the Owner route and preserves the pinned conversation", async () => {
   await addSecondWorker();
   const server = createDashboardServer();
@@ -102,6 +142,11 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     });
     command(chief, () => {});
     const pinned = chiefConversations().conversations[0].id;
+    const roster = async () => (await fetch(`${origin}/api/agents?roster=alpha`)).json();
+    expect(await roster()).toMatchObject({ agents: expect.arrayContaining([
+      expect.objectContaining({ id: "alpha", role: "worker", managerId: chief }),
+      expect.objectContaining({ id: "north", role: "chief" }),
+    ]) });
     expect(await (await fetch(`${origin}/api/chief/promotion`)).json()).toMatchObject({ revision: 0 });
     expect((await post()).status).toBe(403);
     mandate(500, false);
@@ -121,11 +166,24 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     const promotion = await result.json();
     expect(promotion).toMatchObject({ principalId: chief, firstChief: "north", secondChief: "south" });
     expect(await (await post()).json()).toEqual(promotion);
+    expect(await roster()).toMatchObject({ agents: expect.arrayContaining([
+      expect.objectContaining({ id: chief, role: "principal" }),
+      expect.objectContaining({ id: "alpha", managerId: "north" }),
+      expect.objectContaining({ id: "beta", managerId: "south" }),
+    ]) });
     expect(await (await fetch(`${origin}/api/chief/conversations`)).json()).toMatchObject({
       promotion, conversations: [{ id: pinned }],
     });
     expect(await (await fetch(`${origin}/api/chief/conversations/${pinned}`)).json()).toMatchObject({
       messages: [{ text: "Draft a checklist." }],
+    });
+    teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+    expect(await roster()).toMatchObject({
+      teamChiefs: ["north", "south"],
+      agents: expect.arrayContaining([
+        expect.objectContaining({ id: chief, originalChat: pinned }),
+        expect.objectContaining({ id: "alpha", managerId: "south" }),
+      ]),
     });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
