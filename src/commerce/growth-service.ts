@@ -289,7 +289,7 @@ export function growthWorkerActive(agentId: string) {
       order && finance.exactPayment({ agent: chief, reference: order.invoiceId, amountCents: order.amountCents }, now);
     return worker.closedAt === null && Boolean(funded) &&
       !accounting.accepted(now).some(sale => sale.reference === worker.reference) &&
-      (worker.amountCents === 0 ? worker.actualCents === 0 : worker.actualCents < worker.amountCents);
+      accounting.workerHasAllowance(worker);
   });
 }
 

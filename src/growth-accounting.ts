@@ -291,6 +291,13 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
   }
   return {
     ...reads,
+    workerHasAllowance(worker: WorkerCommitment) {
+      const peak = db.prepare<[string], { cents: number | null }>(`
+        SELECT MAX(MAX(totalCents, totalCents - deltaCents)) AS cents
+        FROM worker_cost_adjustments WHERE jobId=?`).get(worker.jobId);
+      const spent = Math.max(worker.actualCents, peak?.cents ?? 0);
+      return worker.amountCents === 0 ? spent === 0 : spent < worker.amountCents;
+    },
     workerCommitmentHistory: () => db.prepare<[], WorkerCommitment & { releasedAt: number | null }>(`
       SELECT jobId,agentId,reference,amountCents,actualCents,evidence,closedAt,NULL AS releasedAt FROM growth_worker_commitments
       UNION ALL
