@@ -319,6 +319,7 @@ export async function recoverBusinessKey(key: string, execution: Execution, auth
   } catch {
     throw new Error("Could not verify the original inbox log. Check the Composio project key.");
   }
+  authorize();
   privateWrite(storage, JSON.stringify(replacement));
 }
 
