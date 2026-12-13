@@ -377,6 +377,13 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "card-checkout") return linkCardCheckout(input);
     if (input.action === "send") return sendApprovedDraft(input, lease);
     const id = salesText(input.id, "lead ID", 80);
+    if (input.action === "export-report") {
+      const { format } = input;
+      if (format !== "printable" && format !== "csv" && format !== "json") throw new Error("Choose a report format.");
+      const orderId = salesText(input.orderId, "order ID", 64);
+      const inputFingerprint = salesText(input.inputFingerprint, "approved inputs", 64);
+      return { content: await records.exportReport({ leadId: id, orderId, inputFingerprint }, format) };
+    }
     if (input.action === "preview-retention") return previewRetention(id);
     if (input.action === "remove-records") return removeSalesRecords(lease, id, input);
     if (input.action === "qualify") {
@@ -410,7 +417,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       await records.order({ leadId: id, orderId });
       const report = await reports.prepareDelivery(orderId);
       if (!report.audit) throw new Error("Review the original approved exports before drafting the report.");
-      return draftSalesDelivery(id, orderId, report.recipient, report.audit);
+      return draftSalesDelivery(id, orderId, report.recipient, report.audit, report.artifact);
     }
     if (input.action === "record-outcome") {
       const orderId = salesText(input.orderId, "order ID", 64);

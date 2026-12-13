@@ -39,7 +39,7 @@ function connector(): ReportDelivery | undefined {
       const response = await onlineFetch(url, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
-        body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact }),
+        body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact, audit: input.audit }),
       });
       if (!response.ok) {
         await response.body?.cancel();

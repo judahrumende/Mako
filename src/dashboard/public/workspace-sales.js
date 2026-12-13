@@ -1,4 +1,5 @@
 import { aud, el, get, link, localTime, primary, supplierUploads } from "./workspace-ui.js";
+import { downloadJob, reportFormats } from "./job-export.js";
 import { action as button, allocation, card, disclosure, field as inputField, grow, meta, metric, row as inline, status } from "./workspace-library.js";
 import { braveConnectionPanel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
@@ -750,6 +751,14 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
       }
       if (report?.state === "delivered") {
+        if (accepted.inputFingerprint) {
+          row.append(el("p", "ws-meta", "Original report. Import the CSV’s SKU column as text to keep leading zeros."));
+          for (const { label, format, extension, type } of reportFormats) {
+            row.append(button(label, event => perform(event.currentTarget, () => post({
+              action: "export-report", id: lead.id, orderId: accepted.orderId, inputFingerprint: accepted.inputFingerprint, format,
+            }), (_, { content }) => downloadJob(content, `${accepted.orderId}.${extension}`, type)), "quiet"));
+          }
+        }
         const latestCorrection = outcomes.filter(item => item.orderId === accepted.orderId &&
           ["correction", "resolved"].includes(item.kind)).at(-1);
         if (latestCorrection?.kind === "correction") row.append(disclosure("Prepare verified correction",

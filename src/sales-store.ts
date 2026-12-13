@@ -19,6 +19,7 @@ export type Lead = {
 };
 type MessageFields = {
   id: string; leadId: string; subject: string; body: string; state: SalesMessageState;
+  reportDigest: string | null;
   createdAt: number; sentAt: number | null; providerId: string | null; threadId: string | null;
   account: string | null; replyId: string | null;
   paymentRoute: "bank" | "card" | null;
@@ -48,6 +49,7 @@ export type SalesOutcome = {
 };
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+export const maxOutgoingText = 90_000;
 export const salesOffer = {
   amountAud: "299.00",
   amountCents: 29_900,
@@ -308,6 +310,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
             ORDER BY recordedAt, rowid LIMIT 1)`);
       }
       const columns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_messages)").all();
+      if (!columns.some(column => column.name === "reportDigest")) db.exec("ALTER TABLE sales_messages ADD COLUMN reportDigest TEXT");
       if (!db.prepare<[], { name: string }>("PRAGMA table_info(sales_search_runs)").all().some(column => column.name === "startedAt")) {
         db.exec("ALTER TABLE sales_search_runs ADD COLUMN startedAt INTEGER");
       }

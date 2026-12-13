@@ -274,8 +274,8 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText(replyText, { exact: true }).waitFor();
     await page.getByText("Customer accepted the offer", { exact: true }).click();
-    const before = { name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,10.00") };
-    const after = { name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,12.50") };
+    const before = { name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,10.00\nXYZ,5") };
+    const after = { name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("sku,unit_price\nABC,12.50\nXYZ,5") };
     await page.getByLabel("Old price list").setInputFiles({ ...before, name: "old.xlsx" });
     await page.getByLabel("New price list").setInputFiles(after);
     await page.getByLabel("Supplier", { exact: true }).fill("Fixture supplier");
@@ -352,7 +352,22 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     });
     expect(await settled.json()).toMatchObject({ state: "queued", jobId: invoice.invoiceId });
     const delivered = await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id });
-    expect(JSON.parse((await delivered.json()).artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
+    const { artifact, audit } = await delivered.json();
+    expect(JSON.parse(artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
+    const finance = await browser.newPage({ viewport: { width: 390, height: 800 }, reducedMotion: "reduce" });
+    await finance.goto(`${origin}/finance?tab=invoices&agent=chief-of-staff&invoice=${invoice.invoiceId}`);
+    await finance.getByRole("button", { name: "Prepare report for delivery" }).click();
+    await finance.getByText(/XYZ \| Unchanged \| 5.00 \| 5.00/).waitFor({ timeout: 3000 });
+    async function checkDownloads(view: typeof page) {
+      for (const [label, content] of [["Printable report", audit.printable], ["Changes CSV", audit.csv], ["Report JSON", artifact]]) {
+        const download = view.waitForEvent("download", { timeout: 5000 });
+        await view.getByRole("button", { name: label }).press("Enter");
+        expect(fs.readFileSync(await (await download).path(), "utf8")).toBe(content);
+      }
+      expect(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+    await checkDownloads(finance);
+    await finance.close();
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByRole("button", { name: "Prepare verified report email" }).click();
     await page.getByText(/ABC,10.00,12.50/).waitFor();
@@ -381,6 +396,11 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
     expect(sends).toBe(3);
     expect(sentBodies[2]).toContain("ABC,10.00,12.50");
+    expect(sentBodies[2]).toContain("XYZ | Unchanged | 5.00 | 5.00");
+    expect(sentBodies[2]).toContain(artifact);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await checkDownloads(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);
     const secondLead = await (await post("/api/sales", { action: "add-lead", organization: "Second distributor",
       sourceUrl: "https://example.org/", evidence: "Fixture referral." })).json();

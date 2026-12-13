@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
+import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { work } from "../agent/worker.js";
 import { withFinance } from "../manual-finance.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -56,6 +56,97 @@ function buyer(name: string, quote = true) {
     before: `sku,unit_price\n${name},10`, after: `sku,unit_price\n${name},12` } };
 }
 
+async function sendReport(leadId: string, kind: "correction" | "delivery") {
+  const { messages } = salesLead(leadId);
+  const draft = messages.find(message => message.kind === kind);
+  if (!draft) throw new Error("Missing report draft");
+  const quote = messages[0];
+  const bodies: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.includes("/messages/send")) {
+      const mime = Buffer.from(JSON.parse(String(init.body)).raw, "base64url").toString();
+      expect(mime).toContain("To: alpha@example.org\r\n");
+      bodies.push(Buffer.from(mime.split("\r\n\r\n")[1], "base64").toString());
+      return Response.json({ id: "sent-report", threadId: "thread-alpha" });
+    }
+    return Response.json({ id: "thread-alpha", messages: [{ id: "original", internalDate: String(quote.sentAt), payload: {
+      mimeType: "text/plain", headers: [{ name: "From", value: "sales@example.net" }, { name: "Message-ID", value: "<quote@example.net>" }],
+      body: { data: Buffer.from(quote.body).toString("base64url") },
+    } }] });
+  });
+  try {
+    await salesService({ action: "send", id: draft.id, approved: true });
+    expect(bodies).toEqual([draft.body.replace(/\r?\n/g, "\r\n")]);
+    return bodies[0];
+  } finally { vi.unstubAllGlobals(); }
+}
+
+it("rejects an altered report before contacting the mailbox", async () => {
+  const { key } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await salesService({ action: "draft-delivery", id: key.leadId, orderId: key.orderId });
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.prepare("UPDATE sales_messages SET body=replace(body,'12.00','99.00') WHERE kind='delivery'").run();
+  } finally { db.close(); }
+  const draft = salesLead(key.leadId).messages.find(message => message.kind === "delivery");
+  const requests = vi.fn().mockRejectedValue(new Error("Unexpected mailbox request"));
+  vi.stubGlobal("fetch", requests);
+  try {
+    await expect(salesService({ action: "send", id: draft?.id, approved: true })).rejects.toThrow(/verified report/);
+    expect(requests).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("keeps the full manual report when the combined formats exceed the email limit", async () => {
+  const { lead, invoice } = buyer("alpha");
+  const prices = (price: number) => "sku,unit_price\n" + Array.from({ length: 950 }, (_, index) => `SKU${index},${price}`).join("\n");
+  await salesService({ ...invoice, before: prices(10), after: prices(12) });
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await expect(salesService({ action: "draft-delivery", id: lead.id, orderId })).rejects.toThrow(/email limit/);
+  expect(salesLead(lead.id).messages.some(message => message.kind === "delivery")).toBe(false);
+  expect((await reports.prepareDelivery(orderId)).audit?.printable).toContain("SKU949 | Changed | 10.00 | 12.00");
+});
+
+it("posts all verified report formats to the approved connector once", async () => {
+  const { lead, email, invoice } = buyer("alpha");
+  await salesService({ ...invoice, before: invoice.before + "\nB,8", after: invoice.after + "\nB,8" });
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  setUnattended(agentDirectory("chief-of-staff"), {
+    dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 20_000_000,
+  });
+  vi.stubEnv("ARCHIPELAGO_REPORT_DELIVERY_URL", "https://fixture.invalid/report");
+  vi.stubEnv("ARCHIPELAGO_REPORT_DELIVERY_IDEMPOTENT", "1");
+  vi.stubEnv("ARCHIPELAGO_REPORT_DELIVERY_ACCOUNT", "fixture");
+  vi.stubEnv("ARCHIPELAGO_REPORT_DELIVERY_TOKEN", "fixture");
+  vi.stubEnv("ARCHIPELAGO_REPORT_RECIPIENT", email);
+  const sent: unknown[] = [];
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    expect(String(url)).toBe("https://fixture.invalid/report");
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ receipt: "fixture-receipt" });
+  });
+  try {
+    await reports.tick();
+    expect(sent).toEqual([]);
+    await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.tick();
+    await reports.tick();
+    expect(sent).toEqual([{
+      recipient: email, artifact: '[{"sku":"alpha","beforeCents":1000,"afterCents":1200}]',
+      audit: {
+        summary: expect.stringContaining("1 changed, 0 added, 0 removed, 1 unchanged"),
+        printable: expect.stringContaining("B | Unchanged | 8.00 | 8.00"),
+        csv: "sku,old_usd_unit_price,new_usd_unit_price,status\r\nalpha,10.00,12.00,Changed",
+      },
+    }]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("requires the approved supplier and price unit before issuing a new invoice", async () => {
   const { lead, invoice } = buyer("alpha");
   await expect(salesService({ ...invoice, contract: undefined })).rejects.toThrow(/supplier.*unit/);
@@ -101,7 +192,8 @@ it("recovers a pending order and drafts its correction with the original mapped 
   expect(await reports.list()).toHaveLength(1);
   expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
 
-  const correction = { ...request, action: "draft-correction", orderId, evidence: "Buyer confirmed the original prices." };
+  const correction = { ...request, action: "draft-correction", orderId, evidence: "Buyer confirmed the corrected prices.",
+    before: "code,unit\nalpha,10\nB,3", after: "sku,unit\nalpha,11\nB,3" };
   await expect(reopened(correction)).rejects.toThrow(/paid and delivered/);
   await reports.settle(orderId, { statementId: "fixture", amountCents: 29900, receivedAt: Date.now() - 1 });
   await reports.prepareDelivery(orderId);
@@ -109,8 +201,16 @@ it("recovers a pending order and drafts its correction with the original mapped 
   await reopened({ action: "record-outcome", id: lead.id, orderId, requestId: "fixture-correction",
     kind: "correction", evidence: "Buyer requested a correction.", minutes: 10, approved: true });
   await expect(reopened(correction)).resolves.toMatchObject({
-    kind: "correction", state: "draft", body: expect.stringMatching(/1 changed, 0 added, 0 removed, 0 unchanged.*alpha,10.00,12.00,Changed/s),
+    kind: "correction", state: "draft", body: expect.stringContaining("1 changed, 0 added, 0 removed, 1 unchanged"),
   });
+  const sent = await sendReport(lead.id, "correction");
+  expect(sent).toContain("alpha | Changed | 10.00 | 11.00");
+  expect(sent).toContain("B | Unchanged | 3.00 | 3.00");
+  expect(sent).toContain("alpha,10.00,11.00,Changed");
+  expect(sent).toContain('[{"sku":"alpha","beforeCents":1000,"afterCents":1100}]');
+  await expect(reopened({ action: "export-report", id: lead.id, orderId, format: "json",
+    inputFingerprint: salesLead(lead.id).orderHistory[0].inputFingerprint }))
+    .resolves.toEqual({ content: '[{"sku":"alpha","beforeCents":1000,"afterCents":1200}]' });
 });
 
 it("checks the remaining metadata when the two exports map different headers to SKU", async () => {
@@ -244,7 +344,10 @@ it("checks added and removed rows against the approved supplier, currency and un
   expect(draft).toMatchObject({ state: "draft", body: expect.stringContaining(summary) });
   expect(draft).toMatchObject({ body: expect.stringContaining(csv) });
   expect(await reopened(delivery)).toEqual(draft);
-  await reports.recordDelivery(order.orderId, "fixture-receipt");
+  const sent = await sendReport(lead.id, "delivery");
+  expect(sent).toContain(printable.replaceAll("\n", "\r\n"));
+  expect(sent).toContain(csv);
+  expect(sent).toContain(prepared.artifact);
   const records = customerRecords({ kind: "customer", leadId: lead.id, email });
   if (!order.inputFingerprint) throw new Error("Missing approved inputs");
   const file = { leadId: lead.id, orderId: order.orderId, inputFingerprint: order.inputFingerprint };
@@ -586,8 +689,10 @@ it("exports only the delivered file with its matching source and active payment"
   const b = await issue("beta");
   const records = customerRecords(a.actor);
   const file = { ...a.key, inputFingerprint: a.fingerprint };
+  const download = { action: "export-report", id: a.key.leadId, orderId: a.key.orderId, inputFingerprint: a.fingerprint, format: "csv" };
   const reports = orderOperations("chief-of-staff");
   await expect(records.exportReport(file)).rejects.toThrow("Record unavailable");
+  await expect(salesService(download)).rejects.toThrow("Record unavailable");
   await reports.settle(a.key.orderId, { statementId: "alpha-payment", amountCents: 29900, receivedAt: Date.now() - 1 });
   await reports.prepareDelivery(a.key.orderId);
   await reports.recordDelivery(a.key.orderId, "receipt-alpha");
@@ -596,7 +701,11 @@ it("exports only the delivered file with its matching source and active payment"
   ]);
   await expect(records.exportReport({ ...file, inputFingerprint: b.fingerprint })).rejects.toThrow("Record unavailable");
   await expect(customerRecords(b.actor).exportReport(file)).rejects.toThrow("Record unavailable");
+  await expect(salesService(download)).resolves.toMatchObject({ content: expect.stringContaining("alpha,10.00,12.00,Changed") });
+  await expect(salesService({ ...download, id: b.key.leadId })).rejects.toThrow("Record unavailable");
+  await expect(salesService({ ...download, inputFingerprint: b.fingerprint })).rejects.toThrow("Record unavailable");
   await reports.reverse(a.key.orderId, "Bank reversal");
+  await expect(salesService(download)).rejects.toThrow("Record unavailable");
   await expect(records.exportReport(file)).rejects.toThrow("Record unavailable");
   await expect(records.exportReport(file, "csv")).rejects.toThrow("Record unavailable");
   await expect(records.exportReport(file, "printable")).rejects.toThrow("Record unavailable");

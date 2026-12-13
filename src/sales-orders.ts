@@ -9,7 +9,7 @@ import { supplierContract, type CatalogCurrency, type SupplierContract } from ".
 import { requireChiefDispatch } from "./operating-mandate.js";
 import { withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
-  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
+  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, maxOutgoingText, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
 } from "./sales-store.js";
 
@@ -235,11 +235,16 @@ export function salesDeliveryOrder(id: string, requestedOrderId: unknown) {
   });
 }
 
-function reportText(audit: ReturnType<typeof supplierReport>) {
-  return `${audit.summary}\n\nChanges (CSV)\nImport the SKU column as text to keep leading zeros. A blank price means the item was absent.\n\n${audit.csv}`;
+function reportText(audit: ReturnType<typeof supplierReport>, artifact: string) {
+  return `${audit.printable}\n\nChanges (CSV)\nImport the SKU column as text to keep leading zeros. A blank price means the item was absent.\n\n${audit.csv}\n\nChanges (JSON, prices in cents)\n${artifact}`;
 }
 
-export function draftSalesDelivery(id: string, orderId: string, recipient: string, audit: ReturnType<typeof supplierReport>) {
+export function reportDigest(orderId: string, recipient: string, subject: string, body: string) {
+  if (body.length > maxOutgoingText) throw new Error("The full report exceeds the email limit. Review manual delivery instead.");
+  return digest(JSON.stringify([orderId, recipient, subject, body]));
+}
+
+export function draftSalesDelivery(id: string, orderId: string, recipient: string, audit: ReturnType<typeof supplierReport>, artifact: string) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     const order = orderHistory(db, id).find(order => order.orderId === orderId && order.issuedAt !== null);
@@ -247,10 +252,10 @@ export function draftSalesDelivery(id: string, orderId: string, recipient: strin
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Your supplier price-change audit";
     const period = order.offer === "monitoring" ? `Monitoring month ${order.period} (UTC)\n` : "";
-    const body = `${period}${reportText(audit)}\n\nReply if any input or mapping needs correction.`;
+    const body = `${period}${reportText(audit, artifact)}\n\nReply if any input or mapping needs correction.`;
     const messageId = orderMessageId(db, order, "delivery");
-    db.prepare("INSERT OR IGNORE INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'delivery')")
-      .run(messageId, id, subject, body, Date.now(), orderId);
+    db.prepare("INSERT OR IGNORE INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind,reportDigest) VALUES (?,?,?,?,'draft',?,?,'delivery',?)")
+      .run(messageId, id, subject, body, Date.now(), orderId, reportDigest(orderId, recipient, subject, body));
     return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(messageId);
   }).immediate());
 }
@@ -279,9 +284,9 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
     const id = `correction-${digest(JSON.stringify([order.orderId, input.inputFingerprint]))}`;
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Corrected supplier comparison";
-    const body = `Corrected comparison. The original report remains in your order history.\n\n${reportText(audit)}\n\nPlease confirm whether this resolves the requested correction.`;
-    db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind) VALUES (?,?,?,?,'draft',?,?,'correction')")
-      .run(id, lead.id, subject, body, Date.now(), order.orderId);
+    const body = `Corrected comparison. The original report remains in your order history.\n\n${reportText(audit, input.artifact)}\n\nPlease confirm whether this resolves the requested correction.`;
+    db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,orderId,kind,reportDigest) VALUES (?,?,?,?,'draft',?,?,'correction',?)")
+      .run(id, lead.id, subject, body, Date.now(), order.orderId, reportDigest(order.orderId, lead.email, subject, body));
     db.prepare("INSERT INTO sales_corrections VALUES (?,?,?,?,?,?,?)")
       .run(id, order.orderId, input.inputFingerprint, input.artifact, input.evidence, Date.now(), input.sourceDigest);
     return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
