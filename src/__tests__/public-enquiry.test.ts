@@ -88,6 +88,36 @@ it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enq
   expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
 });
 
+it("does not let a web alias append to or duplicate private mail history", async () => {
+  const message = enquiry("person@gmail.com");
+  recordBusinessInbound(mailbox, message);
+  const [original] = salesLeads();
+  const fields = { ...await form(), email: "per.son+tag@googlemail.com", organization: "Spoofed Parts" };
+  expect((await submit(fields)).status).toBe(202);
+  await site.close();
+  site = await previewEnquiries();
+  await submit(fields);
+  recordBusinessInbound(mailbox, message);
+  expect(salesLeads()).toEqual([original]);
+  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent())).toHaveLength(1);
+  await salesService({ action: "decline", id: original.id });
+  const preview = await salesService({ action: "preview-retention", id: original.id });
+  if (!preview || typeof preview !== "object" || !("revision" in preview)) throw new Error("Missing removal preview");
+  await expect(salesService({ action: "remove-records", id: original.id, revision: preview.revision, approved: true }))
+    .resolves.toMatchObject({ status: "removed", counts: { enquiries: 1 } });
+  await submit(fields);
+  recordBusinessInbound(mailbox, message);
+  expect(salesLeads()).toEqual([]);
+});
+
+it("keeps distinct addresses outside Gmail separate", async () => {
+  const message = enquiry("person@example.org");
+  recordBusinessInbound(mailbox, message);
+  await submit({ ...await form(), email: "per.son+tag@example.org" });
+  expect(salesLeads().map(lead => lead.enquiry?.from ?? lead.email).sort())
+    .toEqual(["per.son+tag@example.org", message.from]);
+});
+
 it("cannot redirect an open form to a different fleet with the same identity revision", async () => {
   const fields = await form();
   vi.stubEnv("ARCHIPELAGO_HOME", path.join(home, "other"));
