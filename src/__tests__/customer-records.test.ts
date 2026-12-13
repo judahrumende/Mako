@@ -72,6 +72,35 @@ it("counts two linked contacts and one independent buyer as two customers after 
     consent: "Original referral", approved: true })).rejects.toThrow(/opted out/);
 });
 
+it("counts verified buyers after late linking, replay and restart without merging orders or access", async () => {
+  const first = await issue("first");
+  const second = await issue("second");
+  const independent = await issue("independent");
+  const reports = orderOperations("chief-of-staff");
+  for (const { key, actor } of [first, second, independent]) {
+    await reports.settle(key.orderId, { statementId: `payment-${key.leadId}`, amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(key.orderId);
+    await reports.recordDelivery(key.orderId, `receipt-${key.leadId}`);
+    growthService({ action: "accept", id: key.orderId, customerId: actor.email,
+      evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true });
+  }
+  await expect(salesService()).resolves.toMatchObject({ customers: 3 });
+  const link = { action: "link-demand-organization", leadId: second.key.leadId,
+    organizationId: first.key.leadId, evidence: "Verified registry number", approved: true };
+  await salesService(link);
+  await expect(salesService()).resolves.toMatchObject({ customers: 2 });
+  await salesService(link);
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  const { growthSnapshot } = await import("../commerce/growth-service.js");
+  await expect(reopened()).resolves.toMatchObject({ customers: 2 });
+  const snapshot = growthSnapshot();
+  expect(snapshot).toMatchObject({ customers: 2, acceptedCents: 89700 });
+  expect(snapshot.orders).toHaveLength(3);
+  expect(snapshot.customerEconomics).toHaveLength(2);
+  await expect(customerRecords(first.actor).order(second.key)).rejects.toThrow("Record unavailable");
+});
+
 it("binds the issued order, acceptance and approved exports to the same customer", async () => {
   const a = await issue("alpha");
   const b = await issue("beta");
