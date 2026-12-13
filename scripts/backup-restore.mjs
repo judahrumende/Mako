@@ -43,7 +43,7 @@ function fleetEntries(root) {
   function add(name, kind) {
     const info = stat(name);
     if (!info) return false;
-    if (kind === "directory" ? !info.isDirectory() : !info.isFile()) {
+    if (kind === "directory" ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) {
       throw new Error(`Expected a regular ${kind === "directory" ? "directory" : "file"}: ${name}`);
     }
     entries.push({ path: name, kind });
@@ -91,6 +91,47 @@ async function fleetManifest(root, entries) {
     files.push({ ...entry, sha256: await sha256(path.join(root, entry.path)) });
   }
   return { version: 1, entries: files };
+}
+
+const requiredTables = {
+  "state.db": ["agent_jobs", "identity", "kv", "schema_version"],
+  "bank-orders.db": ["bank_report_orders"],
+  "commercial-pilot.db": ["pilot_orders", "pilot_entries"],
+  "key-assignments.db": ["assigned_keys"],
+  "operating-mandate.db": ["decisions"],
+  "manual-finance.db": ["bank_receipts", "bank_reversals", "purchase_requests"],
+  "onlinepay.db": ["merchant_invoices"],
+  "revenue-goals.db": ["settings"],
+  "sales.db": ["sales_leads", "sales_suppressed", "sales_orders"],
+  "research.db": ["research_searches"],
+  "ordinary-mail.db": ["ordinary_send_intents"],
+  "teams.db": ["transfers", "handovers"],
+};
+
+async function verifyFleetDatabases(root, entries) {
+  let agents;
+  for (const entry of entries) {
+    if (entry.kind !== "sqlite") continue;
+    const file = path.join(root, entry.path);
+    const db = openVerified(file);
+    try {
+      const name = path.basename(file);
+      const tables = requiredTables[name];
+      const hasTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+      if (!tables || tables.some(table => !hasTable.get(table)) || db.pragma("foreign_key_check", { simple: true })) {
+        throw new Error(`Incompatible database or broken references in ${entry.path}.`);
+      }
+      if (name === "state.db") {
+        if (!agents) {
+          const { tsImport } = await import("tsx/esm/api");
+          agents = await tsImport("../src/state/restore-agent.ts", import.meta.url);
+        }
+        agents.verifyRestoredAgent(path.dirname(file), db);
+      }
+    } finally {
+      db.close();
+    }
+  }
 }
 
 function isSalesDatabase(file) {
@@ -168,18 +209,24 @@ async function copyFleet(command, source, target, evidence) {
   }
   if (fs.lstatSync(destination, { throwIfNoEntry: false })) throw new Error(`Destination already exists: ${destination}`);
   const entries = fleetEntries(root);
+  if (!entries.some(entry => entry.kind === "sqlite")) throw new Error("Source has no Archipelago fleet state.");
   const restoring = command === "restore-fleet";
   let expectedManifest;
   if (restoring) {
     const file = path.join(root, manifestName);
     if (!fs.lstatSync(file).isFile()) throw new Error("Fleet backup has no regular manifest file.");
-    expectedManifest = JSON.parse(fs.readFileSync(file, "utf8"));
-  } else if (!entries.some(entry => entry.path === "agents" || entry.kind === "sqlite")) {
-    throw new Error("Source has no Archipelago fleet state.");
+    const contents = fs.readFileSync(file, "utf8");
+    try {
+      expectedManifest = JSON.parse(contents);
+    } catch {
+      throw new Error("Invalid fleet backup manifest.");
+    }
   }
 
   const temporary = fs.mkdtempSync(path.join(path.dirname(destination), ".archipelago-fleet-"));
   try {
+    const fence = path.join(temporary, "restore-rehearsal.json");
+    fs.writeFileSync(fence, "{}\n", { mode: 0o600, flush: true });
     for (const entry of entries) {
       const input = path.join(root, entry.path);
       const output = path.join(temporary, entry.path);
@@ -195,13 +242,11 @@ async function copyFleet(command, source, target, evidence) {
     const manifest = await fleetManifest(temporary, entries);
     if (restoring) {
       if (!isDeepStrictEqual(expectedManifest, manifest)) throw new Error("Fleet backup does not match its manifest.");
-      for (const entry of entries) {
-        if (entry.kind === "sqlite") openVerified(path.join(temporary, entry.path)).close();
-      }
+      await verifyFleetDatabases(temporary, entries);
       await verifySalesRetention(path.join(temporary, "sales.db"), path.join(root, "sales.db"), evidence);
-    } else {
-      fs.writeFileSync(path.join(temporary, manifestName), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     }
+    fs.writeFileSync(fence, JSON.stringify(manifest, null, 2) + "\n", { flush: true });
+    if (!restoring) fs.renameSync(fence, path.join(temporary, manifestName));
     fs.mkdirSync(destination, { mode: 0o700 });
     try {
       fs.renameSync(temporary, destination);
@@ -210,6 +255,10 @@ async function copyFleet(command, source, target, evidence) {
       throw error;
     }
     console.log(destination);
+    if (restoring) {
+      console.error("Verified fleet restore. Dispatch disabled. Inspect Jobs and receipts with the CLI. Do not activate this copy.");
+      console.error("Private credentials excluded. Only on the authorised host, reconnect AI in Settings, business tools in Sales and OnlinePay in Finance.");
+    }
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }

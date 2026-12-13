@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds, fleetDirectory, stateFile } from "./fleet-paths.js";
 import { monthlyCommitments } from "./state/provider-commitments.js";
-import { agentPauses, fleetPaused } from "./state/fleet-state.js";
+import { agentPauses, fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 
 const choice = (label: string, initial = false) => ({ label, unit: "boolean", options: [initial, !initial] });
 const cents = (label: string, options: number[]) => ({ label, unit: "cents", options });
@@ -156,6 +156,7 @@ function currentPauses(agentId: string) {
 }
 
 export function requireDispatch(agentId: string, ...requirements: Requirement[]) {
+  requireExecutionHost();
   if (fleetPaused()) throw new MandateError("Fleet paused. Resume operations on Home.", 403);
   const pauses = currentPauses(agentId);
   if (pauses?.agent) throw new MandateError("Agent paused. Check the agent’s details.", 403);

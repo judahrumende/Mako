@@ -22,6 +22,13 @@ export function fleetPaused(): boolean {
   return fs.existsSync(path.join(fleetDirectory(), "automation.paused"));
 }
 
+export function requireExecutionHost({ inspection = false } = {}): void {
+  const has = (name: string) => fs.lstatSync(path.join(fleetDirectory(), name), { throwIfNoEntry: false });
+  if (has("backup-manifest.json") || (!inspection && has("restore-rehearsal.json"))) {
+    throw new Error("Dispatch disabled. A backup or restored copy has no execution authority. Use the original fleet.");
+  }
+}
+
 export function pauseFleet(paused: boolean): void {
   const directory = fleetDirectory();
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
