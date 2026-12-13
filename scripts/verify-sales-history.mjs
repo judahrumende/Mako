@@ -77,7 +77,7 @@ try {
   const finishEdit = await delaySave();
   const loss = panel.getByLabel("Reason lost");
   await loss.fill("New unsaved reason");
-  await loss.press("Tab");
+  await loss.press(engine === webkit ? "Alt+Tab" : "Tab");
   assert.ok(await save.evaluate(node => node === document.activeElement));
   await finishEdit();
   assert.equal(await loss.inputValue(), "New unsaved reason");

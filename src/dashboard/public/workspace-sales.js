@@ -47,7 +47,7 @@ function form(label, children, action, refresh) {
   node.addEventListener("submit", event => {
     event.preventDefault();
     const values = new FormData(node);
-    void perform(submit, () => action(values), refresh);
+    void perform(submit, () => action(values), refresh && (control => refresh(control, values)));
   });
   return node;
 }
@@ -442,10 +442,11 @@ function organizationHistory(lead) {
     ], async values => {
       await post({ action: "record-opportunity", id: lead.id, requestId, ...Object.fromEntries(values), approved: true });
       requestId = crypto.randomUUID();
-    }, async submit => {
+    }, async (submit, submitted) => {
       await Promise.all([...document.querySelectorAll(".sales-lead details[id^=history-][open]")]
         .map(node => historyReaders.get(node)()));
-      if (document.activeElement === submit) {
+      const draft = new FormData(editor);
+      if (document.activeElement === submit && [...submitted].every(([key, value]) => draft.get(key) === value)) {
         editor.reset();
         editor.closest("details").open = false;
         panel.querySelector("summary").focus({ preventScroll: true });
