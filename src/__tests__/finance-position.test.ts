@@ -381,7 +381,9 @@ it("retains only matched Worker rejections through an increase and a credit", as
     db.exec("UPDATE provider_usage SET attempt_id='substitute' WHERE attempt_id='matched'");
     expect(() => adjust(200)).toThrow(/evidence changed/);
     expect(approve).toThrow(/available budget/);
-    db.exec("UPDATE provider_usage SET attempt_id='matched' WHERE attempt_id='substitute'");
+    db.exec("UPDATE provider_usage SET attempt_id='matched', status='actual', cost_nanos=0 WHERE attempt_id='substitute'");
+    expect(() => adjust(200)).toThrow(/evidence changed/);
+    db.exec("UPDATE provider_usage SET status='rejected', cost_nanos=NULL WHERE attempt_id='matched'");
     await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
       statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
     review(200);
