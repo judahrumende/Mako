@@ -52,6 +52,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
@@ -99,6 +100,20 @@ it("rejects a one-token allowance without probing the provider or blocking other
   recordObjective({ ...plan, id: "other" });
   const jobId = admitObjective("other");
   expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId });
+});
+
+it("isolates a provider count above the objective cap without a paid attempt or Chief pause", async () => {
+  recordObjective({ ...plan, maxCostUsdNanos: 1_000_000 });
+  const jobId = admitObjective(plan.id);
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ input_tokens: 8000 }));
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "failed" });
+  expect(workspaceJob(chief, jobId)?.attempts).toEqual([]);
+  expect(requests).toHaveLength(0);
+  recordObjective({ ...plan, id: "other" });
+  const other = admitObjective("other");
+  expect(await work(chief, true)).toMatchObject({ jobId: other, state: "succeeded" });
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(requests).toHaveLength(1);
 });
 
 it("limits the actual request to the tighter objective ceiling", async () => {
