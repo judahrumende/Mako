@@ -5,6 +5,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
+import { fixtureContract } from "./fixtures/supplier-contract.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { addSalesLead, qualifySalesLead, defaultSalesDraft, claimSalesMail, finishSalesMail, salesLead, recordSalesReply, salesOutcomes } from "../sales.js";
 import { withFinance } from "../manual-finance.js";
@@ -231,7 +232,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     });
     const email = "customer@example.com";
     recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: `I accept quote ${salesDraft.id}` });
-    await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
+    await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true, contract: fixtureContract, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10", after: "sku,unit_price\nABC,12" });
     const { messages, orderHistory: [issued] } = salesLead(lead.id);
     const invoice = messages.find(message => message.kind === "invoice");
