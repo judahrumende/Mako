@@ -7,7 +7,7 @@ import { chromium, webkit } from "playwright";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesDecisions, salesService } from "../dashboard/sales-service.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
-import { salesLeads } from "../sales.js";
+import { claimSalesMail, finishSalesMail, recordSalesReply, salesLeads } from "../sales.js";
 import { tools } from "./fixtures/business-tools.js";
 
 const name = "archipelago-1234567890abcdef";
@@ -63,9 +63,10 @@ beforeEach(() => {
     if (name === "AGENT_MAIL_GET_MESSAGE") return result([...received, ...sent].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: thread.filter(item => item.thread_id === args.thread_id) });
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
-      sent.push({ message_id: "receipt", thread_id: "original", labels: ["sent", ...args.labels], timestamp: new Date().toISOString(),
+      const threadId = thread.find(item => item.message_id === args.message_id)?.thread_id ?? "original";
+      sent.push({ message_id: sent.length ? `receipt-${sent.length}` : "receipt", thread_id: threadId, labels: ["sent", ...args.labels], timestamp: new Date().toISOString(),
         from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text });
-      if (receipt) return result({ ...sent[0], ...receipt });
+      if (receipt) return result({ ...sent.at(-1), ...receipt });
       throw new Error("Timeout after acceptance");
     }
     throw new Error("Unexpected fixture call");
@@ -252,6 +253,49 @@ it("honours a buyer withdrawal beyond the stored preview even on another thread"
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
   expect(sent).toEqual([]);
   expect(salesLeads()[0].stage).toBe("declined");
+});
+
+it("checks older threads for the buyer before dispatch, even outside the poll window and rotation", async () => {
+  const first = await draft();
+  receipt = {};
+  await salesService({ action: "send", id: first.id, approved: true });
+  vi.setSystemTime(Date.now() + 60_000);
+  await check();
+  const followUp = async (id: string) => {
+    recordSalesReply(first.leadId, { id, from: buyer, text: "Please quote again", receivedAt: Date.now() });
+    await salesService({ action: "qualify", id: first.leadId, email: buyer, sender: email, approved: true,
+      requestedAt: Date.now(), consent: `Buyer requested quote ${id}.` });
+    await salesService({ action: "draft", id: first.leadId });
+    return salesLeads()[0].messages.at(-1)!;
+  };
+  const second = await followUp("second");
+  claimSalesMail(second.id, email, true).beforeSend();
+  finishSalesMail(second.id, { id: "newer", threadId: "current" });
+  sent.push({ ...sent[0], message_id: "newer", thread_id: "current", text: second.body,
+    labels: ["sent", `${second.id}@archipelago.local`] });
+  const next = await followUp("third");
+  thread = [{ ...enquiry, thread_id: "current", message_id: "third", timestamp: new Date().toISOString() }];
+  sent[0].labels = ["sent", `${first.id}@archipelago.local`, "complained"];
+  await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow();
+  expect(sent).toHaveLength(2);
+  expect(salesLeads()[0]).toMatchObject({ stage: "declined", notices: [{ id: "receipt", threadId: "original" }] });
+});
+
+it("keeps an unreadable page pending but checks older receipts and later withdrawals", async () => {
+  const first = await draft();
+  receipt = {};
+  await salesService({ action: "send", id: first.id, approved: true });
+  vi.setSystemTime(Date.now() + 60_000);
+  await check();
+  sent[0].labels = ["sent", `${first.id}@archipelago.local`, "bounced"];
+  const broken = { ...enquiry, message_id: "broken", extracted_text: "", timestamp: new Date().toISOString() };
+  received.push(broken, { ...broken, message_id: "stop", extracted_text: "STOP" });
+  await expect(check()).rejects.toThrow();
+  await expect(check()).rejects.toThrow();
+  expect(salesLeads()[0]).toMatchObject({ stage: "declined", notices: [{ id: "receipt", kind: "bounce" }] });
+  broken.extracted_text = "Now readable";
+  await check();
+  expect(sent).toHaveLength(1);
 });
 
 it("retains an unexpected lifecycle read charge without dispatching another send", async () => {
