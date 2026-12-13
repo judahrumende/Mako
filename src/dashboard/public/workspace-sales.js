@@ -822,8 +822,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         if (latestCorrection?.kind === "correction") row.append(disclosure("Prepare verified correction",
           form("Prepare correction draft", [
             field("Correction evidence", "evidence", { value: latestCorrection.evidence, max: 1200 }),
-            field("Agreed correction deadline", "correctionDeadline", { type: "date", value: latestCorrection.correctionDeadline }),
-            field("Buyer evidence agreeing to this deadline and original scope", "agreementEvidence", { value: latestCorrection.agreementEvidence, max: 1200 }),
+            el("p", "ws-meta", `Recorded correction deadline: ${latestCorrection.correctionDeadline ?? "not recorded"}`),
+            latestCorrection.agreementEvidence
+              ? el("p", "ws-meta", `Recorded buyer agreement evidence: ${latestCorrection.agreementEvidence}`) : null,
             field("Corrected old price list", "before", { type: "file" }),
             field("Corrected new price list", "after", { type: "file" }),
             field("The buyer approved these corrected files for the original scope.", "approvedFiles", { type: "checkbox" }),
