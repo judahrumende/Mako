@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { requireOnline } from "./state/connectivity.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory, agentDirectory, agentIds } from "./fleet-paths.js";
@@ -247,6 +248,7 @@ function requireMailAgreement(db: Database.Database, message: Message) {
 }
 
 export function claimSalesMail(id: string, account: string, approved: boolean, qualifiedQuote = false, currency: CatalogCurrency = "USD") {
+  requireOnline();
   if (!approved) throw new Error("Approve the exact message and recipient before sending.");
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
@@ -292,6 +294,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
     db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
     const beforeSend = () => {
+      requireOnline();
       const permitted = withSales(db => {
         const current = requireLead(db, lead.id);
         if (current.stage !== lead.stage || current.email !== lead.email || !liveQuotePermission(current) ||
@@ -724,6 +727,7 @@ export function sharedBraveConnection() {
 }
 
 export async function discoverSalesLeads(lease: SalesLease) {
+  requireOnline();
   const business = businessSalesStatus();
   const selected = business.connected ? business : braveSearchSettings();
   if (!selected?.enabled) return { added: 0, skipped: true };

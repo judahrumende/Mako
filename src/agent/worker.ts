@@ -14,6 +14,7 @@ import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { connectivity, OnlineWorkPaused } from "../state/connectivity.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
@@ -100,11 +101,16 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const interrupted = jobs.running();
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
-      if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
+      const offline = connectivity();
+      if (!offline && unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
       const now = Date.now();
       const supervised = dispatch.kind !== "queue";
       if (!supervised && fleetPaused()) return { state: "idle" };
-      const claim = dispatch.kind === "queue"
+      if (offline && (supervised || id !== "chief-of-staff")) {
+        return { state: "idle", error: "Online work is paused. Check Home or Live." };
+      }
+      const claim = offline ? jobs.claimLocalReview(growthReviewPrompt, now, now + config.maxJobMs)
+        : dispatch.kind === "queue"
         ? jobs.claimQueued(now, now + config.maxJobMs)
         : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
       if (claim.kind === "blocked") return claim.reason === "owner-review"
@@ -231,12 +237,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
-        const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
+        const description = error instanceof InferenceStop || error instanceof OnlineWorkPaused ? error.message : "Worker stopped on a local error.";
+        const lostConnection = error instanceof OnlineWorkPaused || kind === "transport" && connectivity();
         const action = kind === "auth" || kind === "budget" || kind === "usage"
           ? "pause" : fleetPaused() || jobs.pauseReason() ? "hold"
           : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal" },
-          supervised ? "fail" : action, config.maxJobRetries);
+          lostConnection && dispatch.kind !== "dashboard" ? "hold" : supervised ? "fail" : action, config.maxJobRetries);
         if (unattended && (state === "needs_review" || action === "pause")) {
           console.error(`Agent ${id} needs attention (${job.id}): ${description}`);
         }

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { connectivity, onlineFetch, requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
@@ -101,7 +102,7 @@ class OnlinePayHttpError extends Error {
 }
 
 async function request(credentials: Credentials, endpoint: string, body?: object): Promise<unknown> {
-  const response = await fetch(endpoints[credentials.mode] + endpoint, {
+  const response = await onlineFetch(endpoints[credentials.mode] + endpoint, {
     method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Basic ${Buffer.from(`${credentials.userId}:${credentials.apiKey}`).toString("base64")}`,
@@ -201,6 +202,7 @@ function mark(db: Database.Database, invoice: Invoice, state: Invoice["state"], 
 }
 
 async function reconcile(db: Database.Database, invoice: Invoice) {
+  requireOnline();
   if (invoice.state === "held" || invoice.state === "failed") return;
   try {
     const credentials = connection(db, invoice.mode);
@@ -286,6 +288,7 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
 
 type LinkedOrder = Pick<ReportOrder, "id" | "invoiceId" | "amountCents">;
 async function createInvoice(db: Database.Database, fields: Record<string, unknown>, mode: Mode, order?: LinkedOrder) {
+  requireOnline();
   if (mode === "live" && (!liveEnabled() || fields.approved !== true)) throw new Error("Live invoices require explicit owner approval.");
   const credentials = connection(db, mode);
   if (!credentials) throw new Error("Connect OnlinePay first.");
@@ -470,6 +473,7 @@ export async function onlinePay(payload?: unknown) {
 }
 
 export async function checkOnlinePayInvoices() {
+  if (connectivity()) return;
   if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return;
   const db = privateDatabase();
   try {

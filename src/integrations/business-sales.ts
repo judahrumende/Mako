@@ -1,4 +1,5 @@
 import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
+import { requireOnline } from "../state/connectivity.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -223,6 +224,7 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   if (pending.kind === "create" || pending.kind === "renew") requireBillingSpace(s);
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   function checkAuthority() {
+    requireOnline();
     const cost = { usdNanos: mills * 1_000_000 };
     if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
     else requireChiefDispatch("agentMail", cost);

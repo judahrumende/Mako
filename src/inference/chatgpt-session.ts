@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { connectivity, onlineFetch, requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -97,6 +98,7 @@ interface Authorization {
 let pending: Authorization | undefined;
 
 export function beginChatGptSignIn(origin: string, returnPath: string) {
+  requireOnline();
   const previous = session();
   const local = new URL(origin);
   const redirectUri = `http://127.0.0.1:${local.port}/auth/callback`;
@@ -115,7 +117,7 @@ export function beginChatGptSignIn(origin: string, returnPath: string) {
 
 export function firstChatGptSignInUrl(origin: string, returnPath: "/agents/new/chief-of-staff" | "/settings#connections",
   requested = process.env.ARCHIPELAGO_OPEN_BROWSER === "1"): string | undefined {
-  if (!requested || process.env.ARCHIPELAGO_FIXTURE_URL || chatGptStatus().connected) return undefined;
+  if (!requested || process.env.ARCHIPELAGO_FIXTURE_URL || chatGptStatus().connected || connectivity()) return undefined;
   try {
     fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(fleetDirectory(), "chatgpt-first-sign-in-attempt"), "attempted\n",
@@ -127,7 +129,7 @@ export function firstChatGptSignInUrl(origin: string, returnPath: "/agents/new/c
 }
 
 async function exchange(params: Record<string, string>) {
-  const response = await fetch(tokenEndpoint, {
+  const response = await onlineFetch(tokenEndpoint, {
     method: "POST", redirect: "error", body: new URLSearchParams({ ...params, resource }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -156,12 +158,12 @@ async function verifiedIdentity(token: string, clientId: string, nonce: string) 
   const metadata = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
   const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   if (metadata.alg !== "RS256" || typeof metadata.kid !== "string") throw new Error("Invalid ChatGPT signature.");
-  const discovery = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const discovery = await onlineFetch(`${issuer}/.well-known/openid-configuration`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!discovery.ok) throw new Error("Could not verify ChatGPT identity.");
   const { jwks_uri } = await discovery.json();
   const keysUrl = new URL(jwks_uri);
   if (keysUrl.origin !== issuer) throw new Error("Invalid ChatGPT verification endpoint.");
-  const response = await fetch(keysUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const response = await onlineFetch(keysUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error("Could not verify ChatGPT identity.");
   const { keys } = await response.json();
   const key = keys.find((entry: { kid: string; kty: string }) => entry.kid === metadata.kid && entry.kty === "RSA");
@@ -206,7 +208,7 @@ class CatalogFailure extends InferenceStop {
 }
 
 async function eligibleModels(accessToken: string): Promise<string[]> {
-  const response = await fetch(`${resource}/models`, {
+  const response = await onlineFetch(`${resource}/models`, {
     headers: { Authorization: `Bearer ${accessToken}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new CatalogFailure(response.status);

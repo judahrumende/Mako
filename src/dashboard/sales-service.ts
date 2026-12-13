@@ -1,4 +1,5 @@
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
+import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
@@ -246,7 +247,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 }
 
 export async function salesTick() {
-  if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  if (fleetPaused() || connectivity() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
     try { requireChiefDispatch(); } catch { return; }
     await discoverSalesLeads(lease).catch(() => {});

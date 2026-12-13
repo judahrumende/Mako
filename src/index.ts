@@ -7,6 +7,8 @@ import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/p
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
 import { fleetPaused, pauseFleet } from "./state/fleet-state.js";
+import { observePath } from "./state/connectivity.js";
+import { systemNetwork } from "./network-path.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
@@ -40,6 +42,11 @@ function inspect(id: string) {
 
 async function main(args: string[]): Promise<void> {
   const [command, id, value, source, file] = args;
+  if (!process.env.ARCHIPELAGO_FIXTURE_URL && ["work", "supervise", "orders"].includes(command)) {
+    const observe = () => observePath(systemNetwork.online());
+    observe();
+    systemNetwork.watch(observe);
+  }
   if (command === "pilot") {
     const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
     console.log(JSON.stringify(runCommercialPilot(args.slice(1)), null, 2));
