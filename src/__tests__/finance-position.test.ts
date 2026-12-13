@@ -259,6 +259,7 @@ it("rejects a substituted Worker job on replay, increase and subsequent reductio
   changeJob("other");
   review(0, 140);
   expect.soft(() => adjust(112)).toThrow();
+  expect(await position()).toMatchObject({ status: "review", availableCents: null, results: { profitCents: null } });
   review(0, 150);
   expect.soft(() => adjust(120)).toThrow();
   await stopDashboard();
