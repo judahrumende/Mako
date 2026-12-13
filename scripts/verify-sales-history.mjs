@@ -6,7 +6,8 @@ const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
 const fixture = await createBrowserFixture({ prefix: "sales-history-", allowPaid: "0" });
 try {
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const { addSalesLead, qualifySalesLead, recordDemandEvidence, recordSalesReply, approvedSalesOrder, salesOfferTerms } =
+  const { addSalesLead, qualifySalesLead, recordDemandEvidence, recordSalesReply, approvedSalesOrder, salesOfferTerms,
+    defaultSalesDraft, claimSalesMail, finishSalesMail } =
     await import("../src/sales.ts");
   const origin = await fixture.listen(createDashboardServer());
   await fixture.launchBrowser(engine);
@@ -22,7 +23,10 @@ try {
     return qualifySalesLead(lead.id, `${name}@example.org`, "Requested an audit").id;
   });
   recordDemandEvidence({ action: "link-demand-organization", leadId: b, organizationId: a, evidence: "Registry", approved: true });
-  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: "I accept the AUD 299 audit." });
+  const quote = defaultSalesDraft(b);
+  claimSalesMail(quote.id, "sales@example.org", true);
+  finishSalesMail(quote.id, { id: "sent-quote", threadId: "fixture-thread" });
+  recordSalesReply(b, { id: "accepted", from: "sam@example.org", receivedAt: Date.now(), text: "I accept the AUD 299 audit and its terms." });
   const { acceptance } = approvedSalesOrder({ id: b, replyId: "accepted", approved: true, terms: salesOfferTerms("audit", null),
     sourceDigest: "fixture-source", inputFingerprint: "fixture-exports", priorFingerprints: new Map() });
   await page.goto(`${origin}/work?view=sales&lead=${a}`);
