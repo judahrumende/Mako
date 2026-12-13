@@ -164,6 +164,7 @@ it.each(["private", "web"])("limits a saved two-thread %s lead to the quoted con
   const accept = (replyId: string) => approvedSalesOrder({ id: lead.id, replyId, approved: true,
     terms: { offer: "audit", period: null }, inputFingerprint: "files", sourceDigest: "source", priorFingerprints: new Map() });
   expect(() => accept(reply.id)).toThrow();
+  expect(() => defaultSalesDraft(lead.id)).toThrow(/new reply/);
   const right = { ...reply, id: "right", threadId: second.threadId };
   recordBusinessInbound(mailbox, { ...right, id: "alias", from: "per.son+tag@googlemail.com" });
   expect(() => accept("alias")).toThrow();
