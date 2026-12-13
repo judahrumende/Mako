@@ -22,26 +22,24 @@ export function workspaceBrief(period: BriefPeriod, now = Date.now()) {
   const range = bounds(period, now);
   const ledger = availableHistory(now);
   const { events, unavailable: eventUnavailable } = businessEvents(ledger);
-  const reversed = new Set(ledger?.ordered
-    .filter(event => event.type === "reversal" && event.reference)
-    .map(event => event.reference));
-  const confirmed = new Set(ledger?.ordered
-    .filter(event => event.type === "payment" && event.reference && !reversed.has(event.reference))
-    .map(event => event.id));
-
   const inPeriod = (at: number) => at >= range.start && at < range.end;
+  const receiptsByReference = new Map<string, number>();
+  for (const posting of ledger?.ordered ?? []) {
+    if (!posting.reference || !inPeriod(posting.at)) continue;
+    if (posting.type !== "payment" && posting.type !== "reversal") continue;
+    receiptsByReference.set(posting.reference,
+      (receiptsByReference.get(posting.reference) ?? 0) + posting.amountCents);
+  }
   const totals = events.reduce((result, event) => {
     if (event.category !== "Money" || !inPeriod(event.at)) return result;
-    if (event.kind === "payment" && confirmed.has(event.id)) {
-      result.receipts.count++;
-      result.receipts.amountCents += event.amountCents;
-    }
     if (event.kind === "expense") {
       result.costs.count++;
       result.costs.amountCents += Math.abs(event.amountCents);
     }
     return result;
   }, { receipts: { count: 0, amountCents: 0 }, costs: { count: 0, amountCents: 0 } });
+  totals.receipts.amountCents = [...receiptsByReference.values()].reduce((sum, amount) => sum + amount, 0);
+  totals.receipts.count = [...receiptsByReference.values()].filter(amount => amount > 0).length;
   const unavailable = new Set<string>(eventUnavailable);
   if (!ledger?.snapshot) unavailable.add("Money");
 
