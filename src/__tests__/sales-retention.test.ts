@@ -466,7 +466,11 @@ it("keeps credentials and removed content out of the backup and replays the rece
   const files = mkdtempSync(path.join(tmpdir(), "retention-backup-"));
   try {
     const backup = path.join(files, "backup"), restored = path.join(files, "restore");
-    for (const file of ["sales-mail-session.json", "business-mcp.json", "business-sales.json",
+    privateWrite("business-sales.json", JSON.stringify({
+      market: "fixture-private-market", enabled: false, allowanceMills: 0, reservedMills: 0,
+      pending: null, mailbox: null, mailboxName: null, cursor: null, lastPoll: 0, receivedThrough: new Date().toISOString(),
+    }));
+    for (const file of ["sales-mail-session.json", "business-mcp.json",
       "openai-connection.json", "chatgpt-session.json", "chatgpt-host-id", "onlinepay-credentials.db"]) {
       privateWrite(file, `fixture-private-${file}`);
     }

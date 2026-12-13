@@ -4,6 +4,7 @@ import path from "node:path";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
+import { fixtureContract } from "./fixtures/supplier-contract.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { checkOnlinePayInvoices } from "../dashboard/onlinepay.js";
 import { withFinance } from "../manual-finance.js";
@@ -263,7 +264,7 @@ describe("OnlinePay checkout", () => {
     claimSalesMail(quote.id, "mail@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
     recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
-    const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true,
+    const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true, contract: fixtureContract,
       beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
     const observed = { revision: 1, name: identity.name, tradingName: identity.tradingName, abn: identity.abn,
@@ -390,7 +391,7 @@ describe("OnlinePay checkout", () => {
     const api = (route: string, body: object) => fetch(`${origin}${route}`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    const order = await (await api("/api/sales", { action: "invoice", id: lead.id, replyId: "fixture-accepted",
+    const order = await (await api("/api/sales", { action: "invoice", id: lead.id, replyId: "fixture-accepted", contract: fixtureContract,
       approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
     const sales = await (await fetch(`${origin}/api/sales`)).json();
     const draft = sales.leads[0].messages.find((message: { orderId: string }) => message.orderId === order.id);

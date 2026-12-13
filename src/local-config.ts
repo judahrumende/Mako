@@ -215,6 +215,9 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     fs.writeFileSync(path.join(temporary, "agent.json"), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
     const db = createDatabase(stateFile(temporary));
     try {
+      if (from && db.getIdentity("archipelago_id") !== undefined) {
+        throw new Error("Dispatch disabled. Use restore-fleet for Archipelago agents. Only legacy databases can be imported.");
+      }
       const jobs = new JobStore(db.raw, false);
       db.setIdentity("archipelago_id", id);
       if (provider === "openai") {

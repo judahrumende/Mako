@@ -125,6 +125,25 @@ export function readOrderStore(db: Database.Database, agent: string) {
   };
 }
 
+function orderInvoiceId(agent: string, id: string) {
+  return `AP${createHash("sha256").update(JSON.stringify([agent, id])).digest("hex").slice(0, 14).toUpperCase()}`;
+}
+
+export function verifyOrderOwnership(db: Database.Database, agent: string) {
+  db.prepare(`
+    SELECT recipient, amountCents, prompt, bankName, bankBsb, bankAccount,
+           paid, jobId, deliveryKey, connectorId, artifact, deliveryReceipt, catalogFingerprint,
+           catalogArtifact, maxDirectCostCents
+    FROM bank_report_orders LIMIT 0
+  `);
+  const orders = db.prepare<[], Pick<Terms, "id" | "invoiceId">>("SELECT id, invoiceId FROM bank_report_orders");
+  for (const { id, invoiceId } of orders.iterate()) {
+    if (typeof id !== "string" || invoiceId !== orderInvoiceId(agent, id)) {
+      throw new Error("Report order does not belong to its agent.");
+    }
+  }
+}
+
 function orderTerms(input: ReportOrderInput, agent: string): Terms {
   if (input.optedIn !== true) throw new Error("The report customer must opt in before ordering.");
   const { id, prompt } = input;
@@ -133,7 +152,7 @@ function orderTerms(input: ReportOrderInput, agent: string): Terms {
   if (!recipient || recipient.length > 512) throw new Error("Supply a report recipient of up to 512 characters.");
   if (!prompt.trim() || prompt.length > 4_000) throw new Error("Report prompt must be 1 to 4,000 characters.");
   const amountCents = audCents(input.amountAud);
-  const invoiceId = `AP${createHash("sha256").update(JSON.stringify([agent, id])).digest("hex").slice(0, 14).toUpperCase()}`;
+  const invoiceId = orderInvoiceId(agent, id);
   return { id, recipient, amountCents, prompt, invoiceId };
 }
 
@@ -268,9 +287,6 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           throw new Error("The order price must exceed the declared direct-cost ceiling.");
         }
         const { fingerprint, artifact } = compareOrderCatalog(catalog.before, catalog.after, currency, contract);
-        if (Buffer.byteLength(artifact) > 64 * 1024) {
-          throw new Error("The verified catalog report exceeds 64 KiB.");
-        }
         catalogFingerprint = fingerprint;
         catalogArtifact = artifact;
         maxDirectCostCents = cost;
