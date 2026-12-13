@@ -94,7 +94,8 @@ function assess() {
   return assessChiefSupervision({ managerId: chief, periodMs: day });
 }
 
-function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unlike = "" } = {}) {
+function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unlike = "",
+  timing = (_period: number, _index: number) => ({ gap: 0, run: 200 }) } = {}) {
   for (const period of [0, 1, 2]) {
     const at = start + period * day;
     const ids = [randomUUID(), randomUUID(), randomUUID()];
@@ -108,10 +109,12 @@ function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unli
     if (period >= clusterAfter) ids.forEach(submit);
     for (const [index, id] of ids.entries()) {
       if (period < clusterAfter) submit(id);
+      const { gap, run } = timing(period, index);
+      vi.setSystemTime(Date.now() + gap);
       if (period && idle) vi.setSystemTime(Date.now() + 500);
       const workerId = period && index === 1 ? "beta" : "alpha";
       const assignment = complete(chief, id, (db, scope) => {
-        vi.setSystemTime(Date.now() + 200);
+        vi.setSystemTime(Date.now() + run);
         const tool = delegationTools(db, scope, () => {}).get("delegate_work")!;
         const review = { role: "checker", workload: "one-batch", allowanceMs: period && tighten ? 100 : 300 };
         const result = JSON.parse(tool.run(JSON.stringify({ workerId, task: "Check one batch",
@@ -130,6 +133,14 @@ function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unli
   }
   vi.setSystemTime(start + 3 * day);
 }
+
+it.each([0, 1])("does not blame the Chief when idle time moves to short assignment %i", short => {
+  assignedBatches({ clusterAfter: 3, timing: (period, index) => ({
+    gap: index === (period ? short : 2) ? 500 : 0,
+    run: index === 2 ? 1000 : 100,
+  }) });
+  expect(assess().kind).toBe("insufficient-evidence");
+});
 
 it("compares normal assignments queued behind other Chief work without supplied telemetry", () => {
   assignedBatches();
