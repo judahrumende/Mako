@@ -12,6 +12,7 @@ import { approvedModelSpending, openAiLimits } from "./inference/approved-model-
 export { agentDirectory, fleetDirectory, legacyDirectory, stateFile } from "./fleet-paths.js";
 
 export interface AgentConfig {
+  teamChief?: true;
   name: string;
   avatar?: string;
   chiefProfile?: { avatar: string; description: string; preference: string };
@@ -45,6 +46,7 @@ export function canRunUnattended(config: LoadedAgentConfig): boolean {
 }
 
 export interface NewAgentInput {
+  teamChief?: boolean;
   id: string;
   name: string;
   instructions: string;
@@ -105,6 +107,7 @@ export function loadAgent(directory: string): LoadedAgentConfig {
   }
   return {
     name: data.name, instructions: data.instructions,
+    ...(data.teamChief === true && { teamChief: true }),
     ...(typeof data.avatar === "string" && data.avatar.length <= 150_000 ? { avatar: data.avatar } : {}),
     ...(chiefProfile ? { chiefProfile: { avatar: String(chiefProfile.avatar), description: String(chiefProfile.description), preference: String(chiefProfile.preference) } } : {}),
     ...(typeof data.proposalJobId === "string" && /^[a-zA-Z0-9-]{1,128}$/.test(data.proposalJobId) ? { proposalJobId: data.proposalJobId } : {}),
@@ -170,13 +173,14 @@ export async function initializeAgent(id: string, instructions: string, from?: s
   return saveNewAgent({ id, name: id, instructions }, from);
 }
 
-async function saveNewAgent({ id, name, instructions, openRouterKey, provider = "openrouter", businessAssignment, proposalJobId }: Omit<NewAgentInput, "openRouterKey"> & {
+async function saveNewAgent({ id, name, instructions, openRouterKey, provider = "openrouter", businessAssignment, proposalJobId, teamChief }: Omit<NewAgentInput, "openRouterKey"> & {
   openRouterKey?: string;
 }, from?: string): Promise<string> {
   const directory = agentDirectory(id);
   const parent = path.dirname(directory);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   const config: AgentConfig = {
+    ...(teamChief && { teamChief: true }),
     name, instructions, keyEnv: `ARCHIPELAGO_KEY_${id.toUpperCase().replaceAll("-", "_")}`,
     createdAt: Date.now(),
     providerChain: provider === "openai" ? ["chatgpt", "openai"] : [provider],
@@ -237,6 +241,9 @@ export async function createConfiguredAgent(input: NewAgentInput): Promise<strin
   const name = input.name.trim();
   const instructions = input.instructions.trim();
   if (!isAgentId(id)) throw new Error("Agent ID must use lowercase letters, digits, and hyphens.");
+  if (input.teamChief && (input.businessAssignment || input.proposalJobId || id === "chief-of-staff")) {
+    throw new Error("A Team Chief needs a distinct identity without Worker funding.");
+  }
   if (!name || name.length > 120 || !instructions || instructions.length > 8_000) {
     throw new Error("Enter an agent name and instructions within the allowed limits.");
   }
@@ -249,13 +256,13 @@ export async function createConfiguredAgent(input: NewAgentInput): Promise<strin
   if (input.provider === "chatgpt" || input.provider === "openai") {
     const { chatGptStatus } = await import("./inference/chatgpt-session.js");
     if (!chatGptStatus().connected) throw new Error("Connect your ChatGPT account first.");
-    return saveNewAgent({ id, name, instructions, provider: input.provider, businessAssignment: input.businessAssignment, proposalJobId: input.proposalJobId });
+    return saveNewAgent({ id, name, instructions, provider: input.provider, businessAssignment: input.businessAssignment, proposalJobId: input.proposalJobId, teamChief: input.teamChief });
   }
   const openRouterKey = input.openRouterKey?.trim();
   if (!openRouterKey || !/^[\x21-\x7e]{1,4096}$/.test(openRouterKey)) {
     throw new Error("Enter a valid OpenRouter API key.");
   }
-  return saveNewAgent({ id, name, instructions, openRouterKey,
+  return saveNewAgent({ id, name, instructions, openRouterKey, teamChief: input.teamChief,
     businessAssignment: input.businessAssignment, proposalJobId: input.proposalJobId });
 }
 

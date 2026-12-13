@@ -167,6 +167,14 @@ function applyMigrations(db: DatabaseType): void {
     },
     {
       version: 13,
+      apply: () => {
+        addColumn("chief_messages", "teamRevision",
+          "ALTER TABLE chief_messages ADD COLUMN teamRevision INTEGER NOT NULL DEFAULT 0");
+        addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
+      },
+    },
+    {
+      version: 14,
       apply: () => db.exec(`CREATE TABLE IF NOT EXISTS commercial_objectives (
         id TEXT PRIMARY KEY,
         evidenceJobId TEXT NOT NULL REFERENCES agent_jobs(id),
