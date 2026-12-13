@@ -160,6 +160,53 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
   return panel;
 }
 
+function resultDetails(position) {
+  const { results, capitalCents, providerExpenses } = position;
+  const exportResults = action("Export results", () => {
+    const { models, tools, audCents, audCentsPerUsd, unmatched } = providerExpenses;
+    const report = { results, capitalCents, providerExpenses: {
+      currency: "USD", audCents, audCentsPerUsd, unmatched,
+      models: models.map(({ sourceHash, agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos, audCents }) =>
+        ({ sourceHash, agent, provider, startedAt, actualNanos, creditNanos, costNanos, estimatedNanos, reservedNanos, audCents })),
+      reportedMills: tools.reportedMills, statementMills: tools.statementMills, creditMills: tools.creditMills,
+      toolSourceHash: tools.sourceHash, toolAudCents: tools.audCents, reservedMills: tools.reservedMills,
+      pending: tools.pending, pendingMills: tools.pendingMills, unreportedCalls: tools.unreportedCalls,
+      unreportedReadCalls: tools.unreportedReadCalls, research: tools.research, email: tools.email,
+      unmatchedReservations: [...tools.unmatchedReservations, ...tools.outstanding].map(({ category, started, reservedMills }) =>
+        ({ category, started, reservedMills })),
+    } };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+    const download = link("Results", url);
+    download.download = `finance-${results.through}.json`;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  return disclosure("Profit and order contribution",
+    meta(`All time through ${new Date(results.through).toISOString()}. Capital, reserves and unpaid commitments are separate.`),
+    meta(results.thirtyDayBlocker),
+    ...results.issues.map(issue => meta(issue)),
+    el("dl", "ws-finance-ledger-values",
+      ledgerEntry("Accepted payments after reversals", results.acceptedCents),
+      ledgerEntry("Less GST", results.gstCents),
+      ledgerEntry("Less processor fees", results.feesCents),
+      ledgerEntry("Less paid purchases", results.purchasesCents),
+      ledgerEntry("Less Worker costs", results.workerCents),
+      ledgerEntry("Less other cash expenses", results.cashExpensesCents),
+      ledgerEntry("Less labour", results.laborCents),
+      results.sharedCents === null ? null : ledgerEntry("Shared costs already included", results.sharedCents)),
+    meta("Order contribution excludes shared costs. Delivery includes Worker costs. USD charges need a verified AUD conversion."),
+    results.unassignedCents ? meta("Order contribution is unknown. Assign paid purchases and experiment costs in Growth.") : null,
+    ...results.orders.map(order => el("div", "ar-stack",
+      el("strong", "", `${order.reference} · ${order.accepted ? "Accepted" : "Not an active accepted sale"}`),
+      order.missing.length ? meta(`Missing: ${order.missing.join(", ")}`) : null,
+      el("dl", "ws-finance-ledger-values",
+        ledgerEntry("Payment", order.grossCents), ledgerEntry("Refunds and reversals", order.refundsCents),
+        ledgerEntry("GST", order.gstCents), ledgerEntry("Fees", order.feesCents),
+        ledgerEntry("Acquisition", order.acquisitionCents), ledgerEntry("Delivery", order.deliveryCents),
+        ledgerEntry("Labour", order.laborCents), ledgerEntry("Order contribution", order.contributionCents)))),
+    exportResults);
+}
+
 function financialPosition(position) {
   const heading = inline(grow(el("h2", "", "Financial position")), meta("AUD"));
   if (!position) return card(heading, state("Couldn’t verify the financial position.", "failed"));
@@ -186,6 +233,9 @@ function financialPosition(position) {
         ready ? ledgerEntry("Tax and other holds", position.liabilitiesCents) : null,
         ready ? ledgerEntry("Receipts held pending acceptance", position.restrictedCents) : null),
       meta("Only accepted sales release cash. Reversed receipts are excluded. USD costs need a verified conversion.")),
+    position.results.profitCents === null ? state("Profit unknown", "attention") :
+      inline(grow("Profit · all time"), audNumber(position.results.profitCents)),
+    resultDetails(position),
     providerExpenses(position.providerExpenses),
     link("Review costs and commitments", target("growth"), "button button-quiet"));
 }

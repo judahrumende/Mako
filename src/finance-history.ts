@@ -100,7 +100,11 @@ export function financeHistory(now: number, read = readFinanceDatabase) {
         FROM purchase_requests JOIN purchase_payments USING(id) WHERE status='paid'
       UNION ALL
       SELECT 'worker:' || jobId || ':' || totalCents, agentId, deltaCents, at, 'Worker cost', NULL, jobId
-        FROM worker_cost_changes JOIN growth_worker_commitments USING(jobId)`)).all()) {
+        FROM worker_cost_changes JOIN growth_worker_commitments USING(jobId)
+      UNION ALL
+      SELECT 'worker-adjustment:' || id, agentId, deltaCents, at,
+        CASE WHEN deltaCents < 0 THEN 'Worker credit' ELSE 'Worker cost' END, NULL, jobId
+        FROM worker_cost_adjustments JOIN growth_worker_commitments USING(jobId)`)).all()) {
       events.push({ type: "expense", id: row.id, amountCents: -row.amount, agentId: row.agent, at: row.at, reason: row.reason,
         ...(row.proposal && { proposalId: row.proposal }),
         href: row.purchase ? `/finance?tab=purchases&agent=${encodeURIComponent(row.agent)}&purchase=${encodeURIComponent(row.purchase)}`
@@ -110,7 +114,8 @@ export function financeHistory(now: number, read = readFinanceDatabase) {
       SELECT (SELECT COALESCE(SUM(actualCents),0) FROM purchase_requests WHERE status='paid'
                 AND id NOT IN (SELECT id FROM purchase_payments)) +
              (SELECT COALESCE(SUM(actualCents),0) FROM growth_worker_commitments) -
-             (SELECT COALESCE(SUM(deltaCents),0) FROM worker_cost_changes)
+             (SELECT COALESCE(SUM(deltaCents),0) FROM worker_cost_changes) -
+             (SELECT COALESCE(SUM(deltaCents),0) FROM worker_cost_adjustments)
     `)).pluck().get();
     return { events, paymentEvidenceAvailable, supported: paymentEvidenceAvailable && capital[0]?.priorCosts === priorCosts &&
       capital.reduce((total, row) => total + row.amountCents, 0) === seed };

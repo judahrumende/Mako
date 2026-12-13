@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { activeMandate } from "./operating-mandate.js";
-import { netToolNanos, type growthCostSources } from "./growth-cost-sources.js";
+import { growthCostFingerprint, netToolNanos, type growthCostSources } from "./growth-cost-sources.js";
+import { convertedCents, providerAllocations, providerId, sourceHash } from "./provider-allocations.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -28,30 +29,131 @@ export type GrowthReconciliation = {
 export type GrowthCostAllocation = {
   sourceId: string; target: string; category: "cash" | "labor"; amountCents: number; evidence: string;
 };
+type CostAssignment = Pick<GrowthCostAllocation, "sourceId" | "target" | "evidence">;
 
 type WorkerCommitment = {
   jobId: string; agentId: string; reference: string; amountCents: number;
   actualCents: number; evidence: string | null; closedAt: number | null;
 };
 type ReleasedWorkerCommitment = Pick<WorkerCommitment, "jobId" | "agentId" | "reference" | "amountCents"> & { releasedAt: number };
+type DeliveryBasis = { sourceId: string; reference: string; actualNanos: number; originalCents: number };
 
-function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation, workers: WorkerCommitment[]) {
-  const audCentsPerUsd = review.usdRateCents;
-  const covered = (usdNanos: bigint, paidCents: number) => usdNanos === 0n ||
-    (audCentsPerUsd !== null && audCentsPerUsd > 0 && usdNanos * BigInt(audCentsPerUsd) <= BigInt(paidCents) * 1_000_000_000n);
-  const workerCosts = new Map(workers.map(worker => [worker.agentId, worker.actualCents]));
-  let operatingNanos = netToolNanos(costs);
-  for (const { agent, charges } of costs.usage) {
-    let nanos = 0n;
-    for (const charge of charges) {
-      if (charge.costNanos === null) return false;
-      nanos += BigInt(charge.costNanos);
+function deliveryFloors(history: GrowthAcceptance[], basis: DeliveryBasis[], costs: ReturnType<typeof growthCostSources> | null | undefined,
+  review: GrowthReconciliation | undefined, workers: WorkerCommitment[], allocations: GrowthCostAllocation[]) {
+  const floors = new Map(history.map(row => [row.reference, row.deliveryCostCents]));
+  if (!costs || !review || !basis.length) return floors;
+  const charges = providerAllocations(costs, review.usdRateCents, workers, new Set(floors.keys()));
+  if (charges.ambiguous) return floors;
+  const originals = new Map(basis.map(row => [row.sourceId, row]));
+  const accepted = new Map(history.map(sale => [sale.reference, sale]));
+  const totals = new Map<string, { original: number; current: number }>();
+  const assigned = new Set(allocations.filter(charges.matches).map(row => row.sourceId));
+  for (const { agent, charges: usage } of costs.usage) {
+    for (const charge of usage) {
+      const id = providerId(agent, charge.attemptId);
+      const prior = originals.get(id);
+      const current = charges.expected.get(id);
+      if (!prior || prior.actualNanos !== charge.actualNanos || current?.target !== prior.reference ||
+          current.amountCents === null || (!current.worker && current.amountCents && !assigned.has(id))) continue;
+      const sale = accepted.get(prior.reference);
+      const started = Date.parse(charge.startedAt);
+      if (!sale || !Number.isFinite(started) || started > sale.acceptedAt) continue;
+      const amounts = totals.get(prior.reference) ?? { original: 0, current: 0 };
+      amounts.original += prior.originalCents;
+      amounts.current += current.amountCents;
+      totals.set(prior.reference, amounts);
     }
-    const workerPaidCents = workerCosts.get(agent);
-    if (workerPaidCents === undefined) operatingNanos += nanos;
-    else if (!covered(nanos, workerPaidCents)) return false;
   }
-  return covered(operatingNanos, review.cashExpensesCents);
+  for (const [reference, { original, current }] of totals) {
+    const floor = floors.get(reference);
+    if (floor !== undefined && original <= floor) floors.set(reference, floor - original + current);
+  }
+  return floors;
+}
+
+type ModelCharges = ReturnType<typeof growthCostSources>["usage"][number]["charges"];
+
+function modelTotals(charges: ModelCharges, rate: number | null) {
+  let net = 0;
+  let gross = 0;
+  for (const charge of charges) {
+    if (charge.costNanos === null || charge.actualNanos === null) return null;
+    const amount = convertedCents(BigInt(charge.costNanos), rate);
+    const original = convertedCents(BigInt(charge.actualNanos), rate);
+    if (amount === null || original === null) return null;
+    net += amount;
+    gross += original;
+  }
+  return { net, gross };
+}
+
+function workerChargeFingerprint(charges: ModelCharges) {
+  return sourceHash(JSON.stringify(charges.map(
+    ({ attemptId, provider, startedAt, jobId, actualNanos }) => [attemptId, provider, startedAt, jobId, actualNanos])));
+}
+
+function workerSource({ attemptId, provider, startedAt, jobId }: ModelCharges[number]) {
+  return sourceHash(JSON.stringify([attemptId, provider, startedAt, jobId]));
+}
+
+function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges: ModelCharges, review: GrowthReconciliation | undefined,
+  sql = (query: string) => query): number | null | "conflict" {
+  const prior = db.prepare<[string], {
+    totalCents: number; rate: number | null; fleet: string | null; fingerprint: string | null; credits: string | null; sources: string | null;
+  }>(sql(`
+    SELECT totalCents, json_extract(review,'$.usdRateCents') AS rate, json_extract(review,'$.sourceFingerprint') AS fleet,
+      json_extract(review,'$.workerFingerprint') AS fingerprint, json_extract(review,'$.credits') AS credits,
+      json_extract(review,'$.workerSources') AS sources
+    FROM worker_cost_adjustments WHERE jobId=? ORDER BY id DESC LIMIT 1
+  `)).get(worker.jobId);
+  if (!prior) return null;
+  if (prior.totalCents !== worker.actualCents) return "conflict";
+  if (prior.sources) {
+    const sources: unknown = JSON.parse(prior.sources);
+    if (!Array.isArray(sources) || !sources.length) return "conflict";
+    const current = new Map(charges.map(charge => [workerSource(charge), charge]));
+    const previous: ModelCharges = [];
+    for (const { source, actualNanos, creditNanos } of sources) {
+      const charge = current.get(source);
+      if (!charge || (actualNanos !== null && actualNanos !== charge.actualNanos) ||
+          (creditNanos !== 0 && creditNanos !== charge.creditNanos)) return "conflict";
+      current.delete(source);
+      previous.push({ ...charge, costNanos: creditNanos === 0 ? charge.actualNanos : charge.costNanos });
+    }
+    return modelTotals(previous, prior.rate)?.net ?? null;
+  }
+  if (!prior.fingerprint) return prior.fleet === review?.sourceFingerprint ? modelTotals(charges, prior.rate)?.net ?? null : null;
+  const credits: unknown = prior.credits && JSON.parse(prior.credits);
+  const matches = prior.fingerprint === workerChargeFingerprint(charges) ||
+    prior.fingerprint === workerChargeFingerprint(charges.map(charge => ({ ...charge, actualNanos: null })));
+  if (!matches || !Array.isArray(credits) || credits.length !== charges.length ||
+      credits.some((credit, index) => credit !== 0 && credit !== charges[index].creditNanos)) {
+    return "conflict";
+  }
+  const previous = charges.map((charge, index) => ({
+    ...charge, costNanos: credits[index] === 0 ? charge.actualNanos : charge.costNanos,
+  }));
+  return modelTotals(previous, prior.rate)?.net ?? null;
+}
+
+function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation | undefined, workers: WorkerCommitment[],
+  db: Database.Database, sql: (query: string) => string) {
+  const audCentsPerUsd = review?.usdRateCents ?? null;
+  const workerCosts = new Map(workers.map(worker => [worker.agentId, worker]));
+  let operating = convertedCents(netToolNanos(costs), audCentsPerUsd);
+  if (operating === null) return false;
+  for (const { agent, charges } of costs.usage) {
+    const total = modelTotals(charges, audCentsPerUsd);
+    if (!total) return false;
+    const worker = workerCosts.get(agent);
+    if (!worker) operating += total.net;
+    else {
+      if (total.net !== worker.actualCents || priorWorkerNet(db, worker, charges, review, sql) === "conflict") return false;
+      workerCosts.delete(agent);
+    }
+  }
+  return operating <= (review?.cashExpensesCents ?? 0) &&
+    [...workerCosts.values()].every(worker => priorWorkerNet(db, worker, [], review, sql) !== "conflict");
 }
 
 export function growthWorkerCommitments(db: Database.Database) {
@@ -92,6 +194,10 @@ export function growthAccounting(db: Database.Database) {
       jobId TEXT NOT NULL, totalCents INTEGER NOT NULL, deltaCents INTEGER NOT NULL, at INTEGER NOT NULL,
       PRIMARY KEY(jobId,totalCents)
     );
+    CREATE TABLE IF NOT EXISTS worker_cost_adjustments (
+      id INTEGER PRIMARY KEY, jobId TEXT NOT NULL, totalCents INTEGER NOT NULL, deltaCents INTEGER NOT NULL,
+      priorEvidence TEXT, evidence TEXT NOT NULL, review TEXT, at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS growth_worker_releases (
       jobId TEXT PRIMARY KEY, agentId TEXT NOT NULL, reference TEXT NOT NULL,
       amountCents INTEGER NOT NULL, releasedAt INTEGER NOT NULL
@@ -100,6 +206,18 @@ export function growthAccounting(db: Database.Database) {
       sourceId TEXT PRIMARY KEY, target TEXT NOT NULL,
       category TEXT NOT NULL CHECK(category IN ('cash','labor')),
       amountCents INTEGER NOT NULL CHECK(amountCents >= 0), evidence TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS growth_cost_assignments (
+      sourceId TEXT PRIMARY KEY, target TEXT NOT NULL, evidence TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS growth_cost_corrections (
+      sourceId TEXT NOT NULL, previousTarget TEXT NOT NULL, previousCents INTEGER NOT NULL,
+      category TEXT NOT NULL, evidence TEXT NOT NULL, previousAssignment TEXT, previousReview TEXT NOT NULL,
+      replacementReview TEXT NOT NULL, correctedAt INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS growth_delivery_basis (
+      sourceId TEXT PRIMARY KEY, reference TEXT NOT NULL, actualNanos INTEGER NOT NULL,
+      originalCents INTEGER NOT NULL, review TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS growth_sale_tax (
       reference TEXT PRIMARY KEY, gstCents INTEGER NOT NULL CHECK(gstCents >= 0), evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'
@@ -126,7 +244,27 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
     FROM growth_reconciliation WHERE id=1`)).get();
   const allocations = () => growthWorkerCommitments(db);
+  const acceptanceHistory = () => db.prepare<[], GrowthAcceptance>(sql(
+    "SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances")).all();
+  const deliveryBasis = () => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='growth_delivery_basis'").get()
+    ? db.prepare<[], DeliveryBasis>("SELECT sourceId,reference,actualNanos,originalCents FROM growth_delivery_basis").all() : [];
   const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
+  function corrections() {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='growth_cost_corrections'").get()) return [];
+    return db.prepare<[], { sourceId: string; previousTarget: string; previousCents: number; correctedAt: number }>(
+      "SELECT sourceId,previousTarget,previousCents,correctedAt FROM growth_cost_corrections ORDER BY rowid").all();
+  }
+  function costSources() {
+    const links = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='growth_cost_assignments'").get()
+      ? db.prepare<[], CostAssignment>("SELECT * FROM growth_cost_assignments").all() : [];
+    const targets = new Map(links.map(row => [row.sourceId, row.target]));
+    return db.prepare<[], { sourceId: string; amountCents: number; category: GrowthCostAllocation["category"] }>(`
+      SELECT 'purchase:' || id AS sourceId, actualCents AS amountCents, 'cash' AS category
+        FROM purchase_requests WHERE status='paid'
+      UNION ALL
+      SELECT 'experiment:' || sourceId,amountCents,category FROM growth_cost_allocations WHERE target LIKE 'test:%'
+      ORDER BY sourceId`).all().map(row => ({ ...row, target: targets.get(row.sourceId) ?? null }));
+  }
   function capital(policy: {
     seedCents: number; reserveCents: number; reinvestPercent: number;
     revenueCents: number; committedCents: number; spentCents: number; availableCents: number;
@@ -138,11 +276,16 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const missingTax = db.prepare<[], { reference: string }>(sql(`SELECT reference FROM (
       SELECT reference FROM growth_acceptances UNION ALL SELECT reference FROM growth_card_acceptances
     ) WHERE reference NOT IN (SELECT reference FROM growth_sale_tax)`)).all().map(row => row.reference);
-    const directCostCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(deliveryCostCents),0) AS cents
-      FROM (SELECT deliveryCostCents FROM growth_acceptances UNION ALL SELECT deliveryCostCents FROM growth_card_acceptances)`)).get()?.cents ?? 0;
     const cardFeesCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(feeCents),0) AS cents
       FROM (SELECT feeCents FROM bank_card_allocations UNION ALL SELECT feeCents FROM bank_card_adjustments)`)).get()?.cents ?? 0;
     const workers = allocations();
+    const covered = sourceFingerprint !== null && (!costs || costsCovered(costs, review, workers, db, sql));
+    const reconciled = Boolean(covered && !missingTax.length && review &&
+      (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
+      sales.every(sale => sale.acceptedAt <= review.reconciledAt));
+    const basis = reconciled && costs ? deliveryBasis() : [];
+    const deliveryCosts = deliveryFloors(acceptanceHistory(), basis, costs, review, workers, basis.length ? costAllocations() : []);
+    const directCostCents = [...deliveryCosts.values()].reduce((sum, cents) => sum + cents, 0);
     const workerPaidCents = workers.reduce((sum, worker) => sum + worker.actualCents, 0);
     const workerReservedCents = workers.reduce((sum, worker) => sum +
       (worker.closedAt === null ? Math.max(0, worker.amountCents - worker.actualCents) : 0), 0);
@@ -157,10 +300,6 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       policy.committedCents - expenseCents - holdsCents - otherCommitmentsCents - workerReservedCents - cardFeesCents;
     const unrestrictedCashCents = Math.max(0, cashAfterReserveCents);
     const reserveShortfallCents = Math.max(0, -cashAfterReserveCents);
-    const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
-      (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
-      (!costs || costsCovered(costs, review, workers)) &&
-      sales.every(sale => sale.acceptedAt <= review.reconciledAt));
     const share = Math.min(policy.reinvestPercent, activeMandate()?.terms.growthPercent ?? policy.reinvestPercent);
     const growthAllocationCents = reconciled
       ? Math.floor(Math.max(0, contributionCents - holdsCents) * share / 100)
@@ -170,7 +309,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const unusedSeedCents = Math.max(0, seedAfterOperatingCostsCents - discretionaryCommittedCents);
     const growthCommittedCents = Math.max(0, discretionaryCommittedCents - seedAfterOperatingCostsCents);
     const remainingGrowthAllocationCents = growthAllocationCents - growthCommittedCents;
-    const requiresReview = Boolean(missingTax.length) || sourceFingerprint === null ||
+    const requiresReview = !covered || Boolean(missingTax.length) ||
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents,
@@ -179,22 +318,47 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
         unusedSeedCents + remainingGrowthAllocationCents - otherCommitmentsCents)),
       growthAvailableCents: Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
         remainingGrowthAllocationCents - Math.max(0, otherCommitmentsCents - unusedSeedCents))),
-      review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax,
+      review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax, deliveryCosts,
     };
   }
-  return { capital, accepted, reconciliation, allocations, costAllocations };
+  return { capital, accepted, acceptanceHistory, reconciliation, allocations, costAllocations, costSources, corrections, deliveryBasis };
 }
 
 function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof growthAccountingReads>) {
   const { reconciliation, costAllocations } = reads;
+  function preserveDeliveryBasis(source: ReturnType<typeof growthCostSources>, previous: GrowthReconciliation) {
+    if (!previous.usdRateCents) return;
+    const workers = new Map(reads.allocations().map(row => [row.agentId, row]));
+    const allocated = new Map(costAllocations().map(row => [row.sourceId, row]));
+    const insert = db.prepare("INSERT INTO growth_delivery_basis VALUES (?,?,?,?,?) ON CONFLICT(sourceId) DO NOTHING");
+    for (const { agent, charges } of source.usage) {
+      const worker = workers.get(agent);
+      if (worker && (!worker.evidence || modelTotals(charges, previous.usdRateCents)?.gross !== worker.actualCents)) continue;
+      for (const charge of charges) {
+        const id = providerId(agent, charge.attemptId);
+        const reference = worker?.reference ?? charge.jobId;
+        if (!reference || charge.actualNanos === null || Date.parse(charge.startedAt) > previous.reconciledAt) continue;
+        const gross = convertedCents(BigInt(charge.actualNanos), previous.usdRateCents);
+        const row = allocated.get(id);
+        if (!gross || (!worker && (row?.target !== reference || row.category !== "cash" || row.amountCents !== gross))) continue;
+        insert.run(id, reference, charge.actualNanos, gross, JSON.stringify(previous));
+      }
+    }
+  }
   return {
     ...reads,
+    workerHasAllowance(worker: WorkerCommitment) {
+      const peak = db.prepare<[string], { cents: number | null }>(`
+        SELECT MAX(MAX(totalCents, totalCents - deltaCents)) AS cents
+        FROM worker_cost_adjustments WHERE jobId=?`).get(worker.jobId);
+      const spent = Math.max(worker.actualCents, peak?.cents ?? 0);
+      return worker.amountCents === 0 ? spent === 0 : spent < worker.amountCents;
+    },
     workerCommitmentHistory: () => db.prepare<[], WorkerCommitment & { releasedAt: number | null }>(`
       SELECT jobId,agentId,reference,amountCents,actualCents,evidence,closedAt,NULL AS releasedAt FROM growth_worker_commitments
       UNION ALL
       SELECT jobId,agentId,reference,amountCents,0,NULL,releasedAt,releasedAt FROM growth_worker_releases
       ORDER BY agentId,jobId`).all(),
-    acceptanceHistory: () => db.prepare<[], GrowthAcceptance>("SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances").all(),
     resolveTax(reference: string, gstCents: number, evidence: string) {
       const sale = db.prepare<[string, string], { amountCents: number }>(`
         SELECT r.amountCents FROM growth_acceptances a JOIN bank_receipts r USING(reference) WHERE a.reference=?
@@ -204,6 +368,12 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       if (db.prepare<[string], { gstCents: number }>("SELECT gstCents FROM growth_sale_tax WHERE reference=?").get(reference)?.gstCents !== gstCents) {
         throw new Error("This accepted invoice already has a different GST treatment.");
       }
+    },
+    assignCost(record: CostAssignment) {
+      if (!reads.costSources().some(row => row.sourceId === record.sourceId)) throw new Error("Choose a paid purchase or acquisition expense.");
+      db.prepare("INSERT INTO growth_cost_assignments VALUES (@sourceId,@target,@evidence) ON CONFLICT DO NOTHING").run(record);
+      const existing = db.prepare<[string], CostAssignment>("SELECT * FROM growth_cost_assignments WHERE sourceId=?").get(record.sourceId);
+      if (existing?.target !== record.target || existing.evidence !== record.evidence) throw new Error("This cost already has a different assignment.");
     },
     allocateCost(record: GrowthCostAllocation) {
       const review = reconciliation();
@@ -239,7 +409,21 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
         throw new Error("This accepted delivery has different pinned GST evidence.");
       }
     },
-    reconcile(record: GrowthReconciliation) {
+    reconcile(record: GrowthReconciliation, corrections: GrowthCostAllocation[] = [], source?: ReturnType<typeof growthCostSources>) {
+      const previous = reconciliation();
+      if (source && previous) preserveDeliveryBasis(source, previous);
+      if (corrections.length) {
+        if (!db.inTransaction || !previous) throw new Error("Reconcile corrections with the original review.");
+        for (const row of corrections) {
+          const assignment = db.prepare<[string], CostAssignment>("DELETE FROM growth_cost_assignments WHERE sourceId=? RETURNING *")
+            .get(`experiment:${row.sourceId}`);
+          db.prepare(`INSERT INTO growth_cost_corrections VALUES
+            (@sourceId,@target,@amountCents,@category,@evidence,@assignment,@previous,@replacement,@at)`)
+            .run({ ...row, assignment: assignment ? JSON.stringify(assignment) : null,
+              previous: JSON.stringify(previous), replacement: JSON.stringify(record), at: record.reconciledAt });
+          db.prepare("DELETE FROM growth_cost_allocations WHERE sourceId=?").run(row.sourceId);
+        }
+      }
       const attributed = costAllocations();
       if (attributed.filter(row => row.category === "cash").reduce((sum, row) => sum + row.amountCents, 0) > record.cashExpensesCents ||
           attributed.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0) > record.laborCents) {
@@ -267,13 +451,41 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       db.prepare(`DELETE FROM growth_worker_commitments
         WHERE jobId=? AND agentId=? AND actualCents=0 AND evidence IS NULL AND closedAt IS NULL`).run(jobId, agentId);
     },
-    recordWorkerCost: db.transaction((agentId: string, actualCents: number, evidence: string) => {
-      db.prepare(`INSERT INTO worker_cost_changes
-        SELECT jobId, ?, ? - actualCents, ? FROM growth_worker_commitments WHERE agentId=? AND actualCents<?`)
-        .run(actualCents, actualCents, Date.now(), agentId, actualCents);
-      const result = db.prepare("UPDATE growth_worker_commitments SET actualCents=?,evidence=? WHERE agentId=? AND actualCents<=?")
-        .run(actualCents, evidence, agentId, actualCents);
-      if (!result.changes) throw new Error("Enter cumulative confirmed worker costs for an existing commitment.");
+    recordWorkerCost: db.transaction((agentId: string, actualCents: number, evidence: string, source?: ReturnType<typeof growthCostSources> | null) => {
+      const worker = reads.allocations().find(row => row.agentId === agentId);
+      if (!worker) throw new Error("Choose an existing Worker commitment.");
+      const review = reconciliation();
+      const charges = source?.usage.find(row => row.agent === agentId)?.charges;
+      const priorNet = priorWorkerNet(db, worker, charges ?? [], review);
+      if (priorNet === "conflict") throw new Error("Worker charge evidence changed.");
+      if (worker.evidence && actualCents === worker.actualCents) return;
+      if (actualCents < worker.actualCents || charges?.some(row => row.creditNanos)) {
+        if (!charges || !review?.usdRateCents || growthCostFingerprint(source) !== review.sourceFingerprint) {
+          throw new Error("Reconcile the credited Worker charges first.");
+        }
+        const total = modelTotals(charges, review.usdRateCents);
+        const basis = new Map(reads.deliveryBasis().map(row => [row.sourceId, row]));
+        const original = charges.reduce((sum, charge) => {
+          const prior = basis.get(providerId(agentId, charge.attemptId));
+          return prior?.reference === worker.reference && prior.actualNanos === charge.actualNanos ? sum + prior.originalCents : sum;
+        }, 0);
+        if (!total || total.net !== actualCents) throw new Error("Use the confirmed net Worker cost.");
+        if (actualCents < worker.actualCents) {
+          if (worker.actualCents !== total.gross && worker.actualCents !== original && priorNet !== worker.actualCents) {
+            throw new Error("Use the confirmed net Worker cost.");
+          }
+        }
+      }
+      if (actualCents !== worker.actualCents) {
+        const audit = charges ? { ...review, workerSources: charges.map(charge => ({
+          source: workerSource(charge), actualNanos: charge.actualNanos, creditNanos: charge.creditNanos,
+        })) } : review;
+        db.prepare(`INSERT INTO worker_cost_adjustments (jobId,totalCents,deltaCents,priorEvidence,evidence,review,at)
+          VALUES (?,?,?,?,?,?,?)`).run(worker.jobId, actualCents, actualCents - worker.actualCents,
+          worker.evidence, evidence, audit ? JSON.stringify(audit) : null, Date.now());
+      }
+      db.prepare("UPDATE growth_worker_commitments SET actualCents=?,evidence=? WHERE agentId=?")
+        .run(actualCents, evidence, agentId);
     }).immediate,
     closeWorker(agentId: string) {
       db.prepare("UPDATE growth_worker_commitments SET closedAt=COALESCE(closedAt,?) WHERE agentId=?").run(Date.now(), agentId);
