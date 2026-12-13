@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
@@ -146,7 +146,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(offer.text).toContain("sku,unit_price");
     expect(offer.text).toContain("Turnaround:");
     expect(offer.text).toContain("Exclusions:");
-    browser = await chromium.launch({ headless: true });
+    browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     const pageErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -372,11 +372,17 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Prepare verified report email" }).click();
     await page.getByText(/ABC,10.00,12.50/).waitFor();
     const legacy = new Database(path.join(home, "sales.db"));
+    const oldOrders = new Database(path.join(home, "agents", "chief-of-staff", "bank-orders.db"));
     try {
       legacy.prepare("UPDATE sales_messages SET reportDigest=NULL,body='Legacy report' WHERE kind='delivery'").run();
-    } finally { legacy.close(); }
+      oldOrders.prepare("UPDATE bank_report_orders SET catalogBefore=NULL,catalogAfter=NULL,deliveryDigest=NULL WHERE id=?").run(invoice.id);
+    } finally { legacy.close(); oldOrders.close(); }
     await page.getByRole("button", { name: "Refresh" }).click();
-    await page.getByRole("button", { name: "Regenerate verified report" }).press("Enter", { timeout: 3000 });
+    await page.getByText("Restore original files", { exact: true }).click({ timeout: 3000 });
+    await page.getByLabel("Original old price list").setInputFiles(before);
+    await page.getByLabel("Original new price list").setInputFiles(after);
+    await page.getByLabel("These are the original buyer-approved files.").check();
+    await page.getByRole("button", { name: "Restore and regenerate" }).press("Enter");
     await page.getByText(/ABC,10.00,12.50/).waitFor();
     privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture", url: "https://backend.composio.dev/fixture" }));
     expect((await capabilities()).delivery).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
@@ -483,4 +489,4 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 60_000);

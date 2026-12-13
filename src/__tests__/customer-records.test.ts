@@ -100,13 +100,23 @@ it("regenerates only unclaimed legacy report drafts and invalidates old approval
     try {
       db.prepare("UPDATE sales_messages SET body='Legacy text',reportDigest=NULL WHERE id=?").run(old);
     } finally { db.close(); }
+    if (kind === "delivery") {
+      const orders = new Database(path.join(agentDirectory("chief-of-staff"), "bank-orders.db"));
+      try {
+        orders.prepare("UPDATE bank_report_orders SET catalogBefore=NULL,catalogAfter=NULL,deliveryDigest=NULL WHERE id=?").run(orderId);
+      } finally { orders.close(); }
+    }
     vi.resetModules();
     const { salesService: reopened } = await import("../dashboard/sales-service.js");
     if (kind === "correction") {
       await expect(reopened({ ...request, evidence: "Changed" })).rejects.toThrow(/different approved evidence/);
       await expect(reopened({ ...request, after: request.after + ".00" })).rejects.toThrow(/different approved evidence/);
+      await reopened(request);
+    } else {
+      await expect(reopened(request)).rejects.toThrow(/original approved exports/);
+      await expect(reopened({ ...request, restoreFiles: true })).rejects.toThrow(/different terms or files/);
+      await reopened({ ...request, restoreFiles: true, after: invoice.after });
     }
-    await reopened(request);
     const replacement = draft();
     expect(replacement?.id).not.toBe(old);
     await expect(reopened({ action: "send", id: old, approved: true })).rejects.toThrow();
