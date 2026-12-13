@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
+import { manages } from "../team-ownership.js";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { openWorkspace, WorkspaceReadError } from "../agent/workspace.js";
 import { currentFileWrite, fileWorkEvidence, fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
@@ -69,7 +70,7 @@ export function delegatedOutputsForJobs(db: Database.Database, jobIds?: readonly
     });
 }
 
-export function delegatedOutputPage(db: Database.Database, conversationId: string, delegationId: string | null, offset: number) {
+export function delegatedOutputPage(db: Database.Database, conversationId: string, delegationId: string | null, offset: number, managerId: string) {
   if (!hasDelegations(db)) return { outputs: [], next: null };
   const rows = db.prepare<{ conversation: string; delegation: string | null }, Assignment>(`
     SELECT * FROM chief_delegations WHERE @delegation IS NULL OR id=@delegation
@@ -77,6 +78,7 @@ export function delegatedOutputPage(db: Database.Database, conversationId: strin
     .all({ conversation: conversationId, delegation: delegationId });
   const references: (Omit<DelegatedOutputs, "files"> & { file: OutputFile | null })[] = [];
   for (const row of rows) {
+    if (!manages(managerId, row.workerId)) continue;
     const { files, ...association } = delegatedOutputs(row);
     references.push(...(files.length ? files.map(file => ({ ...association, file })) : [{ ...association, file: null }]));
     if (references.length > offset + 5) break;
@@ -85,9 +87,9 @@ export function delegatedOutputPage(db: Database.Database, conversationId: strin
   return { outputs, next: offset + outputs.length < references.length ? offset + outputs.length : null };
 }
 
-export function inspectDelegatedFile(db: Database.Database, delegationId: string, filename: string) {
+export function inspectDelegatedFile(db: Database.Database, delegationId: string, filename: string, managerId = "chief-of-staff") {
   const row = hasDelegations(db) ? findDelegation(db, delegationId) : undefined;
-  if (!row) return { status: "restricted" as const, reference: null };
+  if (!row || !manages(managerId, row.workerId)) return { status: "restricted" as const, reference: null };
   const { files, ...association } = delegatedOutputs(row);
   if (association.status === "unavailable") return { status: "unavailable" as const, reference: null };
   const file = files.find(file => file.path === filename);

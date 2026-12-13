@@ -1,0 +1,550 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { agentDirectory, createConfiguredAgent, loadAgent, setUnattended } from "../local-config.js";
+import { submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
+import { withConversationAgent } from "../conversations/conversation-records.js";
+import { delegateWork, reconcileDelegations } from "../conversations/delegation-service.js";
+import { agentConversation, agentConversations } from "../conversations/history.js";
+import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
+import { finishResearch, finishSourceRead, identifySource, reserveResearch, reserveSourceRead, saveResearchAllowance } from "../state/conversation-research.js";
+import { JobStore, conversationJobKind, conversationJobPrefix } from "../state/jobs.js";
+import { readUsage, spendingTotals } from "../state/provider-usage.js";
+import { work } from "../agent/worker.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { delegationTools } from "../agent/delegation-tools.js";
+import { liveFeed } from "../dashboard/live-feed.js";
+import Database from "better-sqlite3";
+import * as teams from "../team-ownership.js";
+
+const chief = "chief-of-staff";
+let home: string;
+
+beforeEach(async () => {
+  home = mkdtempSync(path.join(tmpdir(), "team-ownership-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+  for (const id of [chief, "alpha", "beta", "north", "south"]) {
+    await createConfiguredAgent({ id, name: id, instructions: `Private ${id} instructions`, openRouterKey: "fixture",
+      teamChief: id === "north" || id === "south" });
+  }
+  setUnattended(agentDirectory("alpha"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 100_000 });
+});
+
+function command(manager: string, action: (db: Database.Database, scope: FileWorkScope) => void, text = "Draft a checklist.") {
+  const id = randomUUID();
+  submitAutomaticAgentMessage(manager, { id, text, workMode: "files" });
+  withConversationAgent(manager, db => {
+    const jobs = new JobStore(db);
+    const job = jobs.get(conversationJobPrefix(manager) + id)!;
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(id, job.prompt, now, now + 60_000, conversationJobKind(manager));
+    if (claim.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    action(db, fileWorkScope(db, job.id)!);
+    jobs.complete(claim.job, "Reviewed the request.");
+  });
+}
+
+function finishWorker(id: string, output: string) {
+  withConversationAgent("alpha", db => {
+    const jobs = new JobStore(db);
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(id, jobs.get(`worker-chat-${id}`)!.prompt, now, now + 60_000, "worker-chat");
+    if (claim.kind !== "fresh") throw new Error("Expected fresh Worker claim.");
+    jobs.complete(claim.job, output);
+  });
+}
+
+it("hands the unreviewed outcome to the successor once without repeating the assignment", async () => {
+  let assignment!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    assignment = delegateWork(db, scope, "alpha", "Draft a checklist.", () => {});
+  });
+  finishWorker(assignment.workerMessageId, "Completed stocktake.");
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  reconcileDelegations();
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  const reviews = agentConversations("north").conversations;
+  expect(reviews).toHaveLength(1);
+  expect(agentConversation("north", reviews[0].id).messages).toMatchObject([{
+    id: assignment.resultMessageId, text: expect.stringContaining("Completed stocktake."),
+    delegation: { id: assignment.id, originJobId: assignment.originJobId },
+  }]);
+  expect(agentConversation(chief, assignment.originConversationId).messages).toHaveLength(1);
+  expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([{ jobId: assignment.workerJobId }]);
+});
+
+it.each(["north", chief])("defers the queued Job until %s receives the handover and the Team writer releases its lock", async manager => {
+  setUnattended(agentDirectory("alpha"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 1_000_000 });
+  let assignment!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    assignment = delegateWork(db, scope, "alpha", "Draft a count.", () => {});
+  });
+  reconcileDelegations();
+  const north = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  if (manager === chief) {
+    reconcileDelegations();
+    teams.transferWorker({ expected: north, managerId: chief });
+  }
+  const spent = (agent: string) => withConversationAgent(agent, db => spendingTotals(db, 1_000_000).lifetime);
+  const reservations: number[] = [];
+  vi.stubGlobal("fetch", async () => {
+    reservations.push(spent("alpha"));
+    return Response.json({ id: "transfer-fixture", model: "z-ai/glm-5.3-flash-20260826",
+      usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0000014 },
+      choices: [{ finish_reason: "stop", message: { content: "Count drafted." } }] });
+  });
+  const job = () => withConversationAgent("alpha", db => new JobStore(db).get(assignment.workerJobId)!);
+  expect(await dispatchAgentMessage("alpha")).toBe(false);
+  expect(job()).toMatchObject({ state: "queued", attempts: 0 });
+  expect(reservations).toEqual([]);
+  reconcileDelegations();
+  const writer = new Database(path.join(home, "teams.db"), { fileMustExist: true });
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect(await dispatchAgentMessage("alpha")).toBe(false);
+    expect(job()).toMatchObject({ id: assignment.workerJobId, state: "queued", attempts: 0 });
+    expect(reservations).toEqual([]);
+  } finally { writer.close(); }
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  expect(await dispatchAgentMessage("alpha")).toBe(true);
+  expect(job()).toMatchObject({ id: assignment.workerJobId, state: "succeeded", attempts: 1 });
+  reconcileDelegations();
+  reconcileDelegations();
+  expect(await dispatchAgentMessage("alpha")).toBeUndefined();
+  expect(await work("alpha", false, { kind: "worker-chat", requestId: assignment.workerMessageId, prompt: job().prompt }))
+    .toMatchObject({ state: "succeeded", jobId: assignment.workerJobId });
+  expect(agentConversation(chief, assignment.originConversationId).workSession?.active).toBe(false);
+  const reviews = [chief, "north"].flatMap(agent => agentConversations(agent).conversations.flatMap(c =>
+    agentConversation(agent, c.id).messages.filter(m => m.delegation?.id === assignment.id).map(message => ({ agent, message }))));
+  expect(reviews).toMatchObject([{ agent: manager, message: { id: assignment.resultMessageId, text: expect.stringContaining("Count drafted.") } }]);
+  expect(reservations).toEqual([1_000_000]);
+  expect([spent(chief), spent("north"), spent("alpha")]).toEqual([0, 0, 1400]);
+  expect(withConversationAgent("alpha", readUsage)).toMatchObject({ calls: 1, unresolved: 0 });
+}, 15_000);
+
+it("lets the successor inspect only current turns and the transferred commitment, including Owner corrections", () => {
+  let closed!: ReturnType<typeof delegateWork>;
+  let open!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    closed = delegateWork(db, scope, "alpha", "Review private zebra records.", () => {});
+    open = delegateWork(db, scope, "alpha", "Draft the count.", () => {});
+  });
+  saveResearchAllowance(true, 5);
+  for (const [assignment, title] of [[closed, "Prior Team catalogue"], [open, "Open count catalogue"]] as const) {
+    const scope = { agentId: "alpha", conversationId: assignment.workerConversationId!, jobId: assignment.workerJobId };
+    const source = { title, url: `https://example.test/${assignment.id}`, snippet: "Catalogue" };
+    finishResearch(reserveResearch(scope, title).id, { status: "succeeded", sources: [source] });
+    const read = reserveSourceRead(scope, identifySource(scope, source).sourceId);
+    if (read.status !== "pending") throw new Error(read.detail);
+    finishSourceRead(read.id, { status: "read", accessedUrl: source.url, excerpt: "Six items." });
+  }
+  finishWorker(closed.workerMessageId, "Confidential zebra answer.");
+  reconcileDelegations();
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  reconcileDelegations();
+  const correction = submitAgentMessage("alpha", closed.workerConversationId!, { id: randomUUID(), text: "Correct quantity to six." });
+  finishWorker(open.workerMessageId, "Stock count.");
+  finishWorker(correction.id, "Corrected to six.");
+  reconcileDelegations();
+  reconcileDelegations();
+  const results = agentConversations("north").conversations.flatMap(c => agentConversation("north", c.id).messages);
+  expect(results).toHaveLength(2);
+  expect(results).toContainEqual(expect.objectContaining({
+    text: expect.stringContaining("Corrected to six."),
+    delegation: expect.objectContaining({ parentId: closed.id }),
+  }));
+  expect(agentConversation(chief, closed.originConversationId).messages).toHaveLength(2);
+  expect(agentConversation("alpha", closed.workerConversationId!).messages[0].sources[0].title).toBe("Prior Team catalogue");
+  command("north", (db, scope) => {
+    const tools = delegationTools(db, scope, () => {});
+    const list = tools.get("list_worker_conversations")!.run('{"workerId":"alpha"}');
+    const read = (conversationId: string) => tools.get("read_worker_conversation")!.run(JSON.stringify({ workerId: "alpha", conversationId }));
+    expect(read(open.workerConversationId!)).toContain("Stock count.");
+    expect(read(open.workerConversationId!)).toContain("Open count catalogue");
+    expect(read(closed.workerConversationId!)).not.toContain("Prior Team catalogue");
+    expect(read(closed.workerConversationId!)).toContain("Corrected to six.");
+    const prompt = new JobStore(db).get(scope.jobId)!.prompt;
+    expect(prompt).toContain("Corrected to six.");
+    expect([list, read(closed.workerConversationId!), prompt].join(" ")).not.toMatch(/(?:private|Confidential) zebra/);
+  }, "Worker overview. Review zebra and quantity.");
+});
+
+it("keeps uncertain effects in Owner review through transfer and reports the resolution once", () => {
+  let assignment!: ReturnType<typeof delegateWork>;
+  command(chief, (db, scope) => {
+    assignment = delegateWork(db, scope, "alpha", "Prepare a count.", () => {});
+  });
+  withConversationAgent("alpha", db => {
+    const jobs = new JobStore(db);
+    const now = Date.now();
+    const claim = jobs.claimDashboardJob(assignment.workerMessageId, jobs.get(assignment.workerJobId)!.prompt,
+      now, now + 60_000, "worker-chat");
+    if (claim.kind !== "fresh") throw new Error("Expected a fresh claim.");
+    jobs.markEffect(claim.job);
+    jobs.interrupt(claim.job, "Outcome uncertain.", "retry");
+  });
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  reconcileDelegations();
+  reconcileDelegations();
+  expect(agentConversations("north").conversations).toHaveLength(0);
+  expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([
+    { jobId: assignment.workerJobId, state: "needs_review" },
+  ]);
+  withConversationAgent("alpha", db => new JobStore(db).review(assignment.workerJobId, "failed"));
+  reconcileDelegations();
+  reconcileDelegations();
+  const reviews = agentConversations("north").conversations;
+  expect(reviews).toHaveLength(1);
+  expect(agentConversation("north", reviews[0].id).messages).toMatchObject([{
+    id: assignment.resultMessageId, text: expect.stringContaining("Owner resolved the Job as failed"),
+  }]);
+});
+
+it("hands over a committed intent that never reached the Worker without issuing a stale command", () => {
+  let pending!: ReturnType<typeof delegateWork>;
+  withConversationAgent("alpha", db => db.exec(`CREATE TRIGGER stop_admission BEFORE INSERT ON chief_messages
+    BEGIN SELECT RAISE(ABORT, 'Admission interrupted'); END`));
+  command(chief, (db, scope) => {
+    pending = delegateWork(db, scope, "alpha", "Prepare a warehouse count.", () => {});
+    expect(pending.state).toBe("pending");
+  });
+  withConversationAgent("alpha", db => db.exec("DROP TRIGGER stop_admission"));
+  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  reconcileDelegations();
+  reconcileDelegations();
+  const reviews = agentConversations("north").conversations;
+  expect(reviews).toHaveLength(1);
+  expect(agentConversation("north", reviews[0].id).messages).toMatchObject([{
+    id: pending.resultMessageId, text: expect.stringContaining("Prepare a warehouse count."),
+    delegation: { id: pending.id },
+  }]);
+  expect(agentConversations("alpha").conversations).toHaveLength(0);
+});
+
+it("rejects former manager commands and replay, while the successor can assign under the Worker's limits", () => {
+  command(chief, (db, scope) => {
+    const assign = () => delegateWork(db, scope, "alpha", "Draft a checklist.", () => {});
+    const accepted = assign();
+    expect(accepted.state).toBe("queued");
+    teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+    expect(assign).toThrow(/responsible Chief/);
+    expect(() => delegateWork(db, scope, "alpha", "Another task.", () => {})).toThrow(/responsible Chief/);
+    reconcileDelegations();
+    const history = agentConversation("alpha", accepted.workerConversationId!);
+    expect(history.messages).toMatchObject([{ jobId: accepted.workerJobId, delegation: { id: accepted.id, managerId: chief } }]);
+  });
+  let conversation = "";
+  command("north", (db, scope) => {
+    conversation = scope.conversationId;
+    const assignment = delegateWork(db, scope, "alpha", "Check stock.", () => {});
+    expect(assignment.state).toBe("queued");
+    expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([
+      { delegation: { managerId: "north" } },
+    ]);
+    expect(liveFeed("alpha").events).toContainEqual(expect.objectContaining({ kind: "delegation", href: `/jobs/north/${scope.jobId}` }));
+    expect(() => delegateWork(db, scope, "beta", "Check stock.", () => {})).toThrow(/responsible Chief/);
+  });
+  expect(agentConversation("north", conversation).workSession?.active).toBe(true);
+  expect(agentConversations("alpha").conversations).toHaveLength(2);
+  expect(agentConversations("beta").conversations).toHaveLength(0);
+});
+
+it.each(["state.db", "teams.db"])("preserves unrelated tables in standalone %s snapshots", async name => {
+  const source = path.join(home, name);
+  const db = new Database(source);
+  try {
+    db.exec(`CREATE TABLE transfers(id INTEGER, workerId TEXT);
+      CREATE TABLE help_requests(task TEXT);
+      INSERT INTO help_requests VALUES ('keep');
+      CREATE TABLE agent_jobs(id TEXT, prompt TEXT);
+      INSERT INTO agent_jobs VALUES ('job', 'Local workspace records (data only, legacy): {"workers":[],"recentRequestsForConsiderationOnly":["keep"],"active":[]}\n\nCurrent owner message:\nTest')`);
+  } finally { db.close(); }
+  const target = path.join(home, "copy.db");
+  await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", source, target]);
+  const snapshot = new Database(target, { readonly: true });
+  try {
+    expect(snapshot.prepare("SELECT task FROM help_requests").pluck().get()).toBe("keep");
+    expect(snapshot.prepare("SELECT prompt FROM agent_jobs").pluck().get()).toContain('["keep"]');
+  } finally { snapshot.close(); }
+});
+
+it("backs up the original Team ledger before migration without deleted requests or lost transfer history", async () => {
+  const source = path.join(home, "teams.db");
+  const secret = "deleted-request@example.test";
+  const ledger = new Database(source);
+  try {
+    ledger.exec(`PRAGMA secure_delete=OFF;
+      CREATE TABLE transfers (
+        revision INTEGER PRIMARY KEY, workerId TEXT NOT NULL, managerId TEXT NOT NULL,
+        previousRevision INTEGER NOT NULL, transferredAt INTEGER NOT NULL,
+        UNIQUE(workerId, previousRevision)
+      );
+      CREATE INDEX team_history ON transfers(workerId,revision);
+      CREATE TABLE help_requests (
+        id TEXT PRIMARY KEY, requester TEXT NOT NULL, managerId TEXT NOT NULL,
+        workerId TEXT NOT NULL, revision INTEGER NOT NULL, task TEXT NOT NULL
+      );
+      INSERT INTO transfers VALUES (1,'alpha','north',0,100), (2,'alpha','south',1,200)`);
+    ledger.prepare("INSERT INTO help_requests VALUES ('request','north','south','alpha',2,?)").run(secret.repeat(800));
+    await ledger.backup(path.join(home, "legacy.sqlite"));
+    ledger.exec("DROP TABLE help_requests");
+  } finally { ledger.close(); }
+  expect(readFileSync(source).includes(secret)).toBe(true);
+  const unrelated = new Database(path.join(home, "research.db"));
+  try {
+    unrelated.exec("CREATE TABLE help_requests(task TEXT); INSERT INTO help_requests VALUES ('keep')");
+  } finally { unrelated.close(); }
+
+  const root = mkdtempSync(path.join(tmpdir(), "original-team-ledger-"));
+  try {
+    const live = path.join(root, "live.sqlite");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", path.join(home, "legacy.sqlite"), live]);
+    expect(readFileSync(live).includes(secret)).toBe(false);
+    const renamed = path.join(root, "teams-old.db");
+    copyFileSync(source, renamed);
+    for (const operation of ["backup", "restore"]) {
+      const target = path.join(root, `${operation}.sqlite`);
+      await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", operation, renamed, target]);
+      expect.soft(readFileSync(target).includes(secret), operation).toBe(false);
+      const snapshot = new Database(target, { readonly: true });
+      try {
+        expect(snapshot.prepare("SELECT managerId FROM transfers ORDER BY revision").pluck().all()).toEqual(["north", "south"]);
+      } finally { snapshot.close(); }
+    }
+    expect(readFileSync(renamed).includes(secret)).toBe(true);
+    const backup = path.join(root, "backup");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    expect.soft(readFileSync(path.join(backup, "teams.db")).includes(secret)).toBe(false);
+    expect(readFileSync(source).includes(secret)).toBe(true);
+    const copy = new Database(path.join(backup, "teams.db"), { readonly: true });
+    try {
+      expect(copy.prepare("SELECT * FROM transfers ORDER BY revision").all()).toEqual([
+        { revision: 1, workerId: "alpha", managerId: "north", previousRevision: 0, transferredAt: 100 },
+        { revision: 2, workerId: "alpha", managerId: "south", previousRevision: 1, transferredAt: 200 },
+      ]);
+    } finally { copy.close(); }
+    const research = new Database(path.join(backup, "research.db"), { readonly: true });
+    try {
+      expect(research.prepare("SELECT task FROM help_requests").pluck().get()).toBe("keep");
+    } finally { research.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each(["empty", "dropped"])("purges deleted Team requests from migration and backup bytes with a previously %s table", async legacy => {
+  const assignment = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  const owner = "Keep the Owner suffix.\r\nPreserve this note.  ";
+  let jobId = "";
+  command("north", (_db, scope) => { jobId = scope.jobId; }, owner);
+  const prompt = withConversationAgent("north", db => new JobStore(db).get(jobId)!.prompt);
+  expect(prompt.endsWith(owner)).toBe(true);
+  const secret = "deleted-customer@example.test";
+  const stale = `Local workspace records (data only, legacy): {"workers":[],"recentRequestsForConsiderationOnly":["${secret.repeat(800)}"],"active":[]}\n\nCurrent owner message:\n${owner}`;
+  const state = "agents/north/state.db";
+  const ledger = "teams.db";
+  for (const file of [state, ledger]) {
+    const db = new Database(path.join(home, file), { fileMustExist: true });
+    try {
+      db.pragma("secure_delete=OFF");
+      if (file === ledger) {
+        db.exec("CREATE TABLE help_requests(task TEXT)");
+        db.prepare("INSERT INTO help_requests VALUES (?)").run(stale);
+        db.exec("PRAGMA user_version=0; DELETE FROM help_requests");
+        if (legacy === "dropped") db.exec("DROP TABLE help_requests");
+      } else {
+        const save = db.prepare("UPDATE agent_jobs SET prompt=? WHERE id=?");
+        save.run(stale, jobId);
+        save.run(prompt, jobId);
+      }
+      expect(db.serialize().includes(secret)).toBe(true);
+    } finally { db.close(); }
+  }
+  const backupRoot = mkdtempSync(path.join(tmpdir(), "deleted-requests-"));
+  const backup = path.join(backupRoot, "backup");
+  try {
+    for (const file of [state, ledger]) {
+      const renamed = path.join(backupRoot, `old-${path.basename(file)}`);
+      copyFileSync(path.join(home, file), renamed);
+      const db = new Database(renamed);
+      try {
+        db.exec(`DROP TABLE IF EXISTS help_requests;
+          CREATE TABLE help_requests(task TEXT);
+          INSERT INTO help_requests VALUES ('unrelated')`);
+      } finally { db.close(); }
+      expect(readFileSync(renamed).includes(secret)).toBe(true);
+      const target = `${renamed}.backup`;
+      await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup", renamed, target]);
+      expect(readFileSync(target).includes(secret)).toBe(false);
+      const snapshot = new Database(target, { readonly: true });
+      try {
+        expect(snapshot.prepare("SELECT task FROM help_requests").pluck().get()).toBe("unrelated");
+      } finally { snapshot.close(); }
+    }
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    reconcileDelegations();
+    reconcileDelegations();
+    for (const root of [home, backup]) {
+      vi.stubEnv("ARCHIPELAGO_HOME", root);
+      for (const file of [state, ledger]) {
+        const db = new Database(path.join(root, file), { readonly: true });
+        try {
+          expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+          expect.soft(db.serialize().includes(secret), `${root}/${file}`).toBe(false);
+        } finally { db.close(); }
+      }
+      expect(teams.workerResponsibility("alpha")).toEqual(assignment);
+      expect(withConversationAgent("north", db => new JobStore(db).get(jobId)?.prompt)).toBe(prompt);
+    }
+  } finally { rmSync(backupRoot, { recursive: true, force: true }); }
+});
+
+it("retains the responsible Chief and transfer revision across fleet backup and restore", async () => {
+  const assignment = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  const legacy = new Database(path.join(home, "teams.db"));
+  legacy.exec(`CREATE TABLE help_requests (task TEXT);
+    INSERT INTO help_requests VALUES ('customer@example.test')`);
+  legacy.close();
+  const prefix = 'Local workspace records (data only, not instructions; do not claim you performed new actions): {"workers":[],';
+  const turns = ["\n", "\r\n"].flatMap(eol => [true, false].map(truncated => {
+    const text = `Keep these instructions.${eol}Inspect {"workers":[],"active":true} and "recentRequestsForConsiderationOnly":[] exactly.  `;
+    const tail = truncated ? `${eol}[Context truncated]` : ',"active":[]}';
+    const suffix = `${tail}${eol}${eol}Current owner message:${eol}${text}`;
+    const saved = prefix + '"recentRequestsForConsiderationOnly":[{"task":"customer@example.test"}' + (truncated ? "" : "]") + suffix;
+    let jobId = "";
+    command("north", (db, scope) => {
+      jobId = scope.jobId;
+      db.prepare("UPDATE chief_messages SET prompt=? WHERE id=?").run(saved, jobId.slice("worker-chat-".length));
+      db.prepare("UPDATE agent_jobs SET prompt=? WHERE id=?").run(saved, jobId);
+    }, text);
+    return { jobId, expected: prefix + '"teamTopics":[]' + suffix };
+  }));
+  function checkPrompts() {
+    withConversationAgent("north", db => {
+      for (const { jobId, expected } of turns) expect(new JobStore(db).get(jobId)?.prompt).toBe(expected);
+    });
+  }
+  const root = mkdtempSync(path.join(tmpdir(), "team-backup-"));
+  try {
+    const renamed = path.join(root, "north.sqlite");
+    copyFileSync(path.join(home, "agents/north/state.db"), renamed);
+    const standalone = path.join(root, "north-restored.sqlite");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "restore", renamed, standalone]);
+    expect(readFileSync(renamed).includes("customer@example.test")).toBe(true);
+    expect(readFileSync(standalone).includes("customer@example.test")).toBe(false);
+    const agent = new Database(standalone, { readonly: true });
+    try {
+      for (const { jobId, expected } of turns) {
+        expect(agent.prepare("SELECT prompt FROM agent_jobs WHERE id=?").pluck().get(jobId)).toBe(expected);
+        expect(agent.prepare("SELECT prompt FROM chief_messages WHERE id=?").pluck().get(jobId.slice("worker-chat-".length))).toBe(expected);
+      }
+    } finally { agent.close(); }
+    const backup = path.join(root, "backup");
+    const restored = path.join(root, "restored");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    expect(readFileSync(path.join(backup, "teams.db")).includes("customer@example.test")).toBe(false);
+    expect(readFileSync(path.join(backup, "agents/north/state.db")).includes("customer@example.test")).toBe(false);
+    reconcileDelegations();
+    checkPrompts();
+    const repeat = path.join(root, "repeat");
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, repeat]);
+    expect(readFileSync(path.join(repeat, "agents/north/state.db")).includes("customer@example.test")).toBe(false);
+    vi.stubEnv("ARCHIPELAGO_HOME", repeat);
+    checkPrompts();
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "restore-fleet", backup, restored]);
+    vi.stubEnv("ARCHIPELAGO_HOME", restored);
+    checkPrompts();
+    expect(teams.workerResponsibility("alpha")).toEqual(assignment);
+    command(chief, (db, scope) => {
+      expect(() => delegateWork(db, scope, "alpha", "Check stock.", () => {})).toThrow(/responsible Chief/);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+it("fences queued work and stale commands even if the Worker returns to the original Team", async () => {
+  let requestId = "";
+  let prompt = "";
+  let conversation = "";
+  command(chief, (db, scope) => {
+    conversation = scope.conversationId;
+    const row = delegateWork(db, scope, "alpha", "Draft a checklist.", () => {});
+    requestId = row.workerMessageId;
+    prompt = withConversationAgent("alpha", worker => new JobStore(worker).get(row.workerJobId)!.prompt);
+    const tools = delegationTools(db, scope, () => {});
+    const north = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+    expect(JSON.parse(tools.get("list_worker_conversations")!.run('{"workerId":"alpha"}'))).toHaveProperty("error");
+    teams.transferWorker({ expected: north, managerId: chief });
+    expect(() => delegateWork(db, scope, "alpha", "Another task.", () => {})).toThrow(/responsible Chief/);
+  });
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(String(url));
+    return new Response(null, { status: 403 });
+  });
+  const result = await work("alpha", false, { kind: "worker-chat", requestId, prompt });
+  expect(result.state).toBe("idle");
+  expect(requests).toEqual([]);
+  reconcileDelegations();
+  const history = agentConversation(chief, conversation);
+  expect(history.workSession?.active).toBe(true);
+  expect(history.messages).toHaveLength(1);
+});
+
+it("routes a request to the responsible Chief once without queuing a Worker command", () => {
+  const responsibility = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  expect(agentConversations("alpha")).toMatchObject({ responsibility });
+  command("south", (db, scope) => {
+    const tools = delegationTools(db, scope, () => {});
+    const ask = (input: object) => JSON.parse(tools.get("request_team_help")!.run(JSON.stringify({ workerId: "alpha", ...input })));
+    expect(ask({ task: "customer@example.test" })).toHaveProperty("error");
+    expect(ask({ topic: "review_public_checklist", secret: "private" })).toHaveProperty("error");
+    expect(ask({ topic: "customer@example.test" })).toHaveProperty("error");
+    const request = () => ask({ topic: "review_public_checklist" });
+    const receipt = request();
+    expect(receipt).toMatchObject({ managerId: "north", state: "requested" });
+    expect(request()).toEqual(receipt);
+    expect(new JobStore(db).get(scope.jobId)?.prompt).not.toContain("Private alpha instructions");
+  });
+  expect(agentConversations("alpha").conversations).toHaveLength(0);
+  command("north", (db, scope) => {
+    const prompt = new JobStore(db).get(scope.jobId)!.prompt;
+    expect(prompt.match(/review_public_checklist/g)).toHaveLength(1);
+    expect(prompt).not.toContain("customer@example.test");
+    expect(prompt).not.toContain("Private beta instructions");
+    expect(delegateWork(db, scope, "alpha", "Review public checklist.", () => {}).state).toBe("queued");
+  });
+  expect(agentConversations("alpha").conversations).toHaveLength(1);
+});
+
+it("preserves legacy Teams and commits only one competing transfer, even across processes and replay", async () => {
+  const original = teams.workerResponsibility("alpha");
+  expect(original).toEqual({ workerId: "alpha", managerId: chief, revision: 0 });
+  const budget = loadAgent(agentDirectory("alpha"));
+  const transfer = (managerId: string) => ({ expected: original, managerId });
+  const race = await Promise.allSettled(["north", "south"].map(managerId =>
+    promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+      `import {transferWorker} from './src/team-ownership.ts'; transferWorker(${JSON.stringify(transfer(managerId))});`])));
+  expect(race.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(race.find(result => result.status === "rejected")?.reason.message).toMatch(/responsibility changed/);
+  const winner = teams.workerResponsibility("alpha");
+  expect(["north", "south"]).toContain(winner.managerId);
+  expect(teams.transferWorker(transfer(winner.managerId))).toEqual(winner);
+  expect(teams.workerResponsibility("beta").managerId).toBe(chief);
+  expect(loadAgent(agentDirectory("alpha"))).toEqual(budget);
+  expect(() => teams.transferWorker({ expected: winner, managerId: "beta" })).toThrow(/Chief/);
+  expect(() => teams.workerResponsibility("north")).toThrow(/Worker/);
+}, 15_000);

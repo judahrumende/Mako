@@ -28,7 +28,7 @@ it("installs every agent domain once and upgrades a version 11 subset without lo
     expect(schema()).toEqual(initial);
     const id = new JobStore(db, false).enqueue("Keep my existing work.");
     db.exec(`DROP TABLE conversation_subagents; DROP TABLE chief_delegated_file_reads;
-      DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+      DELETE FROM schema_version WHERE version>=12;`);
     expect(agentSchemaVersion(db)).toBe(11);
     ensureAgentSchema(db);
     expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
@@ -45,7 +45,7 @@ it("does not publish a successful version after an unexpected migration error", 
     const db = connection.raw;
     db.exec(`DROP TABLE chief_messages;
       CREATE TABLE chief_messages (id TEXT PRIMARY KEY);
-      DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+      DELETE FROM schema_version WHERE version>=12;`);
     const before = db.prepare("SELECT sql FROM sqlite_master ORDER BY name").all();
     expect(() => ensureAgentSchema(db)).toThrow();
     expect(agentSchemaVersion(db)).toBe(11);
@@ -62,7 +62,7 @@ it("does not invent historical execution evidence when migrating absent evidence
     const id = "worker-chat-old";
     new JobStore(db, false).enqueueOnce(id, "Earlier work", "Saved result");
     db.exec(`DROP TABLE job_evidence_gaps; DROP TABLE chief_activity; DROP TABLE job_transitions;
-      DROP TABLE chief_response_draft; DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+      DROP TABLE chief_response_draft; DELETE FROM schema_version WHERE version>=12;`);
     const read = (jobId: string) => {
       const job = new JobStore(db, false).get(jobId);
       if (!job) throw new Error("Job not found");
@@ -97,7 +97,7 @@ it("retains scoped historical gaps in both the job and inspector after migration
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, "Old work", 1);
       registerFileWork(db, { jobId, agentId: "alpha", conversationId });
       db.exec(`DROP TABLE job_evidence_gaps; DROP TABLE conversation_file_operations;
-        DROP TABLE conversation_mail_operations; DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};`);
+        DROP TABLE conversation_mail_operations; DELETE FROM schema_version WHERE version>=12;`);
       const inspector = (id: string) => workspaceAgentWork("alpha", { kind: "job", id });
       expect(inspector(jobId).evidenceAvailability).toMatchObject({ files: "unavailable", mail: "unavailable" });
       ensureAgentSchema(db);
