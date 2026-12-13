@@ -34,6 +34,7 @@ import { MandateError, requireChiefDispatch } from "../operating-mandate.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthSnapshot, recordGrowthReview } from "../commerce/growth-service.js";
 import { hasPriorityWork, planExperimentReview } from "../commerce/objectives.js";
+import { salesExperimentComparison } from "../sales-experiment-comparison.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
 const chiefId = "chief-of-staff";
@@ -392,13 +393,16 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     const acceptedOrders = new Set(orders.filter(order => order.state === "delivered" &&
       acceptedReferences.has(order.invoiceId)).map(order => order.id));
     const experiments = salesDemandHistory().map(test => ({
-      ...test, paidCustomers: new Set(attribution.filter(link => link.experimentId === test.id &&
+      ...test,
+      deadlineAt: test.startedAt + 14 * 86_400_000,
+      paidCustomers: new Set(attribution.filter(link => link.experimentId === test.id &&
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
     return {
       leads, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
-      experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
+      experiments, experimentComparison: salesExperimentComparison, auditOfferVersions,
+      customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(), opportunities: salesOpportunities(),
       cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",
       businessIdentityConfigured: Boolean(withFinance(finance => finance.businessIdentity())),

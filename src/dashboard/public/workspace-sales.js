@@ -219,6 +219,13 @@ function connectionPanels(state, revision) {
 
 function demandPanel(state) {
   const test = state.experiments[0];
+  const comparison = disclosure("Compare the three candidate offers",
+    ...state.experimentComparison.map(candidate => el("div", "ws-stack-small",
+      el("strong", "", `${candidate.name} · ${candidate.decision === "selected" ? "Selected candidate" : "Not selected"}`),
+      el("p", "", `Buyer: ${candidate.buyer}`),
+      el("p", "", candidate.rationale),
+      el("div", "ws-inline", ...candidate.evidence.map(source => link(source.label, source.url))))));
+  comparison.open = true;
   const channel = el("select");
   channel.name = "channel";
   for (const [value, label] of [
@@ -248,12 +255,16 @@ function demandPanel(state) {
   ], values => post({ action: "restart-demand-test", ...Object.fromEntries(values), approved: values.has("approved"), freeOnly: values.has("freeOnly") }));
   const panel = card(
     el("div", "ws-section-head", el("h3", "", "First customers"), el("strong", "", `${state.customers} / 10`)),
+    comparison,
     test ? el("p", "", `${test.hypothesis} · ${aud(state.auditOfferVersions[test.offerVersion].amountCents)}`) : el("p", "", "No active demand test. Choose a reachable buyer and an offer."),
+    el("p", "ws-meta", "Reachable buyer denominator: unknown. Counts below are raw unique organizations by stage; no conversion rate is inferred."),
     test ? el("div", "sales-counts",
-      ...[[test.conversations, "Conversations"], [test.offers, "Quotes"], [test.accepted, "Accepted quotes"], [test.paidCustomers, "Paid and accepted"]]
+      ...[[test.conversations, "Recorded conversations"], [test.offers, "Sent quotes"], [test.accepted, "Accepted quotes"], [test.paidCustomers, "Paid and accepted"]]
         .map(([value, label]) => metric(String(value), label))) : null,
     test ? el("p", "ws-meta", `${test.minutes} of ${test.timeLimitMinutes} owner minutes · ${test.channel}`) : null,
-    test?.offers ? el("p", "ws-meta", `${test.pending} pending quotes · ${test.expired} expired`) : null,
+    test ? el("p", "ws-meta", `Business-tool ceiling: US$${(test.businessCeilingMills / 1000).toFixed(2)} · loss cap: AUD $${(test.lossLimitCents / 100).toFixed(2)} · owner time: ${test.minutes} / ${test.timeLimitMinutes} minutes`) : null,
+    test ? el("p", "ws-meta", `Deadline: ${new Date(test.deadlineAt).toISOString()} · no automatic renewal`) : null,
+    test ? el("p", "ws-meta", `${test.pending} pending quotes · ${test.expired} expired`) : null,
     test?.blocker ? el("p", "", test.blocker) : null);
   if (!test || test.blocker) panel.append(start);
   else panel.append(disclosure("Test details",
