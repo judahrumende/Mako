@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { agreementForReply, requireCurrentAgreement } from "./sales-agreement.js";
 import type { ReportOrder } from "./orders.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
+import { permissionTiming } from "./sales-permission.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { requireChiefDispatch } from "./operating-mandate.js";
@@ -299,11 +300,12 @@ export function salesOutcomes() {
 export function salesCustomerReview() {
   return withSales(db => {
     const demand = demandStore(db);
-    return db.prepare<[], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
+    return db.prepare<[number], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
     SELECT o.*, s.leadId, CASE WHEN l.stage <> 'declined' AND l.email IS NOT NULL AND
+      o.followUpRequestedAt+30*86400000>? AND o.followUpRecipient=l.email AND o.followUpSender=l.consentSender AND
       NOT EXISTS(SELECT 1 FROM sales_suppressed p WHERE p.email=l.email) THEN 1 ELSE 0 END AS followUpAllowed
     FROM sales_customer_outcomes o JOIN sales_orders s ON s.orderId=o.orderId
-    JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all()
+    JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all(Date.now())
       .map(row => ({ ...row, followUpAllowed: demand.organizationSuppressed(row.leadId) ? 0 : row.followUpAllowed }));
   });
 }
@@ -327,13 +329,21 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
     if (!order) throw new Error("Choose an issued sales order.");
     const lead = requireLead(db, order.leadId);
     if (followUpPermission && (lead.stage === "declined" || !lead.email ||
-        db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email))) throw new Error("The buyer is no longer approved for follow-up.");
+        demandStore(db).organizationSuppressed(lead.id))) throw new Error("The buyer is no longer approved for follow-up.");
     const id = salesText(input.requestId, "outcome record ID", 100);
-    const entry = { id, orderId, kind, evidence, minutes, nextUpdateOn, followUpPermission, recordedAt: Date.now() };
-    db.prepare("INSERT OR IGNORE INTO sales_customer_outcomes VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt)").run(entry);
+    const timing = followUpPermission ? permissionTiming(input.followUpRequestedAt) : null;
+    if (timing && (!lead.consentSender || timing.requestedAt < order.acceptedAt || !nextUpdateOn || Date.parse(nextUpdateOn) >= timing.expiresAt)) {
+      throw new Error("Confirm the buyer's request for this follow-up date and mailbox.");
+    }
+    const entry = { id, orderId, kind, evidence, minutes, nextUpdateOn, followUpPermission, recordedAt: Date.now(),
+      followUpRequestedAt: timing?.requestedAt ?? null, followUpSender: timing ? lead.consentSender : null,
+      followUpRecipient: timing ? lead.email : null };
+    db.prepare(`INSERT OR IGNORE INTO sales_customer_outcomes
+      (id,orderId,kind,evidence,minutes,nextUpdateOn,followUpPermission,recordedAt,followUpRequestedAt,followUpSender,followUpRecipient)
+      VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt,@followUpRequestedAt,@followUpSender,@followUpRecipient)`).run(entry);
     const saved = db.prepare<[string], SalesOutcome>("SELECT * FROM sales_customer_outcomes WHERE id=?").get(id);
     if (!saved || saved.orderId !== orderId || saved.kind !== kind || saved.evidence !== evidence || saved.minutes !== minutes ||
-        saved.nextUpdateOn !== nextUpdateOn || saved.followUpPermission !== followUpPermission) throw new Error("This outcome already has different evidence.");
+        saved.followUpRequestedAt !== entry.followUpRequestedAt || saved.nextUpdateOn !== nextUpdateOn || saved.followUpPermission !== followUpPermission) throw new Error("This outcome already has different evidence.");
     return saved;
   }).immediate());
 }

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { customerRecords } from "../customer-records.js";
 import { addSalesLead, qualifySalesLead } from "../sales.js";
@@ -10,6 +11,8 @@ let home: string;
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-history-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
+    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email: "sales@example.org", expiresAt: Date.now() + 120_000 }));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -19,7 +22,7 @@ afterEach(() => {
 function contact(name: string) {
   const { lead } = addSalesLead({ organization: "Supply Co", sourceUrl: `https://requests.example/${name}`,
     evidence: "Requested an audit", buyerRequest: true });
-  return qualifySalesLead(lead.id, `${name}@example.com`, "Requested this quote").id;
+  return qualifySalesLead(lead.id, `${name}@example.com`, "Requested this quote", { requestedAt: Date.now() }, "sales@example.org").id;
 }
 
 const history = (id: string) => salesService(undefined, undefined, new URLSearchParams({ history: id }));
@@ -28,7 +31,7 @@ it("keeps the original recipient and permission on a recorded loss", async () =>
   const id = contact("one");
   await salesService({ action: "restart-demand-test", hypothesis: "Check pricing", approved: true });
   await salesService({ action: "record-demand-evidence", leadId: id, kind: "loss", evidence: "A declined", approved: true });
-  await expect(salesService({ action: "qualify", id, email: "b@example.com", consent: "B requested a quote",
+  await expect(salesService({ action: "qualify", requestedAt: Date.now(), id, email: "b@example.com", consent: "B requested a quote",
     approved: true })).rejects.toThrow(/original recipient/);
   await expect(history(id)).resolves.toMatchObject({ contacts: [{ email: "one@example.com", observations: [{ evidence: "A declined" }] }] });
   await expect(salesService()).resolves.toMatchObject({ leads: [{ email: "one@example.com", consent: "Requested this quote" }] });
@@ -94,7 +97,7 @@ it("retains dated opportunities and losses once without granting access or autho
   await expect(salesService({ ...update, dueOn: "2027-02-29" })).rejects.toThrow(/date/);
   await expect(salesService({ ...update, approved: false })).rejects.toThrow(/Confirm/);
   await salesService(update);
-  await expect(salesService({ action: "qualify", id, email: "different@example.com", consent: "Other buyer",
+  await expect(salesService({ action: "qualify", requestedAt: Date.now(), id, email: "different@example.com", consent: "Other buyer",
     approved: true })).rejects.toThrow(/original recipient/);
   const [may] = customerRecords({ kind: "agent", agentId: "chief-of-staff" }).history(id).contacts[0].opportunities;
   await salesService({ ...update, opportunityId: may.opportunityId, requestId: "loss", nextAction: "", dueOn: "", lossReason: "Buyer declined on price" });

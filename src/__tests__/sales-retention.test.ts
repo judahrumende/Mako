@@ -56,7 +56,7 @@ it("removes only the confirmed revision and its derived copies, then returns the
   const a = prospect("alpha"), b = prospect("beta");
   for (const { id, organization } of [a, b]) {
     const from = `${organization}@example.org`;
-    qualifySalesLead(id, from, `Permission ${organization}`);
+    qualifySalesLead(id, from, `Permission ${organization}`, { requestedAt: Date.now() }, "sales@example.org");
     recordSalesReply(id, { id: `reply-${organization}`, from, text: `Private reply ${organization}`, receivedAt: Date.now() });
     await salesService({ action: "draft", id });
     await salesService({ action: "decline", id });
@@ -254,7 +254,7 @@ it("honors pre-fingerprint receipts after upgrade without blocking other contact
   recordBusinessInbound(inbox, stop);
   recordBusinessInbound(inbox, stop);
   expect(salesLeads().find(lead => lead.organization === from)).toMatchObject({ stage: "declined", enquiry: { id: "fresh" } });
-  expect(() => qualifySalesLead(prospect("delta").id, from, "Permission")).toThrow(/opted out/);
+  expect(() => qualifySalesLead(prospect("delta").id, from, "Permission", { requestedAt: Date.now() }, "sales@example.org")).toThrow(/opted out/);
   expect(await preview(id)).toMatchObject({ status: "removed", revision: "one" });
 });
 
@@ -278,13 +278,13 @@ it("accepts a new enquiry but never a removed message or an opted-out address", 
   expect(salesLeads()).toEqual([]);
   recordBusinessInbound(inbox, { ...original, id: "d", from: "buyer+two@example.org" });
   expect(salesLeads()).toMatchObject([{ organization: "buyer+two@example.org" }]);
-  expect(() => qualifySalesLead(prospect("beta").id, original.from, "Permission")).toThrow(/opted out/);
+  expect(() => qualifySalesLead(prospect("beta").id, original.from, "Permission", { requestedAt: Date.now() }, "sales@example.org")).toThrow(/opted out/);
 });
 
 it("keeps an uncertain send and its evidence available for reconciliation", async () => {
   await salesService({ action: "restart-demand-test", hypothesis: "Review requests", approved: true });
   const { id } = prospect("alpha");
-  qualifySalesLead(id, "alpha@example.org", "Requested quote");
+  qualifySalesLead(id, "alpha@example.org", "Requested quote", { requestedAt: Date.now() }, "sales@example.org");
   await salesService({ action: "record-demand-evidence", approved: true, kind: "conversation", leadId: id, evidence: "Requested pricing" });
   const draft = defaultSalesDraft(id);
   claimSalesMail(draft.id, "sales@example.org", true, true);
@@ -389,7 +389,7 @@ function run(...args: string[]) {
 
 it("checks single Sales restores by schema even after renaming the backup", async () => {
   const { id } = prospect("alpha");
-  qualifySalesLead(id, "alpha@example.org", "Requested quote");
+  qualifySalesLead(id, "alpha@example.org", "Requested quote", { requestedAt: Date.now() }, "sales@example.org");
   const source = path.join(home, "sales.db"), target = path.join(home, "restored.db");
   const first = path.join(home, "first"), second = path.join(home, "second");
   run("backup", source, first);
@@ -411,7 +411,7 @@ it("rejects a snapshot missing a later opt-out or removal before publishing a re
   try {
     const first = path.join(files, "first"), second = path.join(files, "second"), target = path.join(files, "restore");
     const { id } = prospect("alpha");
-    qualifySalesLead(id, "alpha@example.org", "Requested quote");
+    qualifySalesLead(id, "alpha@example.org", "Requested quote", { requestedAt: Date.now() }, "sales@example.org");
     run("backup-fleet", home, first);
     recordSalesReply(id, { id: "reply", from: "alpha@example.org", text: "Unsubscribe", receivedAt: Date.now() });
     expect(() => run("restore-fleet", first, target)).toThrow(/suppression|opt-out/i);

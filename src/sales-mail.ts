@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { onlineFetch, requireOnline } from "./state/connectivity.js";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
+import { commercialMailAddressKey } from "./sales-retention.js";
 import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
@@ -56,6 +57,7 @@ interface OutgoingMail {
 interface SalesMessage {
   id: string;
   from: string;
+  subject: string;
   text: string;
   receivedAt: number;
 }
@@ -400,18 +402,20 @@ function encodedSubject(subject: string): string {
   return chunks.map(value => `=?UTF-8?B?${Buffer.from(value).toString("base64")}?=`).join("\r\n ");
 }
 
-function threadUrl(id: string, format: "full" | "metadata"): string {
+function threadUrl(id: string): string {
   if (!gmailId(id)) throw new Error("Invalid sales thread ID.");
-  const params = new URLSearchParams({ format });
-  if (format === "metadata") params.append("metadataHeaders", "Message-ID");
-  return `${gmail}/threads/${id}?${params}`;
+  return `${gmail}/threads/${id}?format=full`;
 }
 
 function threadMessages(data: Record<string, unknown>, threadId: string): Record<string, unknown>[] {
   if (data.id !== threadId || !Array.isArray(data.messages) || !data.messages.length || data.messages.length > 200) {
     throw new Error("Invalid or oversized Gmail sales thread.");
   }
-  return data.messages.map(object).filter(message => !Array.isArray(message.labelIds) || !message.labelIds.includes("DRAFT"));
+  const messages = data.messages.map(object);
+  if (messages.some(message => message.threadId !== undefined && message.threadId !== threadId)) {
+    throw new Error("Unexpected Gmail message thread.");
+  }
+  return messages.filter(message => !Array.isArray(message.labelIds) || !message.labelIds.includes("DRAFT"));
 }
 
 function validateOutgoingMail(input: OutgoingMail) {
@@ -446,14 +450,18 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   return { id: data.id, threadId: data.threadId };
 }
 
-export async function sendSalesMail(input: OutgoingMail & { beforeSend: () => void }): Promise<{ id: string; threadId: string }> {
+export async function sendSalesMail(input: OutgoingMail & { sender: string; beforeSend: (messages: SalesMessage[]) => void }): Promise<{ id: string; threadId: string }> {
   const id = validateOutgoingMail(input);
-  const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId, "metadata");
+  const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId);
   const saved = await access();
+  if (saved.email !== input.sender) throw new Error("Use the approved sender mailbox.");
   const authorization = { Authorization: `Bearer ${saved.accessToken}` };
   const headers = outgoingHeaders(input, saved, id);
+  let replies: SalesMessage[] = [];
   if (thread && input.threadId) {
-    const messages = threadMessages(await requestSalesJson(saved, thread, { headers: authorization }, 1_000_000), input.threadId);
+    const messages = threadMessages(await requestSalesJson(saved, thread, { headers: authorization }, 4_000_000), input.threadId);
+    const recipient = commercialMailAddressKey(input.to);
+    replies = messages.map(salesMessage).filter(message => commercialMailAddressKey(message.from) === recipient);
     if (!messages.length) throw new Error("Cannot identify the prior sales message.");
     const prior = header(object(messages[messages.length - 1].payload), "message-id");
     if (!prior.startsWith("<") || !prior.endsWith(">")) throw new Error("Cannot identify the prior sales message.");
@@ -461,7 +469,7 @@ export async function sendSalesMail(input: OutgoingMail & { beforeSend: () => vo
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
   requireOnline();
-  input.beforeSend();
+  input.beforeSend(replies);
   try {
     return await postMail(saved, input, headers);
   } catch {
@@ -515,7 +523,7 @@ export async function sendOrdinaryMail(input: OutgoingMail & { mailbox: string; 
   const headers = outgoingHeaders(input, saved, id);
   const reply: ReplyEvidence = { participants: [], text: "", priorMessageIds: [] };
   if (input.threadId) {
-    const response = await requestSalesJson(saved, threadUrl(input.threadId, "full"),
+    const response = await requestSalesJson(saved, threadUrl(input.threadId),
       { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 1_000_000);
     const messages = threadMessages(response, input.threadId);
     const latest = messages.at(-1);
@@ -607,7 +615,7 @@ export function searchOrdinaryMail(query: string, previews?: ReadonlyMap<string,
 }
 
 export function readOrdinaryThread(threadId: string) {
-  const url = threadUrl(threadId, "full");
+  const url = threadUrl(threadId);
   return readOrdinaryMail(async (saved, headers) => {
     const restricted = "Use Sales for commercial correspondence.";
     if (commercialThreads(saved.email, [threadId])?.has(threadId)) throw new OrdinaryMailAccessError(restricted);
@@ -638,22 +646,25 @@ export function readOrdinaryThread(threadId: string) {
   });
 }
 
-export async function readSalesThread(threadId: string): Promise<SalesMessage[]> {
-  const url = threadUrl(threadId, "full");
+function salesMessage(message: Record<string, unknown>): SalesMessage {
+  const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
+    ? Number(message.internalDate) : NaN;
+  if (!gmailId(message.id) || !Number.isSafeInteger(receivedAt)) throw new Error("Invalid Gmail sales message.");
+  const payload = object(message.payload);
+  const text = plainText(payload, maxText);
+  const snippet = typeof message.snippet === "string" ? message.snippet.slice(0, 1000).trim() : "";
+  return {
+    id: message.id, from: fromAddress(payload), subject: header(payload, "subject"),
+    text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
+  };
+}
+
+export async function readSalesThread(threadId: string, account: string): Promise<SalesMessage[]> {
+  const url = threadUrl(threadId);
   const saved = await access();
+  if (saved.email !== account) throw new Error("Use the original mailbox to check replies.");
   const data = await requestSalesJson(saved, url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
-  const messages = threadMessages(data, threadId).map(message => {
-    const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
-      ? Number(message.internalDate) : NaN;
-    if (!gmailId(message.id) || !Number.isSafeInteger(receivedAt)) throw new Error("Invalid Gmail sales message.");
-    const payload = object(message.payload);
-    const text = plainText(payload, maxText);
-    const snippet = typeof message.snippet === "string" ? message.snippet.slice(0, 1000).trim() : "";
-    return {
-      id: message.id, from: fromAddress(payload),
-      text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
-    };
-  });
+  const messages = threadMessages(data, threadId).map(salesMessage);
   gmailEvidence(saved).record("verified");
   return messages;
 }

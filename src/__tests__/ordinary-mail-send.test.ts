@@ -296,7 +296,7 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
       afterDraft() {
         const { lead } = addSalesLead({ organization: "Fixture prospect", sourceUrl: "https://example.net/prospect", evidence: "Owner referral." });
         salesLeadId = lead.id;
-        qualifySalesLead(lead.id, "contact@example.net", "Owner recorded permission.");
+        qualifySalesLead(lead.id, "contact@example.net", "Owner recorded permission.", { requestedAt: Date.now() }, "sales@example.org");
         defaultSalesDraft(lead.id);
       },
     });
