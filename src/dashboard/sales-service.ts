@@ -22,7 +22,8 @@ import { compareOrderExports, supplierFiles } from "../skills/supplier-export.js
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
 import { customerRecords } from "../customer-records.js";
-import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { readFinancePayments, withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { MandateError } from "../operating-mandate.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
@@ -108,6 +109,19 @@ async function linkCardCheckout(input: Record<string, unknown>) {
   return setSalesCardInvoice(id, { reference: checkout.reference, url: checkout.url, amountCents: checkout.amountCents });
 }
 
+async function prepareReportMail(messageId: string, kind: "delivery" | "correction") {
+  const link = salesMessageOrder(messageId);
+  if (!link?.orderId) throw new Error(`The ${kind} order is missing.`);
+  const order = await records.order(link);
+  if (kind === "delivery") {
+    const prepared = await reports.prepareDelivery(link.orderId);
+    if (prepared.recipient !== link.email) throw new Error("The report recipient no longer matches this order.");
+  } else if (order.state !== "delivered") {
+    throw new Error("The original report payment is no longer active.");
+  }
+  return { agent: chiefId, reference: order.invoiceId, amountCents: order.amountCents };
+}
+
 async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLease) {
   const messageId = salesText(input.id, "message ID", 80);
   if (input.approved !== true) throw new Error("Approve the exact message and recipient before sending.");
@@ -132,22 +146,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     const thread = salesMailThread(messageId);
     if (thread) await readBusinessThread(lease, thread, message => recordBusinessInbound(account.email, message));
   }
-  if (kind === "delivery") {
-    const order = salesMessageOrder(messageId);
-    if (!order?.orderId) throw new Error("The delivery order is missing.");
-    await records.order(order);
-    // Recheck the active receipt even if a draft was prepared earlier.
-    const prepared = await reports.prepareDelivery(order.orderId);
-    if (prepared.recipient !== order.email) throw new Error("The report recipient no longer matches this order.");
-  }
-  if (kind === "correction") {
-    const link = salesMessageOrder(messageId);
-    if (!link?.orderId) throw new Error("The correction order is missing.");
-    const order = await records.order(link);
-    if (order.state !== "delivered") {
-      throw new Error("The original report payment is no longer active.");
-    }
-  }
+  const payment = kind === "delivery" || kind === "correction" ? await prepareReportMail(messageId, kind) : null;
   const draft = claimSalesMail(messageId, account.email, input.approved === true, input.qualifiedQuote === true, catalogCurrency(input.currency));
   let receipt;
   let dispatched = false;
@@ -156,6 +155,9 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       to: draft.to, subject: draft.subject, body: draft.body,
       beforeSend() {
         draft.beforeSend();
+        if (payment && !readFinancePayments(finance => finance.exactPayment(payment))) {
+          throw new MandateError("Check the report payment and any card verification before sending.");
+        }
         dispatched = true;
       },
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
