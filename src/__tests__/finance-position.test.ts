@@ -148,6 +148,72 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
 });
 
+it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {
+  const email = "fixture@composio.agentmail.to";
+  const now = Date.now();
+  const sessionId = "trs_original";
+  const userId = "archipelago_fixture";
+  privateWrite("business-mcp.json", JSON.stringify({ key: "expired", userId, sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, pending: null,
+    mailbox: { id: `${email}.fixture`, email, expiresAt: now + 86400000 }, mailboxName: null,
+    lastPoll: 0, cursor: null, receivedThrough: new Date(now - 1000).toISOString(),
+  }));
+  const logs = new Map<string, string>();
+  let amount: string | undefined;
+  let nonLogRequests = 0;
+  const actualFetch = fetch;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === "127.0.0.1") return actualFetch(input, init);
+    const key = new Headers(init?.headers).get("x-api-key");
+    if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      if (key === "expired") return new Response(null, { status: 401 });
+      const id = target.pathname.split("/").at(-1)!;
+      return Response.json({ id, timestamp: logs.get(id), type: "tool.execution", status: "success",
+        context: { user_id: key === "wrong-user" ? "another" : userId },
+        metadata: { credential_source: "instant_account", session_id: key === "replacement" || key === "wrong-user" ? sessionId : "other",
+          instant_charge: amount } });
+    }
+    nonLogRequests++;
+    expect(target.pathname).toBe("/mcp/fixture");
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    expect(request.params.name).toBe("AGENT_MAIL_LIST_MESSAGES");
+    const id = `log_${logs.size}`;
+    logs.set(id, new Date().toISOString());
+    return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, log_id: id, data: { messages: [] } }) }] });
+  });
+  const poll = () => salesService({ action: "check-replies" });
+  const check = () => salesService({ action: "reconcile-inbox-cost" });
+  const connect = (key: string) => salesService({ action: "connect-business", key });
+  for (let i = 0; i < 32; i++) await poll();
+  expect(logs.size).toBe(32);
+  const requests = nonLogRequests;
+  const held = { email, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, unreportedReadCalls: 32 };
+  await expect(check()).rejects.toThrow(/log unavailable/);
+  await expect(connect("wrong-project")).rejects.toThrow();
+  await expect(connect("wrong-user")).rejects.toThrow();
+  await expect(check()).rejects.toThrow(/log unavailable/);
+  expect(await connect("replacement")).toMatchObject(held);
+  expect(await connect("replacement")).toMatchObject(held);
+  await stopDashboard();
+  await startDashboard();
+  await expect(poll()).rejects.toThrow(/outstanding inbox charges/);
+  await expect(check()).rejects.toThrow(/Invalid reported tool charge/);
+  expect(await salesService()).toMatchObject({ business: held });
+  amount = "0.01";
+  expect(await check()).toMatchObject({ email, unreportedReadCalls: 31, reservedMills: 2010, reportedMills: 2010,
+    pending: { operation: "Unexpected charge for inbox read", mills: 10 } });
+  expect(nonLogRequests).toBe(requests);
+});
+
 it.each(["0", "0.01"])("matches inbox bills after restart and requires a new review for a USD %s read", async readCharge => {
   const actualFetch = fetch;
   let timestamp = "";
