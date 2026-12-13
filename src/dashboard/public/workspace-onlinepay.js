@@ -49,6 +49,12 @@ export async function loadOnlinePay(root) {
     el("p", "ws-meta", "Use your Westpac merchant credentials."),
     el("button", primary, "Check and save connection"));
   const checks = el("div", "ws-stack-small");
+  const upload = field("Signed trading evidence", "evidence", { type: "file", accept: ".json", required: false });
+  const preview = el("div", "ws-stack-small");
+  preview.setAttribute("aria-live", "polite");
+  const evidencePanel = el("div", "ws-stack-small", el("h3", "", "Check trading details"),
+    meta("Choose a signed register or adviser file from a trusted source. If you don’t have one, confirm your details manually below."),
+    upload, preview);
   let formRevision = data.tradingIdentity.revision;
   const gst = el("select", "", new Option("Select GST treatment", ""), new Option("Not GST-registered", "not-registered"), new Option("GST-registered · taxable service", "registered-taxable"));
   gst.name = "gst";
@@ -73,7 +79,7 @@ export async function loadOnlinePay(root) {
       el("div", "ws-actions",
         external("Test dashboard", "https://test.verifone.cloud/"),
         external("Find API credentials", "https://merchants.westpac.com.au/onlinepay/docs/introduction-to-the-westpac-onlinepay-api")),
-      connect), identityForm);
+      connect), evidencePanel, identityForm);
   const invoices = el("div", "ws-stack-small");
   const approve = el("input");
   approve.type = "checkbox";
@@ -214,7 +220,7 @@ export async function loadOnlinePay(root) {
       stale: "Owner confirmation expired",
     };
     const evidence = (label, record) => meta(record
-      ? `${label} · ${owner === "stale" ? "expired" : record.status} · ${localTime(record.checkedAt)} · ${record.reference}`
+      ? `${label} · ${record.expired ? `expired (${record.status})` : record.status} · ${localTime(record.checkedAt)} · ${record.reference} · ${record.expired ? "Expired" : "Expires"} ${localTime(record.expiresAt)}`
       : `${label} pending`);
     checks.replaceChildren(
       meta(confirmation[owner] + (confirmedAt ? ` · ${localTime(confirmedAt)}` : "")),
@@ -279,6 +285,47 @@ export async function loadOnlinePay(root) {
     }
     connect.elements.apiKey.value = "";
   });
+  upload.addEventListener("change", async event => {
+    preview.replaceChildren();
+    const input = event.target;
+    const [file] = input.files;
+    if (!file) return;
+    try {
+      if (file.size > 16384) throw new Error("Choose a signed JSON file up to 16 KB.");
+      const evidence = JSON.parse(await file.text());
+      const expectedRevision = formRevision;
+      const result = await get(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "preview-trading-evidence", evidence, expectedRevision }),
+      });
+      if (file !== input.files[0]) return;
+      if (!result.preview) {
+        preview.replaceChildren(meta("This evidence is already recorded."));
+        return;
+      }
+      const { identity, kind, reference, checkedAt, status, active, gstRegistered } = result.preview;
+      const label = kind === "adviser" ? "Record professional review" :
+        expectedRevision === null ? "Confirm identity and register check" : "Record register check";
+      preview.replaceChildren(
+        meta([identity.name, identity.tradingName, `ABN ${identity.abn}`, identity.contact,
+          identity.gst === "registered-taxable" ? "GST-registered · taxable service" : "Not GST-registered"].filter(Boolean).join(" · ")),
+        meta(`${kind === "register" ? "Register" : "Adviser"} · ${reference} · ${localTime(checkedAt)} · ${status}`),
+        ...(kind === "register" ? [meta(`${active ? "Active" : "Inactive"} ABN · ${gstRegistered ? "Registered for GST" : "Not registered for GST"}`)] : []),
+        action(label, async () => {
+          if (!await act({ action: "import-trading-evidence", evidence, expectedRevision, approved: true }, "Trading evidence recorded.")) return;
+          if (expectedRevision === null) {
+            for (const [name, value] of Object.entries(identity)) identityForm.elements.namedItem(name).value = value ?? "";
+            identityForm.elements.approved.checked = false;
+            formRevision = data.tradingIdentity.revision;
+            renderIdentityChecks();
+          }
+          input.value = "";
+          preview.replaceChildren();
+        }));
+    } catch (error) {
+      if (file === input.files[0]) preview.replaceChildren(meta(error instanceof SyntaxError ? "Choose a signed JSON file." : error.message));
+    }
+  });
   identityForm.addEventListener("submit", async event => {
     event.preventDefault();
     const fields = new FormData(identityForm);
@@ -320,14 +367,18 @@ export async function loadOnlinePay(root) {
   addEventListener("pagehide", () => { connect.elements.apiKey.value = ""; });
   renderConnection();
   const refresh = setInterval(async () => {
-    const focused = document.activeElement;
-    if (document.hidden || busy || [connect, issueForm, settleForm, invoices].some(item => item.contains(focused))) return;
+    if (document.hidden || busy) return;
+    const previous = data;
     try {
       const latest = await get(endpoint);
-      if (!busy && (JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices) ||
-          JSON.stringify(latest.tradingIdentity) !== JSON.stringify(data.tradingIdentity))) {
+      if (busy || previous !== data || document.hidden) return;
+      if (JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices) &&
+          ![connect, issueForm, settleForm, invoices].some(item => item.contains(document.activeElement))) {
         data = latest;
         renderConnection();
+      } else if (JSON.stringify(latest.tradingIdentity) !== JSON.stringify(data.tradingIdentity)) {
+        data = { ...data, tradingIdentity: latest.tradingIdentity, businessIdentity: latest.businessIdentity };
+        renderIdentityChecks();
       }
     } catch {
       notice.textContent = "Couldn’t refresh payment status. Check again when the dashboard is available.";
