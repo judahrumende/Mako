@@ -1,58 +1,67 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
-import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
+import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent } from "./local-config.js";
 import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
-import { JobStore, type Job } from "./state/jobs.js";
+import { JobStore, conversationJobPrefix } from "./state/jobs.js";
+import { readAgentSnapshot } from "./state/agent-snapshot.js";
+import { agentSummaryIndex } from "./state/agent-summary.js";
+import { hasConversationMessages } from "./conversations/conversation-records.js";
+import { conversationTurnRelation, outstandingTurn } from "./conversations/conversation-turns.js";
 import { agentIds } from "./fleet-paths.js";
 import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
 
-function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
+const queueIndex = agentSummaryIndex(id => readAgentSnapshot(id, (db, config) => {
+  const jobs = new JobStore(db, false);
+  const monetary = approvedModelSpending(config).monetary;
+  const paused = !!jobs.pauseReason();
+  const running = !!jobs.running();
+  const dueAt = running ? -1 : paused ? Infinity : Math.min(jobs.next(false)?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
+  const chatAt = hasConversationMessages(db) ? db.prepare<{ blocked: number }, { at: number | null }>(`
+    SELECT MIN(CASE WHEN jobState='running' THEN -1 WHEN @blocked THEN NULL ELSE COALESCE(dueAt,0) END) AS at
+    FROM ${conversationTurnRelation(db, conversationJobPrefix(id))} WHERE ${outstandingTurn}
+  `).get({ blocked: Number(paused || jobs.reviews().length > 0) })?.at : null;
+  return { expiresAt: Infinity, value: { dueAt, running, chatAt, provider: monetary?.automatic ? monetary.provider : null } };
+}));
+
+export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervisor") {
   const now = Date.now();
+  const read = queueIndex(ids, now);
+  const chatIds: string[] = [];
+  const unavailable: string[] = [];
+  let connected: boolean | undefined;
   let delayMs = 15_000;
   const due: { id: string; at: number }[] = [];
+  let deadline = performance.now() + 10;
   for (const id of ids) {
+    if (performance.now() >= deadline) {
+      await yieldTurn();
+      deadline = performance.now() + 10;
+    }
     try {
-      const file = stateFile(agentDirectory(id));
-      if (!fs.existsSync(file)) continue;
-      const config = loadAgent(agentDirectory(id));
-      const monetary = approvedModelSpending(config).monetary;
-      if (!monetary?.automatic) continue;
-      if (openAiOnly && monetary.provider !== "openai") continue;
-      const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-      try {
-        const jobs = new JobStore(db, false);
-        if (jobs.running()) {
-          due.push({ id, at: -1 });
-          continue;
-        }
-        if (monetary.provider === "openai" && !openAiStatus().connected) continue;
-        if (jobs.pauseReason()) continue;
-        const next: Job | undefined = jobs.next(false);
-        const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
-        if (dueAt <= now) due.push({ id, at: dueAt });
-        else delayMs = Math.min(delayMs, dueAt - now);
-      } finally {
-        db.close();
-      }
+      const { dueAt, provider, running, chatAt } = read(id);
+      if (mode === "dashboard" && chatAt != null && chatAt <= now) chatIds.push(id);
+      if (!provider || (mode === "dashboard" && provider !== "openai")) continue;
+      if (!running && provider === "openai" && !(connected ??= openAiStatus().connected)) continue;
+      if (dueAt <= now) due.push({ id, at: dueAt });
+      else delayMs = Math.min(delayMs, dueAt - now);
     } catch {
-      console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
+      unavailable.push(id);
     }
   }
-  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), delayMs: due.length ? 1000 : delayMs };
+  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), chatIds, unavailable, delayMs: due.length ? 1000 : delayMs };
 }
 
-export async function dispatchDashboardWork(active: Set<string>) {
+export async function dispatchDashboardWork(active: Set<string>, candidates?: string[]) {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
-  const next = dueWork(agentIds().filter(id => !active.has(id)), true);
+  const ids = candidates ?? (await dispatchQueue(agentIds(), "dashboard")).ids;
   const { work } = await import("./agent/worker.js");
-  for (const id of next.ids) {
+  for (const id of ids) {
     if (active.size >= maxConcurrentWorkers || fleetPaused()) break;
+    if (active.has(id)) continue;
     if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
     if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
     active.add(id);
@@ -139,8 +148,9 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() ? { ids: [], delayMs: 15_000 } :
-          dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
+        const next = fleetPaused() ? { ids: [], delayMs: 15_000, unavailable: [] } :
+          await dispatchQueue([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), "supervisor");
+        for (const id of next.unavailable) console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
         for (const id of next.ids) {
           if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;

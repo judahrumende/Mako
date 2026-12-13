@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
-import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { createConfiguredAgent, initializeAgent, saveAgentProfile, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { workspaceActivity, workspaceJobPreviews } from "../jobs/workspace-reads.js";
@@ -12,6 +12,79 @@ import { recordChiefActivity } from "../state/chief-activity.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { withWorkerLock } from "../dispatch-lock.js";
+import { dispatchQueue } from "../supervisor.js";
+
+it("keeps mixed fleet totals current through writes, lease expiry, lost profiles and recovery", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-refresh-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const now = Date.now();
+  try {
+    const alpha = await initializeAgent("alpha", "Prepare drafts.");
+    const beta = await initializeAgent("beta", "Check drafts.");
+    const first = createDatabase(stateFile(alpha));
+    const second = createDatabase(stateFile(beta));
+    try {
+      const drafts = new JobStore(first.raw);
+      const checks = new JobStore(second.raw);
+      drafts.enqueue("Draft", now);
+      expect(drafts.claim(now, now + 100)).toBeDefined();
+      checks.enqueue("Check", now + 50);
+      expect(workspaceActivity(now).summary).toMatchObject({ running: 1, scheduled: 1, queued: 0 });
+      checks.enqueue("Another check", now);
+      expect(workspaceActivity(now).summary).toMatchObject({ running: 1, scheduled: 1, queued: 1 });
+      saveAgentProfile(alpha, { name: "Writer", avatar: "" });
+      expect(workspaceActivity(now + 1).working).toMatchObject([{ agentName: "Writer", checkedAt: now + 1 }]);
+      expect(workspaceActivity(now + 50).summary).toMatchObject({ running: 1, scheduled: 0, queued: 2 });
+      const profile = path.join(beta, "agent.json");
+      renameSync(profile, `${profile}.saved`);
+      expect(workspaceActivity(now + 100)).toMatchObject({
+        partial: ["beta"], working: [], summary: { running: 0, unconfirmed: 1, queued: 0, complete: false },
+      });
+      renameSync(`${profile}.saved`, profile);
+      expect(workspaceActivity(now + 101).summary).toMatchObject({ running: 0, unconfirmed: 1, queued: 2, complete: true });
+      expect(workspaceActivity(now).summary).toMatchObject({ running: 1, scheduled: 1, queued: 1 });
+    } finally {
+      first.close();
+      second.close();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("finds due work after an idle scan without admitting paused, manual or unreadable agents", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "archipelago-dispatch-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const directory = await initializeAgent("alpha", "Prepare drafts.");
+    const db = createDatabase(stateFile(directory));
+    try {
+      const jobs = new JobStore(db.raw);
+      const ids = ["alpha", "missing"];
+      expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: [], unavailable: ["missing"] });
+      jobs.enqueue("Prepare later", now + 500);
+      expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: [], delayMs: 500 });
+      clock.mockReturnValue(now + 500);
+      expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: ["alpha"] });
+      expect(await dispatchQueue(ids, "dashboard")).toMatchObject({ ids: [], chatIds: [] });
+      const conversation = "55783b6a-69ac-4acd-b171-52dd577155ff";
+      updateAgentConversation("alpha", { id: conversation });
+      submitAgentMessage("alpha", conversation, { id: "846a192e-d2e8-4505-bc38-9c70920742cf", text: "Review" });
+      expect(await dispatchQueue(ids, "dashboard")).toMatchObject({ ids: [], chatIds: ["alpha"] });
+      jobs.pause("Owner paused");
+      expect(await dispatchQueue(ids, "dashboard")).toMatchObject({ ids: [], chatIds: [] });
+      expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: [] });
+      expect(workspaceActivity().summary).toMatchObject({ running: 0, queued: 2, complete: true });
+    } finally { db.close(); }
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("counts work independently of the list limit and separates historical, fresh and unavailable observations", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-"));
