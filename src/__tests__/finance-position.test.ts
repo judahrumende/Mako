@@ -306,6 +306,38 @@ it("rejects a substituted Worker job on replay, increase and subsequent reductio
     .toEqual([-150, 38, 32]);
 });
 
+it.each([false, true])("recovers a rejected pending Worker attempt after restart with earlier charge %s", async billed => {
+  const directory = await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    growthAccounting(db).reserveWorker("job", "worker", "AP1", 200);
+  });
+  const adjust = () => growthService({ action: "worker-cost", approved: true,
+    jobId: "job", agentId: "worker", actualCents: 150, evidence: "Worker statement" });
+  const db = new Database(stateFile(directory));
+  try {
+    const dispatch = (transport: typeof fetch) => createOpenRouter({ db, apiKey: "fixture",
+      dailyLimitNanos: 2_000_000_000, lifetimeLimitNanos: 2_000_000_000, transport })
+      .chat([{ role: "user", content: "Review locally." }]);
+    if (billed) await dispatch(async () => Response.json({ id: "charged", model: OPENROUTER_MODEL,
+      usage: { prompt_tokens: 40, completion_tokens: 5, cost: 1 }, choices: [{ message: { content: "Done." } }] }));
+    await expect(dispatch(async () => {
+      adjust();
+      expect(growthSnapshot().availableCents).toBe(0);
+      return new Response(null, { status: 429 });
+    })).rejects.toThrow(/429/);
+  } finally { db.close(); }
+  await stopDashboard();
+  await startDashboard();
+  growthService({ action: "reconcile", approved: true, evidence: "Statement", usdRateCents: 150,
+    cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  expect(await position()).toMatchObject({ status: "ready", expensesCents: 150, commitmentsCents: 50,
+    providerExpenses: { unmatched: 0, audCents: billed ? 150 : 0 } });
+  adjust();
+  expect(financeHistory(Date.now()).ordered.filter(row => row.proposalId === "job").map(row => row.amountCents))
+    .toEqual([-150]);
+});
+
 it("accepts a previously unconfirmed Worker charge after restart only for its original job", async () => {
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   withFinanceDatabase((db, finance) => {
