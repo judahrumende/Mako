@@ -12,6 +12,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
+import { parallelHostForTest } from "./fixtures/parallel-host.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -725,11 +726,13 @@ describe("local agent dashboard server", () => {
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", `http://127.0.0.1:${address.port}`);
     vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");
     try {
+      pauseFleet(true);
       const payload = { id: messageId, text: "What is happening today? ".padEnd(4000, "x") };
       expect((await post(route + "/messages", payload)).status).toBe(202);
       expect((await post(route + "/messages", payload)).status).toBe(202);
       expect((await post(route + "/messages", { ...payload, text: "Different owner request" })).status).toBe(400);
       expect((await read()).messages).toEqual([expect.objectContaining({ id: messageId, jobId: `chief-chat-${messageId}`, state: "queued" })]);
+      pauseFleet(false);
       await vi.waitFor(async () => {
         expect((await read()).messages[0]).toMatchObject({
           state: "running", fresh: true, execution: "fresh",
@@ -777,12 +780,14 @@ describe("local agent dashboard server", () => {
       });
       expect((await post("/api/chief/conversations", { id: conversationId, archive: false })).status).toBe(200);
     } finally {
+      pauseFleet(false);
       release();
       vi.unstubAllEnvs();
     }
   }, 15000);
 
   it("persists independent Worker chats, dispatches exact instructions, and resumes queued work after restart", async () => {
+    let restoreHostCapacity: (() => void) | undefined;
     let origin = await startServer();
     const post = (route: string, value: unknown) => fetch(origin + route, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
@@ -834,6 +839,7 @@ describe("local agent dashboard server", () => {
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", `http://127.0.0.1:${address.port}`);
     try {
       const dashboard = servers.pop()!;
+      pauseFleet(true);
       expect((await post(alpha, { id: chat })).status).toBe(200);
       expect((await post(beta, { id: peerChat })).status).toBe(200);
       expect((await post(alpha, { id: anotherChat })).status).toBe(200);
@@ -849,6 +855,8 @@ describe("local agent dashboard server", () => {
       expect((await fetch(`${origin}${beta}/${chat}`)).status).toBe(400);
       expect(await read(`/api/agents/beta/context?conversation=${chat}`)).toMatchObject({ available: false, jobIds: [] });
       await new Promise<void>(resolve => { dashboard.close(() => resolve()); dashboard.closeAllConnections(); });
+      restoreHostCapacity = parallelHostForTest();
+      pauseFleet(false);
       origin = await startServer();
       await vi.waitFor(async () => {
         expect(await read(`${alpha}/${chat}`)).toMatchObject({
@@ -912,6 +920,8 @@ describe("local agent dashboard server", () => {
       expect(newChatRequest).not.toContain("Alpha first result.");
       expect(newChatRequest).not.toContain("Beta sensitive instruction.");
     } finally {
+      pauseFleet(false);
+      restoreHostCapacity?.();
       releaseFirst();
       fixture.closeAllConnections();
       await new Promise<void>(resolve => fixture.close(() => resolve()));
