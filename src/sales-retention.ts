@@ -58,9 +58,13 @@ export function removedAddress(db: Database.Database, email: string, content = "
     const matches = (cell: string) => {
       if (known(cell)) return true;
       if (!/^[*_`~]/.test(cell)) return false;
-      for (const [closing] of after.matchAll(/(?<![\s*_`~])[*_`~]+(?![\w`*~])/g)) {
+      for (const marker of after.matchAll(/[*_`~]+/g)) {
+        const [closing] = marker;
         const opening = [...closing].reverse().join("");
-        if (cell.startsWith(opening)) return known(cell.slice(opening.length));
+        if (!cell.startsWith(opening)) continue;
+        if (marker.index && /\s/.test(after[marker.index - 1])) return false;
+        if (/\w/.test(after[marker.index + closing.length] ?? "")) continue;
+        return known(cell.slice(opening.length));
       }
       return false;
     };
