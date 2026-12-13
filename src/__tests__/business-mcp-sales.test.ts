@@ -579,7 +579,19 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       reference: third.invoiceId, maxSpend: 100 })).toThrow();
     const beforeReversalSends = sends;
     expect(await deliveryReady()).toBe(true);
-    expect((await payment({ action: "reverse", id: third.id, reason: "Fixture reversal", confirmed: true })).status).toBe(200);
+    let mailSessions = 0;
+    revokeOnSend = () => {
+      if (++mailSessions !== 2) return;
+      revokeOnSend = undefined;
+      withFinance(finance => finance.reverse(third.invoiceId, "chief-of-staff", "Fixture reversal"));
+    };
+    const blocked = await post({ action: "send", id: thirdDelivery.id, approved: true });
+    expect(sends).toBe(beforeReversalSends);
+    expect(await blocked.text()).toMatch(/payment/i);
+    const afterReversal = await state();
+    expect(afterReversal.business.pending).toBeNull();
+    expect(afterReversal.leads.find((item: { id: string }) => item.id === lead.id).messages)
+      .toContainEqual(expect.objectContaining({ id: thirdDelivery.id, state: "draft" }));
     expect(await deliveryReady()).toBe(false);
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
