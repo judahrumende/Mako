@@ -15,6 +15,7 @@ import { readBusinessThread, searchBusiness } from "../integrations/business-sal
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
+import { pauseFleet } from "../state/fleet-state.js";
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
@@ -41,6 +42,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
   ] };
   let threadOffline = false;
   let inboxes = 0;
+  let inboxLists = 0;
   let sends = 0;
   let revokeOnSend: (() => void) | undefined;
   let email = "";
@@ -106,6 +108,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       return result({ inbox_id: signedId, email }, "2");
     }
     if (name === "AGENT_MAIL_LIST_POD_INBOXES") {
+      inboxLists++;
       expect(args.limit).toBe(100);
       return result({ inboxes: [{ inbox_id: signedId, email, deactivate_at: new Date(inboxExpiry).toISOString() }] }, replacementCharge);
     }
@@ -243,6 +246,12 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
       unreportedReadCalls: beforeRecovery.unreportedReadCalls + Number(replacementCharge === null), reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
+    const previousLists = inboxLists;
+    revokeOnSend = () => pauseFleet(true);
+    expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
+    expect(inboxLists).toBe(previousLists);
+    revokeOnSend = undefined;
+    pauseFleet(false);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
     firstAt = new Date().toISOString();
