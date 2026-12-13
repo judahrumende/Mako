@@ -3,6 +3,7 @@ import { handoverManagers, requireManager, workerResponsibility } from "../team-
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { activeMandate, requireDispatch } from "../operating-mandate.js";
 import { reportCommitments } from "../order-operations.js";
+import { workerCreation } from "../worker-approval.js";
 import { PLAYBOOK_REVISION } from "../business-playbook.js";
 import { BUSINESS_PLAYBOOKS } from "../business-playbook-catalog.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
@@ -15,7 +16,10 @@ function assignedStrategy(workerId: string) {
   const { proposalJobId, businessAssignment } = loadAgent(agentDirectory(workerId));
   if (!businessAssignment) return;
   const { method, plan, revision } = businessAssignment;
-  const selection = { proposalJobId, method, plan, revision };
+  const creation = proposalJobId ? workerCreation(proposalJobId) : undefined;
+  const verified = creation?.request.id === workerId && creation.confirmedAt !== null && creation.retiredAt === null &&
+    creation.assignment.method === method && creation.assignment.plan === plan && creation.assignment.revision === revision;
+  const selection = { method, plan, revision, ...(verified && { proposalJobId }) };
   if (revision !== PLAYBOOK_REVISION) return { ...selection, status: "review prior revision" };
   const entry = BUSINESS_PLAYBOOKS.find(candidate => candidate.method === method && candidate.plan === plan);
   return { ...selection, title: entry?.title, steps: entry?.steps, sources: entry?.sources };
