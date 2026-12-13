@@ -17,24 +17,7 @@ import { JobStore } from "../state/jobs.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
-
-const schemas = {
-  TAVILY_SEARCH: { query: "string", max_results: "integer", search_depth: "string", include_answer: "boolean", include_raw_content: "boolean", include_images: "boolean" },
-  AGENT_MAIL_CREATE_INBOX: { months: "integer", client_id: "string", display_name: "string", username: "string" },
-  AGENT_MAIL_EXTEND_INBOX: { inbox_id: "string", months: "integer" },
-  AGENT_MAIL_LIST_POD_INBOXES: { limit: "integer", page_token: "string" },
-  AGENT_MAIL_LIST_MESSAGES: { inbox_id: "string", limit: "integer", page_token: "string", labels: "array", ascending: "boolean", after: "string", before: "string" },
-  AGENT_MAIL_GET_THREAD: { inbox_id: "string", thread_id: "string", limit: "integer" },
-  AGENT_MAIL_GET_MESSAGE: { inbox_id: "string", message_id: "string" },
-  AGENT_MAIL_SEND_MESSAGE: { inbox_id: "string", to: "array", subject: "string", text: "string", attachments: "array", headers: "object", labels: "array" },
-  AGENT_MAIL_REPLY_TO_MESSAGE: { inbox_id: "string", message_id: "string", to: "string", text: "string", attachments: "array", headers: "object", labels: "array", reply_all: "boolean" },
-};
-const required: Record<string, string[]> = {
-  TAVILY_SEARCH: ["query"], AGENT_MAIL_EXTEND_INBOX: ["inbox_id", "months"],
-  AGENT_MAIL_LIST_MESSAGES: ["inbox_id"], AGENT_MAIL_GET_THREAD: ["inbox_id", "thread_id"],
-  AGENT_MAIL_GET_MESSAGE: ["inbox_id", "message_id"], AGENT_MAIL_SEND_MESSAGE: ["inbox_id"],
-  AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
-};
+import { tools } from "./fixtures/business-tools.js";
 
 it("connects one fleet MCP session and gates discovery, inbox provisioning and approved mail on the shared allowance", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
@@ -45,7 +28,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = null;
+  let replacementCharge: string | null = "0";
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
@@ -76,10 +59,6 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     extracted_text: "We accept the AUD $299 audit and the scope.", timestamp: acceptanceAt });
   const repeatReplies: ReturnType<typeof acceptance>[] = [];
   const receivedMessages = () => received ? [inbound(), ...(accepted ? [acceptance()] : []), ...repeatReplies] : [];
-  const tools = Object.entries(schemas).map(([name, fields]) => ({
-    name, inputSchema: { type: "object", properties: Object.fromEntries(Object.entries(fields).map(([field, type]) =>
-      [field, type === "array" ? { type, items: { type: "string" } } : { type }])), required: required[name] ?? [] },
-  }));
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
@@ -246,7 +225,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     const beforeRecovery = (await state()).business;
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
-      unreportedReadCalls: beforeRecovery.unreportedReadCalls + 1, reservedMills: beforeRecovery.reservedMills });
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls, reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
@@ -418,7 +397,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
@@ -447,7 +426,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     const expense = { action: "allocate-cost", sourceId: "fixture-bank-charge", target: invoice.invoiceId,
       category: "cash", amountCents: 1000, evidence: "Verified direct cost", approved: true };
     const allocated = await growth(expense);
@@ -630,6 +609,9 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       mailbox: { state: "unverified", lastSuccessAt: null },
     });
     expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
+    expect((await growth({ action: "reconcile", evidence: "Fixture statement without read charges", cashExpensesCents: 2200,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(400);
+    expect(await (await growth()).json()).toMatchObject({ reconciled: false, availableCents: 0 });
     expect(inboxes).toBe(1);
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
     expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);

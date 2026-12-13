@@ -2,7 +2,7 @@ import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { audNumber } from "./workspace-numbers.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { agentSetupEmpty, comparisonBar, el, get, link, row, rowList } from "./workspace-ui.js";
-import { action, card, grow, meta, navigation, row as inline, status as state } from "./workspace-library.js";
+import { action, card, disclosure, grow, meta, navigation, row as inline, status as state } from "./workspace-library.js";
 
 const $ = id => document.getElementById(id);
 const groups = [
@@ -23,18 +23,50 @@ $("finance-tabs").replaceChildren(...groups.map(([label, items]) =>
   el("div", "ws-finance-nav-group", meta(label),
     navigation(label, items.map(([id, name, glyph]) => [name, target(id, selected), glyph]), target(current, selected)))));
 
+function ledgerEntry(label, cents, scale = 0) {
+  return el("div", "ws-finance-ledger-entry",
+    el("dt", "", label), el("dd", "", audNumber(cents)),
+    scale > 0 ? comparisonBar(cents, scale) : null);
+}
+
+function financialPosition(position) {
+  const heading = inline(grow(el("h2", "", "Financial position")), meta("AUD"));
+  if (!position) return card(heading, state("Couldn’t verify the financial position.", "failed"));
+  if (position.status === "unconfigured") return card(heading, meta("No starting funds recorded."));
+  const ready = position.status === "ready";
+  return card(heading,
+    ready ? inline(grow("Available cash"), audNumber(position.availableCents))
+      : state("Available cash unknown. Review costs and tax in Growth.", "attention"),
+    meta("Cash after obligations and reserves. Spending limits still apply. This is not profit or a bank balance."),
+    disclosure("How cash is calculated",
+      el("dl", "ws-finance-ledger-values",
+        ledgerEntry("Starting capital", position.openingCents),
+        ledgerEntry("Owner deposits", position.depositsCents),
+        ledgerEntry("Less withdrawals", position.withdrawalsCents),
+        ledgerEntry("Net capital", position.capitalCents),
+        ledgerEntry("Settled customer payments", position.grossReceiptsCents),
+        ledgerEntry("Less reversals and refunds", position.reversalsCents),
+        ledgerEntry("Less card fees", position.feesCents),
+        ledgerEntry("Net customer receipts", position.receiptsCents),
+        ready ? ledgerEntry("Less purchases, Worker and operating costs", position.expensesCents) : null,
+        ready ? ledgerEntry("Recorded cash", position.cashCents) : null,
+        ready ? ledgerEntry("Less outstanding commitments", position.commitmentsCents) : null,
+        ledgerEntry("Protected reserve", position.reserveCents),
+        ready ? ledgerEntry("Tax and other holds", position.liabilitiesCents) : null,
+        ready ? ledgerEntry("Receipts held pending acceptance", position.restrictedCents) : null),
+      meta("Only accepted sales release cash. Reversed receipts are excluded. USD costs need a verified conversion.")),
+    link("Review costs and commitments", target("growth"), "button button-quiet"));
+}
+
 function recordedMoney({ grossCents, spentCents, netCents }, pending) {
   const scale = grossCents !== null && spentCents !== null ? Math.max(grossCents, spentCents) : 0;
-  const entry = (label, amount, compare = true) => el("div", "ws-finance-ledger-entry",
-    el("dt", "", label), el("dd", "", audNumber(amount)),
-    compare && scale > 0 ? comparisonBar(amount, scale) : null);
   const ledger = card(
     inline(grow(el("h2", "", "Recorded to date")), meta("AUD")),
     grossCents === 0 && spentCents === 0 && netCents === 0
       ? el("p", "", "No confirmed deposits or paid purchases yet.")
       : el("dl", "ws-finance-ledger-values",
-        entry("Confirmed deposits", grossCents), entry("Paid purchases", spentCents),
-        entry("Receipts less purchases", netCents, false)),
+        ledgerEntry("Customer bank credits", grossCents, scale), ledgerEntry("Paid purchases", spentCents, scale),
+        ledgerEntry("Receipts less purchases", netCents)),
     meta("This is not your bank balance or profit. USD model costs are separate."),
     pending === null ? state("Couldn’t check pending purchase requests.", "failed") :
       pending.length ? inline(
@@ -108,9 +140,12 @@ async function load() {
       }
       if (current === "overview") {
         const pane = $("finance-overview");
-        const pending = await get("/api/purchase-notifications").then(result => result.pending, () => null);
+        const [pending, position] = await Promise.all([
+          get("/api/purchase-notifications").then(result => result.pending, () => null),
+          get("/api/finance-position").catch(() => null),
+        ]);
         pane.classList.add("ws-finance-overview");
-        pane.replaceChildren(moneyReceivedTrend(), recordedMoney(finances, pending), financeCalendar());
+        pane.replaceChildren(moneyReceivedTrend(), recordedMoney(finances, pending), financialPosition(position), financeCalendar());
         if (!agents.length) pane.append(agentSetupEmpty());
         pane.hidden = false;
       } else if (current === "model-costs") {
