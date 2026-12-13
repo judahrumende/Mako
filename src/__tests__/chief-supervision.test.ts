@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { assessChiefSupervision } from "../chief-supervision.js";
+import { delegationTools } from "../agent/delegation-tools.js";
 import { privateWrite } from "../private-storage.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
+import { submitAgentMessage, submitAutomaticAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { conversationJobId, withConversationAgent } from "../conversations/conversation-records.js";
 import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
@@ -51,19 +52,20 @@ function complete<T>(agent: string, id: string, act: (db: Database.Database, sco
   });
 }
 
-function periods({ delayed = (index: number) => index >= 3, pendingLast = false, extraBaseline = false,
+function periods({ pendingLast = false, extraBaseline = false,
   corrections = new Set<number>(), measured = true, tighten = false } = {}) {
   const evidence = [];
   for (const index of [0, 1, 2, ...(extraBaseline ? [2.5] : []), 3, 4, 5, 6, 7, 8]) {
     const now = start + index * day / 3;
-    const wait = delayed(index) ? 500 : 100;
+    const wait = 100;
     const worker = index === 2.5 ? "gamma" : index >= 3 && index % 3 === 1 ? "beta" : "alpha";
     vi.setSystemTime(now);
     const id = randomUUID();
     submitAutomaticAgentMessage(chief, { id, text: `Check batch ${index}`, workMode: "files" });
     vi.setSystemTime(now + wait);
+    const review = { role: "checker", workload: "one batch", allowanceMs: tighten && index >= 3 ? 50 : 300 };
     const row = complete(chief, id, (db, scope) =>
-      delegateWork(db, scope, worker, `Check batch ${index}`, () => {}));
+      delegateWork(db, scope, worker, `Check batch ${index}`, () => {}, measured ? review : undefined));
     complete(worker, row.workerMessageId, () => {});
     reconcileDelegations();
     vi.setSystemTime(now + 2 * wait);
@@ -77,14 +79,11 @@ function periods({ delayed = (index: number) => index >= 3, pendingLast = false,
       }
     }
     const scope = { managerId: chief, workerId: worker, originJobId: row.originJobId, delegationId: row.id };
-    const terms = { ...scope, setAt: row.createdAt, role: "checker", workload: "one batch",
-      allowanceMs: tighten && index >= 3 ? 50 : 300 };
+    const terms = { ...scope, setAt: row.createdAt, ...review };
     const sample = { ...scope, from: now, until: Date.now(), blockedMs: { funding: 0, network: 0, provider: 0, hardware: 0 } };
     const save = () => {
-      privateWrite(`review-terms-${row.id}.json`, JSON.stringify(terms));
       privateWrite(`dispatch-delays-${row.id}.json`, JSON.stringify(sample));
     };
-    if (measured) save();
     evidence.push({ terms, sample, save, resultMessageId: row.resultMessageId });
   }
   vi.setSystemTime(start + 3 * day);
@@ -95,20 +94,106 @@ function assess() {
   return assessChiefSupervision({ managerId: chief, periodMs: day });
 }
 
+function assignedBatches({ idle = false, tighten = false, clusterAfter = 1, unlike = "" } = {}) {
+  for (const period of [0, 1, 2]) {
+    const at = start + period * day;
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    const submit = (id: string) => {
+      const conversation = updateAgentConversation(chief, { id: randomUUID() });
+      submitAgentMessage(chief, conversation.id, { id, text: "Check one batch", workMode: "files" });
+    };
+    vi.setSystemTime(at);
+    const pending: string[] = [];
+    const finishReview = (id: string) => complete(chief, id, () => vi.setSystemTime(Date.now() + 200));
+    if (period >= clusterAfter) ids.forEach(submit);
+    for (const [index, id] of ids.entries()) {
+      if (period < clusterAfter) submit(id);
+      if (period && idle) vi.setSystemTime(Date.now() + 500);
+      const workerId = period && index === 1 ? "beta" : "alpha";
+      const assignment = complete(chief, id, (db, scope) => {
+        vi.setSystemTime(Date.now() + 200);
+        const tool = delegationTools(db, scope, () => {}).get("delegate_work")!;
+        const review = { role: "checker", workload: "one-batch", allowanceMs: period && tighten ? 100 : 300 };
+        const result = JSON.parse(tool.run(JSON.stringify({ workerId, task: "Check one batch",
+          review: period && unlike ? { ...review, [unlike]: "different" } : review })));
+        expect(result.state).toBe("queued");
+        return result.id;
+      });
+      complete(workerId, assignment, () => {});
+      reconcileDelegations();
+      const review = withConversationAgent(chief, db => db.prepare<[string], { id: string }>(
+        "SELECT id FROM chief_messages WHERE delegationId=?").get(assignment)!);
+      if (period >= clusterAfter) pending.push(review.id);
+      else finishReview(review.id);
+    }
+    pending.forEach(finishReview);
+  }
+  vi.setSystemTime(start + 3 * day);
+}
+
+it("compares normal assignments queued behind other Chief work without supplied telemetry", () => {
+  assignedBatches();
+  const report = assess();
+  expect(report).toMatchObject({ kind: "management-pressure", declines: ["assignmentWaitMs", "reviewWaitMs", "missedDeadlines"],
+    periods: [
+      { reports: 1, assignmentWaitMs: 200, reviewWaitMs: 0, corrections: 0, missedDeadlines: 0 },
+      { reports: 2, assignmentWaitMs: 400, reviewWaitMs: 400, corrections: 0, missedDeadlines: 3 },
+      { reports: 2, assignmentWaitMs: 400, reviewWaitMs: 400, corrections: 0, missedDeadlines: 3 },
+    ] });
+  expect(assess()).toEqual(report);
+  expect(teamRevision()).toBe(0);
+});
+
+it.each([{ idle: true }, { tighten: true }, { unlike: "role" }, { unlike: "workload" }])("rejects unobserved waits or changed terms %j", options => {
+  assignedBatches(options);
+  expect(assess().kind).toBe("insufficient-evidence");
+});
+
+it.each([false, true])("dates a Worker throttle before next-day reconciliation, pending Owner review %s", pending => {
+  vi.setSystemTime(start);
+  const id = randomUUID();
+  submitAutomaticAgentMessage(chief, { id, text: "Check the batch", workMode: "files" });
+  const row = complete(chief, id, (db, scope) => delegateWork(db, scope, "alpha", "Check the batch", () => {}));
+  const now = start + 100;
+  vi.setSystemTime(now);
+  withConversationAgent("alpha", db => {
+    const jobs = new JobStore(db);
+    const job = jobs.get(row.workerJobId)!;
+    const claim = jobs.claimDashboardJob(row.workerMessageId, job.prompt, now, now + 60_000, conversationJobKind("alpha"));
+    if (claim.kind !== "fresh") throw new Error("Worker unavailable.");
+    if (pending) jobs.markEffect(claim.job);
+    jobs.interrupt(claim.job, { kind: "definitive-throttle", description: "Private reason" }, "fail");
+  });
+  vi.setSystemTime(start + day);
+  reconcileDelegations();
+  if (pending) {
+    expect(assess().kind).toBe("resource-constrained");
+    withConversationAgent("alpha", db => new JobStore(db).review(row.workerJobId, "failed"));
+    reconcileDelegations();
+  }
+  transferWorker({ expected: workerResponsibility("alpha"), managerId: "north" });
+  vi.setSystemTime(start + 3 * day);
+  expect(assess()).toEqual({ kind: "resource-constrained",
+    constraints: [{ delegationId: row.id, resource: "provider", source: row.workerJobId, observedAt: now }] });
+  expect(assessChiefSupervision({ managerId: "north", periodMs: day }).kind).toBe("insufficient-evidence");
+});
+
 it("does not shrink a four-assignment baseline when its second Worker transfers out", () => {
   const evidence = periods({ extraBaseline: true });
   evidence[3].sample.blockedMs.provider = 100;
   evidence[3].save();
   expect(assess().kind).toBe("resource-constrained");
   transferWorker({ expected: workerResponsibility("gamma"), managerId: "north" });
-  expect(assess().kind).toBe("insufficient-evidence");
+  expect(assess()).toMatchObject({ kind: "resource-constrained",
+    constraints: [{ resource: "provider", delegationId: evidence[3].sample.delegationId }] });
+  expect(assessChiefSupervision({ managerId: "north", periodMs: day }).kind).toBe("insufficient-evidence");
   evidence[3].sample.blockedMs.provider = 0;
   evidence[3].save();
   expect(assess().kind).toBe("insufficient-evidence");
 });
 
 it("does not blame identical review times on growth when deadlines tighten", () => {
-  periods({ delayed: () => false, tighten: true });
+  periods({ tighten: true });
   expect(assess().kind).toBe("insufficient-evidence");
 });
 
@@ -130,7 +215,7 @@ it("does not diagnose pressure from caller claims without local source records",
 });
 
 it("exposes the diagnosis on the local Chief route only for comparable evidence", async () => {
-  const evidence = periods();
+  assignedBatches();
   const server = createDashboardServer();
   try {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -140,44 +225,15 @@ it("exposes the diagnosis on the local Chief route only for comparable evidence"
     const response = await fetch(url);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ kind: "management-pressure" });
-    evidence[1].sample.until--;
-    evidence[1].save();
+    transferWorker({ expected: workerResponsibility("beta"), managerId: "north" });
     expect(await (await fetch(url)).json()).toMatchObject({ kind: "insufficient-evidence" });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 
-it("compares two periods of slower supervision of more direct reports without changing responsibility", () => {
-  periods();
-  const report = assess();
-  expect(report).toMatchObject({
-    kind: "management-pressure",
-    periods: [
-      { reports: 1, assignmentWaitMs: 100, reviewWaitMs: 100, corrections: 0, missedDeadlines: 0 },
-      { reports: 2, assignmentWaitMs: 500, reviewWaitMs: 500, corrections: 0, missedDeadlines: 3 },
-      { reports: 2, assignmentWaitMs: 500, reviewWaitMs: 500, corrections: 0, missedDeadlines: 3 },
-    ],
-  });
-  expect(assess()).toEqual(report);
-  expect(teamRevision()).toBe(0);
-});
-
-it("rejects unlike or sparse periods, including a Worker transferred away and back", () => {
-  const evidence = periods();
-  const { terms, save } = evidence[5];
-  for (const key of ["role", "workload", "managerId", "workerId", "originJobId", "delegationId"] as const) {
-    const original = terms[key];
-    terms[key] = "unlike";
-    save();
-    expect(assess().kind).toBe("insufficient-evidence");
-    terms[key] = original;
-  }
-  terms.setAt++;
-  save();
-  expect(assess().kind).toBe("insufficient-evidence");
-  terms.setAt--;
-  save();
+it("rejects sparse periods, including a Worker transferred away and back", () => {
+  assignedBatches();
   expect(assess().kind).toBe("management-pressure");
   expect(assessChiefSupervision({ managerId: chief, periodMs: day / 3 }).kind).toBe("insufficient-evidence");
   const expected = transferWorker({ expected: workerResponsibility("beta"), managerId: "north" });
@@ -187,13 +243,13 @@ it("rejects unlike or sparse periods, including a Worker transferred away and ba
   expect(assessChiefSupervision({ managerId: "north", periodMs: day }).kind).toBe("insufficient-evidence");
 });
 
-it("does not attribute one slow period or isolated misses to a larger Team", () => {
-  periods({ delayed: index => index >= 6 || index === 4 });
+it("does not attribute one slow period to a larger Team", () => {
+  assignedBatches({ clusterAfter: 2 });
   expect(assess()).toMatchObject({ kind: "no-persistent-pressure", declines: [] });
 });
 
 it("counts actual Chief revisions even when waiting times are unchanged", () => {
-  periods({ delayed: () => false, corrections: new Set([3, 4, 6, 7]) });
+  periods({ corrections: new Set([3, 4, 6, 7]) });
   expect(assess()).toMatchObject({ kind: "management-pressure", declines: ["corrections"],
     periods: [{ corrections: 0 }, { corrections: 2 }, { corrections: 2 }] });
 });

@@ -16,6 +16,24 @@ type DelegationTool = {
 const worker = { type: "string", description: "Existing Worker agent ID." };
 const conversation = { type: "string", description: "Exact conversation ID from the Worker list." };
 const cursor = { type: "string", description: "Earlier page cursor returned by the tool." };
+const reviewDefinition = {
+  type: "object", additionalProperties: false, required: ["role", "workload", "allowanceMs"],
+  description: "Include only for known comparable assignments with a defined review deadline. Never guess.",
+  properties: {
+    role: { type: "string", description: "Stable role label, not a Worker name." },
+    workload: { type: "string", description: "Comparable task type and quantity. No customer details." },
+    allowanceMs: { type: "integer", minimum: 1, description: "Time allowed from result arrival to finished review, in milliseconds." },
+  },
+};
+
+function reviewTerms(value: unknown) {
+  if (!value || typeof value !== "object" ||
+      !("role" in value && typeof value.role === "string" && value.role.trim() && value.role.length <= 80) ||
+      !("workload" in value && typeof value.workload === "string" && value.workload.trim() && value.workload.length <= 80) ||
+      !("allowanceMs" in value && typeof value.allowanceMs === "number" &&
+        Number.isSafeInteger(value.allowanceMs) && value.allowanceMs > 0)) throw new Error("Invalid review terms.");
+  return { role: value.role.trim(), workload: value.workload.trim(), allowanceMs: value.allowanceMs };
+}
 
 function definition(name: string, description: string, required: string[], properties: Record<string, object>): InferenceToolDefinition {
   return { type: "function", function: { name, description,
@@ -73,12 +91,13 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +
     "Give only the selected Worker's own Business context and the owner's relevant instructions; never disclose peer Worker data. Do not claim work started or completed from a queue acknowledgement.",
-    ["workerId", "task"], { workerId: worker, task: { type: "string", description: "Exact routine local task, up to 4000 characters." } }), raw => {
+    ["workerId", "task"], { workerId: worker, review: reviewDefinition, task: { type: "string", description: "Exact routine local task, up to 4000 characters." } }), raw => {
     const value = argumentsFor(raw);
     if (!("task" in value) || typeof value.task !== "string" || !value.task.trim() || value.task.length > 4000) {
       throw new Error("Provide exact task instructions up to 4000 characters.");
     }
-    const row = delegateWork(db, scope, value.workerId, value.task, beforeEffect);
+    const row = delegateWork(db, scope, value.workerId, value.task, beforeEffect,
+      "review" in value ? reviewTerms(value.review) : undefined);
     return JSON.stringify({ id: row.id, workerId: row.workerId, state: row.state,
       workerConversationId: row.workerConversationId, error: row.error });
   });

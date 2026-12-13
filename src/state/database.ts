@@ -173,6 +173,14 @@ function applyMigrations(db: DatabaseType): void {
         addColumn("chief_messages", "managerId", "ALTER TABLE chief_messages ADD COLUMN managerId TEXT");
       },
     },
+    {
+      version: 14,
+      apply: () => db.exec(`CREATE TABLE IF NOT EXISTS delegation_observations (
+        delegationId TEXT PRIMARY KEY REFERENCES chief_delegations(id),
+        role TEXT, workload TEXT, allowanceMs INTEGER,
+        workerEventAt INTEGER, workerAttempts INTEGER, workerThrottleAt INTEGER
+      )`),
+    },
   ];
 
   for (const m of migrations) {
