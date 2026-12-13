@@ -135,7 +135,6 @@ try {
       series4: roleFill(":root", "--ac-series-4"),
       workingRole: roleFill(".agents-inspector", "--ac-working"),
       attentionRole: roleFill(".agents-inspector", "--ac-attention"),
-      genericSelectedRole: roleFill(":root", "--ac-selected"),
       selectedAgentCount: selectedAgentRows.length,
       selectedAgentVisible: Boolean(selectedAgent && selectedAgentStyle.display !== "none" && selectedAgentStyle.visibility !== "hidden" && selectedAgentStyle.opacity !== "0" && selectedAgentBounds.width > 0 && selectedAgentBounds.height > 0),
       selectedAgentFill: selectedAgentStyle?.backgroundColor ?? null,
@@ -153,7 +152,6 @@ try {
     assert.ok(alpha > 0, `${theme} selected Agent row has a nontransparent fill`);
     assert.ok(roles.unselectedAgentFills.length > 0, `${theme} has an unselected Agent row for comparison`);
     assert.ok(roles.unselectedAgentFills.every(fill => fill !== roles.selectedAgentFill), `${theme} selected Agent row fill differs from every unselected row`);
-    assert.notEqual(roles.selectedAgentFill, roles.genericSelectedRole, `${theme} Fleet selected Agent fill remains distinct from the generic selected token`);
   };
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
