@@ -133,14 +133,27 @@ it("routes exact removed addresses in literal and formatted mail to commercial r
       examples.push(
         [`${marker}alpha@example.org and${newline}Bob${marker}`, true],
         [`Copy (${marker}alpha@example.org,${newline}please reply${marker}) today.`, true],
-        [`${marker}alpha@example.org and${newline}Bob${marker}s`, true],
+        [`${marker}alpha@example.org and${newline}Bob${marker}s`, marker !== "_"],
         [`${marker}alpha@example.org${newline}${marker}Bob${marker}`, false],
         [`${marker}other|alpha@example.org and${newline}Bob${marker}`, false],
         [`${marker}alpha@example.org.au and${newline}Bob${marker}`, false],
         [`${marker}alpha@example.org2 and${newline}Bob${marker}`, false],
       );
+      for (const blank of ["", " \t "]) {
+        const gap = newline + blank + newline;
+        examples.push(
+          [`${marker}${from}${gap}Reference: order${marker}id`, false],
+          [`${marker}${from}${gap}|buyer|${marker}beta@example.org${marker}|`, false],
+          [`${marker}${from}${gap}Bob${marker}`, false],
+          [`Other contact${gap}${marker}${from} and${newline}Bob${marker}`, true],
+        );
+      }
     }
     examples.push(
+      [`_${from}${newline}Reference: order_id`, false],
+      [`_${from} and order_id`, false],
+      [`_${from} and order_id${newline}confirmed_`, true],
+      [`_${from}${newline}|buyer|_beta@example.org_|`, false],
       [`Other contact${newline}alpha@example.org`, true],
       [`Other contact${newline}beta@example.org`, false],
       [`**alpha@example.org and${newline}Bob**${newline}|buyer|beta@example.org|`, true],
@@ -159,7 +172,7 @@ it("recognizes removed addresses with local punctuation inside Markdown and comp
     const [{ id }] = salesLeads();
     await salesService({ action: "decline", id });
     await remove(id, await review(id));
-    for (const copy of [`**${from}**`, `|buyer|${from}|`, `|buyer|__${from}__|`, `\`${from}\``]) {
+    for (const copy of [from, `${from}\n\nReference: order_id`, `**${from}**`, `|buyer|${from}|`, `|buyer|__${from}__|`, `\`${from}\``]) {
       expect(reviewCopy(copy), copy).toBe(true);
     }
     for (const copy of [`**other${from}**`, `other|${from}`, `|buyer|${from}.au|`]) {
