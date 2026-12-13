@@ -270,6 +270,8 @@ it("explains the missing credentials and next steps without leaking secrets, the
 it.each([
   "DROP TABLE provider_usage",
   "DROP TABLE commercial_objectives",
+  "DROP TABLE delegation_observations",
+  "ALTER TABLE delegation_observations RENAME COLUMN workerEventAt TO lost_event",
   "ALTER TABLE commercial_objectives RENAME COLUMN jobId TO lost_job",
   "DROP TABLE usage_reconciliations",
   "ALTER TABLE provider_usage RENAME COLUMN billing_account TO lost_account",
