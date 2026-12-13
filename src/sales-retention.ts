@@ -47,36 +47,53 @@ export function hasRemovedContactAddresses(db: Database.Database) {
     db.prepare("SELECT 1 FROM sales_removals WHERE addressHash IS NOT NULL LIMIT 1").get());
 }
 
+const maxLocal = 64;
+
+function* mailAddresses(line: string) {
+  const markers = [...line.matchAll(/[*_`~]+/g)];
+  const closing = new Map<string, number>();
+  const addresses = line.matchAll(/(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])((?:\\\||[a-z0-9.!#$%&'*+/=?^_`{|}~-])+)(@[a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi);
+  let marker = markers.pop();
+  for (const token of [...addresses].reverse()) {
+    const [address, local, domain] = token;
+    const end = token.index + address.length;
+    // Reading backwards keeps only the nearest matching run. A new opening cancels a later close.
+    while (marker && marker.index >= end) {
+      const opening = [...marker[0]].reverse().join("");
+      if (/\s/.test(line[marker.index - 1])) closing.delete(opening);
+      else closing.set(opening, marker.index);
+      marker = markers.pop();
+    }
+    const table = local.startsWith("|") || /^[*_`~]*\|/.test(line.slice(end));
+    const cells = table ? local.split(/(?<!\\)\|/) : [local];
+    let candidate = "";
+    for (let i = cells.length - 1; i >= 0; i--) {
+      candidate = cells[i].replaceAll("\\|", "|") + candidate;
+      if (candidate.length <= maxLocal) yield candidate + domain;
+      const prefix = candidate.slice(0, maxLocal).match(/^[*_`~]+/)?.[0] ?? "";
+      let nearest = Infinity;
+      let width = 0;
+      for (let n = 1; n <= prefix.length; n++) {
+        const position = closing.get(prefix.slice(0, n));
+        if (position !== undefined && position < nearest) {
+          nearest = position;
+          width = n;
+        }
+      }
+      if (width && candidate.length - width <= maxLocal) yield candidate.slice(width) + domain;
+      if (candidate.length >= maxLocal) break;
+      candidate = "|" + candidate;
+    }
+  }
+}
+
 export function removedAddress(db: Database.Database, email: string, content = "") {
   const match = db.prepare(`SELECT 1 FROM sales_removals WHERE addressHash=? OR (addressHash=? AND ${legacyReceipt})`);
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
   if (known(email)) return true;
-  const addresses = content.matchAll(/((?:\\\||[a-z0-9.!#$%&'*+/=?^_`{|}~-])+@[a-z0-9.-]+\.[a-z]{2,})([*_`~]*\|)?/gi);
-  for (const token of addresses) {
-    const [, address, delimiter] = token;
-    const after = content.slice(token.index + address.length);
-    const matches = (cell: string) => {
-      if (known(cell)) return true;
-      if (!/^[*_`~]/.test(cell)) return false;
-      for (const marker of after.matchAll(/[*_`~]+/g)) {
-        const [closing] = marker;
-        const opening = [...closing].reverse().join("");
-        if (!cell.startsWith(opening)) continue;
-        if (marker.index && /\s/.test(after[marker.index - 1])) return false;
-        if (/\w/.test(after[marker.index + closing.length] ?? "")) continue;
-        return known(cell.slice(opening.length));
-      }
-      return false;
-    };
-    const cells = address.split(/(?<!\\)\|/).map(cell => cell.replaceAll("\\|", "|"));
-    if (matches(cells.join("|"))) return true;
-    if (!delimiter && !address.startsWith("|")) continue;
-    let candidate = "";
-    for (let i = cells.length - 1; i > 0; i--) {
-      candidate = candidate ? `${cells[i]}|${candidate}` : cells[i];
-      if (matches(candidate)) return true;
-      if (candidate.indexOf("@") >= 64) break;
-    }
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.includes("@")) continue;
+    for (const address of mailAddresses(line)) if (known(address)) return true;
   }
   return false;
 }
