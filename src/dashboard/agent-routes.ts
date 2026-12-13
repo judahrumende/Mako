@@ -1,4 +1,5 @@
 import { pipeline } from "node:stream/promises";
+import { assessChiefSupervision } from "../chief-supervision.js";
 import { agentProfileRoute } from "./agent-profile.js";
 import { WorkspaceReadError } from "../agent/workspace.js";
 import { InferenceStop } from "../inference/client.js";
@@ -16,6 +17,11 @@ import { dashboardRunsEnabled, localHost, readJsonBody, sameLocalOrigin, send, s
 
 export async function agentRoutes(context: RouteContext): Promise<void | false> {
   const { request, response, pathname, searchParams } = context;
+  const supervision = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/supervision$/.exec(pathname);
+  if (supervision?.[1] && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    return sendJson(response, 200, assessChiefSupervision({ managerId: supervision[1], periodMs: 86_400_000 }));
+  }
   const profile = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/profile$/.exec(pathname);
   if (profile?.[1]) return agentProfileRoute(context, profile[1]);
   if (pathname === "/api/fleet/pause") {
