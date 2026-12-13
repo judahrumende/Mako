@@ -81,31 +81,43 @@ export function salesOpportunities() {
       });
     }
     if (!candidates.length) return [];
-    const organizations = new Map<string, string>();
-    const optOuts = db.prepare<[], { email: string }>("SELECT email FROM sales_suppressed").all();
-    const optedOut = new Set(optOuts.map(({ email }) => organizationKey(`mailto:${email}`)));
-    const suppressed = new Set(optedOut);
     const contacts = db.prepare<[], { id: string; sourceUrl: string; root: string; email: string | null; closed: number }>(`
       SELECT l.id, l.sourceUrl, root.sourceUrl AS root, l.email,
         l.stage IN ('declined','invoiced') AS closed
       FROM sales_leads l LEFT JOIN demand_organizations a ON a.leadId=l.id
       JOIN sales_leads root ON root.id=COALESCE(a.organizationId,l.id)`).all();
-    for (const contact of contacts) {
-      const key = organizationKey(contact.root);
-      if (!contact.closed) organizations.set(contact.id, key);
-      if (optedOut.has(organizationKey(contact.sourceUrl)) ||
-          (contact.email && optedOut.has(organizationKey(`mailto:${contact.email}`)))) {
-        suppressed.add(key);
-        suppressed.add(organizationKey(contact.sourceUrl));
+    const aliases = new Map<string, string>();
+    function organization(source: string) {
+      let key = organizationKey(source);
+      let next = aliases.get(key);
+      while (next !== undefined) {
+        key = next;
+        next = aliases.get(key);
       }
+      return key;
+    }
+    for (const contact of contacts) {
+      if (contact.sourceUrl === contact.root) continue;
+      const alias = organization(contact.sourceUrl);
+      const root = organization(contact.root);
+      if (alias !== root) aliases.set(alias, root);
+    }
+    const organizations = new Map<string, string>();
+    const optOuts = db.prepare<[], { email: string }>("SELECT email FROM sales_suppressed").all();
+    const optedOut = new Set(optOuts.map(({ email }) => organization(`mailto:${email}`)));
+    const suppressed = new Set(optedOut);
+    for (const contact of contacts) {
+      const key = organization(contact.sourceUrl);
+      if (!contact.closed) organizations.set(contact.id, key);
+      if (contact.email && optedOut.has(organization(`mailto:${contact.email}`))) suppressed.add(key);
     }
     candidates.sort((a, b) => priority(a) - priority(b) || b.observedAt - a.observedAt ||
       a.evidenceId.localeCompare(b.evidenceId));
     const ranked = new Map<string, Candidate>();
     for (const candidate of candidates) {
-      const organization = candidate.leadId ? organizations.get(candidate.leadId) : organizationKey(candidate.source);
-      if (!organization || suppressed.has(organization)) continue;
-      if (!ranked.has(organization)) ranked.set(organization, candidate);
+      const key = candidate.leadId ? organizations.get(candidate.leadId) : organization(candidate.source);
+      if (!key || suppressed.has(key)) continue;
+      if (!ranked.has(key)) ranked.set(key, candidate);
       if (ranked.size === 100) break;
     }
     return Array.from(ranked, ([organization, candidate]) => ({
