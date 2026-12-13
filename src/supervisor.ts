@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, type ProviderId } from "./local-config.js";
-import { executionCapacity, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
-import { JobStore, conversationJobPrefix } from "./state/jobs.js";
+import { executionCapacity, withExecutionSlot, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
+import { JobStore, conversationJobPrefix, executionStatus, nextExecutionChange } from "./state/jobs.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { agentSummaryIndex } from "./state/agent-summary.js";
 import { hasConversationMessages } from "./conversations/conversation-records.js";
@@ -31,8 +31,11 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   const jobs = new JobStore(db, false);
   const { monetary, preferred } = approvedModelSpending(config);
   const paused = !!jobs.pauseReason();
-  const running = !!jobs.running();
+  const active = jobs.running();
+  const running = !!active;
+  const executing = active && executionStatus(active, now) === "fresh";
   let expiresAt = new Date(now).setUTCHours(24, 0, 0, 0);
+  if (active) expiresAt = Math.min(expiresAt, nextExecutionChange(active, now));
   const deadlines = running ? [{ priority: 0, at: recoverFirst, wait: 0 }] : paused ? [] :
     jobs.dispatchDeadlines().map(({ id, priority, at }) => {
       if (!id.startsWith("objective-")) return { priority, at, wait: jobs.fundingWait(id) };
@@ -67,7 +70,7 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   }
   let committed: number | null;
   try { committed = monthlyCommitments(db, now); } catch { committed = null; }
-  return { expiresAt, value: { deadlines, running, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
+  return { expiresAt, value: { deadlines, running, executing, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
     chatWait: chat ? jobs.fundingWait(chat.expectedJobId) : 0,
     provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
 }));
@@ -93,6 +96,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
   const unavailable: string[] = [];
   let connected: boolean | undefined;
   const shared = new Map<ProviderId, number>();
+  let executing = 0;
   let limited = false;
   let deadline = performance.now() + 10;
   for (const id of ids) {
@@ -103,6 +107,7 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
     try {
       const row = read(id);
       const { deadlines, provider, running, chatAt, chatProvider } = row;
+      if (row.executing) executing++;
       committed += row.committed ?? Infinity;
       function offer(kind: Candidate["kind"], model: ProviderId | undefined, at: number, priority: number, wait: number) {
         const recovery = at === recoverFirst;
@@ -171,7 +176,11 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
   const host = !offline && !limited && !unfunded && !unavailable.length && !slowScan ? pressure : undefined;
   const overdue = host
     ? due.filter(job => job.kind === "queue" && job.at !== recoverFirst && now - job.at >= dispatchDelayMs) : [];
-  const missed = host && overdue.length > limit
+  const first = overdue[0];
+  const blocked = automatic && executing === limit && first && overdue.length > limit && !fleetPaused() &&
+    await withWorkerLock(agentDirectory(first.id), async () =>
+      !await withExecutionSlot(fleetDirectory(), async () => true)).catch(() => false);
+  const missed = host && blocked
     ? { ...host, overdue: overdue.length, oldestMs: overdue.reduce((age, job) => Math.max(age, now - job.at), 0) }
     : undefined;
   observeDispatcher(mode, automatic, chatEnabled, { throttle, hostLimit: host?.resource, missed });

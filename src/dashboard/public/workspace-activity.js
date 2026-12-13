@@ -12,7 +12,6 @@ export function capacityNotice() {
     meta("Prices and performance gains are unknown. Test the same workload and get quotes before deciding. Archipelago won’t buy hardware or move your fleet."));
   const node = card(title, options);
   node.hidden = true;
-  node.tabIndex = -1;
   let expiry;
   function render(data) {
     clearTimeout(expiry);
@@ -20,7 +19,11 @@ export function capacityNotice() {
     const run = dispatcher?.hardware;
     const until = dispatcher?.limitExpiresAt;
     const current = !data?.stale && !data?.partialAgents?.length && !dispatcher?.fleetPaused && until > Date.now();
-    if ((!current || !run) && options.contains(document.activeElement)) node.focus({ preventScroll: true });
+    if ((!current || !run) && options.contains(document.activeElement)) {
+      const heading = document.querySelector("main h1");
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
     node.hidden = !current;
     options.hidden = !current || !run;
     if (!current) return;

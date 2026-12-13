@@ -11,7 +11,7 @@ try {
   const { JobStore } = await import("../src/state/jobs.ts");
   const { createDatabase } = await import("../src/state/database.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const { dispatchQueue } = await import("../src/supervisor.ts");
+  const { withRunningDispatch } = await import("../src/__tests__/running-dispatch.ts");
   const { recordCooldown } = await import("../src/inference/provider-cooldown.ts");
   const ids = ["alpha", "beta"];
   for (const id of ids) {
@@ -24,54 +24,64 @@ try {
   fs.statfsSync = () => ({ ...space, bavail: 4096, bsize: 1024 ** 2 });
   const end = Date.now();
   const scanClock = mock.method(performance, "now", () => 0);
-  const clock = mock.method(Date, "now", () => end);
-  try {
+  const clock = mock.method(Date, "now", () => end - 300_000);
+  await withRunningDispatch(ids, async scan => {
     for (let at = end - 300_000; at <= end; at += 10_000) {
       clock.mock.mockImplementation(() => at);
-      await dispatchQueue(ids, "supervisor");
+      await scan();
     }
-  } finally { scanClock.mock.restore(); }
-  const origin = await fixture.listen(createDashboardServer());
-  const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
-  const page = await context.newPage();
-  await page.clock.setFixedTime(end);
-  const errors = [];
-  page.on("pageerror", error => errors.push(error.message));
-  for (const path of ["/", "/live"]) {
-    await page.goto(origin + path);
-    const summary = page.locator("summary", { hasText: "Compare hardware" });
-    await summary.waitFor({ timeout: 5000 });
-    await summary.focus();
-    await page.keyboard.press("Enter");
-    const report = summary.locator("..");
-    const text = await report.innerText();
-    for (const term of ["256 MiB", "512 MiB", "Laptop", "Mac mini", "Server", "unknown"]) assert.ok(text.includes(term), text);
-    for (const theme of ["dark", "light"]) {
-      await page.evaluate(value => window.archipelagoTheme.setPreference(value), theme);
-      for (const width of [1440, 1024, 768, 390, 320]) {
-        await page.setViewportSize({ width, height: 600 });
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    scanClock.mock.restore();
+    const origin = await fixture.listen(createDashboardServer());
+    const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(end);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    for (const path of ["/", "/live"]) {
+      await page.goto(origin + path);
+      const summary = page.locator("summary", { hasText: "Compare hardware" });
+      await summary.waitFor({ timeout: 5000 });
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      const report = summary.locator("..");
+      const text = await report.innerText();
+      for (const term of ["256 MiB", "512 MiB", "Laptop", "Mac mini", "Server", "unknown"]) assert.ok(text.includes(term), text);
+      for (const theme of ["dark", "light"]) {
+        await page.evaluate(value => window.archipelagoTheme.setPreference(value), theme);
+        for (const width of [1440, 1024, 768, 390, 320]) {
+          await page.setViewportSize({ width, height: 600 });
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
       }
+      const refreshed = page.waitForResponse(response => response.url().endsWith("/api/chief/overview"));
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await refreshed;
+      assert.ok(await summary.evaluate(el => document.activeElement === el && el.parentElement.open));
+      await page.route("**/api/chief/overview", route => route.abort());
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await summary.waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await page.evaluate(() => document.activeElement.tagName), "H1");
+      await page.unroute("**/api/chief/overview");
+      await page.reload();
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await page.clock.setFixedTime(end + 20_000);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await summary.waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), path === "/" ? "Home" : "Live");
+      await page.clock.setFixedTime(end);
+      console.log(path, "hardware comparison, keyboard, both themes, narrow widths, expiry and failed refresh passed");
     }
-    const refreshed = page.waitForResponse(response => response.url().endsWith("/api/chief/overview"));
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await refreshed;
-    assert.ok(await summary.evaluate(el => document.activeElement === el && el.parentElement.open));
-    await page.route("**/api/chief/overview", route => route.abort());
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await summary.waitFor({ state: "hidden", timeout: 5000 });
-    await page.unroute("**/api/chief/overview");
-    console.log(path, "hardware comparison, keyboard, both themes, narrow widths and failed refresh passed");
-  }
-  recordCooldown("openrouter", "alpha", new Response(null, { status: 429 }));
-  await dispatchQueue(ids, "supervisor");
-  for (const path of ["/", "/live"]) {
-    await page.goto(origin + path);
-    await page.getByText(/Waiting for the provider rate limit/).first().waitFor({ timeout: 5000 });
-    assert.equal(await page.locator("summary", { hasText: "Compare hardware" }).isVisible(), false);
-    console.log(path, "provider cooldown suppressed advice");
-  }
-  assert.deepEqual(errors, []);
+    recordCooldown("openrouter", "alpha", new Response(null, { status: 429 }));
+    await scan();
+    for (const path of ["/", "/live"]) {
+      await page.goto(origin + path);
+      await page.getByText(/Waiting for the provider rate limit/).first().waitFor({ timeout: 5000 });
+      assert.equal(await page.locator("summary", { hasText: "Compare hardware" }).isVisible(), false);
+      console.log(path, "provider cooldown suppressed advice");
+    }
+    assert.deepEqual(errors, []);
+  });
 } finally {
   mock.restoreAll();
   await fixture.dispose();

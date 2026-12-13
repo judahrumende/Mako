@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fleetDirectory } from "../fleet-paths.js";
+import { fleetRun } from "./fleet-state.js";
 import { executionFreshMs } from "./jobs.js";
 import type { HostPressure } from "../dispatch-lock.js";
 
@@ -11,6 +12,8 @@ type PressureRun = MissedDispatch & { at: number; since: number; checks: number 
 type DispatcherObservation = {
   at: number;
   session: string;
+  run: string | null;
+  checkedAt: number | null;
   automatic: boolean;
   chat: boolean;
   throttle: string | null;
@@ -48,23 +51,27 @@ type DispatchCheck = { throttle: string | null; hostLimit?: HostPressure["resour
 export function observeDispatcher(kind: DispatcherKind, automatic: boolean, chat = false, check?: DispatchCheck): void {
   const file = observationFile(kind);
   const now = Date.now();
-  const previous = lastPublished.get(file);
+  const run = fleetRun();
+  const saved = lastPublished.get(file);
+  const previous = saved?.run === run ? saved : undefined;
+  const checkedAt = check ? now : previous?.checkedAt ?? null;
   const prior = previous?.pressure ?? null;
   let pressure = prior;
   if (check) {
     const { missed } = check;
     pressure = null;
-    if (automatic && missed) {
+    if (run && automatic && missed) {
       const continuing = prior && prior.resource === missed.resource && prior.threshold === missed.threshold &&
         now >= prior.at && now - prior.at < executionFreshMs;
       if (continuing && now - prior.at < publishMs) return;
       pressure = { ...missed, at: now, since: continuing ? prior.since : now, checks: continuing ? prior.checks + 1 : 1 };
     }
   }
-  const observation = { at: now, session: dispatcherSession, automatic, chat, pressure,
+  const observation = { at: now, session: dispatcherSession, run, checkedAt, automatic, chat, pressure,
     hostLimit: check ? check.hostLimit ?? null : previous?.hostLimit ?? null,
     throttle: check ? check.throttle : previous?.throttle ?? null };
-  if (previous && now - previous.at < publishMs && previous.throttle === observation.throttle &&
+  const published = check ? previous?.checkedAt : previous?.at;
+  if (previous && published && now - published < publishMs && previous.throttle === observation.throttle &&
       previous.hostLimit === observation.hostLimit && pressure === prior) return;
   const temporary = `${file}.${dispatcherSession}.tmp`;
   try {
@@ -83,14 +90,18 @@ export function dispatcherObservations(now = Date.now()) {
       if (data && typeof data === "object" && "at" in data && typeof data.at === "number" &&
           Number.isSafeInteger(data.at) && data.at <= now && "session" in data && typeof data.session === "string" &&
           "automatic" in data && typeof data.automatic === "boolean" && "chat" in data && typeof data.chat === "boolean") {
-        observation = { at: data.at, session: data.session, automatic: data.automatic, chat: data.chat,
-          hostLimit: "hostLimit" in data && (data.hostLimit === "cpu" || data.hostLimit === "memory" ||
+        const run = fleetRun();
+        const checkedAt = run && "run" in data && data.run === run && "checkedAt" in data &&
+          typeof data.checkedAt === "number" && Number.isSafeInteger(data.checkedAt) && data.checkedAt <= data.at &&
+          now - data.checkedAt < executionFreshMs ? data.checkedAt : null;
+        observation = { at: data.at, run, checkedAt, session: data.session, automatic: data.automatic, chat: data.chat,
+          hostLimit: checkedAt && "hostLimit" in data && (data.hostLimit === "cpu" || data.hostLimit === "memory" ||
             data.hostLimit === "storage") ? data.hostLimit : null,
-          pressure: data.automatic && "pressure" in data ? sustained(data.pressure, now) : null,
-          throttle: "throttle" in data && typeof data.throttle === "string" ? data.throttle : null };
+          pressure: checkedAt && data.automatic && "pressure" in data ? sustained(data.pressure, now) : null,
+          throttle: checkedAt && "throttle" in data && typeof data.throttle === "string" ? data.throttle : null };
       }
     } catch { /* No current observation. */ }
-    return { kind, lastObservedAt: observation?.at ?? null,
+    return { kind, checkedAt: observation?.checkedAt ?? null, lastObservedAt: observation?.at ?? null,
       hardware: observation?.pressure ?? null,
       hostLimit: observation?.hostLimit ?? null,
       fresh: observation !== null && now - observation.at < executionFreshMs,

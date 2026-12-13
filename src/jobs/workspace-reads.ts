@@ -553,7 +553,7 @@ export function workspaceActivity(at?: number) {
     ? pressure : null;
   const dispatcher = { state, lastObservedAt, agents: agentDispatchers, hardware, fleetPaused: paused,
     observations: observations.map(({ hardware: _, ...row }) => row),
-    limitExpiresAt: limit?.lastObservedAt && !paused ? (hardware?.at ?? limit.lastObservedAt) + executionFreshMs : null,
+    limitExpiresAt: limit?.checkedAt && !paused ? (hardware?.at ?? limit.checkedAt) + executionFreshMs : null,
     reason: paused ? "Fleet automation is paused." : limit?.throttle ??
       (state === "unknown" ? "Dispatcher status unknown."
       : state === "manual" ? "Explicit job launch required."
