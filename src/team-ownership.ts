@@ -45,9 +45,9 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
     if (unversioned || db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get()) {
       for (const id of agentIds()) {
         const agent = new Database(stateFile(agentDirectory(id)), { fileMustExist: true });
-        try { redactTeamRequests(agent); } finally { agent.close(); }
+        try { redactTeamRequests(agent, "agent"); } finally { agent.close(); }
       }
-      redactTeamRequests(db);
+      redactTeamRequests(db, "ledger");
       if (unversioned) db.pragma("user_version=1");
     }
     return db.transaction(() => action(db)).immediate();

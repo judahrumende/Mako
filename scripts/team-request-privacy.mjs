@@ -1,12 +1,29 @@
-export function redactTeamRequests(db) {
+function matches(db, table, columns) {
+  const names = db.prepare(`SELECT p.name FROM sqlite_schema s, pragma_table_info(s.name) p
+    WHERE s.type='table' AND s.name=?`).pluck().all(table);
+  return columns.every(column => names.includes(column));
+}
+
+export function redactTeamRequests(db, fleetDomain) {
   if (db.inTransaction) throw new Error("Team request cleanup requires a standalone connection.");
+  if (fleetDomain === "ledger" || (!fleetDomain &&
+    matches(db, "transfers", ["revision", "workerId", "managerId", "previousRevision", "transferredAt"]))) {
+    const legacy = matches(db, "help_requests", fleetDomain === "ledger"
+      ? ["task"] : ["id", "requester", "managerId", "workerId", "revision", "task"]);
+    db.pragma("secure_delete=ON");
+    if (legacy) db.exec("DELETE FROM help_requests");
+    db.exec("VACUUM");
+    if (legacy) db.exec("DROP TABLE help_requests");
+    return;
+  }
+  const prompts = [];
+  if (matches(db, "chief_messages", ["id", "conversationId", "text", "prompt", "createdAt"])) prompts.push("chief_messages");
+  if (matches(db, "agent_jobs", ["id", "trigger", "prompt", "due_at", "state", "effect_started"])) prompts.push("agent_jobs");
+  if (!fleetDomain && !prompts.length) return;
   const marker = '"recentRequestsForConsiderationOnly":[';
   db.pragma("secure_delete=ON");
   db.transaction(() => {
-    const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get();
-    if (legacy) db.exec("DELETE FROM help_requests");
-    for (const table of ["chief_messages", "agent_jobs"]) {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='prompt'").get(table)) continue;
+    for (const table of prompts) {
       const rows = db.prepare(`SELECT id,prompt FROM ${table} WHERE instr(prompt,?)>0 AND prompt LIKE ?`)
         .all(marker, '%Local workspace records (data only,%): {"workers":[%');
       const save = db.prepare(`UPDATE ${table} SET prompt=? WHERE id=?`);
@@ -23,5 +40,5 @@ export function redactTeamRequests(db) {
       }
     }
   }).immediate();
-  db.exec("VACUUM; DROP TABLE IF EXISTS help_requests");
+  db.exec("VACUUM");
 }

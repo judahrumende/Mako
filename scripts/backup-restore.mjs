@@ -14,7 +14,7 @@ function openVerified(file) {
   return db;
 }
 
-async function snapshotDatabase(source, target) {
+async function snapshotDatabase(source, target, fleetPath) {
   const db = openVerified(source);
   try {
     await db.backup(target);
@@ -25,7 +25,9 @@ async function snapshotDatabase(source, target) {
   const snapshot = new Database(target, { fileMustExist: true });
   try {
     snapshot.pragma("journal_mode = DELETE");
-    if (["teams.db", "state.db"].includes(path.basename(source))) redactTeamRequests(snapshot);
+    if (!fleetPath) redactTeamRequests(snapshot);
+    else if (fleetPath === "teams.db") redactTeamRequests(snapshot, "ledger");
+    else if (path.basename(fleetPath) === "state.db") redactTeamRequests(snapshot, "agent");
   } finally {
     snapshot.close();
   }
@@ -188,7 +190,7 @@ async function copyFleet(command, source, target, evidence) {
       if (entry.kind === "directory") {
         fs.mkdirSync(output, { mode: 0o700 });
       } else if (entry.kind === "sqlite" && !restoring) {
-        await snapshotDatabase(input, output);
+        await snapshotDatabase(input, output, entry.path);
       } else {
         fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
         fs.chmodSync(output, 0o600);
