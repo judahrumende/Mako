@@ -753,7 +753,7 @@ it.each([
     expect(restarted).not.toContain("matches the approved comparison");
     replace.run(original.catalogAfter, key.orderId);
     recordGrowthReview();
-    expect(chiefWork()?.outcome).toEqual(completed?.outcome);
+    expect(chiefWork()).toEqual(completed);
     expect(db.prepare("SELECT artifact,connectorId,deliveryReceipt FROM bank_report_orders WHERE invoiceId=?").get(order.invoiceId))
       .toEqual({ artifact: null, connectorId: null, deliveryReceipt: null });
   } finally { db.close(); }
