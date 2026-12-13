@@ -11,6 +11,9 @@ import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { work } from "../agent/worker.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -188,7 +191,7 @@ it("automatically dispatches independent opted-in workers with separate paid res
       ]));
       expect(beta.jobs).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: "initial-review", state: "succeeded" }),
-        expect.objectContaining({ prompt: "Another task.", state: "queued", error: "OpenAI API monthly spending limit reached." }),
+        expect.objectContaining({ prompt: "Another task.", state: "queued", attempts: [], startedAt: null, error: null }),
       ]));
     }, { timeout: 6000 });
     expect((await setBusiness("resume")).status).toBe(200);

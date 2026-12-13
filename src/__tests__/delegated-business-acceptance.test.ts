@@ -10,6 +10,9 @@ import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-c
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 const model = "z-ai/glm-5.3-flash-20260826";
 const owner = "Ask Alpha to research the Orchid depot opening hours and email facilities@example.net confirming Tuesday collection.";
