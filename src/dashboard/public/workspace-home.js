@@ -56,6 +56,7 @@ function commercialPanel() {
       : "Commercial readiness unavailable. Home will check again automatically.";
     for (const section of sections) {
       const stage = capabilities?.[section.id];
+      if (!stage && section.node.contains(document.activeElement)) node.querySelector("summary").focus();
       section.node.hidden = !stage;
       if (!stage) continue;
       const title = `${section.title} · ${states[stage.state] ?? "Unavailable"}`;
@@ -63,7 +64,7 @@ function commercialPanel() {
       replaceRegion(section, [label(stage.scope), ...stage.checks.map(check => {
         const last = recordedTime(check.lastSuccessAt);
         const remedy = check.reason ? link(check.remedy, check.href) : null;
-        if (remedy) remedy.dataset.provider = check.source;
+        if (remedy) remedy.dataset.provider = check.key;
         return stack(meta(`${check.source} · ${check.verification} check · ${check.freshness} · ${last ? `Last confirmed ${last}` : "No confirmed success"}`),
           check.reason ? meta(check.reason) : null, remedy);
       })]);
