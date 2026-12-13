@@ -540,10 +540,10 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const evidence = businessEvidence(mailbox.id);
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
-  }));
+  }, "reconcile"));
   if (!Array.isArray(result.messages) || result.messages.length !== 1) return null;
   const id = text(object(result.messages[0]).message_id);
-  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
+  const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
   const normalize = (value: string) => value.replace(/\r\n/g, "\n").trim();
   if (item.message_id !== id || !Array.isArray(item.labels) || !item.labels.includes("sent") ||
       !item.labels.includes(input.messageId) || fromAddress(item.from) !== mailbox.email ||
