@@ -26,6 +26,29 @@ const start = (channel: string) => salesService({
   action: "restart-demand-test", approved: true, hypothesis: "Find supplier audit requests", channel,
 });
 
+it.each([
+  ["buyer-requests", ["buyer-request"]],
+  ["inbound", ["referral-signal", "inbound"]],
+  ["introductions", ["referral-signal"]],
+  ["partners", ["referral-signal"]],
+] as const)("only ranks evidence eligible for %s", async (channel, kinds) => {
+  await start(channel);
+  await salesService({ action: "record-demand-evidence", kind: "buyer-request", approved: true,
+    sourceUrl: "https://buyer.example/request", evidence: "Compare two lists", responseRoute: "Tender portal", fit: "supported" });
+  for (const [from, text] of [
+    ["a@first.example", "We have a question."],
+    ["b@second.example", "Our partner referred us for a supplier audit."],
+  ]) {
+    recordBusinessInbound("inbox@example.org", {
+      id: from, threadId: from, from, text, subject: "Enquiry", receivedAt: Date.now(),
+    });
+  }
+  expect(await salesService()).toMatchObject({
+    opportunities: kinds.map(kind => ({ kind, contactAuthorized: false })),
+    summary: { qualified: 0, drafts: 0 },
+  });
+});
+
 it("prioritises checked scope over newer public research without converting searches to demand", async () => {
   await start("buyer-requests");
   const request = { action: "record-demand-evidence", kind: "buyer-request", approved: true,
