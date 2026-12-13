@@ -129,6 +129,10 @@ it("recognizes removed addresses with local punctuation inside Markdown and comp
     }
   }
   expect(reviewCopy("|buyer|**a\\|b@example.org**|")).toBe(true);
+  expect(reviewCopy("|buyer|a\\|b@example.org|")).toBe(true);
+  expect(reviewCopy("|buyer|**a\\|b@example.org and Bob**|")).toBe(true);
+  expect(reviewCopy("|buyer|other\\|a\\|b@example.org|")).toBe(false);
+  expect(reviewCopy("|buyer|other\\|**a\\|b@example.org**|")).toBe(false);
 });
 
 it("honors pre-fingerprint receipts after upgrade without blocking other contacts", async () => {
