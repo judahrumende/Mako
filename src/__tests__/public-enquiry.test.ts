@@ -61,6 +61,31 @@ it("records a quote request once across concurrent submissions and restart witho
   expect(await (await fetch(site.origin)).text()).not.toContain(fields.email);
 });
 
+const mailbox = "sales@example.org";
+function enquiry(from: string) {
+  return { id: "inbound", threadId: "quote-thread", from, receivedAt: Date.now(),
+    subject: "Supplier audit", text: "Can you compare our lists?" };
+}
+
+it.each(["person@gmail.com", "per.son+tag@googlemail.com"])("keeps the inbox enquiry from %s after an unverified web request", async from => {
+  const fields = { ...await form(), email: "person@gmail.com", organization: "Unverified Name" };
+  expect((await submit(fields)).status).toBe(202);
+  const [lead] = salesLeads();
+  const message = enquiry(from);
+  recordBusinessInbound(mailbox, message);
+  await site.close();
+  site = await previewEnquiries();
+  recordBusinessInbound(mailbox, message);
+  await submit(fields);
+  await expect(salesService()).resolves.toMatchObject({
+    leads: [{ id: lead.id, stage: "found", organization: from, email: from, consent: null, consentAt: null,
+      enquiry: { ...message, account: mailbox }, messages: [], replies: [] }],
+    orders: [], customers: 0, summary: { qualified: 0, drafts: 0 },
+  });
+  expect(readAgentSnapshot("chief-of-staff", db => new JobStore(db, false).recent())).toHaveLength(1);
+  expect(() => draftSalesMail(lead.id, "Supplier audit", "Quote")).toThrow(/permission/);
+});
+
 it("cannot redirect an open form to a different fleet with the same identity revision", async () => {
   const fields = await form();
   vi.stubEnv("ARCHIPELAGO_HOME", path.join(home, "other"));
