@@ -198,6 +198,27 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await prospect.waitFor();
     const lead = (await sales()).leads[0];
     expect(lead).toMatchObject({ stage: "found", email: null, sourceUrl: "https://example.net/distribution" });
+    const experiment = (await sales()).experiments[0];
+    expect(experiment).toMatchObject({
+      hypothesis: "Australia: supplier price audit",
+      market: "Australia",
+      channel: "introductions",
+      timeLimitMinutes: 360,
+      businessCeilingMills: 0,
+      lossLimitCents: 1000,
+      offers: 0,
+      accepted: 0,
+    });
+    expect(experiment.startedAt).toBeGreaterThan(0);
+    expect(experiment.observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "research",
+        sourceUrl: "https://example.net/distribution",
+        recordedAt: expect.any(Number),
+        details: expect.stringContaining('"verified":false'),
+      }),
+    ]));
+    expect(lead.email).toBeNull();
     await post("/api/sales", { action: "discover" });
     expect(searches).toBe(1);
     expect((await post("/api/sales", { action: "qualify", requestedAt: Date.now(), id: lead.id, email: customer, consent: "Permission", approved: false })).status).toBe(400);
