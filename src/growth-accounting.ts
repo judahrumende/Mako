@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import type { growthCostSources } from "./growth-cost-sources.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -32,6 +33,25 @@ type WorkerCommitment = {
   actualCents: number; evidence: string | null; closedAt: number | null;
 };
 type ReleasedWorkerCommitment = Pick<WorkerCommitment, "jobId" | "agentId" | "reference" | "amountCents"> & { releasedAt: number };
+
+function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation, workers: WorkerCommitment[]) {
+  const audCentsPerUsd = review.usdRateCents;
+  const covered = (usdNanos: bigint, paidCents: number) => usdNanos === 0n ||
+    (audCentsPerUsd !== null && audCentsPerUsd > 0 && usdNanos * BigInt(audCentsPerUsd) <= BigInt(paidCents) * 1_000_000_000n);
+  const workerCosts = new Map(workers.map(worker => [worker.agentId, worker.actualCents]));
+  let operatingNanos = BigInt(costs.reportedMills) * 1_000_000n;
+  for (const { agent, charges } of costs.usage) {
+    let nanos = 0n;
+    for (const charge of charges) {
+      if (charge.costNanos === null) return false;
+      nanos += BigInt(charge.costNanos);
+    }
+    const workerPaidCents = workerCosts.get(agent);
+    if (workerPaidCents === undefined) operatingNanos += nanos;
+    else if (!covered(nanos, workerPaidCents)) return false;
+  }
+  return covered(operatingNanos, review.cashExpensesCents);
+}
 
 export function growthWorkerCommitments(db: Database.Database) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='growth_worker_commitments'").get()) return [];
@@ -109,7 +129,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
   function capital(policy: {
     seedCents: number; reserveCents: number; reinvestPercent: number;
     revenueCents: number; committedCents: number; spentCents: number; availableCents: number;
-  }, sourceFingerprint?: string | null, now = Date.now()) {
+  }, sourceFingerprint?: string | null, now = Date.now(), costs?: ReturnType<typeof growthCostSources> | null) {
     const sales = accepted(now);
     const review = reconciliation();
     const acceptedCents = sales.reduce((sum, sale) => sum + sale.amountCents, 0);
@@ -138,6 +158,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const reserveShortfallCents = Math.max(0, -cashAfterReserveCents);
     const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
+      (!costs || costsCovered(costs, review, workers)) &&
       sales.every(sale => sale.acceptedAt <= review.reconciledAt));
     const growthAllocationCents = reconciled
       ? Math.floor(Math.max(0, contributionCents - holdsCents) * policy.reinvestPercent / 100)
@@ -151,7 +172,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents,
-      growthCommittedCents, reserveShortfallCents,
+      growthCommittedCents, reserveShortfallCents, operatingExpenseCents, workerPaidCents, workerReservedCents,
       availableCents: requiresReview ? 0 : Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
         unusedSeedCents + remainingGrowthAllocationCents - otherCommitmentsCents)),
       growthAvailableCents: Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
