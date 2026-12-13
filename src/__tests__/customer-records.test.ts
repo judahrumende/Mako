@@ -81,6 +81,42 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   await expect(salesService({ ...invoice, replyId: "new", currency: "AUD" })).resolves.toMatchObject({ state: "awaiting_payment" });
 });
 
+async function renew(leadId: string, orderId: string, email: string) {
+  const request = { action: "draft-renewal", id: leadId, orderId };
+  await salesService(request);
+  const draft = salesLead(leadId).messages.at(-1)!;
+  expect(draft.body).toContain(`I accept quote ${draft.id}`);
+  expect(draft.body).toContain(orderId);
+  claimSalesMail(draft.id, "sales@example.net", true);
+  finishSalesMail(draft.id, { id: `sent-${draft.id}`, threadId: "thread-alpha" });
+  const confirm = { action: "renew-agreement", id: leadId, orderId, approved: true, replyId: "renewed" };
+  await expect(salesService({ ...confirm, replyId: "reply-alpha" })).rejects.toThrow(/quote/);
+  recordSalesReply(leadId, { id: confirm.replyId, from: email, receivedAt: Date.now(), text: `I accept quote ${draft.id}` });
+  await salesService(confirm);
+  await salesService(confirm);
+}
+
+it("finishes a pending legacy invoice with the original files and separate renewed agreement", async () => {
+  const { lead, email, invoice } = buyer("alpha");
+  const db = new Database(path.join(home, "sales.db"));
+  try {
+    db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE OF issuedAt ON sales_orders BEGIN SELECT RAISE(ABORT,'interrupt'); END`);
+    await expect(salesService(invoice)).rejects.toThrow(/interrupt/);
+    db.exec("DROP TRIGGER interrupt; UPDATE sales_orders SET quoteId=NULL, agreementText=NULL");
+  } finally { db.close(); }
+  const [original] = salesLead(lead.id).orderHistory;
+  const reports = orderOperations("chief-of-staff");
+  const [pending] = await reports.list();
+  await expect(salesService(invoice)).rejects.toThrow(/terms/);
+  await renew(lead.id, original.orderId, email);
+  await expect(salesService({ ...invoice, after: "sku,unit_price\nalpha,13" })).rejects.toThrow(/files/);
+  await expect(salesService(invoice)).resolves.toMatchObject({ invoiceId: pending.invoiceId });
+  await expect(salesService(invoice)).resolves.toMatchObject({ invoiceId: pending.invoiceId });
+  expect(salesLead(lead.id).orderHistory).toMatchObject([{ ...original, issuedAt: expect.any(Number) }]);
+  expect((await reports.list())).toHaveLength(1);
+  expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
+});
+
 it("keeps an older agreement visible but holds replay, invoice send and fulfilment for renewed agreement", async () => {
   const { lead, email, invoice } = buyer("alpha");
   await salesService(invoice);
@@ -102,6 +138,14 @@ it("keeps an older agreement visible but holds replay, invoice send and fulfilme
   await expect(reports.show(key.orderId)).resolves.toMatchObject({ state: "paid" });
   await expect(reports.retry(key.orderId)).rejects.toThrow(/terms/);
   expect(salesLead(lead.id).orderHistory).toEqual([{ ...original, agreementText: prior }]);
+  await renew(lead.id, key.orderId, email);
+  await expect(records.order(key)).resolves.toMatchObject({
+    agreement: { status: "revised", text: prior }, acceptance: before.acceptance,
+    renewals: [{ replyId: "renewed", agreementText: before.agreement.text }],
+  });
+  await reports.retry(key.orderId);
+  await expect(reports.prepareDelivery(key.orderId)).resolves.toMatchObject({ recipient: email });
+  expect(await reports.list()).toHaveLength(1);
 });
 
 it("rechecks the agreed scope at execution and delivery while retaining payment and acceptance", async () => {
