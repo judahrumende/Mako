@@ -17,12 +17,12 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { requireInvoiceIdentity } from "./sales-orders.js";
-import { permissionTiming, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
+import { permissionTiming, recordNotice, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
   salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
-  type OfferTerms, type SalesLead, type ResponsePermission,
+  type OfferTerms, type SalesLead, type ResponsePermission, type MailNotice,
 } from "./sales-store.js";
 export {
   salesOffer, salesOffers, salesScope, salesOfferTerms, salesText, salesEmail, auditVersion, auditOfferVersions,
@@ -313,6 +313,9 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const prior = lastSentMail(db, lead.id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
+    const threadId = prior?.threadId ?? enquiry?.threadId;
+    const bounced = (db: Database.Database) => db.prepare("SELECT 1 FROM sales_mail_notices WHERE leadId=? AND kind='bounce'").get(lead.id);
+    if (bounced(db)) throw new Error("Review the bounced message in the original mailbox before further contact.");
     const contact = { inbound: enquiry?.from === lead.email, auditCents: salesMessagePrice(db, lead, message) };
     requireSalesContact(contact);
     const permission = responsePermission(db, lead, message, account, request);
@@ -345,7 +348,8 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     }
     db.prepare(`INSERT INTO sales_response_permissions
       VALUES (@messageId,@recipient,@sender,@channel,@purpose,@basis,@proof,@requestedAt,@expiresAt)`).run(permission);
-    db.prepare("UPDATE sales_messages SET state = 'sending', account = ?, sentAt = ? WHERE id = ? AND state = 'draft'").run(account, Date.now(), id);
+    db.prepare("UPDATE sales_messages SET state='sending', account=?, threadId=?, sentAt=? WHERE id=? AND state='draft'")
+      .run(account, threadId ?? null, Date.now(), id);
     const beforeSend = () => {
       requireOnline();
       const permitted = withSales(db => {
@@ -355,12 +359,13 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
             current.consent !== lead.consent || current.consentSender !== lead.consentSender ||
             current.consentBasis !== lead.consentBasis || current.consentRequestedAt !== lead.consentRequestedAt ||
             current.consentExpiresAt !== lead.consentExpiresAt || permission.requestedAt > Date.now() || permission.expiresAt <= Date.now() ||
-            demandStore(db).organizationSuppressed(lead.id)) return false;
+            bounced(db) || demandStore(db).organizationSuppressed(lead.id)) return false;
         const sending = db.prepare<[string, string, number], Message>(
           "SELECT * FROM sales_messages WHERE id=? AND account=? AND state='sending' AND (quoteExpiresAt IS NULL OR quoteExpiresAt>?)")
           .get(id, account, Date.now());
         if (!sending || sending.kind !== message.kind || sending.orderId !== message.orderId || sending.leadId !== lead.id ||
             sending.body !== message.body || sending.subject !== message.subject || sending.replyId !== message.replyId ||
+            sending.threadId !== (threadId ?? null) ||
             salesMessagePrice(db, current, sending) !== contact.auditCents) return false;
         requireMailAgreement(db, sending);
         if (sending.kind === "repeat") {
@@ -373,7 +378,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
       if (!permitted) throw new MandateError("Confirm current recipient permission and offer validity before sending.", 403);
       requireSalesContact(contact);
     };
-    return { ...message, to: lead.email, beforeSend, threadId: prior?.threadId ?? enquiry?.threadId,
+    return { ...message, to: lead.email, beforeSend, threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };
   }).immediate());
 }
@@ -412,7 +417,7 @@ export function salesMailThread(id: string) {
   return withSales(db => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
     if (!message) throw new Error("Message not found.");
-    return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY createdAt DESC LIMIT 1").get(message.leadId)?.threadId
+    return message.threadId ?? lastSentMail(db, message.leadId)?.threadId
       ?? db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(message.leadId)?.threadId ?? null;
   });
 }
@@ -504,11 +509,19 @@ function replayInbound(db: Database.Database, id: string, gmailWithdrawal?: Repl
 export function recordBusinessInbound(account: string, message: BusinessInbound) {
   let email: string;
   try { email = salesEmail(message.from); } catch { return; }
-  if (email === account) return;
+  if (email === account && !message.failedRecipient) return;
   const target = withSales(db => db.transaction(() => {
-    const optOut = withdrawn(message.text) || withdrawn(message.subject);
-    if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId)) ||
-        replayInbound(db, message.id)) return null;
+    const optOut = message.withdrawal || withdrawn(message.text) || withdrawn(message.subject);
+    if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId))) return null;
+    if (message.notice) {
+      if (message.failedRecipient && !db.prepare(`SELECT 1 FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
+        WHERE m.account=? AND m.threadId=? AND m.providerId=? AND l.email=? AND m.state='sent'`)
+        .get(account, message.threadId, message.id, message.failedRecipient)) return null;
+      recordNotice(db, { ...message, account, kind: message.notice });
+      if (optOut) suppressContact(db, email, message.receivedAt);
+      return null;
+    }
+    if (replayInbound(db, message.id) || db.prepare("SELECT 1 FROM sales_mail_notices WHERE account=? AND id=?").get(account, message.id)) return null;
     const sent = db.prepare<[string, string, string], { leadId: string; sentAt: number }>(`
       SELECT m.leadId, MIN(m.sentAt) AS sentAt FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
       WHERE m.account=? AND m.threadId=? AND l.email=? AND m.state='sent' GROUP BY m.leadId
@@ -535,9 +548,11 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       }
       return { leadId: lead.id, reply: lead.stage !== "found" };
     }
-    if (existing) return null;
-    const prior = db.prepare<[string], Lead>("SELECT * FROM sales_leads WHERE sourceUrl=?").get(`mailto:${email}`);
-    const id = prior?.id ?? `enquiry-${digest(JSON.stringify([email, message.id]))}`;
+    if (existing || db.prepare(`SELECT 1 FROM sales_leads WHERE sourceUrl=?
+      UNION ALL SELECT 1 FROM sales_inbound WHERE account=? AND threadId=?
+      UNION ALL SELECT 1 FROM sales_messages WHERE account=? AND threadId=?`)
+      .get(`mailto:${email}`, account, message.threadId, account, message.threadId)) return null;
+    const id = `enquiry-${digest(JSON.stringify([email, message.id]))}`;
     db.prepare("INSERT OR IGNORE INTO sales_leads (id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES (?,?,?,?,?,'found')")
       .run(id, email, `mailto:${email}`, "Incoming enquiry to the dedicated business inbox.", message.receivedAt);
     if (requireLead(db, id).stage === "declined") return null;
@@ -557,7 +572,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
 
 export function releaseUndispatchedMail(id: string) {
   withSales(db => db.transaction(() => {
-    const released = db.prepare("UPDATE sales_messages SET state='draft', account=NULL, sentAt=NULL WHERE id=? AND state='sending'").run(id);
+    const released = db.prepare("UPDATE sales_messages SET state='draft', account=NULL, threadId=NULL, sentAt=NULL WHERE id=? AND state='sending'").run(id);
     if (released.changes) {
       db.prepare("DELETE FROM demand_quotes WHERE messageId=?").run(id);
       db.prepare("DELETE FROM sales_response_permissions WHERE messageId=?").run(id);
@@ -601,7 +616,7 @@ export function noteSalesThreadCheck(threadId: string) {
   withSales(db => db.prepare("INSERT OR REPLACE INTO sales_thread_checks VALUES (?,?)").run(threadId, Date.now()));
 }
 
-export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string }, gmail?: GmailThread) {
+export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & { subject?: string; notice?: MailNotice["kind"] }, gmail?: GmailThread) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
     if (removedMessage(db, reply)) return false;
@@ -609,6 +624,10 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & 
         !Number.isSafeInteger(reply.receivedAt) || reply.receivedAt < 0) return false;
     const optOut = withdrawn(reply.text) || withdrawn(reply.subject ?? "");
     const from = salesEmail(reply.from);
+    if (gmail && reply.notice && !(optOut && commercialMailAddressKey(from) === commercialMailAddressKey(lead.email))) {
+      recordNotice(db, { ...reply, ...gmail, kind: reply.notice });
+      return false;
+    }
     if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;
     if (replayInbound(db, reply.id, gmail && optOut ? { ...gmail, ...reply, from, leadId } : undefined)) return false;
     if (gmail?.mode === "withdrawals" && !optOut) return false;

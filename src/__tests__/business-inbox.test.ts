@@ -1,0 +1,175 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { salesService } from "../dashboard/sales-service.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { salesLeads } from "../sales.js";
+import { tools } from "./fixtures/business-tools.js";
+
+const name = "archipelago-1234567890abcdef";
+const email = `${name}@composio.agentmail.to`;
+const buyer = "buyer@example.net";
+const enquiry = {
+  message_id: "question", thread_id: "original", labels: ["received"], from: buyer, to: [email],
+  subject: "Supplier audit", extracted_text: "Please send a quote", timestamp: new Date().toISOString(),
+};
+let home: string;
+const received: (typeof enquiry)[] = [];
+let thread: (typeof enquiry)[];
+const sent: Record<string, unknown>[] = [];
+const check = () => salesService({ action: "check-replies" });
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "business-inbox-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",
+    sessionId: "trs_fixture", url: "https://backend.composio.dev/mcp/fixture" }));
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: true, allowanceMills: 5000, reservedMills: 2000,
+    pending: null, mailbox: { id: `${email}.fixture`, email, expiresAt: Date.now() + 86400000 },
+    mailboxName: name, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 60_000).toISOString(),
+  }));
+  received.push(enquiry);
+  thread = received;
+  vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return respond({
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (request.method === "tools/list") return respond({ tools });
+    const { name, arguments: args } = request.params;
+    expect(args.inbox_id).toBe(`${email}.fixture`);
+    const result = (data: unknown) => respond({ content: [{ type: "text", text: JSON.stringify({ successful: true,
+      data, instant_charge: { currency: "USD", amount: "0" } }) }] });
+    if (name === "AGENT_MAIL_LIST_MESSAGES") return result({
+      messages: args.labels.includes("sent") ? sent : received.filter(item => args.labels.every((label: string) => item.labels.includes(label))),
+    });
+    if (name === "AGENT_MAIL_GET_MESSAGE") return result([...received, ...sent].find(item => item.message_id === args.message_id));
+    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: thread.filter(item => item.thread_id === args.thread_id) });
+    if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
+      sent.push({ message_id: "receipt", thread_id: "original", labels: ["sent", ...args.labels],
+        from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text });
+      throw new Error("Timeout after acceptance");
+    }
+    throw new Error("Unexpected fixture call");
+  });
+});
+
+afterEach(() => {
+  sent.length = received.length = 0;
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+it("keeps a dedicated enquiry on its first thread and excludes other participants", async () => {
+  await check();
+  received.push({ ...enquiry, message_id: "other", thread_id: "another", timestamp: new Date().toISOString() },
+    { ...enquiry, message_id: "third", from: "stranger@example.net" });
+  await check();
+  await check();
+  expect(salesLeads()).toMatchObject([{ stage: "found", enquiry: { id: "question", threadId: "original" }, replies: [] }]);
+  expect(sent).toEqual([]);
+});
+
+async function draft() {
+  await check();
+  const [{ id }] = salesLeads();
+  await salesService({ action: "qualify", id, email: buyer, sender: email, approved: true,
+    requestedAt: Date.parse(enquiry.timestamp), consent: "Buyer requested this quote." });
+  await salesService({ action: "draft", id });
+  return salesLeads()[0].messages[0];
+}
+
+it("records service mail and bounces once without turning either into a buyer reply", async () => {
+  const { id } = await draft();
+  received.push({ ...enquiry, message_id: "vacation", subject: "Automatic reply: Supplier audit", extracted_text: "Out of office" },
+    { ...enquiry, message_id: "failure", labels: ["received", "bounced"], from: "mailer-daemon@example.net" },
+    { ...enquiry, message_id: "unknown", thread_id: "unknown", from: "no-reply@example.org" });
+  await check();
+  await check();
+  expect(await salesService()).toMatchObject({ leads: [{
+    replies: [], notices: [
+      { id: "vacation", account: email, threadId: "original", kind: "service" },
+      { id: "failure", account: email, threadId: "original", kind: "bounce" },
+    ],
+  }] });
+  await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/bounce/);
+  expect(sent).toEqual([]);
+});
+
+it("keeps the send uncertain across restart until one exact receipt from the original thread", async () => {
+  const { id } = await draft();
+  const send = () => salesService({ action: "send", id, approved: true });
+  const reconcile = () => salesService({ action: "check-sent", id });
+  await expect(send()).rejects.toThrow(/unconfirmed/);
+  expect(sent).toHaveLength(1);
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { salesLeads } from "./src/sales.ts";
+    process.stdout.write(JSON.stringify(salesLeads()[0].messages));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toMatchObject([{ id, state: "unconfirmed", threadId: "original", account: email }]);
+  await expect(send()).rejects.toThrow();
+  const original = sent[0];
+  for (const changed of [{ thread_id: "other" }, { from: "elsewhere@example.org" }, { cc: ["other@example.net"] },
+    { inbox_id: "other" }, { text: "different" }]) {
+    sent[0] = { ...original, ...changed };
+    await expect(reconcile()).rejects.toThrow();
+    expect(salesLeads()[0].messages[0].state).toBe("unconfirmed");
+  }
+  sent[0] = original;
+  await expect(reconcile()).resolves.toMatchObject({ id: "receipt", threadId: "original" });
+  await expect(send()).rejects.toThrow();
+  expect(sent).toHaveLength(1);
+  received.push({ ...enquiry, message_id: "answer", timestamp: new Date().toISOString(), extracted_text: "Thanks" });
+  await check();
+  await check();
+  expect(salesLeads()[0].replies).toMatchObject([{ id: "answer", from: buyer }]);
+});
+
+it("rejects a mismatched inbox and a misaddressed enquiry", async () => {
+  const other = { ...enquiry, inbox_id: "other" };
+  received[0] = other;
+  await expect(check()).rejects.toThrow();
+  expect(salesLeads()).toEqual([]);
+  received[0] = { ...enquiry, to: ["other@example.org"] };
+  await expect(check()).rejects.toThrow();
+  expect(salesLeads()).toEqual([]);
+});
+
+it("blocks an approved reply when the provider no longer verifies the original buyer in that thread", async () => {
+  const { id } = await draft();
+  for (const messages of [[], [{ ...enquiry, from: "stranger@example.net" }], [{ ...enquiry, labels: ["received", "blocked"] }]]) {
+    thread = messages;
+    await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
+    expect(sent).toEqual([]);
+  }
+});
+
+it("honours a buyer withdrawal beyond the stored preview even on another thread", async () => {
+  const { id } = await draft();
+  received.push({ ...enquiry, message_id: "withdrawal", thread_id: "other", extracted_text: `${"a".repeat(8100)}\nSTOP` });
+  await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
+  expect(sent).toEqual([]);
+  expect(salesLeads()[0].stage).toBe("declined");
+});
+
+it("matches a provider complaint to the actual sent receipt, not another thread participant", async () => {
+  const { id } = await draft();
+  await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
+  await salesService({ action: "check-sent", id });
+  const complaint = { ...enquiry, from: email, to: [buyer], labels: ["sent", "complained"], message_id: "wrong" };
+  received.push(complaint);
+  await check();
+  expect(salesLeads()[0].stage).toBe("qualified");
+  received[1] = { ...complaint, message_id: "receipt" };
+  await check();
+  await check();
+  expect(salesLeads()[0]).toMatchObject({ stage: "declined", notices: [{ id: "receipt", kind: "complaint" }] });
+  expect(sent).toHaveLength(1);
+});

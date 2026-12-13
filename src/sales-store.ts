@@ -3,7 +3,6 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
-import type { BusinessInbound } from "./integrations/business-sales.js";
 import { auditVersions, type AuditVersion } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 
@@ -33,14 +32,15 @@ type MessagePurpose =
 export type Message = MessageFields & MessagePurpose;
 type LegacyMessage = MessageFields & { kind: Message["kind"] | null; orderId: string | null; repeatOffer: string | null };
 export type Reply = { id: string; leadId: string; from: string; text: string; receivedAt: number };
-export type Inbound = BusinessInbound & { account: string };
+export type Inbound = Omit<Reply, "leadId"> & { account: string; threadId: string; subject: string };
 export type ResponsePermission = {
   messageId: string; recipient: string; sender: string; channel: "email";
   purpose: Exclude<Message["kind"], "unknown"> | "renewal";
   basis: "request" | "referral" | "order" | "reply"; proof: string;
   requestedAt: number; expiresAt: number;
 };
-export type SalesLead = Lead & { messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
+export type MailNotice = Pick<Inbound, "id" | "account" | "threadId" | "receivedAt"> & { kind: "bounce" | "service" | "complaint" };
+export type SalesLead = Lead & { messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; notices: MailNotice[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
 export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
   followUpRequestedAt: number | null; followUpSender: string | null; followUpRecipient: string | null;
@@ -259,6 +259,12 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       CREATE TABLE IF NOT EXISTS sales_suppressed (
         email TEXT PRIMARY KEY, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_mail_notices (
+        id TEXT NOT NULL, account TEXT NOT NULL, threadId TEXT NOT NULL,
+        leadId TEXT NOT NULL REFERENCES sales_leads(id), receivedAt INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('bounce','service','complaint')), PRIMARY KEY(account,id,kind)
+      );
+      CREATE INDEX IF NOT EXISTS sales_notice_history ON sales_mail_notices(leadId,receivedAt);
       CREATE TABLE IF NOT EXISTS sales_response_permissions (
         messageId TEXT PRIMARY KEY REFERENCES sales_messages(id) ON DELETE CASCADE,
         recipient TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL CHECK(channel='email'),
@@ -401,6 +407,8 @@ export function leadView(db: Database.Database, lead: Lead): SalesLead {
     messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id)
       .map(message => ({ ...message, permission: byMessage.get(message.id) ?? null })),
     replies: db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt, rowid").all(lead.id),
+    notices: db.prepare<[string], MailNotice>(`SELECT id,account,threadId,receivedAt,kind FROM sales_mail_notices
+      WHERE leadId=? ORDER BY receivedAt,rowid`).all(lead.id),
     enquiry: db.prepare<[string], Inbound>("SELECT id,account,threadId,\"from\",subject,text,receivedAt FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id) ?? null,
     orderHistory: orderHistory(db, lead.id),
   };

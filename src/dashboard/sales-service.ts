@@ -106,7 +106,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const draft = unconfirmedSalesMail(id, account.email);
   if (draft.orderId && draft.kind !== "quote") await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
-  const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
+  const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail({ ...outgoing, sender: account.email }));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
   finishSalesMail(id, receipt);
   if (draft.kind === "delivery" && draft.orderId) await reports.recordDelivery(draft.orderId, receipt.id);
@@ -156,12 +156,16 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   }
   const original = salesMailAccount(messageId);
   const account = input.request === undefined ? chooseMailbox(original) : verifiedMailbox(original);
+  const participants = new Map<string, string>();
   if (account.kind === "mcp") {
     requireBusinessSendBudget();
     const current = await checkBusinessMail(lease, true, message => recordBusinessInbound(account.email, message));
     if (!current) throw new Error("Finish checking the business inbox for withdrawals before sending.");
     const thread = salesMailThread(messageId);
-    if (thread) await readBusinessThread(lease, thread, message => recordBusinessInbound(account.email, message));
+    if (thread) await readBusinessThread(lease, thread, message => {
+      recordBusinessInbound(account.email, message);
+      if (!message.notice) participants.set(message.id, message.from);
+    });
   }
   const payment = kind === "delivery" || kind === "correction" ? await prepareReportMail(messageId, kind) : null;
   const draft = claimSalesMail(messageId, account.email, input.approved === true, input.qualifiedQuote === true,
@@ -169,6 +173,10 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   let receipt;
   let dispatched = false;
   try {
+    if (account.kind === "mcp" && draft.threadId && (draft.replyId
+      ? participants.get(draft.replyId) !== draft.to : !Array.from(participants.values()).includes(draft.to))) {
+      throw new Error("The original buyer could not be verified in the business thread.");
+    }
     const outgoing = {
       to: draft.to, sender: account.email, subject: draft.subject, body: draft.body,
       beforeSend() {
@@ -185,11 +193,10 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) :
-      sendSalesMail({ ...outgoing, beforeSend(replies) {
+      sendSalesMail({ ...outgoing, inspect(replies) {
         if (draft.threadId) for (const reply of replies) {
           recordSalesReply(draft.leadId, reply, { account: account.email, threadId: draft.threadId, mode: "withdrawals" });
         }
-        outgoing.beforeSend();
       } }));
   } catch (error) {
     if (!dispatched) {

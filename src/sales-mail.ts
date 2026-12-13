@@ -3,6 +3,7 @@ import { onlineFetch, requireOnline } from "./state/connectivity.js";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
 import { canPreviewUnidentifiedMail, commercialThreads, requiresCommercialMailReview } from "./sales.js";
 import { commercialMailAddressKey } from "./sales-retention.js";
+import { mailNotice } from "./sales-permission.js";
 import { accessRejected, connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
@@ -60,6 +61,7 @@ interface SalesMessage {
   subject: string;
   text: string;
   receivedAt: number;
+  notice?: ReturnType<typeof mailNotice>;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -450,26 +452,31 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   return { id: data.id, threadId: data.threadId };
 }
 
-export async function sendSalesMail(input: OutgoingMail & { sender: string; beforeSend: (messages: SalesMessage[]) => void }): Promise<{ id: string; threadId: string }> {
+export async function sendSalesMail(input: OutgoingMail & {
+  sender: string; inspect?: (messages: SalesMessage[]) => void; beforeSend: () => void;
+}): Promise<{ id: string; threadId: string }> {
   const id = validateOutgoingMail(input);
   const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId);
   const saved = await access();
   if (saved.email !== input.sender) throw new Error("Use the approved sender mailbox.");
   const authorization = { Authorization: `Bearer ${saved.accessToken}` };
   const headers = outgoingHeaders(input, saved, id);
-  let replies: SalesMessage[] = [];
   if (thread && input.threadId) {
     const messages = threadMessages(await requestSalesJson(saved, thread, { headers: authorization }, 4_000_000), input.threadId);
     const recipient = commercialMailAddressKey(input.to);
-    replies = messages.map(salesMessage).filter(message => commercialMailAddressKey(message.from) === recipient);
-    if (!messages.length) throw new Error("Cannot identify the prior sales message.");
+    const parsed = messages.map(salesMessage);
+    input.inspect?.(parsed.filter(message => message.notice === "bounce" || commercialMailAddressKey(message.from) === recipient));
+    const latest = parsed.at(-1);
+    if (!latest || latest.notice || ![saved.email.toLowerCase(), input.to].includes(latest.from.toLowerCase())) {
+      throw new Error("Check the original buyer and permission before replying to this thread.");
+    }
     const prior = header(object(messages[messages.length - 1].payload), "message-id");
     if (!prior.startsWith("<") || !prior.endsWith(">")) throw new Error("Cannot identify the prior sales message.");
     const reference = messageId(prior);
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
   requireOnline();
-  input.beforeSend(replies);
+  input.beforeSend();
   try {
     return await postMail(saved, input, headers);
   } catch {
@@ -653,8 +660,11 @@ function salesMessage(message: Record<string, unknown>): SalesMessage {
   const payload = object(message.payload);
   const text = plainText(payload, maxText);
   const snippet = typeof message.snippet === "string" ? message.snippet.slice(0, 1000).trim() : "";
+  const from = fromAddress(payload);
+  const subject = header(payload, "subject");
+  const automatic = header(payload, "auto-submitted").toLowerCase();
   return {
-    id: message.id, from: fromAddress(payload), subject: header(payload, "subject"),
+    id: message.id, from, subject, notice: mailNotice(from, subject, !!automatic && automatic !== "no"),
     text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
   };
 }
@@ -671,25 +681,23 @@ export async function readSalesThread(threadId: string, account: string): Promis
 
 type SentMail = Pick<OutgoingMail, "to" | "subject" | "body" | "messageId">;
 
-async function confirmMail(input: SentMail, saved: Session, ordinaryThread?: { threadId: string | null }) {
+async function confirmMail(input: SentMail & { threadId?: string | null }, saved: Session) {
   if (!emailAddress(input.to)) throw new Error("Invalid sales recipient.");
   const id = messageId(input.messageId);
   const headers = { Authorization: `Bearer ${saved.accessToken}` };
   const query = new URLSearchParams({ q: `in:sent rfc822msgid:${id.slice(1, -1)}`, maxResults: "2" });
   const result = await requestSalesJson(saved, `${gmail}/messages?${query}`, { headers });
-  if (!Array.isArray(result.messages) || result.messages.length !== 1 || ordinaryThread && result.nextPageToken) return null;
+  if (!Array.isArray(result.messages) || result.messages.length !== 1 || result.nextPageToken) return null;
   const candidate = object(result.messages[0]);
   if (!gmailId(candidate.id)) return null;
   const response = await requestSalesJson(saved, `${gmail}/messages/${candidate.id}?format=full`, { headers }, 1_000_000);
   if (!gmailId(response.id) || !gmailId(response.threadId) || response.id !== candidate.id ||
       !Array.isArray(response.labelIds) || !response.labelIds.includes("SENT") ||
-      ordinaryThread?.threadId && response.threadId !== ordinaryThread.threadId) return null;
+      input.threadId && response.threadId !== input.threadId ||
+      candidate.threadId !== undefined && candidate.threadId !== response.threadId) return null;
   const payload = object(response.payload);
-  if (ordinaryThread && (payload.mimeType !== "text/plain" || header(payload, "cc") || header(payload, "bcc"))) return null;
-  const normalize = (value: string) => {
-    const normalized = value.replace(/\r\n|\r/g, "\n");
-    return ordinaryThread ? normalized : normalized.trim();
-  };
+  if (payload.mimeType !== "text/plain" || header(payload, "cc") || header(payload, "bcc")) return null;
+  const normalize = (value: string) => value.replace(/\r\n|\r/g, "\n");
   if (header(payload, "message-id") !== id || header(payload, "to").toLowerCase() !== input.to.toLowerCase() ||
       fromAddress(payload).toLowerCase() !== saved.email.toLowerCase() ||
       header(payload, "subject") !== input.subject ||
@@ -698,11 +706,13 @@ async function confirmMail(input: SentMail, saved: Session, ordinaryThread?: { t
   return { id: response.id, threadId: response.threadId };
 }
 
-export async function confirmSentMail(input: SentMail) {
+export async function confirmSentMail(input: SentMail & { sender?: string; threadId?: string }) {
   if (!emailAddress(input.to)) throw new Error("Invalid sales recipient.");
-  return confirmMail(input, await access());
+  const saved = await access();
+  if (input.sender && saved.email.toLowerCase() !== input.sender) throw new Error("Use the original mailbox.");
+  return confirmMail(input, saved);
 }
 
 export async function confirmOrdinaryMail(input: SentMail & { mailbox: string; threadId: string | null }) {
-  return confirmMail(input, await ordinaryAccess(input.mailbox), { threadId: input.threadId });
+  return confirmMail(input, await ordinaryAccess(input.mailbox));
 }

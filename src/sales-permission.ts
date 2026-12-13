@@ -1,6 +1,24 @@
 import type Database from "better-sqlite3";
 import { commercialMailAddressKey } from "./sales-retention.js";
-import { salesDate, withSales } from "./sales-store.js";
+import { salesDate, withSales, type MailNotice } from "./sales-store.js";
+
+export function mailNotice(from: string, subject: string, automatic: boolean): MailNotice["kind"] | undefined {
+  if (/^(mailer-daemon|postmaster)@/i.test(from) || /^(?:delivery status notification \(failure\)|undeliverable:|mail delivery failed)/i.test(subject)) return "bounce";
+  if (automatic || /^(?:no-?reply|do-?not-?reply)@/i.test(from) ||
+      /^(?:automatic reply|auto[- ]?reply|out of (?:the )?office|delivery status notification)\b/i.test(subject)) return "service";
+}
+
+export function recordNotice(db: Database.Database, notice: MailNotice) {
+  const owners = db.prepare<[MailNotice], { leadId: string; email: string }>(`
+    SELECT leadId,"from" AS email FROM sales_inbound WHERE account=@account AND threadId=@threadId
+    UNION SELECT m.leadId,l.email FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
+      WHERE m.account=@account AND m.threadId=@threadId AND m.state='sent'`).all(notice);
+  if (owners.length !== 1) return;
+  const [owner] = owners;
+  const inserted = db.prepare(`INSERT OR IGNORE INTO sales_mail_notices VALUES (@id,@account,@threadId,@leadId,@receivedAt,@kind)`)
+    .run({ ...notice, leadId: owner.leadId });
+  if (inserted.changes && notice.kind === "complaint") suppressContact(db, owner.email, notice.receivedAt);
+}
 
 export function withdrawn(text: string) {
   return /\b(?:unsubscribe|opt[ -]?out|stop (?:emailing|contacting|sending)|(?:do not|don['’]t) (?:contact|email|message)|not interested|remove me|no more emails)\b|^\s*(?:please\s+)?stop[.!\s]*$/im.test(text);
