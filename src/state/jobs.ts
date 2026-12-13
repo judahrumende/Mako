@@ -540,6 +540,10 @@ export class JobStore {
       const retry = action === "retry" && state === "queued";
       const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
       this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action === "hold" ? "pause" : action, failureKind);
+      if (action === "defer" && state === "queued") {
+        this.db.prepare(`UPDATE agent_jobs SET attempts = attempts - 1 WHERE id = ?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id = agent_jobs.id)`).run(job.id);
+      }
       if (state === "queued" && typeof failure !== "string" && failure.requiredNanos) {
         this.db.prepare("INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)").run(`funding-wait:${job.id}`, String(failure.requiredNanos));
       }
