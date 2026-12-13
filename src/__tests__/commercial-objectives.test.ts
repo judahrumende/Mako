@@ -167,6 +167,26 @@ it("admits one evidence review without giving the objective tools or authority",
   expect(await work(chief, true)).toMatchObject({ state: "idle" });
 });
 
+it("skips a paused review and resumes the same pending Job once after restart", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  setObjectiveStatus(plan.id, "paused");
+  recordObjective({ ...plan, id: "other" });
+  const other = admitObjective("other");
+  expect(await work(chief, true)).toMatchObject({ jobId: other, state: "succeeded" });
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(workspaceJob(chief, jobId)).toMatchObject({ state: "queued", attempts: [] });
+  const resumed = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { setObjectiveStatus, admitObjective } from "./src/commerce/objectives.ts";
+     setObjectiveStatus("buyer-test", "active");
+     process.stdout.write(admitObjective("buyer-test"))`], { encoding: "utf8" });
+  expect(resumed).toBe(jobId);
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(workspaceJob(chief, jobId)?.attempts).toHaveLength(1);
+  expect(requests).toHaveLength(2);
+});
+
 it("withholds paused, stopped and expired work and rechecks queued reviews", async () => {
   recordObjective({ ...plan, id: "late", deadline: Date.now() });
   expect(commercialObjectives()[0]).toMatchObject({ blocker: "expired", nextEligibleAction: null });
