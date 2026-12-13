@@ -7,7 +7,7 @@ import { approvedModelSpending, openAiLimits } from "../inference/approved-model
 import { canRunUnattended, createConfiguredAgent, loadAgent, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { createDatabase } from "../state/database.js";
-import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts } from "../state/provider-usage.js";
+import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts, reconcileUsage } from "../state/provider-usage.js";
 import { work } from "../agent/worker.js";
 import { agentConversation } from "../conversations/history.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
@@ -57,6 +57,8 @@ it("normalizes legacy dual order without dropping its saved caps or expanding ze
     db.raw.prepare(`INSERT INTO provider_usage(attempt_id,started_at,provider,model,purpose,status,cost_nanos)
       VALUES ('old-api','2020-01-01','openai','gpt-6-luna','agent_turn','actual',4000000),
         ('old-plan','2020-01-01','chatgpt','gpt-6.2-sol','agent_turn','actual',5000000)`).run();
+    expect(remainingMonthlyAllowance(db.raw, paid.budget)).toBe(0);
+    reconcileUsage(db.raw, "old-api", 4_000_000, 0, "fixture-api-charge");
     expect(remainingMonthlyAllowance(db.raw, paid.budget)).toBe(6_000_000);
     expect(() => checkMonthlySpendingReservation(db.raw, paid.budget, 6_000_000)).not.toThrow();
     expect(() => checkMonthlySpendingReservation(db.raw, paid.budget, 6_000_001))

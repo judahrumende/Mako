@@ -1,7 +1,9 @@
 import Database from "better-sqlite3";
+import { connectivity } from "./state/connectivity.js";
 import { agentDirectory, stateFile } from "./local-config.js";
 
 export async function notifyPendingReview(id: string, endpoint: string, token: string, signal: AbortSignal): Promise<boolean> {
+  if (connectivity()) return false;
   const url = new URL(endpoint);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !token) {
     throw new Error("Configure an HTTPS alert destination and token.");

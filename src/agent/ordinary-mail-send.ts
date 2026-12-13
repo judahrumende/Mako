@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { MandateError, requireMandate } from "../operating-mandate.js";
+import { connectivity } from "../state/connectivity.js";
 import { OrdinaryMailAccessError, OrdinaryMailRejected, confirmOrdinaryMail, sendOrdinaryMail, sharedMailConnection } from "../sales-mail.js";
 import { lastReadMessage, ownedMailDraft } from "../state/conversation-mail.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
@@ -28,6 +29,7 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }:
   const intentResult = (intent: Parameters<typeof ordinaryIntentResult>[0]) => ({ ...ordinaryIntentResult(intent), operationId });
   let threadId: string | null = null;
   const blocked = (detail: string) => ({ ...finishOrdinaryAttempt(attempt, "blocked", detail, threadId), operationId });
+  if (connectivity()) return blocked("Online work is paused. Check Home or Live.");
   if (!draftId) return blocked("Sending is not authorized without the exact local draftId; no recipient, subject or body overrides are allowed.");
   if (child && !child.draftIds.has(draftId) && !child.task.includes(draftId)) {
     return blocked("The exact draft was not prepared by this helper or explicitly assigned to it.");
@@ -59,6 +61,7 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }:
     beforeEffect();
     const receipt = await sendOrdinaryMail({ ...draft, mailbox, anchor, threadId: threadId ?? undefined,
       messageId: ordinaryMessageId(draft.id) }, reply => {
+      if (connectivity()) throw new OrdinarySendBlocked("Online work is paused. Check Home or Live.");
       const ownerTaskAt = requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply, child?.task);
       if (!threadId) requireMandate("outboundContact");
       beforeEffect();

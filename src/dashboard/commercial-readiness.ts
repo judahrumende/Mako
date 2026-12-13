@@ -3,6 +3,7 @@ import { readFinanceDatabase, readOperatingFunds } from "../manual-finance.js";
 import { operatingMandate, remainingFleetUsdNanos, type MandateTerms } from "../operating-mandate.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { connectivity } from "../state/connectivity.js";
 import { JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { remainingMonthlyAllowance, usageToReview } from "../state/provider-usage.js";
@@ -251,12 +252,12 @@ function availableFunds(terms: MandateTerms | undefined, now: number) {
   return { check: local("Available funds", reason, "Review spending limits", "/finance?tab=purchases", now), funds };
 }
 
-async function mailReadiness(connections: Connections, configured: Check, { terms, permission }: ReturnType<typeof policyCheck>,
+async function mailReadiness(connections: Connections, dispatch: Check[], { terms, permission }: ReturnType<typeof policyCheck>,
   allowance: ReturnType<typeof fleetAllowance>, now: number) {
   const inboundOnly = terms?.inboundOnly ?? true;
   async function mailStages(mailbox: Connections["mailbox"]) {
     const paid = mailbox.id === "agentmail";
-    const mail = [configured, permission(`mail-policy-${mailbox.id}`, t => t.customerReplies && t.supplierAudits &&
+    const mail = [...dispatch, permission(`mail-policy-${mailbox.id}`, t => t.customerReplies && t.supplierAudits &&
       (!paid || t.agentMail && t.monthlyUsdCents > 0), "Buyer contact or the mailbox is not authorised."),
       access(mailbox), toolAllowance(mailbox, now), ...(paid ? [allowance.check(mailbox)] : [])];
     const recipient = salesPermission(mailbox, inboundOnly, now);
@@ -292,6 +293,10 @@ export async function commercialReadiness(chief: ChiefStatus, connections: Conne
   const { terms, permission } = mandate;
   const allowance = fleetAllowance(terms, now);
   const configured = chiefDispatch(chief, now);
+  const dispatch = [configured];
+  const path = observe(() => connectivity()?.state ?? null);
+  if (path !== null) dispatch.push(local("Connectivity", path === "offline" ? "Offline."
+    : path === "awaiting" ? "Waiting for Continue." : undefined, "Check connection", "/workspace", now));
   const bank = confirmation("Receiving bank", 90, () => readFinanceDatabase(db =>
     db.prepare<[], number>(financeReadSchema(db).sql(
       "SELECT confirmedAt FROM bank_confirmation CROSS JOIN bank_details")).pluck().get()),
@@ -303,12 +308,12 @@ export async function commercialReadiness(chief: ChiefStatus, connections: Conne
     chiefRequestNanos: model.chiefRequestNanos, remainingAudCents: funds?.remainingAudCents ?? null,
     availableAudCents: funds?.availableAudCents ?? null, protectedAudCents: funds?.protectedAudCents ?? null,
   } : null;
-  const research = { spending, ...stage("Chief research with public search", [configured, runtime(now),
+  const research = { spending, ...stage("Chief research with public search", [...dispatch, runtime(now),
     permission("research-policy", t => t.research && t.openAi && t.monthlyUsdCents > 0 && (connections.search.id !== "tavily" || t.tavily),
       "Research, its tools or USD spending are not authorised."),
     access(connections.api), model.check, cashCheck, access(connections.search), toolAllowance(connections.search, now),
     allowance.check(connections.search), discovery(now)], "ready") };
-  const { contact, delivery } = await mailReadiness(connections, configured, mandate, allowance, now);
+  const { contact, delivery } = await mailReadiness(connections, dispatch, mandate, allowance, now);
   const trading = observe(() => readFinanceDatabase(readTradingIdentity) ?? null);
   const billing = "/finance?tab=checkout";
   const identity = trading === undefined ? unavailable("Trading identity", "Review invoice identity", billing)
