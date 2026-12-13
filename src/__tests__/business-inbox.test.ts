@@ -315,12 +315,24 @@ it.each([{ from: undefined }, { to: undefined }, { text: undefined }, { subject:
     expect(sent).toHaveLength(1);
   });
 
-it("does not mark a mismatched or bounced provider receipt as delivered", async () => {
+it.each(["bounced", "complained"])("records an exact %s after an incomplete receipt without confirming delivery", async label => {
   const { id } = await draft();
   receipt = { to: ["stranger@example.org"] };
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
-  sent[0].labels = ["sent", `${id}@archipelago.local`, "bounced"];
-  await expect(salesService({ action: "check-sent", id })).rejects.toThrow();
+  const reconcile = () => salesService({ action: "check-sent", id });
+  sent[0].labels = ["sent", `${id}@archipelago.local`, label];
+  sent[0].to = ["stranger@example.org"];
+  await expect(reconcile()).rejects.toThrow();
+  expect(salesLeads()[0].notices).toEqual([]);
+  sent[0].to = [buyer];
+  await expect(reconcile()).rejects.toThrow();
+  await expect(reconcile()).rejects.toThrow();
+  expect(salesLeads()[0]).toMatchObject({
+    stage: label === "complained" ? "declined" : "qualified",
+    notices: [{ id: "receipt", kind: label === "complained" ? "complaint" : "bounce" }],
+  });
+  sent[0].labels = ["sent", `${id}@archipelago.local`];
+  await expect(reconcile()).rejects.toThrow();
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow();
   expect(salesLeads()[0].messages).toMatchObject([{ state: "unconfirmed" }]);
   expect(sent).toHaveLength(1);
