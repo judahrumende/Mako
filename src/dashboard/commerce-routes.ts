@@ -6,12 +6,20 @@ import { financePosition } from "../finance-position.js";
 import { portfolioHistory } from "./portfolio-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
 import { growthService } from "../commerce/growth-service.js";
-import { commercialObjectives, ObjectiveError, updateObjective } from "../commerce/objectives.js";
+import { chiefWork, commercialObjectives, ObjectiveError, updateObjective } from "../commerce/objectives.js";
 import { compareSupplierExports } from "../skills/supplier-export.js";
 import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/chief-work" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      return sendJson(response, 200, { choice: agentIds().includes("chief-of-staff") ? chiefWork() : null });
+    } catch {
+      return sendJson(response, 503, { error: "Could not read the Chief’s work." });
+    }
+  }
   if (pathname === "/api/commercial-objectives" && (request.method === "GET" || request.method === "POST")) {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
     try {
