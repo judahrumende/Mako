@@ -1,4 +1,4 @@
-import { aud, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { aud, el, get, link, localTime, primary, supplierUploads } from "./workspace-ui.js";
 import { action as button, allocation, card, disclosure, field as inputField, grow, meta, metric, row as inline, status } from "./workspace-library.js";
 import { braveConnectionPanel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
@@ -652,12 +652,10 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         field("The customer accepted the scope and price.", "approved", { type: "checkbox" }),
         field("Both exports use identical supplier, selected currency, and unit sizes.", "approvedFiles", { type: "checkbox" })),
       ], async values => {
-        const before = values.get("before"), after = values.get("after");
         const selectedVersion = values.get("offerVersion") ?? version;
-        if (before.size > 256 * 1024 || after.size > 256 * 1024) throw new Error("Use CSV files under 256 KB each.");
         return post({ action: "invoice", id: lead.id, replyId: values.get("replyId"),
           ...(pending ? { offer: previous.offer, period: previous.period } : offerValues(values)),
-           currency: values.get("currency"), offerVersion: selectedVersion, approved: values.has("approved"), approvedFiles: values.has("approvedFiles"), before: await before.text(), after: await after.text(),
+           currency: values.get("currency"), offerVersion: selectedVersion, approved: values.has("approved"), approvedFiles: values.has("approvedFiles"), ...await supplierUploads(values),
            ...(values.has("supplier") ? { contract: { version: 2, supplier: values.get("supplier"), unit: values.get("unit"),
              currency: values.get("currency"), rowLimit: pending ? pinnedContract?.rowLimit ?? versions[selectedVersion].rowLimit : versions[selectedVersion].rowLimit,
              before: { sku: values.get("beforeSku"), price: values.get("beforePrice") },
@@ -689,10 +687,8 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
             field("The buyer approved these corrected files for the original scope.", "approvedFiles", { type: "checkbox" }),
             field("I approve the requested correction.", "approved", { type: "checkbox" }),
           ], async values => {
-            const before = values.get("before"), after = values.get("after");
-            if (before.size > 256 * 1024 || after.size > 256 * 1024) throw new Error("Use CSV files under 256 KB each.");
             return post({ action: "draft-correction", id: lead.id, orderId: accepted.orderId, evidence: values.get("evidence"),
-              approved: values.has("approved"), approvedFiles: values.has("approvedFiles"), before: await before.text(), after: await after.text() });
+              approved: values.has("approved"), approvedFiles: values.has("approvedFiles"), ...await supplierUploads(values) });
           })));
         const kind = el("select");
         kind.name = "kind";
