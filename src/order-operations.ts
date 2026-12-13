@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { MandateError, requireMandate } from "./operating-mandate.js";
+import { AgreementReview, requireReportAgreement, type ReportEvidence } from "./sales-agreement.js";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
@@ -127,11 +128,22 @@ export function reportJobPaymentActive(agent: string, jobId: string, purpose: "e
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
     if (!hasTable(db, "bank_report_orders")) return false;
-    const order = db.prepare<[string], { amountCents: number; catalog: number }>(
-      "SELECT amountCents, catalogArtifact IS NOT NULL AS catalog FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    const order = db.prepare<[string], ReportEvidence & { catalog: number }>(
+      "SELECT *, catalogArtifact IS NOT NULL AS catalog FROM bank_report_orders WHERE invoiceId=?").get(jobId);
     if (purpose === "execution" && order?.catalog) requireMandate({ auditCents: order.amountCents });
-    return Boolean(order && readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents })));
+    if (!order || !readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents }))) return false;
+    if (purpose === "execution") requireReportAgreement(agent, order);
+    return true;
   }) ?? false;
+}
+
+export function reportJobExecutionBlock(agent: string, jobId: string) {
+  try {
+    if (!reportJobPaymentActive(agent, jobId, "execution")) return "The report payment is reversed or needs settlement review.";
+  } catch (error) {
+    if (error instanceof AgreementReview) return error.message;
+    throw error;
+  }
 }
 
 function hasTable(db: Database.Database, name: string) {
@@ -278,7 +290,12 @@ export function orderOperations(agent: string) {
 
 async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext) {
   if (jobs.pauseReason() || !canRunUnattended(config)) return null;
-  for (const order of orders.list().filter(order => order.state === "paid")) orders.enqueue(order.id);
+  for (const order of orders.list().filter(order => order.state === "paid")) {
+    try { orders.enqueue(order.id); }
+    catch (error) {
+      if (!(error instanceof AgreementReview)) throw error;
+    }
+  }
   const delivery = connector();
   if (!delivery) return null;
   for (const order of orders.awaitingDelivery()) {
@@ -294,6 +311,7 @@ async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext)
       return delivered;
     } catch (error) {
       if (error instanceof MandateError) throw error;
+      if (error instanceof AgreementReview) continue;
       const checks = (retry?.checks ?? 0) + 1;
       revenue.prepare(`INSERT INTO report_delivery_retries VALUES (?, ?, ?)
         ON CONFLICT(order_id) DO UPDATE SET checks = excluded.checks, next_check = excluded.next_check`)
