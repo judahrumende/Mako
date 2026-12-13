@@ -6,14 +6,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { manualPayments } from "../dashboard/manual-payments.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
-import { createConfiguredAgent } from "../local-config.js";
+import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { ProviderUsageLedger } from "../state/provider-usage.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { privateWrite } from "../private-storage.js";
 import { saveOpenAiKey } from "../inference/openai-session.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { connectBraveSearch } from "../integrations/brave-search.js";
-import { addSalesLead, closeSalesLead, qualifySalesLead, restartSalesDemandTest, saveSalesSearch } from "../sales.js";
+import { addSalesLead, closeSalesLead, qualifySalesLead, recordBusinessInbound, recordDemandEvidence, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import { businessEvidence } from "../integrations/business-mcp.js";
 import { checkMailConnection } from "../sales-mail.js";
 import { withFinance } from "../manual-finance.js";
 
@@ -136,6 +138,27 @@ it("rechecks Chief research authority, allowance, runtime and access independent
   expect((await capabilities()).research.state).toBe("blocked");
   await manualPayments(null, budget);
   expect((await capabilities()).research.state).toBe("ready");
+  const worker = await createConfiguredAgent({ id: "analyst", name: "Analyst", instructions: "Review", openRouterKey: "fixture-secret" });
+  const db = new Database(stateFile(worker));
+  try {
+    const ledger = new ProviderUsageLedger(db);
+    ledger.reserve(() => ({ reservation: { id: "held", startedAt: new Date(now).toISOString(), purpose: "review",
+      provider: "openrouter", model: "fixture", reservedCostNanos: 5_000_000_000, reservedTokens: null }, value: null }), false);
+    expect(await capabilities()).toMatchObject({ research: { state: "blocked", checks: expect.arrayContaining([
+      expect.objectContaining({ source: "Fleet USD allowance", reason: expect.stringContaining("exhausted") }),
+    ]) }, settlement: { state: "manual" } });
+    ledger.reject("held");
+    expect((await capabilities()).research.state).toBe("ready");
+    ledger.reserve(() => ({ reservation: { id: "spent", startedAt: new Date(now).toISOString(), purpose: "review",
+      provider: "openrouter", model: "fixture", reservedCostNanos: 5_000_000_000, reservedTokens: null }, value: null }), false);
+    ledger.record("spent", { kind: "accounted", requestId: "fixture", reportedModel: "fixture", inputTokens: 1,
+      outputTokens: 1, totalTokens: 2, cachedTokens: null, reasoningTokens: null, costNanos: 5_000_000_000 });
+    expect((await capabilities()).research.checks).toContainEqual(expect.objectContaining({
+      source: "Fleet USD allowance", reason: expect.stringContaining("exhausted"),
+    }));
+  } finally { db.close(); }
+  fs.renameSync(stateFile(worker), `${stateFile(worker)}.bak`);
+  expect((await capabilities()).research.checks).toContainEqual(expect.objectContaining({ source: "Fleet USD allowance", freshness: "unavailable" }));
   clock.mockReturnValue(now + 900_000);
   expect((await capabilities()).research.checks).toEqual(expect.arrayContaining([
     expect.objectContaining({ source: "Brave Search", freshness: "stale", lastSuccessAt: now, verification: "automatic" }),
@@ -160,10 +183,54 @@ it("withdraws contact readiness immediately on loss of permission without disclo
   qualifySalesLead(lead.id, "customer@example.org", "Requested the quote");
   const ready = await capabilities();
   expect(ready.contact.state).toBe("manual");
+  expect(ready.contact.scope).toContain("correspondence");
+  restartSalesDemandTest({ hypothesis: "Fixture demand test", approved: true });
+  expect((await capabilities()).contact.scope).toContain("correspondence");
+  recordDemandEvidence({ approved: true, kind: "conversation", leadId: lead.id, evidence: "Buyer described purchasing delays." });
+  expect((await capabilities()).contact.scope).toContain("qualified quote");
   expect(JSON.stringify(ready)).not.toContain("example.org");
   closeSalesLead(lead.id);
   expect((await capabilities()).contact.state).toBe("blocked");
   expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("uses only the original verified mailbox and charges the fleet ceiling only for paid mail", async () => {
+  mandate();
+  await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review", openRouterKey: "fixture-secret" });
+  const gmail = "fixture@example.org";
+  const expiresAt = Date.now() + day;
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture-secret",
+    accessToken: "access", refreshToken: "refresh", email: gmail, expiresAt }));
+  provider.mockResolvedValueOnce(Response.json({ emailAddress: gmail }));
+  await checkMailConnection();
+  const email = "fixture@composio.agentmail.to";
+  const mailbox = { id: `${email}.fixture`, email, expiresAt };
+  privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture-secret", url: "https://backend.composio.dev/fixture" }));
+  const save = (reservedMills: number) => privateWrite("business-sales.json", JSON.stringify({
+    market: "Australia", enabled: true, allowanceMills: 6000, reservedMills, reportedMills: reservedMills,
+    pending: null, mailbox, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+  }));
+  save(5000);
+  function enquiry(account: string, from: string) {
+    recordBusinessInbound(account, { id: from, threadId: from, from, subject: "Request", text: "Please reply.", receivedAt: Date.now() });
+    const lead = salesLeads().find(item => item.organization === from);
+    if (!lead) throw new Error("Missing buyer enquiry");
+    qualifySalesLead(lead.id, from, "Requested a response");
+    return lead.id;
+  }
+  const first = enquiry(gmail, "first@example.org");
+  businessEvidence(mailbox.id)?.record("unavailable");
+  expect((await capabilities()).contact).toMatchObject({ state: "manual", scope: expect.stringContaining("Gmail") });
+  closeSalesLead(first);
+  enquiry(email, "second@example.org");
+  expect((await capabilities()).contact.state).toBe("blocked");
+  businessEvidence(mailbox.id)?.record("verified");
+  expect((await capabilities()).contact.state).toBe("blocked");
+  save(2000);
+  provider.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect(await checkMailConnection()).toMatchObject({ state: "expired" });
+  expect((await capabilities()).contact).toMatchObject({ state: "manual", scope: expect.stringContaining("AgentMail") });
+  expect(provider).toHaveBeenCalledTimes(2);
 });
 
 it("reports unreadable ledgers without overwriting them or hiding unaffected evidence", async () => {

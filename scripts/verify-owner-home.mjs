@@ -113,6 +113,20 @@ try {
   assert.equal(await settlement.evaluate(item => item === document.activeElement), true);
   const unattended = main.locator("summary").filter({ hasText: "Unattended operation · Blocked" });
   await unattended.press("Enter");
+  const { confirmOperatingMandate, operatingMandate } = await import("../src/operating-mandate.ts");
+  confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true, terms: {
+    research: false, openAi: false, customerReplies: false, supplierAudits: false, manageTeams: false,
+    agentMail: false, tavily: false, inboundOnly: true, monthlyAudCents: 0, monthlyUsdCents: 0,
+    reserveAudCents: 1000, growthPercent: 0,
+  } });
+  const blockers = unattended.locator("..");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const audit = blockers.getByText("Supplier audits are not authorised.").locator("..").getByRole("link");
+  await audit.focus();
+  await manualPayments(null, { action: "budget", seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await blockers.getByText("No operating funds are configured.").waitFor({ state: "hidden" });
+  assert.equal(await audit.evaluate(item => item === document.activeElement), true);
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const theme of ["light", "dark"]) {
     await page.evaluate(theme => window.archipelagoTheme.setPreference(theme), theme);
@@ -146,11 +160,13 @@ try {
   assert.equal(await apiRemedy.evaluate(link => link === document.activeElement), true);
   await main.getByText("Only default replies", { exact: false }).waitFor();
   await main.getByText("never use the subscription", { exact: false }).waitFor();
+  await commercial.press("Enter");
+  await unattended.focus();
   await page.route("**/api/workspace-readiness", route => route.abort());
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("Connection health unavailable. Home will check again automatically.").waitFor();
-  await commercial.press("Enter");
   await text("Commercial readiness unavailable. Home will check again automatically.").waitFor();
+  assert.equal(await commercial.evaluate(item => item === document.activeElement), true);
   await page.unroute("**/api/workspace-readiness");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await text("OpenAI API · Stale").waitFor();
