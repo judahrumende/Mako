@@ -94,29 +94,43 @@ it("keeps commercial mail isolated and prevents a mailbox replay from restoring 
   expect(canPreviewUnidentifiedMail()).toBe(false);
   expect(commercialThreads(mailbox, ["thread-a", "thread-b"])).toEqual(new Set(["thread-a"]));
   expect(requiresCommercialMailReview(mailbox, "alpha+alias@example.org", null)).toBe(false);
-  for (const copy of [
-    "Copy **alpha@example.org**",
-    "**alpha@example.org,**",
-    "**alpha@example.org and Bob**",
-    "(__alpha@example.org; please reply__)",
-    "|buyer|~~alpha@example.org!~~|",
-    "`alpha@example.org: buyer`",
-    "***alpha@example.org.***",
-  ]) {
-    expect.soft(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(true);
-  }
-  for (const copy of [
-    "**alpha+alias@example.org,**",
-    "**otheralpha@example.org and Bob**",
-    "_alpha@example.org",
-    "_alpha@example.org and _Bob_",
-  ]) {
-    expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(false);
-  }
-  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|alpha@example.org|")).toBe(true);
-  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "|buyer|alpha@example.org|")).toBe(true);
-  expect(requiresCommercialMailReview(mailbox, "beta@example.org", null, "Copy alpha@example.org today")).toBe(true);
   expect(requiresCommercialMailReview(mailbox, "beta@example.org", null)).toBe(false);
+});
+
+it("routes exact removed addresses in literal and formatted mail to commercial review", async () => {
+  const mailbox = "sales@example.org";
+  const from = "alpha@example.org";
+  recordBusinessInbound(mailbox, { id: "a", threadId: "a", from, subject: "Rates", text: "Private", receivedAt: Date.now() });
+  const [{ id }] = salesLeads();
+  await salesService({ action: "decline", id });
+  await remove(id, await review(id));
+
+  const examples: [string, boolean][] = [
+    ["Copy alpha@example.org today", true],
+    ["Copy **alpha@example.org**", true],
+    ["**alpha@example.org**s", true],
+    ["`alpha@example.org`and Bob", true],
+    ["**alpha@example.org,**", true],
+    ["**alpha@example.org and Bob**", true],
+    ["(__alpha@example.org; please reply__)", true],
+    ["|buyer|~~alpha@example.org!~~|", true],
+    ["`alpha@example.org: buyer`", true],
+    ["***alpha@example.org.***", true],
+    ["|alpha@example.org|", true],
+    ["|buyer|alpha@example.org|", true],
+    ["|buyer|**alpha@example.org**s|", true],
+    ["|buyer|other\\|alpha@example.org|", false],
+    ["**alpha+alias@example.org,**", false],
+    ["**otheralpha@example.org and Bob**", false],
+    ["_alpha@example.org", false],
+    ["_alpha@example.org and _Bob_", false],
+    ["**alpha@example.org.au**s", false],
+    ["alpha@example.org2", false],
+    ["alpha@example.org-buyer", false],
+  ];
+  for (const [copy, expected] of examples) {
+    expect.soft(requiresCommercialMailReview(mailbox, "beta@example.org", null, copy), copy).toBe(expected);
+  }
 });
 
 it("recognizes removed addresses with local punctuation inside Markdown and compact tables", async () => {
