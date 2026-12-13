@@ -17,7 +17,8 @@ import { agentOperation } from "../dashboard/agent-operations.js";
 import { readFinanceOverview, withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
 import { agentIds } from "../fleet-paths.js";
-import { addSalesLead, queueSalesReview, recordBusinessInbound, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import { addSalesLead, qualifySalesLead, queueSalesReview, recordBusinessInbound, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import { withdrawPermission } from "../sales-permission.js";
 import { salesService, salesTick } from "../dashboard/sales-service.js";
 import { digest } from "../sales-store.js";
 import { chromium, webkit } from "playwright";
@@ -105,7 +106,7 @@ it("never discloses a removed enquiry queued before deletion", async () => {
   expect(JSON.stringify(workspaceJob(chief, `sales-${digest("enquiry-remove")}`))).not.toContain(message.text);
 });
 
-async function experimentOutcome() {
+async function experimentOutcome(beforePlanning?: (id: string) => Promise<void>) {
   const { lead } = addSalesLead({ organization: "Fixture", sourceUrl: "https://fixture.example.org", evidence: "Buyer referral" });
   restartSalesDemandTest({ hypothesis: "Compare supplier audit scope", approved: true });
   await salesTick();
@@ -113,6 +114,7 @@ async function experimentOutcome() {
   const observation = { action: "record-demand-evidence", approved: true, kind: "loss", leadId: lead.id,
     evidence: "The audit missed their currency" };
   await salesService(observation);
+  await beforePlanning?.(lead.id);
   await Promise.all([salesTick(), salesTick()]);
   return observation;
 }
@@ -123,7 +125,7 @@ it("turns a real loss into one bounded review across concurrent ticks and restar
   expect(objectives).toHaveLength(1);
   const [review] = objectives;
   expect(review).toMatchObject({ jobId: null, nextAction: expect.stringContaining("loss"), maxCostUsdNanos: 1_000_000 });
-  expect(workspaceJob(chief, review.evidenceJobId)?.output).toContain(observation.evidence);
+  expect(workspaceJob(chief, review.evidenceJobId)?.output).not.toContain(observation.evidence);
   const memory = vi.spyOn(os, "freemem").mockReturnValue(16 * 1024 ** 2);
   expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
   expect(chiefWork()?.status).toContain("memory");
@@ -131,6 +133,7 @@ it("turns a real loss into one bounded review across concurrent ticks and restar
   await Promise.all([dispatchQueue([chief], "dashboard"), dispatchQueue([chief], "supervisor")]);
   expect(await work(chief, true)).toMatchObject({ state: "succeeded", jobId: `objective-${review.id}` });
   expect(JSON.stringify(requests)).toContain(observation.evidence);
+  expect(workspaceJob(chief, `objective-${review.id}`)?.prompt).not.toContain(observation.evidence);
   expect(requests[0]).not.toHaveProperty("tools");
   await salesService({ ...observation, evidence: "Further evidence from the same test" });
   execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
@@ -139,6 +142,50 @@ it("turns a real loss into one bounded review across concurrent ticks and restar
   expect(commercialObjectives()).toHaveLength(1);
   expect(requests).toHaveLength(1);
   expect(chiefWork()).toMatchObject({ finished: true, outcome: "Demand remains unverified." });
+});
+
+it("skips a declined buyer before planning a demand review", async () => {
+  await experimentOutcome(async id => { await salesService({ action: "decline", id }); });
+  expect(commercialObjectives()).toEqual([]);
+  expect((await dispatchQueue([chief], "dashboard")).ids).toEqual([]);
+  expect(requests).toHaveLength(0);
+});
+
+it.each(["buyer", "organization"])("blocks an admitted review after %s withdrawal across restart, even before counting tokens", async scope => {
+  const observation = await experimentOutcome();
+  const [review] = commercialObjectives();
+  const jobId = admitObjective(review.id);
+  const email = "withdraw@example.org";
+  let leadId = observation.leadId;
+  if (scope === "organization") {
+    leadId = addSalesLead({ organization: "Other", sourceUrl: "https://other.example.org", evidence: "Referral" }).lead.id;
+    await salesService({ action: "link-demand-organization", leadId, organizationId: observation.leadId,
+      evidence: "Same registered office", approved: true });
+  }
+  qualifySalesLead(leadId, email, "Requested offer", { requestedAt: Date.now() }, "sales@example.org");
+  withdrawPermission({ leadId, email });
+  const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { chiefWork } from "./src/commerce/objectives.ts"; console.log(chiefWork().status);`], { encoding: "utf8" });
+  expect(restarted).toContain("withdrawn");
+  const provider = vi.spyOn(globalThis, "fetch");
+  expect(await work(chief, true)).toMatchObject({ state: "failed", jobId });
+  expect(provider).not.toHaveBeenCalled();
+  expect(workspaceJob(chief, jobId)).toMatchObject({ attempts: [] });
+  expect(chiefWork()?.status).toContain("withdrawn");
+});
+
+it("stops before generation if the buyer declines during the authorized token count", async () => {
+  const observation = await experimentOutcome();
+  const jobId = admitObjective(commercialObjectives()[0].id);
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    await salesService({ action: "decline", id: observation.leadId });
+    return Response.json({ input_tokens: 40 });
+  });
+  expect(await work(chief, true)).toMatchObject({ state: "failed", jobId });
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(provider.mock.calls[0][0]).toMatch(/input_tokens$/);
+  expect(workspaceJob(chief, jobId)).toMatchObject({ attempts: [] });
+  expect(chiefWork()?.status).toContain("withdrawn");
 });
 
 it("stops an admitted experiment review when the test closes before dispatch", async () => {
