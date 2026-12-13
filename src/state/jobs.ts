@@ -315,9 +315,16 @@ export class JobStore {
     return id;
   }
 
+  private queuedFilter(includeConversations = false) {
+    const objectives = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'commercial_objectives'").get()
+      ? "AND NOT EXISTS (SELECT 1 FROM commercial_objectives WHERE jobId = agent_jobs.id AND status = 'paused')" : "";
+    return includeConversations ? objectives
+      : `${objectives} AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
+  }
+
   next(includeConversations = true): Job | undefined {
-    const filter = includeConversations ? "" : `AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
-    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${this.queuedFilter(includeConversations)}
+      ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
   }
 
   dispatchDeadlines() {
@@ -325,7 +332,7 @@ export class JobStore {
       SELECT id, priority, at FROM (
         SELECT id, ${dispatchPriority} AS priority, due_at AS at,
           ROW_NUMBER() OVER (PARTITION BY ${dispatchPriority} ORDER BY due_at, id) AS position
-        FROM agent_jobs WHERE state='queued' AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'
+        FROM agent_jobs WHERE state='queued' ${this.queuedFilter()}
       ) WHERE position=1 ORDER BY priority`).all();
   }
 
@@ -443,7 +450,7 @@ export class JobStore {
       if (!exactId) this.enqueueSchedules(now);
       const next = exactId ? this.get(exactId) : this.db.prepare<[number], Job>(`
         SELECT ${this.fields} FROM agent_jobs WHERE state='queued' AND due_at <= ?
-        AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'
+        ${this.queuedFilter()}
         ORDER BY ${dispatchPriority}, due_at, id LIMIT 1`).get(now);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();

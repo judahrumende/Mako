@@ -8,6 +8,7 @@ import { InferenceStop, ProviderUnavailable, ResourceWait, requireModelAuthority
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
+export class RequestCeilingExceeded extends PrimaryUnavailable {}
 
 // Luna Standard rates, using the higher cache-write input rate as a
 // conservative upper bound. This excludes taxes and other account charges.
@@ -15,6 +16,12 @@ const inputNanos = 125;
 const outputNanos = 500;
 const minimumPaidOutputTokens = 16;
 export const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
+
+export function draftReservationNanos(messages: ChatMessage[]) {
+  const input = { model: OPENAI_MODEL, input: responseInput(messages) };
+  // Budget one token per serialized byte locally. Dispatch still requires the provider count.
+  return Buffer.byteLength(JSON.stringify(input)) * inputNanos + minimumPaidOutputTokens * outputNanos;
+}
 
 function workerStopped(worker: AbortSignal | undefined, request: AbortSignal) {
   return worker?.aborted && request.reason === worker.reason;
@@ -186,7 +193,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         }
         if (paid) {
           outputLimit = Math.min(outputLimit, Math.floor((paid.maxRequestNanos - estimatedInput * inputNanos) / outputNanos));
-          if (outputLimit < minimumPaidOutputTokens) throw new PrimaryUnavailable("budget", "OpenAI API request would exceed its configured limit.");
+          if (outputLimit < minimumPaidOutputTokens) throw new RequestCeilingExceeded("budget", "OpenAI API request would exceed its configured limit.");
         }
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
