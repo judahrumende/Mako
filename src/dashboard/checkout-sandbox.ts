@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { commercialPilot } from "../commercial-pilot.js";
-import { compareWorkFiles } from "./commercial-work.js";
+import { compareWorkFiles } from "../skills/supplier-export.js";
 
 const priceCents = 29_900;
 const lifetime = 30 * 60_000;
@@ -23,7 +23,7 @@ export function checkoutSandbox() {
       if (!("before" in value) || !("after" in value) || !("approved" in value) || value.approved !== true) {
         throw new Error("Choose both example exports and confirm that the units match.");
       }
-      const result = compareWorkFiles(value.before, value.after);
+      const result = compareWorkFiles(value);
       const id = value.id;
       const existing = sessions.get(id);
       if (!existing && sessions.size >= 24) throw new Error("Too many practice checkouts are open. Try again in a few minutes.");

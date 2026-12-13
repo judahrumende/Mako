@@ -1,4 +1,4 @@
-import { aud, el, get, link, primary, proposalPath, quiet } from "./workspace-ui.js";
+import { aud, el, get, link, primary, proposalPath, quiet, supplierUploads } from "./workspace-ui.js";
 import { action, card, disclosure, field as inputField, grow, label, meta, metric, row as inline, status as badge } from "./workspace-library.js";
 
 const stages = ["Set up", "First cash", "Repeat paid work", "Digital products", "Recurring software"];
@@ -196,7 +196,7 @@ export async function loadGrowth(root) {
         field("Before CSV", "before", "file"), field("After CSV", "after", "file"),
       ], async values => ({ action: "compare", id: pilot.id, requestId: values.get("requestId"),
         customerId: pilot.customerId, scope: pilot.scope, inputsAuthorized: true, inputEvidence: values.get("inputEvidence"),
-        before: await values.get("before").text(), after: await values.get("after").text() })) : null,
+        ...await supplierUploads(values) })) : null,
       pilot.activePaid && !pilot.accepted && pilot.cancelledAt === null &&
         (pilot.kind === "product" ? pilot.fulfilled : pilot.usageCount && pilot.period < new Date().toISOString().slice(0, 7))
         ? form("Record customer acceptance", [field("Customer acceptance evidence", "evidence"),

@@ -296,7 +296,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await post({ action: "check-replies" });
     expect((await state()).leads.find((item: { id: string }) => item.id === lead.id).replies).toHaveLength(1);
     const invoice = await (await post({ action: "invoice", id: lead.id, replyId: acceptance().message_id,
-      approved: true, approvedFiles: true, before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" })).json();
+      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" })).json();
     expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
@@ -346,10 +346,14 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(3);
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
-    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true,
+    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
-    expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
+    const unverified = await post({ ...initialTerms, before: "sku,unit_price\nABC,10" });
+    expect(unverified.status).toBe(400);
+    expect(await unverified.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    expect((await post(initialTerms)).status).toBe(400);
+    expect((await state()).orders).toMatchObject([{ id: invoice.id, state: "delivered" }]);
     const appendReply = async (id: string, text: string) => {
       await new Promise(resolve => setTimeout(resolve, 10));
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });
@@ -424,11 +428,18 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await state()).outcomes).toHaveLength(1);
     expect((await (await growth()).json()).customerCorrections).toBe(1);
     const correctionRequest = { action: "draft-correction", id: lead.id, orderId: second.id,
-      evidence: "Buyer approved the corrected price list.", approved: true, approvedFiles: true,
+      evidence: "Buyer approved the corrected price list.", approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.25" };
     const corrected = await (await post(correctionRequest)).json();
     expect(corrected.body).toContain("ABC,12.50,13.25");
     expect((await (await post(correctionRequest)).json()).id).toBe(corrected.id);
+    expect((await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" })).status).toBe(400);
+    const oldCorrections = new Database(path.join(home, "sales.db"));
+    try { oldCorrections.exec("ALTER TABLE sales_corrections DROP COLUMN sourceDigest"); }
+    finally { oldCorrections.close(); }
+    const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
+    expect(unverifiedCorrection.status).toBe(400);
+    expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
       evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
