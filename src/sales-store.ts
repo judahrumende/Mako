@@ -423,15 +423,19 @@ export function replyOnThread(db: Database.Database, replyId: string, message: M
 
 export function salesDraftContext(db: Database.Database, id: string) {
   const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
+  const enquiry = latest ? undefined : latestEnquiry(db, id);
+  const thread = latest?.state === "sent" ? latest : enquiry;
   let reply: Reply | undefined;
-  if (latest?.state === "sent" && hasReplyThreads(db)) {
-    reply = db.prepare<[string, string | null, string | null], Reply>(`
+  if (thread && hasReplyThreads(db)) {
+    const scope = { id, account: thread.account, threadId: thread.threadId, enquiryAt: enquiry?.receivedAt ?? null };
+    reply = db.prepare<typeof scope, Reply>(`
       SELECT r.* FROM sales_replies r
       JOIN sales_reply_threads t ON t.replyId=r.id
       JOIN sales_leads l ON l.id=r.leadId AND l.email=lower(r."from")
-      WHERE r.leadId=? AND t.account=? AND t.threadId=?
+      WHERE r.leadId=@id AND t.account=@account AND t.threadId=@threadId
+      AND (@enquiryAt IS NULL OR (l.stage='qualified' AND r.receivedAt>=@enquiryAt))
       ORDER BY r.receivedAt DESC, r.rowid DESC LIMIT 1
-    `).get(id, latest.account, latest.threadId);
+    `).get(scope);
   } else if (latest?.state !== "sent" && latest?.repeatOffer && latest.replyId) {
     reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE leadId=? AND id=?").get(id, latest.replyId);
   }
