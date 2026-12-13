@@ -133,6 +133,10 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-run-scroll { min-height: 0; flex: 1; overflow: auto; width: 100%; max-width: var(--ac-reading); margin-inline: auto; padding: 12px 24px; display: flex; flex-direction: column; gap: 12px; color: var(--ac-body); }
 .agents-observation { padding-block: 24px; gap: var(--ac-space-4); }
 .agents-observation-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--ac-space-2); }
+.agents-observation-workforce { flex: 1 1 100%; min-width: 0; }
+.agents-observation-workforce h2 { margin: 0; }
+.agents-observation-workforce p { margin: var(--ac-space-1) 0; overflow-wrap: anywhere; }
+.agents-observation-workforce ul { margin: var(--ac-space-1) 0 0; padding-inline-start: var(--ac-space-4); }
 .agents-observation h2 { font-size: 20px; line-height: 26px; font-weight: 600; color: var(--ac-ink); overflow-wrap: anywhere; }
 .agents-observation h3 { font-size: var(--ac-ui); line-height: var(--ac-ui-line); font-weight: 600; color: var(--ac-ink); }
 .agents-observation-header:has(.agents-observation-identity) { margin-top: var(--ac-space-2); }

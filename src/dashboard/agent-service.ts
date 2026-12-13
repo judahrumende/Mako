@@ -20,6 +20,7 @@ import { teamDirectory } from "../team-ownership.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { profileIdentity } from "./profile-identity.js";
+import { workforceGrowth } from "../workforce-growth.js";
 
 export interface AgentSummary {
   id: string;
@@ -265,7 +266,19 @@ export async function getAgentRoster(requested: string) {
     if (teamChief) return { ...agent, role: "chief" };
     return { ...agent, role: "worker", managerId: directory && (directory.managers.get(row.id) ?? directory.defaultManager) };
   });
-  return { agents, teamChiefs: directory?.teamChiefs ?? [], teamsUnavailable: !directory };
+  const chiefCreatedAt = roster.find(row => row.id === "chief-of-staff")?.createdAt;
+  const workforce = workforceGrowth({
+    startedAt: chiefCreatedAt ?? null,
+    checkedAt: Date.now(),
+    agents: roster.map(row => ({
+      id: row.id,
+      state: row.state === "running" || row.state === "paused" || row.state === "queued" || row.state === "idle"
+        ? row.state : "unavailable",
+      fresh: row.fresh === true,
+      stateReason: row.stateReason ?? null,
+    })),
+  });
+  return { agents, teamChiefs: directory?.teamChiefs ?? [], teamsUnavailable: !directory, workforce };
 }
 
 export async function getFleetOverview(): Promise<FleetOverview> {

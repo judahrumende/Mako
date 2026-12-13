@@ -38,6 +38,15 @@ try {
   await capture("agents-empty");
   const agents = [["chief-of-staff", "Coral"], ["supplier-scout", "Supplier Scout"], ["review-buddy", "Review buddy"], ["ledger", "Ledger"], ["daily-brief", "Daily brief"], ["docs-helper", "Docs helper"]];
   for (const [id, name] of agents) await post("/api/agents", { id, name, instructions: "Use plain language.", openRouterKey: `${id}-fixture` });
+  await page.goto(origin + "/agents?bot=supplier-scout&view=overview");
+  const workforce = page.locator(".agents-observation-workforce");
+  await workforce.getByRole("heading", { name: "Workforce milestone" }).waitFor();
+  const workforceText = await workforce.innerText();
+  assert.match(workforceText, /Launch day · target 1/);
+  assert.match(workforceText, /Stored 6 · Active 0 · Idle 6 · Queued 0 · Suspended 0 · State unavailable 0 · Retired Unavailable/);
+  assert.match(workforceText, /No schedule shortfall recorded/);
+  assert.match(workforceText, /Live capacity unverified/);
+  assert.match(workforceText, /Retired workforce identities are not recorded/);
   const avatar = await readFile(resolve("design-reference/archipelago-design-system/assets/coral.png"));
   await post("/api/chief/profile", { name: "Coral", avatar: `data:image/png;base64,${avatar.toString("base64")}`, description: "Chief of Staff", preference: "" });
   await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");

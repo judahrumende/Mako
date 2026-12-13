@@ -482,6 +482,7 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     };
     return { expiresAt, value: {
       agentName, teamChief: config.teamChief === true, avatar: config.avatar?.startsWith("data:") ? undefined : config.avatar,
+      createdAt: config.createdAt,
       providerChain: config.providerChain, keyEnv: config.keyEnv, originalChat,
       pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
       review, scheduled, next, days, usageReviewCount, counts: totals,
@@ -502,7 +503,7 @@ export function workspaceRoster() {
   const paused = fleetPaused();
   return ids.map(id => {
     try {
-      const { counts, agentName, avatar, pauseReason, next, usageReviewCount, teamChief, providerChain, keyEnv, originalChat } = activity(id);
+      const { counts, agentName, avatar, pauseReason, next, usageReviewCount, teamChief, providerChain, keyEnv, originalChat, createdAt } = activity(id);
       const state = counts.running || counts.unconfirmed ? "running" : paused || pauseReason ? "paused"
         : counts.queued || counts.scheduled ? "queued" : "idle";
       const keys = state === "running" ? [] : providerChain.map(provider => {
@@ -516,14 +517,19 @@ export function workspaceRoster() {
         }
       });
       const needsKey = keys.includes("missing");
+      const stateReason = state === "paused"
+        ? [paused ? "Fleet automation is paused." : null, pauseReason].filter(Boolean).join(" · ") || "Agent work is paused."
+        : state === "running" && counts.running === 0 ? "Running work has no fresh execution evidence."
+        : needsKey ? "A required provider connection is missing."
+        : keys.includes("unavailable") ? "Provider availability could not be confirmed." : null;
       return {
-        id, name: agentName, teamChief, avatar, needsKey, originalChat,
+        id, name: agentName, teamChief, avatar, needsKey, originalChat, createdAt, stateReason,
         state: keys.includes("unavailable") ? "unavailable" : state,
         fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
         attentionCount: counts.review + Number(needsKey), nextJobAt: next.length ? new Date(Math.min(...next.map(job => job.dueAt))).toISOString() : null,
       };
     } catch {
-      return { id, name: id, state: "unavailable" };
+      return { id, name: id, state: "unavailable", stateReason: "Agent profile or job state could not be confirmed." };
     }
   });
 }

@@ -82,7 +82,10 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
     for (const row of rows) row.dataset.pageRow = "";
     if (matches.length === 1) rows[0].dataset.searchResult = "";
     const chat = original?.originalChat ? `/chief?chat=${encodeURIComponent(original.originalChat)}` : "/chief";
-    refreshChildren(heading, original ? [member(original, `${roles[original.role]} · Pinned chat`, chat)] : [meta("No original Chief recorded.")]);
+    refreshChildren(heading, [
+      workforceSummary(roster.fleet.workforce),
+      original ? member(original, `${roles[original.role]} · Pinned chat`, chat) : meta("No original Chief recorded."),
+    ]);
     notice.replaceChildren(...(stale ? [status("Last confirmed Teams. Refresh unavailable.", "waiting")]
       : partial ? [status("Some Team assignments are unavailable. Browse Agents for individual records.", "waiting")] : []));
     notice.hidden = !notice.childNodes.length;
@@ -113,6 +116,28 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
       if (count) counts.push(`${count} ${label}`);
     }
     return counts.join(" · ");
+  }
+  function workforceSummary(workforce) {
+    if (!workforce) return el("p", "", "Workforce milestone unavailable.");
+    const number = value => value == null ? "Unavailable" : value.toLocaleString("en-AU");
+    const stage = workforce.stage
+      ? `${workforce.stage.day === 0 ? "Launch day" : `Day ${workforce.stage.day}`} · target ${number(workforce.stage.target)}`
+      : "Schedule unavailable";
+    const { active, idle, queued, suspended, unavailable, retired, stored } = workforce.counts;
+    const counts = [
+      `Stored ${number(stored)}`, `Active ${number(active)}`, `Idle ${number(idle)}`, `Queued ${number(queued)}`,
+      `Suspended ${number(suspended)}`, `State unavailable ${number(unavailable)}`, `Retired ${number(retired)}`,
+    ].join(" · ");
+    const reasons = workforce.shortfallReasons.length
+      ? el("ul", "", ...workforce.shortfallReasons.map(reason => el("li", "", reason)))
+      : el("p", "", "No schedule shortfall recorded.");
+    return el("section", "agents-observation-workforce",
+      el("h2", "", "Workforce milestone"),
+      el("p", "", `${stale ? "Last confirmed · " : ""}${stage} · ${number(stored)} stored identities`),
+      el("p", "", counts),
+      el("p", "", `Live capacity unverified · ${workforce.capacity.reason}`),
+      el("p", "", workforce.retirementHistory.reason),
+      reasons);
   }
   function update(fleet, agent, unavailable) {
     const following = selected?.managerId === managerId && selected?.role === "worker";
