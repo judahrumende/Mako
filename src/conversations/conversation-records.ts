@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { teamRevision, workerResponsibility } from "../team-ownership.js";
 import Database from "better-sqlite3";
 import { agentDirectory, stateFile } from "../local-config.js";
 import { fileWorkScope, registerFileWork } from "../state/conversation-files.js";
@@ -29,6 +30,7 @@ export interface Message {
   sender: string | null;
   originConversationId: string | null;
   originJobId: string | null;
+  managerId?: string | null;
 }
 
 export const unconfirmedConversationChange = "Could not confirm the conversation change. Check its saved state before retrying.";
@@ -157,12 +159,14 @@ type TurnAdmission = { kind: "linked"; workMode: "text" | "files" } | { kind: "b
 export function persistConversationTurn(db: Database.Database, agentId: string, message: NewMessage, admission: TurnAdmission, title?: string) {
   if (!db.inTransaction) throw new Error("Conversation turn persistence requires an admission transaction.");
   const { id, conversationId, text, prompt, createdAt } = message;
+  const assignment = message.originJobId && message.sender === "Chief of Staff" ? workerResponsibility(agentId) : undefined;
   db.prepare(`INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,modelSelection,requestRouting,
-    delegationId,parentDelegationId,sender,originConversationId,originJobId,dispatchError)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, conversationId, text, prompt, createdAt,
+    delegationId,parentDelegationId,sender,originConversationId,originJobId,dispatchError,teamRevision,managerId)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, conversationId, text, prompt, createdAt,
     message.modelSelection ?? null, message.requestRouting ?? null, message.delegationId ?? null,
     message.parentDelegationId ?? null, message.sender ?? null, message.originConversationId ?? null,
-    message.originJobId ?? null, admission.kind === "blocked" ? admission.error : null);
+    message.originJobId ?? null, admission.kind === "blocked" ? admission.error : null,
+    assignment?.revision ?? teamRevision(), assignment?.managerId ?? null);
   if (admission.kind === "linked") {
     const jobId = conversationJobId(agentId, id);
     new JobStore(db, false).enqueueOnce(jobId, prompt);

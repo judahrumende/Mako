@@ -138,9 +138,7 @@ async function race(...ids: string[]) {
 it.each(["analyst", "search"])("admits one process for the final USD 0.008 against %s and none after restart", async competitor => {
   confirm(0, 500);
   connectTools(4992);
-  const chief = path.join(home, "agents", "chief-of-staff");
-  mkdirSync(chief, { recursive: true });
-  createDatabase(path.join(chief, "state.db")).close();
+  createDatabase(path.join(home, "agents", "chief-of-staff", "state.db")).close();
   const outcomes = await race("chief-of-staff", competitor);
   expect(outcomes).toHaveLength(2);
   expect(outcomes).toContain("blocked");
