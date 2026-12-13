@@ -2,7 +2,8 @@ import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { acceptedAgreement } from "../sales-agreement.js";
+import { acceptedAgreement, agreementHistory, renewAgreement } from "../sales-agreement.js";
+import { readSales } from "../sales-store.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
@@ -241,9 +242,12 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (query?.has("history")) return records.history(salesText(query.get("history"), "lead ID", 80));
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
-    const leads = salesLeads(offset, query?.get("lead") ?? undefined).map(lead => ({
-      ...lead, orderHistory: lead.orderHistory.map(order => ({ ...order, agreementStatus: acceptedAgreement(order).status })),
-    }));
+    const page = salesLeads(offset, query?.get("lead") ?? undefined);
+    const leads = readSales(db => page.map(lead => ({
+      ...lead, orderHistory: lead.orderHistory.map(order => ({
+        ...order, ...agreementHistory(db, order), agreementStatus: acceptedAgreement(order).status,
+      })),
+    }))) ?? [];
     const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
     const orders = history.size ? (await reports.list()).flatMap(order => {
       const leadId = history.get(order.id);
@@ -331,6 +335,12 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
+    if (input.action === "draft-renewal" || input.action === "renew-agreement") {
+      const orderId = salesText(input.orderId, "order ID", 64);
+      if (input.action === "draft-renewal") return renewAgreement(id, orderId);
+      if (input.approved !== true) throw new Error("Confirm the buyer agreed to the updated terms.");
+      return renewAgreement(id, orderId, salesText(input.replyId, "buyer reply ID", 200));
+    }
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");
       return repeatSalesDraft(id, salesOfferTerms(input.offer, input.period), catalogCurrency(input.currency));

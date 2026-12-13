@@ -24,7 +24,7 @@ type MessageFields = {
   quoteCurrency: CatalogCurrency | null; quoteVersion: AuditVersion | null; quoteExpiresAt: number | null;
 };
 type MessagePurpose =
-  | { kind: "quote"; orderId: null; repeatOffer: null }
+  | { kind: "quote"; orderId: string | null; repeatOffer: null }
   | { kind: "repeat"; orderId: null; repeatOffer: string }
   | { kind: "invoice" | "delivery" | "correction"; orderId: string; repeatOffer: null }
   | { kind: "unknown"; orderId: string | null; repeatOffer: string | null };
@@ -77,6 +77,12 @@ export type SalesAcceptance = OfferTerms & {
 };
 
 export type OrderKey = Pick<SalesAcceptance, "leadId" | "orderId">;
+
+const salesPrefix = "sale-";
+const salesHashLength = 24;
+export const salesOrderId = (key: string) => salesPrefix + digest(key).slice(0, salesHashLength);
+export const isSalesOrderId = (id: string) => id.startsWith(salesPrefix) &&
+  id.length === salesPrefix.length + salesHashLength && /^[0-9a-f]+$/.test(id.slice(salesPrefix.length));
 
 function legacyTerms(row: SalesAcceptance) {
   for (const currency of ["USD", "AUD"] as const) {
@@ -238,6 +244,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         period TEXT, acceptedAt INTEGER NOT NULL, amountCents INTEGER NOT NULL, scope TEXT NOT NULL,
         inputFingerprint TEXT, issuedAt INTEGER, UNIQUE(leadId, replyId), UNIQUE(leadId, period),
         CHECK((offer='audit' AND period IS NULL) OR (offer='monitoring' AND period IS NOT NULL))
+      );
+      CREATE TABLE IF NOT EXISTS sales_renewals (
+        orderId TEXT NOT NULL REFERENCES sales_orders(orderId), quoteId TEXT PRIMARY KEY REFERENCES sales_messages(id),
+        replyId TEXT UNIQUE NOT NULL REFERENCES sales_replies(id), agreementText TEXT NOT NULL, acceptedAt INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sales_customer_outcomes (
         id TEXT PRIMARY KEY, orderId TEXT NOT NULL REFERENCES sales_orders(orderId),

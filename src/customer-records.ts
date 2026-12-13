@@ -1,5 +1,5 @@
 import { orderOperations } from "./order-operations.js";
-import { acceptedAgreement } from "./sales-agreement.js";
+import { acceptedAgreement, agreementHistory } from "./sales-agreement.js";
 import { markSalesInvoiced, recordSalesOutcome } from "./sales-orders.js";
 import { demandStore } from "./sales-demand.js";
 import {
@@ -58,7 +58,8 @@ export function customerRecords(actor: Actor) {
     const { amountCents, scope, replyId, from, text, receivedAt, acceptedAt } = accepted;
     return { leadId, orderId, invoiceId: report.invoiceId, amountCents, inputFingerprint, scope, state: report.state,
       currency: report.catalog.currency, contract: report.catalog.contract, version: accepted.version,
-      agreement: acceptedAgreement(accepted), acceptance: { id: replyId, from, text, receivedAt, acceptedAt } };
+      agreement: acceptedAgreement(accepted), renewals: readSales(db => agreementHistory(db, accepted).renewals),
+      acceptance: { id: replyId, from, text, receivedAt, acceptedAt } };
   }
   async function message(key: OrderKey & { messageId: string }) {
     const { messageId } = key;

@@ -112,7 +112,8 @@ it("finishes a pending legacy invoice with the original files and separate renew
   await expect(salesService({ ...invoice, after: "sku,unit_price\nalpha,13" })).rejects.toThrow(/files/);
   await expect(salesService(invoice)).resolves.toMatchObject({ invoiceId: pending.invoiceId });
   await expect(salesService(invoice)).resolves.toMatchObject({ invoiceId: pending.invoiceId });
-  expect(salesLead(lead.id).orderHistory).toMatchObject([{ ...original, issuedAt: expect.any(Number) }]);
+  expect(salesLead(lead.id).orderHistory).toMatchObject([{ orderId: original.orderId, replyId: original.replyId,
+    acceptedAt: original.acceptedAt, agreementText: null, issuedAt: expect.any(Number) }]);
   expect((await reports.list())).toHaveLength(1);
   expect(salesLead(lead.id).messages.filter(message => message.kind === "invoice")).toHaveLength(1);
 });

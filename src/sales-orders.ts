@@ -6,7 +6,7 @@ import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
-  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
+  withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
 } from "./sales-store.js";
 
@@ -73,7 +73,7 @@ export function approvedSalesOrder(input: {
     }
     if (terms.period && history.some(order => order.period === terms.period)) throw new Error("This monitoring month already has an accepted offer.");
     const key = previous ? JSON.stringify([id, replyId]) : id;
-    const orderId = `sale-${digest(key).slice(0, 24)}`;
+    const orderId = salesOrderId(key);
     const agreement = agreementForReply(db, reply, terms, input.currency ?? "USD", version);
     const acceptance = { ...terms, ...agreement, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
@@ -169,7 +169,7 @@ export function requireInvoiceIdentity(db: Database.Database, message: Message) 
   if (!order) throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
   const terms = requireCurrentAgreement(db, order);
   if (!message.body.endsWith(`\n\n${terms}`)) throw new Error("Review the invoice terms before sending.");
-  return order;
+  return { ...order, agreementText: terms };
 }
 
 export function salesInvoiceDraft(id: string) {

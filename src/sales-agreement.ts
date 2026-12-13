@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { auditOfferVersions, digest, readSales, salesOffers, salesScope, type Message, type OfferTerms, type Reply, type SalesAcceptance } from "./sales-store.js";
+import { auditOfferVersions, digest, isSalesOrderId, orderHistory, readSales, requireLead, salesOffers, salesScope, withSales, type Message, type OfferTerms, type Reply, type SalesAcceptance } from "./sales-store.js";
 import type { AuditVersion } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 
@@ -47,8 +47,8 @@ export function agreementForReply(db: Database.Database, reply: Reply, terms: Of
   const quote = originalQuote(db, reply);
   const { text } = offeredAgreement(terms, currency, version);
   const latest = db.prepare<[string], { id: string }>(`SELECT id FROM sales_messages WHERE leadId=?
-    AND kind IN ('quote','repeat') ORDER BY rowid DESC LIMIT 1`).get(reply.leadId);
-  if (!quote || latest?.id !== quote.id || !quote.providerId ||
+    AND kind IN ('quote','repeat') AND orderId IS NULL ORDER BY rowid DESC LIMIT 1`).get(reply.leadId);
+  if (!quote || quote.orderId || latest?.id !== quote.id || !quote.providerId ||
       !quote.quoteExpiresAt || quote.quoteExpiresAt < reply.receivedAt ||
       quote.quoteCurrency !== currency || quote.quoteVersion !== version ||
       db.prepare("SELECT 1 FROM sales_orders WHERE quoteId=?").get(quote.id) ||
@@ -60,16 +60,81 @@ export function agreementForReply(db: Database.Database, reply: Reply, terms: Of
 
 export class AgreementReview extends Error {}
 
-export function requireCurrentAgreement(db: Database.Database, order: SalesAcceptance) {
-  const agreement = acceptedAgreement(order);
+type Renewal = Pick<SalesAcceptance, "replyId" | "acceptedAt"> & { agreementText: string; quoteId: string };
+
+export function agreementHistory(db: Database.Database, order: SalesAcceptance) {
+  const renewals = db.prepare<[string], Renewal>(`SELECT quoteId,replyId,acceptedAt,agreementText
+    FROM sales_renewals WHERE orderId=? ORDER BY rowid`).all(order.orderId);
+  const renewal = renewals.at(-1);
+  const current = renewal ? { ...order, ...renewal } : order;
+  const agreement = acceptedAgreement(current);
   const reply = db.prepare<[string, string], Reply>(`SELECT r.* FROM sales_replies r
     JOIN sales_leads l ON l.id=r.leadId AND l.email=lower(r."from")
-    WHERE r.leadId=? AND r.id=?`).get(order.leadId, order.replyId);
+    WHERE r.leadId=? AND r.id=?`).get(order.leadId, current.replyId);
   const quote = agreement.status === "current" && reply && originalQuote(db, reply);
-  if (!quote || quote.id !== agreement.quoteId || !quote.body.endsWith(`\n\n${agreement.text}`)) {
+  const activeTerms = quote && quote.id === agreement.quoteId && quote.orderId === (renewal ? order.orderId : null) &&
+    quote.body.endsWith(`\n\n${agreement.text}`) ? agreement.text : null;
+  return { renewals, activeTerms };
+}
+
+export function requireCurrentAgreement(db: Database.Database, order: SalesAcceptance) {
+  const { activeTerms } = agreementHistory(db, order);
+  if (!activeTerms) {
     throw new AgreementReview("Review the original terms and obtain renewed agreement before proceeding.");
   }
-  return agreement.text;
+  return activeTerms;
+}
+
+export function renewAgreement(leadId: string, orderId: string, replyId?: string) {
+  return withSales(db => db.transaction(() => {
+    const lead = requireLead(db, leadId);
+    const order = orderHistory(db, leadId).find(row => row.orderId === orderId);
+    if (!order?.currency || !order.version || !lead.email || !lead.consentAt || !["qualified", "invoiced"].includes(lead.stage) ||
+        db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+      throw new Error("Choose an existing order and approved recipient.");
+    }
+    const terms = offeredAgreement(order, order.currency, order.version);
+    if (terms.scope !== order.scope || terms.amountCents !== order.amountCents) {
+      throw new Error("Review the original price and scope. Renewing terms cannot change the order.");
+    }
+    const { renewals, activeTerms } = agreementHistory(db, order);
+    const last = renewals.at(-1);
+    if (activeTerms) {
+      if (replyId && last?.replyId === replyId) return last;
+      throw new Error("This order already has current terms.");
+    }
+    const latest = db.prepare<[string], Message>(`SELECT * FROM sales_messages WHERE kind='quote' AND orderId=?
+      ORDER BY rowid DESC LIMIT 1`).get(orderId);
+    if (!replyId) {
+      if (latest && latest.id !== last?.quoteId && latest.body.endsWith(`\n\n${terms.text}`) &&
+          (latest.state !== "sent" || (latest.quoteExpiresAt ?? 0) > Date.now())) return latest;
+      if (db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('sending','unconfirmed')").get(leadId)) {
+        throw new Error("Check the original mailbox before preparing another message.");
+      }
+      const id = `renew-${digest(JSON.stringify([orderId, terms.revision, latest?.id]))}`;
+      const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+      const subject = `Updated terms for order ${orderId}`;
+      const body = `These terms apply only to existing order ${orderId}. The original files, scope and price stay the same. There is no new charge.\n\nQuote valid until ${expiresOn} (UTC). To agree, reply with only this line:\nI accept quote ${id}\n\n${terms.text}`;
+      db.prepare(`INSERT INTO sales_messages (id,leadId,orderId,subject,body,state,createdAt,kind,quoteCurrency,quoteVersion,quoteExpiresAt)
+        VALUES (?,?,?,?,?,'draft',?,'quote',?,?,?)`).run(id, leadId, orderId, subject, body, Date.now(), order.currency, order.version, Date.parse(expiresOn) + 86_400_000 - 1);
+      return { id, subject, body };
+    }
+    const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE leadId=? AND id=?").get(leadId, replyId);
+    const quote = reply && originalQuote(db, reply);
+    if (!reply || !quote?.providerId || quote.orderId !== orderId || latest?.id !== quote.id ||
+        reply.from.toLowerCase() !== lead.email || reply.text !== `I accept quote ${quote.id}` ||
+        reply.receivedAt < (last?.acceptedAt ?? order.acceptedAt) || reply.receivedAt > (quote.quoteExpiresAt ?? 0) ||
+        !quote.body.endsWith(`\n\n${terms.text}`)) throw new Error("Choose the buyer's explicit reply to this order's current renewal quote.");
+    const renewal = { quoteId: quote.id, replyId, agreementText: terms.text, acceptedAt: Date.now() };
+    db.prepare(`INSERT INTO sales_renewals (orderId,quoteId,replyId,agreementText,acceptedAt)
+      VALUES (@orderId,@quoteId,@replyId,@agreementText,@acceptedAt)`).run({ orderId, ...renewal });
+    const invoice = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE orderId=? AND kind='invoice' AND state='draft'").get(orderId);
+    if (invoice) {
+      const original = invoice.body.split("\n\nTerms revision ")[0];
+      db.prepare("UPDATE sales_messages SET body=? WHERE id=?").run(`${original}\n\n${terms.text}`, invoice.id);
+    }
+    return renewal;
+  }).immediate());
 }
 
 export type ReportEvidence = {
@@ -78,7 +143,7 @@ export type ReportEvidence = {
 };
 
 export function requireReportAgreement(agent: string, report: ReportEvidence) {
-  if (agent !== "chief-of-staff" || !/^sale-[0-9a-f]{24}$/.test(report.id)) return;
+  if (agent !== "chief-of-staff" || !isSalesOrderId(report.id)) return;
   const matches = readSales(db => {
     const order = db.prepare<[string, string], SalesAcceptance>(`SELECT o.* FROM sales_orders o
       JOIN sales_leads l ON l.id=o.leadId WHERE o.orderId=? AND l.email=? AND o.issuedAt IS NOT NULL`)
