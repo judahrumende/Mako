@@ -11,6 +11,7 @@ import { checkRevenueExpansion } from "./strict-revenue.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { recordChiefActivity, type ActivityKind } from "./state/chief-activity.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
+import { agentSummaryIndex } from "./state/agent-summary.js";
 
 type ApprovedWorkerRequest = Pick<NewAgentInput, "id" | "name" | "instructions"> & {
   provider: NonNullable<NewAgentInput["provider"]>;
@@ -210,7 +211,7 @@ export function prepareWorkerCreation(input: NewAgentInput, approval: ProposalAp
     return saved;
   }
   checkRevenueExpansion();
-  const existing = workerApprovalStatuses().get(approval.jobId);
+  const existing = collectWorkerApprovals(readFinanceDatabase, agentIds()).get(approval.jobId);
   if (existing?.state === "retired") throw new WorkerApprovalConflict("This Worker approval was retired.");
   if (existing?.state === "needs_review") throw new WorkerApprovalConflict("This older Worker approval cannot be resumed. Review it in Inbox.");
   if (existing) throw new WorkerApprovalConflict("A worker was already created from this proposal.");
@@ -366,13 +367,31 @@ export async function createWorkerFromApproval(input: NewAgentInput, approval: P
   return saved;
 }
 
-export function workerApprovalStatuses(read = readFinanceDatabase): Map<string, ApprovalStatus> {
+function readProposalProfile(id: string) {
+  const directory = agentDirectory(id);
+  const { proposalJobId, name } = loadAgent(directory);
+  return proposalJobId && fs.existsSync(stateFile(directory)) ? { proposalJobId, name } : undefined;
+}
+
+const proposalProfiles = agentSummaryIndex(id => ({ value: readProposalProfile(id), expiresAt: Infinity }));
+
+export function workerApprovalStatuses(read = readFinanceDatabase) {
+  const ids = agentIds();
+  return collectWorkerApprovals(read, ids, proposalProfiles(ids, Date.now()));
+}
+
+function collectWorkerApprovals(read: typeof readFinanceDatabase, ids: string[], observedProfile?: typeof readProposalProfile) {
   const statuses = read(db => {
     const result = new Map<string, ApprovalStatus>();
     if (hasApprovals(db)) {
       for (const row of db.prepare<[], CreationRow>("SELECT * FROM worker_approvals").all()) {
         try {
-          result.set(row.jobId, approvalStatus(decode(row)));
+          const creation = decode(row);
+          if (observedProfile && creation.confirmedAt !== null && creation.retiredAt === null) {
+            const { id, name } = creation.request;
+            result.set(row.jobId, observedProfile(id)?.proposalJobId === row.jobId
+              ? { state: "created", id, name } : { state: "needs_review", id });
+          } else result.set(row.jobId, approvalStatus(creation));
         } catch { result.set(row.jobId, { state: "needs_review", id: row.agentId }); }
       }
     }
@@ -385,12 +404,12 @@ export function workerApprovalStatuses(read = readFinanceDatabase): Map<string, 
     }
     return result;
   }) ?? new Map<string, ApprovalStatus>();
-  for (const id of agentIds()) {
+  const profile = observedProfile ?? readProposalProfile;
+  for (const id of ids) {
     if (id === "chief-of-staff") continue;
     try {
-      const directory = agentDirectory(id);
-      const config = loadAgent(directory);
-      if (config.proposalJobId && fs.existsSync(stateFile(directory)) && !statuses.has(config.proposalJobId)) {
+      const config = profile(id);
+      if (config && !statuses.has(config.proposalJobId)) {
         statuses.set(config.proposalJobId, { state: "created", id, name: config.name });
       }
     } catch {}
