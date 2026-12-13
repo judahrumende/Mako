@@ -1,4 +1,5 @@
-import { compareOrderCatalog, type CatalogCurrency, type SupplierContract } from "./catalog-report.js";
+import { compareOrderCatalog } from "./catalog-report.js";
+import { verifySupplierAccuracy, type ReportInput } from "./supplier-accuracy.js";
 
 function decimal(cents: number | null) {
   if (cents === null) return "";
@@ -6,15 +7,9 @@ function decimal(cents: number | null) {
   return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
 }
 
-export function supplierReport(input: {
-  orderId: string; currency: CatalogCurrency; contract?: SupplierContract;
-  before: string; after: string; fingerprint: string; artifact: string;
-}) {
+export function supplierReport(input: ReportInput) {
   const { orderId, currency, contract } = input;
   const result = compareOrderCatalog(input.before, input.after, currency, contract);
-  if (result.fingerprint !== input.fingerprint || result.artifact !== input.artifact) {
-    throw new Error("Review the supplier report. The prices or results no longer match the approved comparison.");
-  }
   const label = currency.toLowerCase();
   const csv = [`sku,old_${label}_unit_price,new_${label}_unit_price,status`];
   const rows = ["SKU | Status | Original | Updated"];
@@ -39,5 +34,6 @@ export function supplierReport(input: {
     `${counts.Changed} changed, ${counts.Added} added, ${counts.Removed} removed, ${result.unchanged.length} unchanged`,
     "Matched by exact SKU. Unit prices only. No purchase quantities were verified.",
   ].join("\n");
-  return { summary, printable: `${summary}\n\n${rows.join("\n")}`, csv: csv.join("\r\n") };
+  const audit = { summary, printable: `${summary}\n\n${rows.join("\n")}`, csv: csv.join("\r\n") };
+  return { audit, accuracy: verifySupplierAccuracy(input, audit) };
 }

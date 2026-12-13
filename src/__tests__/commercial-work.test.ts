@@ -30,6 +30,18 @@ it("checks the original supplier files again when the pilot CLI reopens a saved 
     const open = () => runCommercialPilot(["open", quote, old, current]);
     expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
     expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    const ledger = openPilotLedger();
+    try {
+      const pilot = commercialPilot(ledger);
+      pilot.record("fixture", { kind: "invoice", ref: "fixture-invoice" });
+      pilot.record("fixture", { kind: "payment", ref: "fixture:payment", cents: 29900 });
+      const prepared = runCommercialPilot(["prepare", "fixture"]);
+      expect(prepared).not.toHaveProperty("sources");
+      ledger.prepare("UPDATE pilot_orders SET result=json_set(result,'$.changes',json('[]')) WHERE id='fixture'").run();
+      expect(() => runCommercialPilot(["prepare", "fixture"])).toThrow(/rows/i);
+      expect(() => pilot.record("fixture", { kind: "delivery", ref: "fixture-delivery", fingerprint: prepared.fingerprint })).toThrow(/rows/i);
+      expect(pilot.show("fixture").deliveryReceipt).toBeNull();
+    } finally { ledger.close(); }
     fs.writeFileSync(current, after.replace("12.50", "12.5"));
     expect(open).toThrow(/different terms or inputs/);
     const legacy = { ...terms, id: "legacy" };

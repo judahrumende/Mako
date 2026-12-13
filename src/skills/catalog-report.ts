@@ -47,6 +47,9 @@ function prices(json: string, compareSku: (left: string, right: string) => numbe
   if (entries.length !== [...json.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)].length) {
     throw new Error("Catalog must contain unique SKUs.");
   }
+  if (entries.length !== [...json.matchAll(/:\s*\d+\s*(?=[,}])/g)].length) {
+    throw new Error("Review the source prices. Use integer cents.");
+  }
   const result = new Map<string, number>();
   for (const [sku, cents] of entries.sort(([left], [right]) => compareSku(left, right))) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(sku) ||
@@ -56,13 +59,18 @@ function prices(json: string, compareSku: (left: string, right: string) => numbe
   return result;
 }
 
-export function compareCatalogs(beforeJson: string, afterJson: string, ordering: "legacy" | "stable" = "legacy") {
+export function catalogSources(beforeJson: string, afterJson: string, ordering: "legacy" | "stable" = "legacy") {
   const compareSku = ordering === "stable"
     ? (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0
     : (left: string, right: string) => left.localeCompare(right);
   const before = prices(beforeJson, compareSku);
   const after = prices(afterJson, compareSku);
   const fingerprint = createHash("sha256").update(JSON.stringify([[...before], [...after]])).digest("hex");
+  return { before, after, fingerprint };
+}
+
+export function compareCatalogs(beforeJson: string, afterJson: string, ordering: "legacy" | "stable" = "legacy") {
+  const { before, after, fingerprint } = catalogSources(beforeJson, afterJson, ordering);
   const expected = new Map<string, { beforeCents: number | null; afterCents: number | null }>();
   for (const sku of new Set([...before.keys(), ...after.keys()])) {
     const beforeCents = before.get(sku) ?? null;
@@ -71,6 +79,12 @@ export function compareCatalogs(beforeJson: string, afterJson: string, ordering:
   }
   const unchanged = [...before].filter(([sku, cents]) => after.get(sku) === cents);
   return { fingerprint, expected, unchanged, artifact: JSON.stringify([...expected].map(([sku, change]) => ({ sku, ...change }))) };
+}
+
+export function orderFingerprint(fingerprint: string, currency: CatalogCurrency, contract?: SupplierContract) {
+  if (contract) return createHash("sha256").update(JSON.stringify(["supplier-contract-v2", contract, fingerprint])).digest("hex");
+  if (currency === "USD") return fingerprint;
+  return createHash("sha256").update(JSON.stringify(["supplier-aud-v2", fingerprint])).digest("hex");
 }
 
 export function compareOrderCatalog(before: string, after: string, currency: CatalogCurrency, contract?: SupplierContract) {
@@ -84,10 +98,8 @@ export function compareOrderCatalog(before: string, after: string, currency: Cat
       const count = Object.keys(JSON.parse(value)).length;
       return count < 1 || count > contract.rowLimit;
     })) throw new Error("The normalized input exceeds the agreed row limit.");
-    return { ...result, fingerprint: createHash("sha256").update(JSON.stringify(["supplier-contract-v2", contract, result.fingerprint])).digest("hex") };
   }
-  if (currency === "USD") return result;
-  return { ...result, fingerprint: createHash("sha256").update(JSON.stringify(["supplier-aud-v2", result.fingerprint])).digest("hex") };
+  return { ...result, fingerprint: orderFingerprint(result.fingerprint, currency, contract) };
 }
 
 export function catalogReport(workspace: { read(name: string): string }) {

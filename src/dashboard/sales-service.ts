@@ -262,7 +262,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     id: acceptance.orderId, recipient: lead.email, optedIn: true, amountAud: (acceptance.amountCents / 100).toFixed(2),
     prompt: terms.offer === "audit" ? `Prepare the verified supplier price-change report from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`
       : `Prepare the one prepaid supplier comparison for monitoring month ${terms.period} (UTC) from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`,
-    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract },
+    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract, sourceDigest: files.sourceDigest },
   });
   markSalesInvoiced(acceptance, order);
   return order;

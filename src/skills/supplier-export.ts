@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { compareCatalogs, compareOrderCatalog, type CatalogCurrency, type SupplierContract } from "./catalog-report.js";
+import { checkedChanges } from "./supplier-accuracy.js";
 
 export function supplierFiles(input: Record<string, unknown>) {
   function document(side: "before" | "after", label: string) {
@@ -28,8 +29,14 @@ export function sameSupplierSource(saved: SupplierSource, candidate: SupplierSou
 }
 
 export function compareWorkFiles(input: Record<string, unknown>) {
-  const { before, after, sourceDigest } = supplierFiles(input);
-  return { ...compareSupplierExports(before, after), sourceDigest };
+  const { sources, ...comparison } = comparePilotFiles(input);
+  return comparison;
+}
+
+export function comparePilotFiles(input: Record<string, unknown>) {
+  const files = supplierFiles(input);
+  const sources = normalizedPrices(files.before, files.after);
+  return { ...comparePrices(sources), sourceDigest: files.sourceDigest, sources };
 }
 
 function lines(csv: string, file: string, limit = 1000) {
@@ -91,13 +98,22 @@ function normalizeExport(csv: string, side: "before" | "after", currency: Catalo
   return JSON.stringify(Object.fromEntries(prices));
 }
 
-export function compareSupplierExports(before: string, after: string) {
-  const { fingerprint, expected } = compareCatalogs(normalizeExport(before, "before", "USD"), normalizeExport(after, "after", "USD"), "stable");
+function normalizedPrices(before: string, after: string) {
+  return { before: normalizeExport(before, "before", "USD"), after: normalizeExport(after, "after", "USD") };
+}
+
+function comparePrices(sources: ReturnType<typeof normalizedPrices>) {
+  const { fingerprint, expected, artifact } = compareCatalogs(sources.before, sources.after, "stable");
+  checkedChanges({ ...sources, currency: "USD", fingerprint, artifact }, "stable");
   return {
     fingerprint,
     format: "sku-unit-price-usd-v1",
     changes: [...expected].map(([sku, change]) => ({ sku, ...change })),
   };
+}
+
+export function compareSupplierExports(before: string, after: string) {
+  return comparePrices(normalizedPrices(before, after));
 }
 
 export function compareOrderExports(files: { before: string; after: string }, currency: CatalogCurrency, contract?: SupplierContract) {

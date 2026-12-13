@@ -169,18 +169,27 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
 
 export type ReportEvidence = {
   id: string; recipient: string; amountCents: number; catalogFingerprint: string | null;
-  catalogContract?: string | null; catalogCurrency?: CatalogCurrency;
+  catalogContract?: string | null; catalogCurrency?: CatalogCurrency; catalogSourceDigest?: string | null;
 };
 
 export function requireReportAgreement(agent: string, report: ReportEvidence) {
+  checkReportEvidence(agent, report, true);
+}
+
+export function requireReportSources(agent: string, report: ReportEvidence) {
+  checkReportEvidence(agent, report, false);
+}
+
+function checkReportEvidence(agent: string, report: ReportEvidence, currentTerms: boolean) {
   if (agent !== "chief-of-staff" || !isSalesOrderId(report.id)) return;
   const matches = readSales(db => {
     const order = db.prepare<[string, string], SalesAcceptance>(`SELECT o.* FROM sales_orders o
       JOIN sales_leads l ON l.id=o.leadId WHERE o.orderId=? AND l.email=? AND o.issuedAt IS NOT NULL`)
       .get(report.id, report.recipient);
     if (!order) return false;
-    requireCurrentAgreement(db, order);
+    if (currentTerms) requireCurrentAgreement(db, order);
     return order.inputFingerprint && order.inputFingerprint === report.catalogFingerprint &&
+      !!order.sourceDigest && (!report.catalogSourceDigest || order.sourceDigest === report.catalogSourceDigest) &&
       order.amountCents === report.amountCents && order.currency === report.catalogCurrency &&
       order.contractJson === report.catalogContract;
   });
