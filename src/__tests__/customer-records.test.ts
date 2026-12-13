@@ -13,7 +13,7 @@ import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, approvedSalesOrder, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOfferTerms, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
-import { growthService } from "../commerce/growth-service.js";
+import { growthService, growthWorkerActive } from "../commerce/growth-service.js";
 import { financePosition } from "../finance-position.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
@@ -419,7 +419,7 @@ async function issue(name: string) {
     key: { leadId: lead.id, orderId: order.orderId }, fingerprint: order.inputFingerprint };
 }
 
-it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receives a credit on an accepted report", async billed => {
+async function paidReport(billed: string) {
   const agent = "chief-of-staff";
   withFinance(finance => finance.saveBudget({ seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
   const { key } = await issue("alpha");
@@ -427,13 +427,34 @@ it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receive
   const { invoiceId } = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
   if (billed === "worker") {
     await createConfiguredAgent({ id: billed, name: "Worker", instructions: "Check.", openRouterKey: "fixture" });
-    withFinanceDatabase(db => growthAccounting(db).reserveWorker("job", billed, invoiceId, 200));
+    withFinanceDatabase(db => growthAccounting(db).reserveWorker("job", billed, invoiceId, 150));
   }
   const db = new Database(stateFile(agentDirectory(billed)));
   try {
     db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
       VALUES ('charge',?,'agent_turn','fixture','actual',1000000000,?,'fixture')`).run(new Date().toISOString(), invoiceId);
   } finally { db.close(); }
+  return { reports, key, invoiceId, agent };
+}
+
+it("keeps an exhausted Worker inactive when FX reduces the cost before acceptance", async () => {
+  await paidReport("worker");
+  const cost = (actualCents: number) => growthService({ action: "worker-cost", approved: true, jobId: "job",
+    agentId: "worker", actualCents, evidence: "Worker statement" });
+  const review = (usdRateCents: number) => growthService({ action: "reconcile", approved: true,
+    evidence: "Statement", usdRateCents, cashExpensesCents: 0, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  expect(growthWorkerActive("worker")).toBe(true);
+  cost(150);
+  review(150);
+  expect(growthWorkerActive("worker")).toBe(false);
+  review(140);
+  cost(140);
+  expect(financePosition().expensesCents).toBe(140);
+  expect(growthWorkerActive("worker")).toBe(false);
+});
+
+it.each(["chief-of-staff", "worker"])("preserves unrelated costs when %s receives a credit on an accepted report", async billed => {
+  const { reports, key, invoiceId, agent } = await paidReport(billed);
   await reports.prepareDelivery(key.orderId);
   await reports.recordDelivery(key.orderId, "receipt");
   const acceptance = { action: "accept", id: key.orderId, customerId: "alpha", approved: true,
