@@ -15,6 +15,7 @@ import { finishResearch, finishSourceRead, identifySource, reserveResearch, rese
 import { JobStore, conversationJobKind, conversationJobPrefix } from "../state/jobs.js";
 import { readUsage, spendingTotals } from "../state/provider-usage.js";
 import { work } from "../agent/worker.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { delegationTools } from "../agent/delegation-tools.js";
 import { liveFeed } from "../dashboard/live-feed.js";
 import Database from "better-sqlite3";
@@ -79,14 +80,18 @@ it("hands the unreviewed outcome to the successor once without repeating the ass
   expect(agentConversation("alpha", assignment.workerConversationId!).messages).toMatchObject([{ jobId: assignment.workerJobId }]);
 });
 
-it("runs the reconciled queued Job once under the Worker's reservation, never a Chief's", async () => {
+it.each(["north", chief])("defers the queued Job until %s receives the current handover and reviews the result once", async manager => {
   setUnattended(agentDirectory("alpha"), { dailyLimitNanos: 10_000_000, lifetimeLimitNanos: 20_000_000, maxRequestNanos: 1_000_000 });
   let assignment!: ReturnType<typeof delegateWork>;
   command(chief, (db, scope) => {
     assignment = delegateWork(db, scope, "alpha", "Draft a count.", () => {});
   });
-  teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
   reconcileDelegations();
+  const north = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  if (manager === chief) {
+    reconcileDelegations();
+    teams.transferWorker({ expected: north, managerId: chief });
+  }
   const spent = (agent: string) => withConversationAgent(agent, db => spendingTotals(db, 1_000_000).lifetime);
   const reservations: number[] = [];
   vi.stubGlobal("fetch", async () => {
@@ -95,11 +100,23 @@ it("runs the reconciled queued Job once under the Worker's reservation, never a 
       usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0000014 },
       choices: [{ finish_reason: "stop", message: { content: "Count drafted." } }] });
   });
-  const prompt = withConversationAgent("alpha", db => new JobStore(db).get(assignment.workerJobId)!.prompt);
-  const run = () => work("alpha", false, { kind: "worker-chat", requestId: assignment.workerMessageId, prompt });
-  expect(await run()).toEqual({ state: "succeeded", jobId: assignment.workerJobId });
+  const job = () => withConversationAgent("alpha", db => new JobStore(db).get(assignment.workerJobId)!);
+  expect(await dispatchAgentMessage("alpha")).toBe(false);
+  expect(job()).toMatchObject({ state: "queued", attempts: 0 });
+  expect(reservations).toEqual([]);
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import {reconcileDelegations} from './src/conversations/delegation-service.ts'; reconcileDelegations();`]);
+  expect(await dispatchAgentMessage("alpha")).toBe(true);
+  expect(job()).toMatchObject({ state: "succeeded", attempts: 1 });
   reconcileDelegations();
-  expect(await run()).toMatchObject({ state: "succeeded", jobId: assignment.workerJobId });
+  reconcileDelegations();
+  expect(await dispatchAgentMessage("alpha")).toBeUndefined();
+  expect(await work("alpha", false, { kind: "worker-chat", requestId: assignment.workerMessageId, prompt: job().prompt }))
+    .toMatchObject({ state: "succeeded", jobId: assignment.workerJobId });
+  expect(agentConversation(chief, assignment.originConversationId).workSession?.active).toBe(false);
+  const reviews = [chief, "north"].flatMap(agent => agentConversations(agent).conversations.flatMap(c =>
+    agentConversation(agent, c.id).messages.filter(m => m.delegation?.id === assignment.id).map(message => ({ agent, message }))));
+  expect(reviews).toMatchObject([{ agent: manager, message: { id: assignment.resultMessageId, text: expect.stringContaining("Count drafted.") } }]);
   expect(reservations).toEqual([1_000_000]);
   expect([spent(chief), spent("north"), spent("alpha")]).toEqual([0, 0, 1400]);
   expect(withConversationAgent("alpha", readUsage)).toMatchObject({ calls: 1, unresolved: 0 });
@@ -310,11 +327,11 @@ it("fences queued work and stale commands even if the Worker returns to the orig
     return new Response(null, { status: 403 });
   });
   const result = await work("alpha", false, { kind: "worker-chat", requestId, prompt });
-  expect(result.error).toMatch(/responsibility changed/);
+  expect(result.state).toBe("idle");
   expect(requests).toEqual([]);
   reconcileDelegations();
   const history = agentConversation(chief, conversation);
-  expect(history.workSession?.active).toBe(false);
+  expect(history.workSession?.active).toBe(true);
   expect(history.messages).toHaveLength(1);
 });
 
