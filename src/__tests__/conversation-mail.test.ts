@@ -231,7 +231,8 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
       finance.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
     });
     const email = "customer@example.com";
-    recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: `I accept quote ${salesDraft.id}` });
+    recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: `I accept quote ${salesDraft.id}` },
+      { account: mailbox, threadId: "shared-thread", mode: "all" });
     await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true, contract: fixtureContract, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10", after: "sku,unit_price\nABC,12" });
     const { messages, orderHistory: [issued] } = salesLead(lead.id);

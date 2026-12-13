@@ -275,7 +275,8 @@ it("offers a qualified quote only when a buyer thread permits another draft", as
   expect(() => defaultSalesDraft(other)).toThrow(/existing draft/);
   expect((await capabilities()).contact).toMatchObject({ state: "manual", scope: expect.stringContaining("existing draft") });
 
-  recordSalesReply(first, { id: "reply", from: "first@example.org", text: "Please update the quote.", receivedAt: Date.now() });
+  recordSalesReply(first, { id: "reply", from: "first@example.org", text: "Please update the quote.", receivedAt: Date.now() },
+    { account: mailbox, threadId: "thread", mode: "all" });
   expect((await capabilities()).contact).toMatchObject(ready);
   defaultSalesDraft(first);
   expect(provider).toHaveBeenCalledTimes(1);

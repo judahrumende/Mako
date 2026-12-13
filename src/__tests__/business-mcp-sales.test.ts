@@ -633,6 +633,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).id).toMatch(/^renew-/);
     const renewalQuote = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     expect(renewalQuote.body).toContain("Monitoring (2026-12, UTC)");
+    expect(renewalQuote.subject).toBe("Re: Request a supplier audit");
     expect((await post({ action: "send", id: renewalQuote.id, approved: true })).status).toBe(200);
     await appendReply("<renewal@example.net>", `I accept quote ${renewalQuote.id}`);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
