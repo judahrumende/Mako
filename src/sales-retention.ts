@@ -48,7 +48,10 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 }
 
 const maxLocal = 64;
-const blockBreak = /\r?\n(?=[ \t]*(?:\r?\n|\||#{1,6}[ \t]|[-+*][ \t]|\d+[.)][ \t]|`{3}|~{3}))/;
+const blockStart = /[ \t]*(?:\r?\n|#{1,6}[ \t]|[-+*][ \t]|\d+[.)][ \t]|`{3}|~{3})/;
+const framedRow = /[ \t]*\|.*(?<!\\)\|[ \t]*$/;
+const tableHeader = /[^|\r\n]*\|.*\r?\n[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+(?:\|[ \t]*)?$/;
+const blockBreak = new RegExp(`\\r?\\n(?=${blockStart.source}|${framedRow.source}|${tableHeader.source})`, "m");
 
 function* mailAddresses(content: string) {
   const markers = [...content.matchAll(/[*_`~]+/g)];
