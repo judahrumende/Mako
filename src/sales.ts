@@ -17,7 +17,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { reportDigest, requireInvoiceIdentity } from "./sales-orders.js";
-import { permissionTiming, recordNotice, suppressContact, suppressed, withdrawn } from "./sales-permission.js";
+import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwner, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
@@ -271,27 +271,6 @@ function requireMailAgreement(db: Database.Database, message: Message) {
 
 function lastSentMail(db: Database.Database, leadId: string) {
   return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1").get(leadId);
-}
-
-function threadOwner(db: Database.Database, account: string, threadId: string) {
-  type Evidence = { leadId: string; email: string | null; receivedAt: number | null; sentAt: number | null };
-  const rows = db.prepare<{ account: string; threadId: string }, Evidence>(`
-    SELECT leadId, "from" AS email, MAX(receivedAt) AS receivedAt, NULL AS sentAt FROM sales_inbound
-    WHERE lower(account)=lower(@account) AND threadId=@threadId GROUP BY leadId, "from"
-    UNION ALL
-    SELECT m.leadId, l.email, NULL, MIN(CASE WHEN m.state='sent' THEN m.sentAt END)
-    FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
-    WHERE lower(m.account)=lower(@account) AND m.threadId=@threadId GROUP BY m.leadId
-    ORDER BY receivedAt DESC`).all({ account, threadId });
-  if (!rows.length) return { kind: "unused" } as const;
-  const first = rows[0];
-  if (!first.email) return { kind: "ambiguous" } as const;
-  const key = commercialMailAddressKey(first.email);
-  if (rows.some(row => row.leadId !== first.leadId || !row.email || commercialMailAddressKey(row.email) !== key)) {
-    return { kind: "ambiguous" } as const;
-  }
-  const sent = rows.find(row => row.sentAt !== null);
-  return { kind: "owned", leadId: first.leadId, key, receivedAt: first.receivedAt, sent } as const;
 }
 
 function requireOwnedThread(db: Database.Database, lead: Lead, account: string | null, threadId: string) {
