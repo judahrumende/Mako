@@ -1,4 +1,5 @@
 import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js";
+import { connectivityNotice } from "./workspace-connectivity.js";
 import "./workspace-watchlist.js";
 import "./workspace-live-feed.js";
 import { observeWorking, workingAgents } from "./workspace-activity.js";
@@ -9,6 +10,7 @@ import { executionPresentation } from "./workspace-run-activity.js";
 import { agentAvatar, agentSetupEmpty, el, get, jobPath, link, recordedTime, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";
 
 const setup = document.getElementById("live-setup");
+setup.before(connectivityNotice());
 const layout = document.getElementById("live-layout");
 const list = document.getElementById("working-agents");
 const status = document.getElementById("working-status");

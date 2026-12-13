@@ -1,4 +1,5 @@
 import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
+import { requireOnline } from "../state/connectivity.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -510,6 +511,7 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   const category = pending.kind === "search" ? "research" : "email";
   const reference = randomUUID();
   function checkAuthority() {
+    requireOnline();
     const cost = { usdNanos: mills * 1_000_000 };
     if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
     else requireChiefDispatch("agentMail", cost);

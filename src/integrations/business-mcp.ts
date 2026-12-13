@@ -1,5 +1,6 @@
 import { billingDigest } from "../state/billing-identity.js";
 import { randomUUID } from "node:crypto";
+import { onlineFetch } from "../state/connectivity.js";
 import { MandateError } from "../operating-mandate.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -105,7 +106,7 @@ function projectFailure(saved: Connection, inboxId: string | undefined, rejected
 async function trustedFetch(url: string | URL, init?: RequestInit): Promise<Response> {
   const destination = trustedUrl(String(url));
   const deadline = AbortSignal.timeout(timeout);
-  const response = await fetch(destination, {
+  const response = await onlineFetch(destination, {
     ...init,
     redirect: "error",
     signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,

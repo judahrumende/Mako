@@ -1,4 +1,5 @@
 import http from "node:http";
+import { requireOnline } from "../state/connectivity.js";
 import https from "node:https";
 import dns from "node:dns/promises";
 import { isIPv4 } from "node:net";
@@ -120,9 +121,11 @@ export async function readPublicPage(sourceUrl: string, permittedUrls: readonly 
   while (true) {
     if (visited.has(url.href) || visited.size >= 3) throw new PageAccessError("blocked", "Website redirect limit reached.");
     visited.add(url.href);
+    requireOnline();
     beforeRequest();
     const address = await resolvePublicAddress(url.hostname, signal);
     signal.throwIfAborted();
+    requireOnline();
     beforeRequest();
     const response = await requestPage(url, address, signal);
     if (response.kind === "text") return { excerpt: response.excerpt, accessedUrl: url.href };
