@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { agentDirectory } from "../fleet-paths.js";
+import { agentDirectory, stateFile } from "../local-config.js";
 import { requireChiefDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting, type GrowthCostAllocation } from "../growth-accounting.js";
@@ -11,10 +11,16 @@ import { providerAllocations, providerId, separateExpense } from "../provider-al
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
 import { groupServiceBuyers, queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds } from "../sales.js";
-import { bankPayment } from "../order-operations.js";
+import { bankPayment, deliveryReview } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
+import { createDatabase } from "../state/database.js";
+import { JobStore, type Job } from "../state/jobs.js";
+import { digest } from "../sales-store.js";
 
 const chief = "chief-of-staff";
+const deliveryAction = "Check delivery for ";
+const deliveryKey = (invoiceId: string) => `followup-report-${invoiceId}`;
+const followUpId = (key: string, blocked: boolean) => `sales-${digest(key + (blocked ? "-blocked" : ""))}`;
 
 type Report = { id: string; invoiceId: string; amountCents: number; deliveryReceipt: string | null };
 
@@ -110,6 +116,29 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       outcome.nextUpdateOn && outcome.nextUpdateOn <= today && latestOrder.get(order.leadId) === order.id;
   });
   const corrections = orders.filter(order => order.paid && latestCorrection.get(order.id)?.kind === "correction");
+  const followUps = [
+    ...corrections.map(order => {
+      const correction = latestCorrection.get(order.id);
+      return {
+        key: `followup-support-${order.invoiceId}-${correction?.id}`,
+        action: `Review correction for ${order.invoiceId}`,
+        output: `Draft for Owner review: “Thank you for flagging a possible error in ${order.invoiceId}. Could you confirm the affected SKU and unit so we can compare the approved exports?” No message was sent. Buyer report (unverified): ${correction?.evidence}`,
+      };
+    }),
+    ...orders.filter(order => order.paid && !order.deliveryReceipt).map(order => ({
+      key: deliveryKey(order.invoiceId),
+      action: deliveryAction + order.invoiceId,
+      order,
+    })),
+    ...dueFollowUps.map(order => {
+      const date = latestOutcomes.get(order.id)?.nextUpdateOn;
+      return {
+        key: `followup-reminder-${order.invoiceId}-${date}`,
+        action: `Buyer update for ${order.invoiceId}`,
+        output: `Draft for Owner review: “Here is your requested ${date} reminder about ${order.invoiceId}. Would you like another comparison? We would need two fresh approved exports.” No message was sent. Permission must still be valid at send time.`,
+      };
+    }),
+  ];
   const demand = salesSearchStatus().demandTest;
   const experiments = salesDemandHistory();
   const attribution = new Map(salesDemandAttribution().map(link => [link.orderId, link.experimentId]));
@@ -192,7 +221,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
     growthAvailableCents: capital.growthAvailableCents, reconciled,
     orders, pilots, workers: growthAccounting(db).workerCommitmentHistory(), review: capital.review, catalog: growthPilotCatalog,
-    demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
+    demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length, followUps,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
     providerCosts, toolCost: charges?.expected.get("PROVIDER:TOOLS"), costSources: growthAccounting(db).costSources(), costReferences: [...costReferences],
@@ -306,8 +335,46 @@ export function growthReviewOutput(snapshot = growthSnapshot()) {
   ].join("\n\n");
 }
 
+export function currentDeliveryReview(jobs: JobStore, job: Job) {
+  if (job.trigger !== "followup" || !job.prompt.startsWith(deliveryAction)) return;
+  const invoiceId = job.prompt.slice(deliveryAction.length);
+  const current = deliveryReview(chief, jobs, invoiceId);
+  if (!current) return { jobId: invoiceId, status: "Delivery recorded" };
+  const reviewId = followUpId(deliveryKey(invoiceId), "blocker" in current);
+  const jobId = jobs.get(reviewId)?.id ?? invoiceId;
+  return "blocker" in current ? { jobId, status: current.blocker } :
+    { jobId, status: "Completed", outcome: current.output };
+}
+
+function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"]) {
+  if (!items.length) return false;
+  requireChiefDispatch();
+  const db = createDatabase(stateFile(agentDirectory(chief)));
+  try {
+    return db.raw.transaction(() => {
+      const jobs = new JobStore(db.raw, false);
+      if (jobs.pauseReason() || jobs.reviews().length) return false;
+      for (const item of items) {
+        const result = "order" in item ? deliveryReview(chief, jobs, item.order.invoiceId) : item;
+        if (!result) continue;
+        const id = followUpId(item.key, "blocker" in result);
+        if (jobs.get(id)) continue;
+        if ("blocker" in result) {
+          jobs.enqueueOnce(id, item.action, undefined, "followup");
+          jobs.failBeforeStart(id, result.blocker);
+        } else {
+          jobs.enqueueOnce(id, item.action, result.output, "followup");
+        }
+        return true;
+      }
+      return false;
+    }).immediate();
+  } finally { db.close(); }
+}
+
 export function recordGrowthReview(snapshot = growthSnapshot()) {
-  if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return;
+  const reviewed = reviewCommitment(snapshot.followUps);
+  if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return reviewed;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({
     orders: snapshot.orders,
@@ -315,6 +382,7 @@ export function recordGrowthReview(snapshot = growthSnapshot()) {
     output,
   })).digest("hex");
   queueSalesReview(`growth-${key}`, growthReviewPrompt, output);
+  return reviewed;
 }
 
 export function growthService(payload?: unknown) {

@@ -195,7 +195,7 @@ export class JobStore {
     return this.insert("operator", prompt, dueAt);
   }
 
-  enqueueOnce(id: string, prompt: string, verifiedOutput?: string, trigger: "operator" | "message" = "operator"): string {
+  enqueueOnce(id: string, prompt: string, verifiedOutput?: string, trigger: Trigger = "operator"): string {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (existing) {
@@ -327,6 +327,13 @@ export class JobStore {
       ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
   }
 
+  nextDue(now: number) {
+    return this.db.prepare<[number], Job>(`
+      SELECT ${this.fields} FROM agent_jobs WHERE state='queued' AND due_at <= ?
+      ${this.queuedFilter()}
+      ORDER BY ${dispatchPriority}, due_at, id LIMIT 1`).get(now);
+  }
+
   dispatchDeadlines() {
     return this.db.prepare<[], { priority: number; at: number; id: string }>(`
       SELECT id, priority, at FROM (
@@ -448,10 +455,7 @@ export class JobStore {
     return this.db.transaction((): Job | undefined => {
       if (this.pauseReason() || this.running()) return undefined;
       if (!exactId) this.enqueueSchedules(now);
-      const next = exactId ? this.get(exactId) : this.db.prepare<[number], Job>(`
-        SELECT ${this.fields} FROM agent_jobs WHERE state='queued' AND due_at <= ?
-        ${this.queuedFilter()}
-        ORDER BY ${dispatchPriority}, due_at, id LIMIT 1`).get(now);
+      const next = exactId ? this.get(exactId) : this.nextDue(now);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;

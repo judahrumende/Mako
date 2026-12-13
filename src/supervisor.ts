@@ -11,7 +11,7 @@ import { conversationTurnRelation, outstandingTurn } from "./conversations/conve
 import { agentIds } from "./fleet-paths.js";
 import { connectivity } from "./state/connectivity.js";
 import { growthReviewPrompt } from "./commerce/growth-service.js";
-import { queuedReviewFunding } from "./commerce/objectives.js";
+import { queuedReviewFunding, scheduleChiefReview } from "./commerce/objectives.js";
 import { fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 import { dispatchDelayMs, observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
@@ -70,7 +70,9 @@ const queueIndex = agentSummaryIndex((id, now) => readAgentSnapshot(id, (db, con
   }
   let committed: number | null;
   try { committed = monthlyCommitments(db, now); } catch { committed = null; }
-  return { expiresAt, value: { deadlines, running, executing, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
+  const pendingReview = id === "chief-of-staff" && !paused && !running && monetary?.provider === "openai" && monetary.automatic &&
+    db.prepare("SELECT 1 FROM commercial_objectives WHERE status='active' AND jobId IS NULL AND deadline>? LIMIT 1").get(now);
+  return { expiresAt, value: { deadlines, running, executing, pendingReview, chatAt: chat?.at, chatProvider, required, committed, ceiling, available,
     chatWait: chat ? jobs.fundingWait(chat.expectedJobId) : 0,
     provider: monetary?.automatic ? monetary.provider : null, capped: Boolean(config.unattended) } };
 }));
@@ -105,7 +107,9 @@ export async function dispatchQueue(ids: string[], mode: "dashboard" | "supervis
       deadline = performance.now() + 10;
     }
     try {
-      const row = read(id);
+      let row = read(id);
+      if (row.pendingReview && !offline && !fleetPaused() && !process.env.ARCHIPELAGO_FIXTURE_URL &&
+          scheduleChiefReview()) row = read(id);
       const { deadlines, provider, running, chatAt, chatProvider } = row;
       if (row.executing) executing++;
       committed += row.committed ?? Infinity;

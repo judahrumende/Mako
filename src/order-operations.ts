@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
-import { JobStore, type Job } from "./state/jobs.js";
+import { JobStore, jobResolvedByOwner, type Job } from "./state/jobs.js";
 import { audCents, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, openReportCommitments, readOrderStore, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
@@ -154,6 +154,22 @@ function hasTable(db: Database.Database, name: string) {
 export function reportCommitments(agent: string, before?: string) {
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => openReportCommitments(db, agent, before)) ?? { commitments: [] };
+}
+
+export function deliveryReview(agent: string, jobs: JobStore, invoiceId: string): { output: string } | { blocker: string } | undefined {
+  const file = path.join(agentDirectory(agent), "bank-orders.db");
+  const job = jobs.get(invoiceId);
+  const output = job?.state === "succeeded" && !jobResolvedByOwner(job) ? job.output : null;
+  const blocked = (reason = "The order evidence is unavailable.") =>
+    ({ blocker: `Delivery blocked for ${invoiceId}. ${reason} This review sent no message.` });
+  try {
+    const status = readOrdersDb(file, db => readOrderStore(db, agent).reviewCatalog(invoiceId, output));
+    if (status === "delivered") return;
+    if (status !== "verified") return blocked(status);
+    return { output: `Paid report ${invoiceId} matches the approved comparison. No delivery receipt. Delivery still requires approval and a fresh payment check. This review sent no message.` };
+  } catch (error) {
+    return blocked(error instanceof AgreementReview ? error.message : undefined);
+  }
 }
 
 export function invoiceJobReferences(agent: string) {

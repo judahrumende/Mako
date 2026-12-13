@@ -189,6 +189,23 @@ export function readOrderStore(db: Database.Database, agent: string) {
       requireReportSources(agent, row);
       return pinnedReport(row);
     },
+    reviewCatalog(invoiceId: string, output: Job["output"]) {
+      const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(invoiceId);
+      if (!row || invoiceId !== orderInvoiceId(agent, row.id)) return "The original order could not be verified.";
+      if (row.deliveryReceipt) return "delivered";
+      if (row.jobId !== invoiceId || !output || output !== row.catalogArtifact ||
+          (row.artifact !== null && row.artifact !== output)) return "No successful report matches the approved comparison.";
+      if (!row.catalogBefore || !row.catalogAfter) return "An approved file is missing. Restore both original exports.";
+      requireReportAgreement(agent, row);
+      try {
+        const audit = auditFor(row, output);
+        if (row.deliveryDigest && row.deliveryDigest !== deliveryDigest(row, audit.audit)) return "The reserved report cannot be verified.";
+      } catch {
+        return "The files or results no longer match the approved comparison. Check the original exports.";
+      }
+      const payment = readFinancePayments(finance => paymentProjection(agent, finance)(row));
+      return payment?.state === "paid" ? "verified" : "No active payment could be verified.";
+    },
     deliveredCatalog(input: CatalogExport) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(input.orderId);
       if (!row || row.recipient !== input.recipient || row.catalogFingerprint !== input.inputFingerprint ||

@@ -290,6 +290,8 @@ export async function mountHome(root) {
   const decisions = panel("Owner decisions", allDecisions);
   decisions.node.id = "owner-decisions";
   const recent = panel("Recent results");
+  const chiefWork = panel("Chief’s next action");
+  chiefWork.node.id = "chief-work";
   const host = el("footer", "owner-home-host",
     el("span", "", "Local operation"), meta("You can close this tab. Work can continue while this Mac stays awake and connected."));
   const scope = el("p", "ws-warning owner-home-notice");
@@ -377,6 +379,16 @@ export async function mountHome(root) {
   }
 
   function renderActivity() {
+    const choice = value("chiefWork")?.choice;
+    const unavailable = stale("chiefWork");
+    chiefWork.node.hidden = !choice && !unavailable;
+    chiefWork.heading.textContent = choice?.finished ? "Chief’s last action" : "Chief’s next action";
+    replaceRegion(chiefWork, [
+      unavailable ? meta(choice ? "Showing the last confirmed action. Refresh unavailable." : "Chief’s work unavailable. Checking again automatically.") : null,
+      choice ? stack(label(choice.action), meta(choice.reason), meta(choice.status),
+        choice.outcome ? meta(choice.outcome) : null,
+        choice.jobId ? link("View Job", jobPath("chief-of-staff", choice.jobId)) : null) : null,
+    ]);
     const fleet = value("fleet");
     const overview = value("overview");
     const oldOverview = overviewStale();
@@ -553,6 +565,7 @@ export async function mountHome(root) {
     try {
       const reads = [
         update("fleet", () => get("/api/agents")),
+        update("chiefWork", () => get("/api/chief-work")),
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
         readPause(),
@@ -563,7 +576,7 @@ export async function mountHome(root) {
       }
       await Promise.all(reads);
       render();
-      if (!dashboard.isConnected) root.append(scope, setup, financialOverview, dashboard, host);
+      if (!dashboard.isConnected) root.append(scope, setup, chiefWork.node, financialOverview, dashboard, host);
     } finally {
       refreshing = false;
     }
