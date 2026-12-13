@@ -255,7 +255,7 @@ it("honours a buyer withdrawal beyond the stored preview even on another thread"
   expect(salesLeads()[0].stage).toBe("declined");
 });
 
-it("checks older threads for the buyer before dispatch, even outside the poll window and rotation", async () => {
+async function twoSentThreads() {
   const first = await draft();
   receipt = {};
   await salesService({ action: "send", id: first.id, approved: true });
@@ -274,6 +274,43 @@ it("checks older threads for the buyer before dispatch, even outside the poll wi
   finishSalesMail(second.id, { id: "newer", threadId: "current" });
   sent.push({ ...sent[0], message_id: "newer", thread_id: "current", text: second.body,
     labels: ["sent", `${second.id}@archipelago.local`] });
+  return { first, followUp };
+}
+
+it("keeps the latest request on the current thread after a newer unrelated reply and restart", async () => {
+  const { first } = await twoSentThreads();
+  const id = first.leadId;
+  const requestedAt = Date.now() + 1000;
+  vi.setSystemTime(requestedAt + 1000);
+  const request = { ...enquiry, thread_id: "current", message_id: "request", timestamp: new Date(requestedAt).toISOString() };
+  received.push({ ...request, message_id: "earlier" }, request,
+    { ...enquiry, message_id: "other", extracted_text: "Thanks", timestamp: new Date().toISOString() });
+  await check();
+  await check();
+  expect(salesLeads()[0].replies.map(reply => reply.id)).toEqual(["second", "earlier", "request", "other"]);
+  await salesService({ action: "qualify", id, email: buyer, sender: email, approved: true,
+    requestedAt, consent: "Buyer requested a new quote." });
+  await salesService({ action: "draft", id });
+  const next = salesLeads()[0].messages.at(-1)!;
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { salesLeads } from "./src/sales.ts";
+    process.stdout.write(JSON.stringify(salesLeads()[0].messages.at(-1)));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toMatchObject({ id: next.id, state: "draft", replyId: "request" });
+  const send = () => salesService({ action: "send", id: next.id, approved: true });
+  await expect(salesService({ action: "send", id: next.id })).rejects.toThrow(/Approve/);
+  thread = received.filter(item => item !== request);
+  await expect(send()).rejects.toThrow(/verified/);
+  expect(sent).toHaveLength(2);
+  thread = received;
+  await expect(send()).resolves.toMatchObject({ threadId: "current" });
+  await expect(send()).rejects.toThrow();
+  expect(sent).toHaveLength(3);
+  expect(sent[2]).toMatchObject({ thread_id: "current", to: [buyer], text: next.body });
+});
+
+it("checks older threads for the buyer before dispatch, even outside the poll window and rotation", async () => {
+  const { first, followUp } = await twoSentThreads();
   const next = await followUp("third", "current");
   thread = [{ ...enquiry, thread_id: "current", message_id: "third", timestamp: new Date().toISOString() }];
   sent[0].labels = ["sent", `${first.id}@archipelago.local`, "complained"];
