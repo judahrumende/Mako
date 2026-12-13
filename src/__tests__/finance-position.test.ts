@@ -62,6 +62,34 @@ async function position() {
 const policy = { seedCents: 10000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 };
 const agent = "chief-of-staff";
 
+it("separates order contribution from all-time Profit through replay, restart and reversal", async () => {
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    finance.confirm({ reference: "AP1", agent, statementId: "private-transfer", amountCents: 5000, receivedAt: Date.now() });
+    growthAccounting(db).accept({ reference: "AP1", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Buyer confirmed", acceptedAt: Date.now(), deliveryCostCents: 600, gstCents: 400 });
+  });
+  const review = { action: "reconcile", approved: true, evidence: "Statement",
+    cashExpensesCents: 1300, laborCents: 500, holdsCents: 100, otherCommitmentsCents: 300 };
+  growthService(review);
+  expect((await position()).results).toMatchObject({ profitCents: null, orders: [{ contributionCents: null }] });
+  const allocate = (target: string, sourceId: string, amountCents: number, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, target, sourceId, amountCents, category, evidence: "Receipt" });
+  allocate("AP1", "delivery", 600);
+  allocate("AP1", "delivery", 600);
+  expect(() => allocate("shared", "delivery", 600)).toThrow(/different allocation/);
+  allocate("AP1", "time", 500, "labor");
+  allocate("acquisition:AP1", "ads", 300);
+  allocate("shared", "subscription", 400);
+  await stopDashboard();
+  await startDashboard();
+  expect((await position()).results).toMatchObject({ profitCents: 2800, sharedCents: 400,
+    orders: [{ reference: "AP1", contributionCents: 3200, acquisitionCents: 300, deliveryCents: 600, laborCents: 500 }] });
+  withFinance(finance => finance.reverse("AP1", agent, "Refund sent"));
+  expect((await position()).results).toMatchObject({ profitCents: -1800,
+    orders: [{ accepted: false, refundsCents: 5000, contributionCents: -1400 }] });
+});
+
 it("traces a card deposit and partial refund without counting the settlement or fees twice", async () => {
   withFinance(finance => {
     finance.saveBudget(policy);
@@ -77,6 +105,7 @@ it("traces a card deposit and partial refund without counting the settlement or 
   expect(await position()).toMatchObject({
     grossReceiptsCents: 5000, reversalsCents: 1000, feesCents: 150, receiptsCents: 3850,
     cashCents: 13850, restrictedCents: 4000, availableCents: 8850,
+    results: { profitCents: null, orders: [{ refundsCents: 1000, feesCents: 150, contributionCents: null, accepted: false }] },
   });
 });
 
@@ -106,7 +135,7 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
-  expect(await position()).toMatchObject({ status: "review", availableCents: null });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null, results: { profitCents: null } });
   growthService({ ...review, usdRateCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
@@ -119,8 +148,12 @@ it("requires current converted provider costs and never adds the same expense tw
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
+  growthService({ action: "allocate-cost", target: "shared", sourceId: "PROVIDER:chief-of-staff:charge",
+    category: "cash", amountCents: 150, evidence: "Converted charge", approved: true });
+  expect((await position()).results).toMatchObject({ profitCents: -300, orders: [], sharedCents: 150 });
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   recordCharge("worker", 1_000_000_000);
+  expect((await position()).results.profitCents).toBeNull();
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8700 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });

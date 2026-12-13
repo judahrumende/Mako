@@ -276,6 +276,7 @@ export async function mountHome(root) {
   const headline = el("dl", "owner-home-metrics");
   const receipts = el("span");
   const purchases = el("span");
+  const profit = el("span");
   const modelCostsValue = el("span");
   const period = el("select", "", new Option("Last 7 days", "7"), new Option("Last 30 days", "30"));
   const trend = panel("Confirmed receipt trend", el("label", "owner-home-period", el("span", "", "Period"), period));
@@ -348,6 +349,7 @@ export async function mountHome(root) {
   }
 
   function renderFinance() {
+    const results = stale("position") ? null : value("position")?.results;
     const fleet = value("fleet");
     const growth = value("growth");
     const finances = fleet?.finances;
@@ -360,12 +362,16 @@ export async function mountHome(root) {
     headline.replaceChildren(metric("Confirmed receipts", audNumber(finances?.grossCents, receipts, stale("fleet")), receiptNote),
       metric("Paid purchases", audNumber(finances?.spentCents, purchases, stale("fleet")), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
       metric("Model costs", modelCostsValue, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : model.note),
-      metric("Profit", "Unavailable", "Complete reconciled profit is not recorded."));
+      metric("Profit", audNumber(results?.profitCents ?? null, profit),
+        results?.issues[0] ?? (results ? "All time · after shared costs" : "Check reconciliation in Finance.")));
     const reconciled = growth?.reconciled === true && !stale("growth");
     costs.replaceChildren(
       metric("Merchant processing fees", money(growth?.cardFeesCents), stale("growth") ? "Last recorded AUD total" : "AUD · recorded fees"),
       metric("Additional cash expenses", reconciled ? money(growth.review?.cashExpensesCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current expense reconciliation required"),
-      metric("Economic labor", reconciled ? money(growth.review?.laborCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current economic cost reconciliation required"));
+      metric("Economic labor", reconciled ? money(growth.review?.laborCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current economic cost reconciliation required"),
+      ...(results?.orders ?? []).slice(-3).reverse().map(order =>
+        metric(`Order contribution · ${order.reference}`, audNumber(order.contributionCents),
+          order.missing[0] ?? (order.accepted ? "Before shared costs" : "No active accepted sale"))));
   }
 
   function renderActivity() {
@@ -433,7 +439,7 @@ export async function mountHome(root) {
       !decisionsPartial && summary?.review > attention.length ? meta(`${summary.review} recorded reviews in total. Showing available review links.`) : null]);
     const hasRecords = active.length || results.length || attention.length || overview?.summary?.scheduled ||
       fleet?.finances?.grossCents || fleet?.finances?.spentCents || fleet?.finances?.paidCount ||
-      growth?.orders?.length || growth?.providerCosts?.length || growth?.cardFeesCents;
+      growth?.orders?.length || growth?.providerCosts?.length || growth?.cardFeesCents || value("position")?.results;
     const onlySetup = confirmedEmptyFleet() && !decisionsPartial && !hasRecords;
     financialOverview.hidden = dashboard.hidden = onlySetup;
     scope.hidden = !["fleet", "overview", "purchases", "growth", "readiness"].some(stale) && !partial && !fleetPartial;
@@ -550,7 +556,7 @@ export async function mountHome(root) {
         readPause(),
       ];
       if (chartUnavailable || Date.now() - lastFinanceRead >= financeInterval) {
-        reads.push(update("growth", () => get("/api/growth")), refreshTrend());
+        reads.push(update("growth", () => get("/api/growth")), update("position", () => get("/api/finance-position")), refreshTrend());
         lastFinanceRead = Date.now();
       }
       await Promise.all(reads);

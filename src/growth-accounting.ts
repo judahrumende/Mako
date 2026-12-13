@@ -28,6 +28,7 @@ export type GrowthReconciliation = {
 export type GrowthCostAllocation = {
   sourceId: string; target: string; category: "cash" | "labor"; amountCents: number; evidence: string;
 };
+type CostAssignment = Pick<GrowthCostAllocation, "sourceId" | "target" | "evidence">;
 
 type WorkerCommitment = {
   jobId: string; agentId: string; reference: string; amountCents: number;
@@ -101,6 +102,9 @@ export function growthAccounting(db: Database.Database) {
       category TEXT NOT NULL CHECK(category IN ('cash','labor')),
       amountCents INTEGER NOT NULL CHECK(amountCents >= 0), evidence TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS growth_cost_assignments (
+      sourceId TEXT PRIMARY KEY, target TEXT NOT NULL, evidence TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS growth_sale_tax (
       reference TEXT PRIMARY KEY, gstCents INTEGER NOT NULL CHECK(gstCents >= 0), evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'
     );
@@ -126,7 +130,20 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
     FROM growth_reconciliation WHERE id=1`)).get();
   const allocations = () => growthWorkerCommitments(db);
+  const acceptanceHistory = () => db.prepare<[], GrowthAcceptance>(sql(
+    "SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances")).all();
   const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
+  function costSources() {
+    const links = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='growth_cost_assignments'").get()
+      ? db.prepare<[], CostAssignment>("SELECT * FROM growth_cost_assignments").all() : [];
+    const targets = new Map(links.map(row => [row.sourceId, row.target]));
+    return db.prepare<[], { sourceId: string; amountCents: number; category: GrowthCostAllocation["category"] }>(`
+      SELECT 'purchase:' || id AS sourceId, actualCents AS amountCents, 'cash' AS category
+        FROM purchase_requests WHERE status='paid'
+      UNION ALL
+      SELECT 'experiment:' || sourceId,amountCents,category FROM growth_cost_allocations WHERE target LIKE 'test:%'
+      ORDER BY sourceId`).all().map(row => ({ ...row, target: targets.get(row.sourceId) ?? null }));
+  }
   function capital(policy: {
     seedCents: number; reserveCents: number; reinvestPercent: number;
     revenueCents: number; committedCents: number; spentCents: number; availableCents: number;
@@ -182,7 +199,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax,
     };
   }
-  return { capital, accepted, reconciliation, allocations, costAllocations };
+  return { capital, accepted, acceptanceHistory, reconciliation, allocations, costAllocations, costSources };
 }
 
 function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof growthAccountingReads>) {
@@ -194,7 +211,6 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       UNION ALL
       SELECT jobId,agentId,reference,amountCents,0,NULL,releasedAt,releasedAt FROM growth_worker_releases
       ORDER BY agentId,jobId`).all(),
-    acceptanceHistory: () => db.prepare<[], GrowthAcceptance>("SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances").all(),
     resolveTax(reference: string, gstCents: number, evidence: string) {
       const sale = db.prepare<[string, string], { amountCents: number }>(`
         SELECT r.amountCents FROM growth_acceptances a JOIN bank_receipts r USING(reference) WHERE a.reference=?
@@ -204,6 +220,12 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       if (db.prepare<[string], { gstCents: number }>("SELECT gstCents FROM growth_sale_tax WHERE reference=?").get(reference)?.gstCents !== gstCents) {
         throw new Error("This accepted invoice already has a different GST treatment.");
       }
+    },
+    assignCost(record: CostAssignment) {
+      if (!reads.costSources().some(row => row.sourceId === record.sourceId)) throw new Error("Choose a paid purchase or acquisition expense.");
+      db.prepare("INSERT INTO growth_cost_assignments VALUES (@sourceId,@target,@evidence) ON CONFLICT DO NOTHING").run(record);
+      const existing = db.prepare<[string], CostAssignment>("SELECT * FROM growth_cost_assignments WHERE sourceId=?").get(record.sourceId);
+      if (existing?.target !== record.target || existing.evidence !== record.evidence) throw new Error("This cost already has a different assignment.");
     },
     allocateCost(record: GrowthCostAllocation) {
       const review = reconciliation();

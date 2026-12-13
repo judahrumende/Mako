@@ -1,6 +1,7 @@
 import { financeOverview, readFinanceDatabase } from "./manual-finance.js";
 import { growthAccountingReads } from "./growth-accounting.js";
 import { checkedFinancePostings } from "./finance-history.js";
+import { financeResults } from "./finance-results.js";
 import { growthCostSources, netToolNanos } from "./growth-cost-sources.js";
 
 const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: null } as const;
@@ -23,13 +24,15 @@ export function financePosition() {
   const withoutBudget = () => ({ ...unconfigured, providerExpenses: providerExpenses(source, null) });
   return readFinanceDatabase(db => {
     const now = Date.now();
-    const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(source, now);
+    const accounting = growthAccountingReads(db);
+    const { budget, capital } = financeOverview(db, accounting).cashCapital(source, now);
     if (!budget.configured) return withoutBudget();
     let depositsCents = 0;
     let withdrawalsCents = 0;
     let grossReceiptsCents = 0;
     let reversalsCents = 0;
-    for (const event of checkedFinancePostings(db, now)) {
+    const postings = checkedFinancePostings(db, now);
+    for (const event of postings) {
       if (event.type === "deposit") depositsCents += event.amountCents;
       if (event.type === "withdrawal") withdrawalsCents -= event.amountCents;
       if (event.type === "payment") grossReceiptsCents += event.amountCents;
@@ -41,6 +44,7 @@ export function financePosition() {
       throw new Error("Settlement and bank records disagree.");
     }
     const recorded = {
+      results: financeResults(accounting, capital, postings, budget.spentCents, now),
       providerExpenses: providerExpenses(source, capital.reconciled ? capital.review?.usdRateCents ?? null : null),
       currency: "AUD", openingCents: budget.seedCents - depositsCents + withdrawalsCents,
       depositsCents, withdrawalsCents, capitalCents: budget.seedCents,

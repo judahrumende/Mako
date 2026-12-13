@@ -63,6 +63,7 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
   const unallocatedCash = Math.max(0, (capital.review?.cashExpensesCents ?? 0) - attributedCash);
   const unallocatedLabor = Math.max(0, (capital.review?.laborCents ?? 0) - attributedLabor);
   const historicalAcceptance = new Map(growthAccounting(db).acceptanceHistory().map(sale => [sale.reference, sale]));
+  const costReferences = new Set([...orders.map(order => order.invoiceId), ...historicalAcceptance.keys()]);
   const costs = new Map(orders.map(order => {
     const allocations = costAllocations.filter(row => row.target === order.invoiceId);
     const worker = capital.workers.find(row => row.reference === order.invoiceId);
@@ -80,16 +81,17 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
   const policyInput = {
     ...capital, sales: economicSales, configured: budget.configured, paidPreorderCustomers,
     fundedOrders: orders.filter(order => order.paid && !order.deliveryReceipt).length,
-    economicCostsComplete: capital.reconciled && unallocatedCash === 0 && unallocatedLabor === 0,
+    economicCostsComplete: capital.reconciled && unallocatedCash === 0 && unallocatedLabor === 0 &&
+      !costAllocations.some(row => row.amountCents && (row.target === "shared" || row.target.startsWith("acquisition:"))),
   };
   return { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs,
-    costAllocations, unallocatedCash, unallocatedLabor };
+    costAllocations, costReferences, unallocatedCash, unallocatedLabor };
 }
 
 function inspectGrowth(db: Database.Database, finance: Finance) {
   const now = Date.now();
   const { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs,
-    costAllocations, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
+    costAllocations, costReferences, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
   const heldCardReferences = finance.orderReversals(chief, now);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
   const adjusted = new Map<string, number>();
@@ -197,7 +199,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
-    providerCosts,
+    providerCosts, costSources: growthAccounting(db).costSources(), costReferences: [...costReferences],
     unallocatedPurchases: budget.spentCents, missingTax: capital.missingTax };
 }
 
@@ -373,15 +375,27 @@ export function growthService(payload?: unknown) {
         reconciledAt: Date.now(), sourceFingerprint,
         usdRateCents: input.usdRateCents === null || input.usdRateCents === undefined ? null : cents(input.usdRateCents),
       });
-    } else if (input.action === "allocate-cost") {
-      const { capital, orders, source } = growthAuthorityFacts(db, finance, now);
+    } else if (input.action === "allocate-cost" || input.action === "assign-cost") {
+      const { capital, orders, source, costReferences } = growthAuthorityFacts(db, finance, now);
       if (!capital.reconciled) throw new Error("Reconcile verified costs before allocating them.");
+      const target = salesText(input.target, "order invoice or experiment reference", 128);
+      const invoice = target.replace(/^acquisition:/, "");
+      if (target !== "shared" && !costReferences.has(invoice) &&
+          (input.action === "assign-cost" || !salesDemandHistory().some(test => `test:${test.id}` === target))) {
+        throw new Error("Choose an existing order or experiment.");
+      }
+      if (input.action === "assign-cost") {
+        const sourceId = salesText(input.sourceId, "existing expense", 160);
+        if (sourceId.startsWith("experiment:") && target !== "shared" && !target.startsWith("acquisition:")) {
+          throw new Error("Assign a demand test to acquisition or shared costs.");
+        }
+        accounting.assignCost({ sourceId, target, evidence: salesText(input.evidence, "verified attribution", 1000) });
+        return null;
+      }
       const category = input.category;
       if (category !== "cash" && category !== "labor") throw new Error("Choose cash expense or economic labor.");
-      const target = salesText(input.target, "order invoice or experiment reference", 100);
-      if (!orders.some(order => order.invoiceId === target) &&
-          !salesDemandHistory().some(test => `test:${test.id}` === target)) throw new Error("Choose an existing order or experiment.");
       const sourceId = salesText(input.sourceId, "unique expense or time source ID", 128).toUpperCase();
+      if (/^(PURCHASE|EXPERIMENT):/.test(sourceId)) throw new Error("Assign the existing cost instead.");
       if (sourceId.startsWith("PROVIDER:")) {
         const charge = source?.usage.flatMap(agent => agent.charges.filter(charge =>
           `PROVIDER:${agent.agent}:${charge.attemptId}`.toUpperCase() === sourceId)).at(0);
@@ -393,7 +407,7 @@ export function growthService(payload?: unknown) {
         }
       }
       accounting.allocateCost({ sourceId, target, category,
-        amountCents: cents(input.amountCents), evidence: salesText(input.evidence, "verified cost evidence", 1000) });
+        amountCents: cents(input.amountCents, 0), evidence: salesText(input.evidence, "verified cost evidence", 1000) });
     } else if (input.action === "worker-cost" || input.action === "close-worker") {
       const worker = accounting.allocations().find(row => row.jobId === input.jobId && row.agentId === input.agentId);
       if (!worker) throw new Error("This request does not match the current Worker allocation. Reload Finance before updating costs.");
