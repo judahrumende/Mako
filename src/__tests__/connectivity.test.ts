@@ -121,6 +121,44 @@ it("invalidates a notification if the network drops during revalidation", async 
   expect((await app.resume(outage)).status).toBe(409);
 });
 
+it("reports the network blocker for online capabilities but not local settlement", async () => {
+  const network = fixture();
+  const app = await network.start();
+  const read = async () => (await (await fetch(`${app.origin}/api/workspace-readiness`)).json()).capabilities;
+  const offline = await read();
+  const blocker = expect.objectContaining({ source: "Connectivity", href: "/workspace" });
+  for (const key of ["research", "contact", "delivery"]) expect(offline[key].checks).toContainEqual(blocker);
+  expect(offline.settlement.checks).not.toContainEqual(blocker);
+  network.change(true);
+  expect((await read()).research.checks).toContainEqual(expect.objectContaining({ reason: "Waiting for Continue." }));
+});
+
+it("preserves an interrupted provider charge and the agent review after a restart", async () => {
+  const network = fixture();
+  network.change(true);
+  await network.start();
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft", openRouterKey: "fixture" });
+  const db = createDatabase(stateFile(agentDirectory("alpha")));
+  const jobId = new JobStore(db.raw).enqueue("Draft a brief");
+  db.close();
+  let attempts = 0;
+  vi.stubGlobal("fetch", async () => {
+    attempts++;
+    network.change(false);
+    throw new Error("Connection lost during generation");
+  });
+  expect(await work("alpha")).toMatchObject({ jobId, state: "needs_review" });
+  vi.unstubAllGlobals();
+  await close();
+  network.change(true);
+  const app = await network.start();
+  const response = await app.resume((await app.status()).outage);
+  expect(await response.json()).toMatchObject({ review: { pendingJobs: 1, pausedAgents: 1 } });
+  vi.stubGlobal("fetch", async () => { attempts++; return new Response(null, { status: 503 }); });
+  expect((await work("alpha")).state).toBe("idle");
+  expect(attempts).toBe(1);
+});
+
 it("rechecks the latest mandate and available money, not the amounts at disconnection", async () => {
   const network = fixture();
   const app = await network.start();

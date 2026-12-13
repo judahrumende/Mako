@@ -5,39 +5,36 @@ import type { Network } from "../network-path.js";
 import { connectivity, continueOnline, observePath, onCurrentHost } from "../state/connectivity.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { activeMandate } from "../operating-mandate.js";
+import { activeMandate, remainingFleetUsdNanos } from "../operating-mandate.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { JobStore } from "../state/jobs.js";
 import { usageToReview } from "../state/provider-usage.js";
-import { monthlyCommitments } from "../state/provider-commitments.js";
-import { readFinanceOverview } from "../manual-finance.js";
+import { readOperatingFunds } from "../manual-finance.js";
 import { readSales } from "../sales-store.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { connectionHealth } from "./connection-health.js";
 import { pendingOrdinaryMail } from "../state/ordinary-mail.js";
 
 function review() {
+  const now = Date.now();
   const mandate = activeMandate();
-  const { budget } = readFinanceOverview(null);
-  const tools = businessSalesStatus();
+  const funds = readOperatingFunds(mandate?.terms, now);
+  const tools = businessSalesStatus(now);
   const pendingMail = pendingOrdinaryMail() + (readSales(db => db.prepare<[], number>(
     "SELECT count(*) FROM sales_messages WHERE state IN ('sending','unconfirmed')").pluck().get()) ?? 0);
   let pendingJobs = 0;
   let pausedAgents = 0;
-  let committed = Math.max(tools.reservedMills, tools.reportedMills) * 1_000_000;
-  const now = Date.now();
   for (const id of agentIds()) readAgentSnapshot(id, db => {
     const jobs = new JobStore(db, false);
     if (jobs.pauseReason()) pausedAgents++;
     if (jobs.running()?.effectStarted || jobs.reviews().length || usageToReview(db).length) pendingJobs++;
-    if (mandate) committed += monthlyCommitments(db, now);
   });
-  const extraReserve = Math.max(0, (mandate?.terms.reserveAudCents ?? 0) - budget.reserveCents);
   return {
-    paused: fleetPaused(), pausedAgents, pendingMail, pendingJobs, pendingTools: !!tools.pending,
+    paused: fleetPaused(), pausedAgents, pendingMail, pendingJobs,
+    pendingTools: !!tools.pending || tools.unreportedReadCalls > 0 || tools.unreportedCalls > 0,
     mandateRevision: mandate?.revision ?? null,
-    availableCents: budget.configured ? Math.max(0, budget.availableCents - extraReserve) : null,
-    remainingUsdNanos: mandate ? Math.max(0, mandate.terms.monthlyUsdCents * 10_000_000 - committed) : null,
+    availableCents: funds.configured ? funds.availableAudCents : null,
+    remainingUsdNanos: mandate ? remainingFleetUsdNanos(mandate.terms, tools, now) : null,
     verifiedRoutes: Object.values(connectionHealth()).filter(route => route.state === "verified").map(route => route.id),
   };
 }
