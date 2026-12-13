@@ -316,7 +316,10 @@ export class JobStore {
 
   next(includeConversations = true): Job | undefined {
     const filter = includeConversations ? "" : `AND id NOT LIKE '${chiefChatJobPrefix}%' AND id NOT LIKE '${workerChatJobPrefix}%'`;
-    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
+    const objectives = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'commercial_objectives'").get()
+      ? "AND NOT EXISTS (SELECT 1 FROM commercial_objectives WHERE jobId = agent_jobs.id AND status = 'paused')" : "";
+    return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'queued' ${filter} ${objectives}
+      ORDER BY due_at, id LIMIT 1`).get() as Job | undefined;
   }
 
   running(): Job | undefined {
