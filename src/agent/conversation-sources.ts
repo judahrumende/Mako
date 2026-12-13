@@ -1,4 +1,5 @@
 import { readPublicPage, PageAccessError } from "../integrations/public-page.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { citeSource, finishSourceRead, researchAllowance, reserveSourceRead } from "../state/conversation-research.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
@@ -42,10 +43,12 @@ async function sourceRead(scope: FileWorkScope, id: string | null, beforeRequest
   try {
     page = await readPublicPage(reservation.source.url, reservation.permittedUrls, () => {
       if (!researchAllowance().enabled) throw new PageAccessError("blocked", "Ordinary research authorization was removed.");
+      requireMandate("research");
       try { beforeRequest(); } catch (error) { interrupted = true; throw error; }
     });
   } catch (error) {
-    const outcome = error instanceof PageAccessError ? { status: error.status, detail: error.message }
+    const outcome = error instanceof MandateError ? { status: "blocked" as const, detail: error.message }
+      : error instanceof PageAccessError ? { status: error.status, detail: error.message }
       : { status: "failed" as const, detail: interrupted ? "Work stopped before access could finish." : "Website access could not be confirmed." };
     finishSourceRead(reservation.id, outcome);
     if (interrupted) throw error;

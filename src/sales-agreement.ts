@@ -17,6 +17,10 @@ export function offeredAgreement(terms: OfferTerms, currency: CatalogCurrency, v
   return { text: `Terms revision ${revision}\n${text}`, revision, scope, amountCents: offer.amountCents };
 }
 
+export function renewalBody(orderId: string, id: string, expiresOn: string, text: string) {
+  return `These terms apply only to existing order ${orderId}. The original files, scope and price stay the same. There is no new charge.\n\nQuote valid until ${expiresOn} (UTC). To agree, reply with only this line:\nI accept quote ${id}\n\n${text}`;
+}
+
 function evidence(quote: Message, reply: Reply) {
   return digest(JSON.stringify([reply.leadId, quote.id, quote.subject, quote.body, quote.providerId, quote.sentAt,
     reply.id, reply.from, reply.text, reply.receivedAt]));
@@ -114,7 +118,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
       const id = `renew-${digest(JSON.stringify([orderId, terms.revision, latest?.id]))}`;
       const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
       const subject = `Updated terms for order ${orderId}`;
-      const body = `These terms apply only to existing order ${orderId}. The original files, scope and price stay the same. There is no new charge.\n\nQuote valid until ${expiresOn} (UTC). To agree, reply with only this line:\nI accept quote ${id}\n\n${terms.text}`;
+      const body = renewalBody(orderId, id, expiresOn, terms.text);
       db.prepare(`INSERT INTO sales_messages (id,leadId,orderId,subject,body,state,createdAt,kind,quoteCurrency,quoteVersion,quoteExpiresAt)
         VALUES (?,?,?,?,?,'draft',?,'quote',?,?,?)`).run(id, leadId, orderId, subject, body, Date.now(), order.currency, order.version, Date.parse(expiresOn) + 86_400_000 - 1);
       return { id, subject, body };

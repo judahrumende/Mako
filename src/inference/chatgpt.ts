@@ -3,7 +3,7 @@ import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus, textEvidence } from "./chatgpt-session.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
@@ -13,6 +13,7 @@ export class PrimaryUnavailable extends ProviderUnavailable {}
 const inputNanos = 125;
 const outputNanos = 500;
 const minimumPaidOutputTokens = 16;
+const minimumReservationNanos = inputNanos + minimumPaidOutputTokens * outputNanos;
 
 function workerStopped(worker: AbortSignal | undefined, request: AbortSignal) {
   return worker?.aborted && request.reason === worker.reason;
@@ -113,7 +114,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       priceBasis: "Luna Standard, conservative cache-write input rate",
       requestCeilingNanos: paid.maxRequestNanos,
       remainingAllowanceNanos: remainingMonthlyAllowance(db, paid),
-      minimumReservationNanos: inputNanos + minimumPaidOutputTokens * outputNanos,
+      minimumReservationNanos,
       reservation: "token-count",
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
@@ -138,6 +139,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const headers = { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" };
       let estimatedInput = inputBytes;
       if (paid) {
+        requireModelAuthority("openai", minimumReservationNanos);
         // The token-count endpoint measures the same input and tools before
         // generation. It does not run a model completion.
         const timeout = AbortSignal.timeout(15_000);
@@ -168,6 +170,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {
+        options.beforeDispatch?.();
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
         if (jobBudget && latest) {
@@ -181,6 +184,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         }
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
+          requireModelAuthority("openai", reserved);
           try {
             checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {

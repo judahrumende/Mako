@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
+import { requireMandate } from "../operating-mandate.js";
 import { audCents, withFinance } from "../manual-finance.js";
 import { salesInvoiceDraft } from "../sales-orders.js";
 import { withFleetLock } from "../dispatch-lock.js";
@@ -354,6 +355,7 @@ export async function createLinkedCheckout(order: LinkedOrder, draftId: string, 
   const db = privateDatabase();
   try {
     const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+      requireMandate({ auditCents: order.amountCents });
       if (salesInvoiceDraft(draftId).orderId !== order.id) throw new Error("Review the matching invoice in Sales.");
       const prior = withFinance(finance => finance.cardRoute(order.invoiceId));
       if (prior) {

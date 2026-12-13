@@ -4,6 +4,7 @@ import type { ReportOrder } from "./orders.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
+import { requireMandate } from "./operating-mandate.js";
 import { withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
   withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
@@ -45,6 +46,7 @@ export function approvedSalesOrder(input: {
       requireCurrentAgreement(db, existing);
       return { lead, acceptance: existing };
     }
+    requireMandate({ auditCents: offer.amountCents });
     if (terms.period !== null && terms.period !== new Date().toISOString().slice(0, 7)) {
       throw new Error("Issue the monitoring comparison in its agreed UTC calendar month.");
     }

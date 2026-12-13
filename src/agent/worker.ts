@@ -5,6 +5,7 @@ import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLeas
 import { createDatabase } from "../state/database.js";
 import { JobStore, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { type ChiefModelSelection } from "../inference/chief-models.js";
@@ -124,8 +125,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let delegatedTask: string | undefined;
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
-        const reportBlock = reportJobExecutionBlock(id, job.id);
-        if (reportBlock) throw new InferenceStop("limit", reportBlock);
+        try {
+          const reportBlock = reportJobExecutionBlock(id, job.id);
+          if (reportBlock) throw new InferenceStop("limit", reportBlock);
+          if (delegatedTask !== undefined) requireMandate("manageTeams");
+        } catch (error) {
+          if (error instanceof MandateError) throw new InferenceStop("auth", error.message);
+          throw error;
+        }
         if (config.businessAssignment && !growthWorkerActive(id)) {
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
         }
@@ -164,7 +171,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const mode = executionMode(dispatch, fileWork);
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: jobActivity.textStream(supervised) } });
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, beforeDispatch: active,
+            onText: jobActivity.textStream(supervised) } });
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,

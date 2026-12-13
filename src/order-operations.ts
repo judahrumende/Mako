@@ -1,6 +1,8 @@
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import { MandateError, requireMandate } from "./operating-mandate.js";
+import { AgreementReview, requireReportAgreement, type ReportEvidence } from "./sales-agreement.js";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
@@ -9,7 +11,6 @@ import { JobStore, type Job } from "./state/jobs.js";
 import { audCents, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
-import { AgreementReview, requireReportAgreement, type ReportEvidence } from "./sales-agreement.js";
 import { openWorkspace } from "./agent/workspace.js";
 
 export const ordersUsage = "orders AGENT accept ORDER | issue FILE | invoice ORDER | confirm-payment ORDER STATEMENT_ID AUD YYYY-MM-DD | " +
@@ -122,31 +123,27 @@ export function bankPayment(statementId: string, amount: unknown, date: unknown)
   return { statementId, amountCents: audCents(amount), receivedAt: Date.parse(`${date}T00:00:00${offset}`) };
 }
 
-function reportJobStatus(agent: string, jobId: string) {
-  if (!/^AP[0-9A-F]{14}$/.test(jobId)) return "active";
+export function reportJobPaymentActive(agent: string, jobId: string, purpose: "execution" | "settlement" = "settlement") {
+  if (!/^AP[0-9A-F]{14}$/.test(jobId)) return true;
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
-    if (!hasTable(db, "bank_report_orders")) return "unpaid";
-    const order = db.prepare<[string], ReportEvidence>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(jobId);
-    if (!order || !readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents }))) return "unpaid";
-    try {
-      requireReportAgreement(agent, order);
-    } catch (error) {
-      if (error instanceof AgreementReview) return error;
-      throw error;
-    }
-    return "active";
-  }) ?? "unpaid";
-}
-
-export function reportJobPaymentActive(agent: string, jobId: string) {
-  return reportJobStatus(agent, jobId) !== "unpaid";
+    if (!hasTable(db, "bank_report_orders")) return false;
+    const order = db.prepare<[string], ReportEvidence & { catalog: number }>(
+      "SELECT *, catalogArtifact IS NOT NULL AS catalog FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    if (purpose === "execution" && order?.catalog) requireMandate({ auditCents: order.amountCents });
+    if (!order || !readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents }))) return false;
+    if (purpose === "execution") requireReportAgreement(agent, order);
+    return true;
+  }) ?? false;
 }
 
 export function reportJobExecutionBlock(agent: string, jobId: string) {
-  const status = reportJobStatus(agent, jobId);
-  if (status === "unpaid") return "The report payment is reversed or needs settlement review.";
-  if (status instanceof AgreementReview) return status.message;
+  try {
+    if (!reportJobPaymentActive(agent, jobId, "execution")) return "The report payment is reversed or needs settlement review.";
+  } catch (error) {
+    if (error instanceof AgreementReview) return error.message;
+    throw error;
+  }
 }
 
 function hasTable(db: Database.Database, name: string) {
@@ -312,7 +309,9 @@ async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext)
       const delivered = await orders.deliver(order.id, delivery);
       revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(order.id);
       return delivered;
-    } catch {
+    } catch (error) {
+      if (error instanceof MandateError) throw error;
+      if (error instanceof AgreementReview) continue;
       const checks = (retry?.checks ?? 0) + 1;
       revenue.prepare(`INSERT INTO report_delivery_retries VALUES (?, ?, ?)
         ON CONFLICT(order_id) DO UPDATE SET checks = excluded.checks, next_check = excluded.next_check`)

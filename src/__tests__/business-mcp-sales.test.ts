@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
-import { salesOrderHistory } from "../sales.js";
+import { closeSalesLead, salesOrderHistory } from "../sales.js";
+import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
 import os from "node:os";
@@ -14,12 +15,13 @@ import { readBusinessThread, searchBusiness } from "../integrations/business-sal
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { tools } from "./fixtures/business-tools.js";
 
-it("connects one fleet MCP session and gates discovery, inbox provisioning and approved mail on the shared allowance", async () => {
+it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -28,7 +30,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = "0";
+  let replacementCharge: string | null = mode === "unverified" ? null : "0";
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
@@ -40,6 +42,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   let threadOffline = false;
   let inboxes = 0;
   let sends = 0;
+  let revokeOnSend: (() => void) | undefined;
   let email = "";
   let signedId = "";
   let inboxExpiry = 0;
@@ -80,7 +83,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
     });
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (request.method === "tools/list") return response({ tools });
+    if (request.method === "tools/list") {
+      revokeOnSend?.();
+      return response({ tools });
+    }
     expect(request.method).toBe("tools/call");
     const { name, arguments: args } = request.params;
     const result = (data: unknown, charge: string | null = "0") => response({ content: [{ type: "text", text: JSON.stringify({
@@ -154,6 +160,13 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const state = async () => (await actualFetch(`${origin}/api/sales`)).json();
+    const revise = (changes: Partial<MandateTerms>) => {
+      const { current, policyVersion } = operatingMandate();
+      confirmOperatingMandate({ policyVersion, expectedRevision: current?.revision ?? 0, confirm: true,
+        terms: { research: true, supplierAudits: true, manageTeams: true, customerReplies: true,
+          openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+          monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30, ...changes } });
+    };
     const readiness = async () => (await actualFetch(`${origin}/api/workspace-readiness`)).json();
     const health = async () => (await readiness()).connections;
     const deliveryReady = async () => (await readiness()).capabilities.delivery.checks
@@ -228,7 +241,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     const beforeRecovery = (await state()).business;
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, mailboxActive: true, pending: null,
-      unreportedReadCalls: beforeRecovery.unreportedReadCalls, reservedMills: beforeRecovery.reservedMills });
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls + Number(replacementCharge === null), reservedMills: beforeRecovery.reservedMills });
     expect(inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     received = true;
@@ -246,11 +259,51 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
     expect((await post({ action: "qualify", id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
     const draft = await (await post({ action: "draft", id: lead.id })).json();
+    if (mode !== "legacy") revise({});
+    if (mode === "unverified") {
+      await expect(withSalesLock(home, lease => searchBusiness(lease, "Australia"))).rejects.toThrow(/revision 1.*USD headroom/);
+      expect(searches).toBe(1);
+      expect((await state()).business.reservedMills).toBe(2008);
+      return;
+    }
     expect((await post({ action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     expect((await post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id,
       evidence: "Buyer requested the fixed scope and has a pending supplier update.", approved: true })).status).toBe(200);
     expect((await state()).experiments[0].conversations).toBe(1);
+    if (mode === "withdrawal") {
+      let sessions = 0;
+      revokeOnSend = () => {
+        if (++sessions === 2) closeSalesLead(lead.id);
+      };
+      const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await denied.text()).toMatch(/permission/i);
+      expect(sends).toBe(0);
+      const after = await state();
+      expect(after.business.pending).toBeNull();
+      expect(after.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("draft");
+      return;
+    }
+    if (mode === "mandate") {
+      revise({ customerReplies: false });
+      const denied = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await denied.text()).toMatch(/mandate revision 2.*reply to buyers/i);
+      expect(sends).toBe(0);
+      expect((await state()).experiments[0].offers).toBe(0);
+      revise({});
+      const beforeSend = (await state()).business.reservedMills;
+      let sessions = 0;
+      revokeOnSend = () => {
+        if (++sessions !== 2) return;
+        revokeOnSend = undefined;
+        revise({ agentMail: false });
+      };
+      const stopped = await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true });
+      expect(await stopped.text()).toMatch(/mandate revision 4.*AgentMail/);
+      expect(sends).toBe(0);
+      expect((await state()).business).toMatchObject({ reservedMills: beforeSend, pending: null });
+      revise({});
+    }
     uncertain = true;
     expect((await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true })).status).toBe(400);
     expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
@@ -353,6 +406,23 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).repeatOffer).toBeTruthy();
     const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).json();
     expect(offerDraft.body).toContain("249.00");
+    if (mode === "mandate") {
+      const denied = await post({ action: "send", id: offerDraft.id, approved: true });
+      expect(await denied.text()).toMatch(/mandate revision 5.*AUD 299/);
+      expect(sends).toBe(3);
+      const db = new Database(stateFile(agentDirectory("chief-of-staff")));
+      try {
+        const model = createOpenRouter({ db, apiKey: "fixture", dailyLimitNanos: 10_000_000_000,
+          lifetimeLimitNanos: 10_000_000_000, requestCeilingNanos: 7_980_000_000,
+          transport: async () => Response.json({ id: "fixture", model: OPENROUTER_MODEL,
+            usage: { prompt_tokens: 100, completion_tokens: 20, cost: 7.98 },
+            choices: [{ message: { content: "Done" }, finish_reason: "stop" }] }) });
+        await model.chat([{ role: "user", content: "Prepare local notes" }]);
+      } finally { db.close(); }
+      await expect(withSalesLock(home, lease => searchBusiness(lease, "Australia"))).rejects.toThrow(/revision 5.*USD/);
+      expect(searches).toBe(1);
+      return;
+    }
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
     await appendReply("<repeat-accept@example.net>", `I accept quote ${offerDraft.id}`);
     const monitoring = { ...initialTerms, offer: "monitoring", period: "2026-12", replyId: "<repeat-accept@example.net>" };
@@ -502,6 +572,16 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(workerCreation(proposalJob)).toMatchObject({ confirmedAt: null, reserved: true });
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     expect(prepareWorkerCreation(input, approval)).toMatchObject({ reserved: true });
+    revise({ manageTeams: false });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 1.*Manage exclusive Teams/);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({ monthlyAudCents: 0 });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 2.*AUD/);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({ growthPercent: 0 });
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 3.*growth share/i);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    revise({});
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");
     expect(loadAgent(agentDirectory("fixture-worker")).proposalJobId).toBe(proposalJob);
     expect(growthWorkerActive("fixture-worker")).toBe(true);
@@ -510,7 +590,19 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       reference: third.invoiceId, maxSpend: 100 })).toThrow();
     const beforeReversalSends = sends;
     expect(await deliveryReady()).toBe(true);
-    expect((await payment({ action: "reverse", id: third.id, reason: "Fixture reversal", confirmed: true })).status).toBe(200);
+    let mailSessions = 0;
+    revokeOnSend = () => {
+      if (++mailSessions !== 2) return;
+      revokeOnSend = undefined;
+      withFinance(finance => finance.reverse(third.invoiceId, "chief-of-staff", "Fixture reversal"));
+    };
+    const blocked = await post({ action: "send", id: thirdDelivery.id, approved: true });
+    expect(sends).toBe(beforeReversalSends);
+    expect(await blocked.text()).toMatch(/payment/i);
+    const afterReversal = await state();
+    expect(afterReversal.business.pending).toBeNull();
+    expect(afterReversal.leads.find((item: { id: string }) => item.id === lead.id).messages)
+      .toContainEqual(expect.objectContaining({ id: thirdDelivery.id, state: "draft" }));
     expect(await deliveryReady()).toBe(false);
     expect(growthWorkerActive("fixture-worker")).toBe(false);
     expect((await post({ action: "send", id: thirdDelivery.id, approved: true })).status).toBe(400);
@@ -621,6 +713,14 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect(connections).toBe(beforeBlockedReconnect);
     expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    replacementCharge = "0";
+    expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
+    expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
+    const beforeRenewalRecovery = (await state()).business;
+    expect(beforeRenewalRecovery.pending).toEqual({ operation: "Renew inbox", mills: 2000 });
+    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
+    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, pending: null,
+      unreportedReadCalls: beforeRenewalRecovery.unreportedReadCalls, reservedMills: beforeRenewalRecovery.reservedMills });
     replacementCharge = null;
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
     expect(await health()).toMatchObject({
@@ -632,13 +732,9 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(400);
     expect(await (await growth()).json()).toMatchObject({ reconciled: false, availableCents: 0 });
     expect(inboxes).toBe(1);
-    expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
-    expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);
-    const beforeRenewalRecovery = (await state()).business;
-    expect(beforeRenewalRecovery.pending).toEqual({ operation: "Renew inbox", mills: 2000 });
-    expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
-    expect((await state()).business).toMatchObject({ email, expiresAt: inboxExpiry, pending: null,
-      unreportedReadCalls: beforeRenewalRecovery.unreportedReadCalls + 1, reservedMills: beforeRenewalRecovery.reservedMills });
+    expect((await post({ action: "configure-business", market: "Australia", allowance: "7", enabled: false, approved: true })).status).toBe(200);
+    expect(await (await post({ action: "renew-business-inbox", approved: true })).text()).toMatch(/verified USD headroom/);
+    expect((await state()).business).toMatchObject({ pending: null, reservedMills: beforeRenewalRecovery.reservedMills });
   } finally {
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });

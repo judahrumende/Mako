@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { MandateError, requireMandate } from "../operating-mandate.js";
 import { OrdinaryMailAccessError, OrdinaryMailRejected, confirmOrdinaryMail, sendOrdinaryMail, sharedMailConnection } from "../sales-mail.js";
 import { lastReadMessage, ownedMailDraft } from "../state/conversation-mail.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
@@ -59,6 +60,7 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }:
     const receipt = await sendOrdinaryMail({ ...draft, mailbox, anchor, threadId: threadId ?? undefined,
       messageId: ordinaryMessageId(draft.id) }, reply => {
       const ownerTaskAt = requireOrdinaryMailAuthority(db, scope, mailbox, draft, reply, child?.task);
+      if (!threadId) requireMandate("outboundContact");
       beforeEffect();
       intent = reserveOrdinaryIntent({ scope, mailbox, draft, ownerTaskAt, anchor: anchor ?? null, priorMessageIds: reply.priorMessageIds, attempt });
     });
@@ -69,7 +71,7 @@ export async function sendOrdinaryDraft({ db, scope, beforeEffect, raw, child }:
       if (error instanceof OrdinaryMailRejected) return intentResult(finishOrdinaryIntent(intent, { failed: error.message }));
       return intentResult(intent);
     }
-    if (error instanceof OrdinaryMailAccessError || error instanceof OrdinarySendBlocked) return blocked(error.message);
+    if (error instanceof OrdinaryMailAccessError || error instanceof OrdinarySendBlocked || error instanceof MandateError) return blocked(error.message);
     return { ...finishOrdinaryAttempt(attempt, "failed", "Gmail send could not start. Check the connection and authorized work.", threadId), operationId };
   }
 }
