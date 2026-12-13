@@ -61,8 +61,7 @@ try {
   assert.equal(await pinned.getAttribute("href"), "/chief");
   const search = main.getByRole("searchbox", { name: "Find Teams or agents" });
   await search.fill("Team 50");
-  await search.press("Tab");
-  await page.keyboard.press("Enter");
+  await search.press("Enter");
   await main.getByRole("link", { name: /Chief 50.*Managing Chief/ }).waitFor();
   await main.getByRole("link", { name: /Worker 4949/ }).click();
   await main.getByText("Observe Worker 4949.").waitFor();
@@ -122,7 +121,8 @@ try {
   await directory.getByRole("link", { name: /Chief 50.*Managing Chief/ }).click();
   await main.getByText("Observe Chief 50.").waitFor();
   await pinned.click();
-  await page.waitForURL(origin + "/chief");
+  await page.getByRole("textbox", { name: "Message your Chief of Staff" }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/chief");
   await page.route("**/api/agents?roster=*", route => route.fulfill({ status: 403, json: { error: "Local access only." } }));
   await page.goto(origin + "/agents");
   await main.getByText("Agent access unavailable.").waitFor();

@@ -39,6 +39,13 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
     results.querySelector("a,button")?.focus();
   }
   input.addEventListener("input", () => { page = 0; render(); });
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || event.key !== "Enter" || !input.value.trim()) return;
+    const match = results.querySelector("[data-search-result]");
+    if (!match) return;
+    event.preventDefault();
+    match.click();
+  });
   results.addEventListener("click", event => {
     const button = event.target.closest("[data-manager]");
     if (button) showTeam(button.dataset.manager);
@@ -71,6 +78,7 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
       button.dataset.agentsKey = `team-${item.manager.id}`;
       return button;
     });
+    if (matches.length === 1) rows[0].dataset.searchResult = "";
     refreshChildren(heading, original ? [member(original, `${roles[original.role]} · Pinned chat`, "/chief")] : [meta("No original Chief recorded.")]);
     notice.replaceChildren(...(stale ? [status("Last confirmed Teams. Refresh unavailable.", "waiting")]
       : partial ? [status("Some Team assignments are unavailable. Browse Agents for individual records.", "waiting")] : []));
