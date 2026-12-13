@@ -48,10 +48,34 @@ export function hasRemovedContactAddresses(db: Database.Database) {
 }
 
 const maxLocal = 64;
-const blockStart = /[ \t]*(?:\r?\n|#{1,6}[ \t]|[-+*][ \t]|\d+[.)][ \t]|`{3}|~{3})/;
-const framedRow = /[ \t]*\|.*(?<!\\)\|[ \t]*$/;
-const tableHeader = /(?=.*\||.*\r?\n.*\|).+\r?\n[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
-const blockBreak = new RegExp(`\\r?\\n(?=${blockStart.source}|${framedRow.source}|${tableHeader.source})`, "m");
+const blockStart = /^[ \t]*(?:$|#{1,6}[ \t]|[-+*][ \t]|\d+[.)][ \t]|`{3}|~{3})/;
+
+function tableCells(row: string) {
+  return row.replace(/^\||\|$/g, "").split("|");
+}
+
+function startsTable(line: string, next: string) {
+  const header = line.trim().replace(/\\[\\|]/g, "\\");
+  const delimiter = next.trim();
+  if (!header.includes("|") && !delimiter.includes("|")) return false;
+  const cells = tableCells(delimiter);
+  if (cells.every(cell => /^:?-+:?$/.test(cell.trim()))) {
+    return tableCells(header).length === cells.length;
+  }
+  return /^\|.*\|$/.test(header);
+}
+
+function* mailBlocks(content: string) {
+  const lines = content.split(/\r?\n/);
+  let start = 0;
+  for (let i = 1; i < lines.length; i++) {
+    if (blockStart.test(lines[i]) || startsTable(lines[i], lines[i + 1] ?? "")) {
+      yield lines.slice(start, i).join("\n");
+      start = i;
+    }
+  }
+  yield lines.slice(start).join("\n");
+}
 
 function* mailAddresses(content: string) {
   const markers = [...content.matchAll(/[*_`~]+/g)];
@@ -99,7 +123,7 @@ export function removedAddress(db: Database.Database, email: string, content = "
   const known = (address: string) => match.get(digest(commercialMailAddressKey(address)), legacyAddressHash(address));
   if (known(email)) return true;
   if (!content.includes("@")) return false;
-  for (const block of content.split(blockBreak)) {
+  for (const block of mailBlocks(content)) {
     if (!block.includes("@")) continue;
     for (const address of mailAddresses(block)) if (known(address)) return true;
   }
