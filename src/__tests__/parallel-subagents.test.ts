@@ -189,7 +189,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count", "cooldown"])("re
       providerChain: ["openai", "chatgpt"], ...(scenario === "turns" ? { maxTurns: 2 } : {}),
       ...(scenario === "tokens" ? { maxJobTokens: 2150 } : {}),
     }));
-    setUnattended(directory, { monthlyLimitNanos: scenario === "monthly" ? 1_100_000 : 4_000_000,
+    setUnattended(directory, { monthlyLimitNanos: (scenario === "monthly" ? 2 : 4) * 1_029_000,
       maxRequestNanos: 1_029_000 });
     const chat = randomUUID();
     updateAgentConversation("alpha", { id: chat });
