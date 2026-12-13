@@ -17,8 +17,8 @@ for (const engine of [chromium, webkit]) {
     page.setDefaultTimeout(5000);
     await page.goto(`${origin}/finance`);
     await page.getByText("No starting funds recorded.").waitFor();
-    const tools = { market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 10, reportedMills: 7,
-      research: { reservedMills: 8, reportedMills: 6 }, email: { reservedMills: 2, reportedMills: 1 }, creditMills: 1,
+    const tools = { market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 12, reportedMills: 7, statementMills: 2,
+      research: { reservedMills: 8, reportedMills: 6 }, email: { reservedMills: 4, reportedMills: 1 }, creditMills: 1,
       pending: null, mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString() };
     privateWrite("business-sales.json", JSON.stringify(tools));
     withFinanceDatabase((db, finance) => {

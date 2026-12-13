@@ -486,7 +486,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ ...charge, reference: unmatched[1].reference })).status).toBe(400);
     expect((await reviewCharges()).status).toBe(400);
     expect((await post({ ...charge, reference: unmatched[1].reference, statementLine: "fixture-2" })).status).toBe(200);
-    expect((await state()).business).toMatchObject({ unreportedCalls: 0, creditMills: 2 });
+    expect((await state()).business).toMatchObject({ unreportedCalls: 0, statementMills: 4, creditMills: 2 });
     expect((await reviewCharges()).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });

@@ -8,21 +8,23 @@ const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: 
 function providerExpenses(source: ReturnType<typeof growthCostSources>, rate: number | null) {
   const models = source.usage.flatMap(({ agent, charges }) => charges.map(charge => ({ agent, ...charge })));
   const unmatched = models.filter(model => model.costNanos === null).length + source.unreportedCalls + source.unreportedReadCalls;
-  const nanos = models.reduce((total, model) => total + BigInt(model.costNanos ?? 0), BigInt(source.reportedMills - source.creditMills) * 1_000_000n);
+  const toolNanos = BigInt(source.reportedMills + source.statementMills - source.creditMills) * 1_000_000n;
+  const nanos = models.reduce((total, model) => total + BigInt(model.costNanos ?? 0), toolNanos);
   const audCents = unmatched || source.pending || !rate ? null : Number((nanos * BigInt(rate) + 999_999_999n) / 1_000_000_000n);
   const { reservedMills, reportedMills, research, email, outstandingInboxCharges, unreportedCalls, unreportedReadCalls } = source;
-  const tools = { reservedMills, reportedMills, creditMills: source.creditMills, research, email,
+  const tools = { reservedMills, reportedMills, statementMills: source.statementMills, creditMills: source.creditMills, research, email,
     outstanding: outstandingInboxCharges, unmatchedReservations: source.unmatchedReservations,
     unreportedCalls, unreportedReadCalls, pending: source.pending !== null };
   return { currency: "USD", models, tools, unmatched, audCents, audCentsPerUsd: rate };
 }
 
 export function financePosition() {
+  const source = growthCostSources();
+  const withoutBudget = () => ({ ...unconfigured, providerExpenses: providerExpenses(source, null) });
   return readFinanceDatabase(db => {
     const now = Date.now();
-    const source = growthCostSources();
     const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(source, now);
-    if (!budget.configured) return unconfigured;
+    if (!budget.configured) return withoutBudget();
     let depositsCents = 0;
     let withdrawalsCents = 0;
     let grossReceiptsCents = 0;
@@ -57,5 +59,5 @@ export function financePosition() {
       ...recorded, status: "ready", expensesCents, cashCents, commitmentsCents, liabilitiesCents, restrictedCents,
       availableCents: capital.unrestrictedCashCents,
     };
-  }) ?? unconfigured;
+  }) ?? withoutBudget();
 }

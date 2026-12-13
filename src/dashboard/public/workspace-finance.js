@@ -35,6 +35,8 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
   }
   const usd = new Intl.NumberFormat("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 9 });
   const amount = (label, value) => inline(grow(label), el("span", "", `USD ${usd.format(value)}`));
+  const toolCharge = (label, mills) => !mills && (tools.unreportedCalls || tools.unreportedReadCalls)
+    ? inline(grow(label), "Unconfirmed") : amount(label, mills / 1000);
   const modelTotal = (label, field) => {
     const values = models.map(model => model[field]).filter(Number.isFinite);
     return values.length ? amount(label, values.reduce((sum, value) => sum + value, 0) / 1e9) : null;
@@ -48,9 +50,10 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
     modelTotal("Confirmed model charges", "actualNanos"),
     modelTotal("Model credits", "creditNanos"),
     amount("Tool reservations and overruns", tools.reservedMills / 1000),
-    amount("Recorded tool charges", tools.reportedMills / 1000),
-    tools.research.reservedMills ? amount("Research charges", tools.research.reportedMills / 1000) : null,
-    tools.email.reservedMills || tools.email.reportedMills ? amount("Email and inbox charges", tools.email.reportedMills / 1000) : null,
+    toolCharge("Provider-reported tool charges", tools.reportedMills),
+    tools.statementMills ? amount("Charges matched by statement", tools.statementMills) : null,
+    tools.research.reservedMills ? toolCharge("Research charges", tools.research.reportedMills) : null,
+    tools.email.reservedMills || tools.email.reportedMills ? toolCharge("Email and inbox charges", tools.email.reportedMills) : null,
     amount("Tool credits", tools.creditMills / 1000),
     audCents === null ? meta("AUD total unknown. Check unmatched charges and the conversion rate in Growth.")
       : inline(grow("After credits, included in expenses"), audNumber(audCents)));
@@ -59,7 +62,7 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
 function financialPosition(position) {
   const heading = inline(grow(el("h2", "", "Financial position")), meta("AUD"));
   if (!position) return card(heading, state("Couldn’t verify the financial position.", "failed"));
-  if (position.status === "unconfigured") return card(heading, meta("No starting funds recorded."));
+  if (position.status === "unconfigured") return card(heading, meta("No starting funds recorded."), providerExpenses(position.providerExpenses));
   const ready = position.status === "ready";
   return card(heading,
     ready ? inline(grow("Available cash"), audNumber(position.availableCents))
