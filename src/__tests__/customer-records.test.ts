@@ -14,11 +14,15 @@ import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from
 import { growthService } from "../commerce/growth-service.js";
 
 let home: string;
+function connectMailbox(email = "sales@example.net") {
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
+    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email, expiresAt: Date.now() + 120_000 }));
+}
+
 beforeEach(async () => {
   home = mkdtempSync(path.join(tmpdir(), "customer-records-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
-  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
-    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email: "sales@example.net", expiresAt: Date.now() + 120_000 }));
+  connectMailbox();
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review orders.", openRouterKey: "fixture" });
   withFinance(finance => {
@@ -504,7 +508,7 @@ it("recovers an expired invoice with permission for that response alone", async 
   } finally { vi.unstubAllGlobals(); }
 });
 
-it("dates the order response from the buyer's reply and a repeat offer from its own request", async () => {
+async function returningBuyer() {
   const { key, actor } = await issue("returning");
   const { leadId } = key;
   const { messages, replies } = salesLead(leadId);
@@ -518,7 +522,32 @@ it("dates the order response from the buyer's reply and a repeat offer from its 
   const reply = { id: "next", from: actor.email, text: "Please email a quote for next month.", receivedAt: Date.now() };
   recordSalesReply(leadId, reply);
   await salesService({ action: "draft-repeat", id: leadId, offer: "audit", approved: true });
-  const repeat = salesLead(leadId).messages[2];
+  return { actor, leadId, reply, repeat: salesLead(leadId).messages[2] };
+}
+
+it("dates the order response from the buyer's reply and a repeat offer from its own request", async () => {
+  const { leadId, reply, repeat } = await returningBuyer();
   claimSalesMail(repeat.id, "sales@example.net", true).beforeSend();
   expect(salesLead(leadId).messages[2].permission).toMatchObject({ purpose: "repeat", basis: "reply", proof: reply.id, requestedAt: reply.receivedAt });
+});
+
+it("replaces a stale repeat offer on day 15 without renewing consent or reusing approval", async () => {
+  const { leadId, reply, repeat } = await returningBuyer();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(reply.receivedAt + 15 * 86_400_000);
+  try {
+    const request = { action: "replace-draft", id: leadId, draftId: repeat.id };
+    connectMailbox();
+    await salesService(request);
+    const replacement = salesLead(leadId).messages[2];
+    expect(replacement.id).not.toBe(repeat.id);
+    expect(replacement).toMatchObject({ state: "draft", permission: null, replyId: reply.id });
+    expect(() => claimSalesMail(repeat.id, "sales@example.net", true)).toThrow();
+    expect(() => claimSalesMail(replacement.id, "sales@example.net", false)).toThrow(/Approve/);
+    claimSalesMail(replacement.id, "sales@example.net", true).beforeSend();
+    finishSalesMail(replacement.id);
+    await expect(salesService({ ...request, draftId: replacement.id })).rejects.toThrow();
+    expect(salesLead(leadId).consentExpiresAt).toBe(1);
+    expect(salesLead(leadId).messages[2]).toMatchObject({ state: "unconfirmed",
+      permission: { purpose: "repeat", proof: reply.id, expiresAt: reply.receivedAt + 30 * 86_400_000 } });
+  } finally { clock.mockRestore(); }
 });
