@@ -17,7 +17,7 @@ import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
-import { reportJobPaymentActive } from "../order-operations.js";
+import { reportJobExecutionBlock } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
 import { JobActivity } from "../state/chief-activity.js";
@@ -124,7 +124,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let delegatedTask: string | undefined;
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
-        if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
+        const reportBlock = reportJobExecutionBlock(id, job.id);
+        if (reportBlock) throw new InferenceStop("limit", reportBlock);
         if (config.businessAssignment && !growthWorkerActive(id)) {
           throw new InferenceStop("limit", "The assigned funded work ended or its payment or allocation needs review.");
         }

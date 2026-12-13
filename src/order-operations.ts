@@ -122,20 +122,31 @@ export function bankPayment(statementId: string, amount: unknown, date: unknown)
   return { statementId, amountCents: audCents(amount), receivedAt: Date.parse(`${date}T00:00:00${offset}`) };
 }
 
-export function reportJobPaymentActive(agent: string, jobId: string) {
-  if (!/^AP[0-9A-F]{14}$/.test(jobId)) return true;
+function reportJobStatus(agent: string, jobId: string) {
+  if (!/^AP[0-9A-F]{14}$/.test(jobId)) return "active";
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
-    if (!hasTable(db, "bank_report_orders")) return false;
+    if (!hasTable(db, "bank_report_orders")) return "unpaid";
     const order = db.prepare<[string], ReportEvidence>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(jobId);
+    if (!order || !readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents }))) return "unpaid";
     try {
-      if (order) requireReportAgreement(agent, order);
+      requireReportAgreement(agent, order);
     } catch (error) {
-      if (error instanceof AgreementReview) return false;
+      if (error instanceof AgreementReview) return error;
       throw error;
     }
-    return Boolean(order && readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents })));
-  }) ?? false;
+    return "active";
+  }) ?? "unpaid";
+}
+
+export function reportJobPaymentActive(agent: string, jobId: string) {
+  return reportJobStatus(agent, jobId) !== "unpaid";
+}
+
+export function reportJobExecutionBlock(agent: string, jobId: string) {
+  const status = reportJobStatus(agent, jobId);
+  if (status === "unpaid") return "The report payment is reversed or needs settlement review.";
+  if (status instanceof AgreementReview) return status.message;
 }
 
 function hasTable(db: Database.Database, name: string) {
