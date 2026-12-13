@@ -218,12 +218,19 @@ export function assessChiefSupervision(input: Comparison) {
       return insufficient("Dispatch gaps or slower execution could explain the change.");
     }
   }
+  const contention = (period: typeof baseline, metric: "assignmentBusyMs" | "reviewBusyMs") =>
+    median(period.assignments.map(row => row.capacity[metric]));
   const declines = (["assignmentWaitMs", "reviewWaitMs", "corrections", "missedDeadlines"] as const)
     .filter(metric => recent.every(period => {
       const value = period[metric];
       const prior = baseline[metric];
       if (value === null || prior === null || value <= prior) return false;
-      return metric === "assignmentWaitMs" || metric === "reviewWaitMs" || value > 1;
+      if (metric === "corrections") return value > 1;
+      if (metric === "missedDeadlines" && value < 2) return false;
+      const busy = metric === "assignmentWaitMs" ? "assignmentBusyMs" : "reviewBusyMs";
+      const before = contention(baseline, busy);
+      const after = contention(period, busy);
+      return before !== null && after !== null && after > before;
     }));
   const pressure = declines.length > 0 && recent.every(period => period.reports > baseline.reports);
   return { kind: pressure ? "management-pressure" : "no-persistent-pressure", periods, declines } as const;
