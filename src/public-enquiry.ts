@@ -5,7 +5,7 @@ import { fleetDirectory } from "./fleet-paths.js";
 import { supplierAuditOffer } from "./supplier-audit-offer.js";
 import { salesEmail, salesText, withSales } from "./sales-store.js";
 import { removedAddress, webEnquiryId } from "./sales-retention.js";
-import { suppressed, withdrawn } from "./sales-permission.js";
+import { recipientAddresses, suppressed, withdrawn } from "./sales-permission.js";
 
 function receive(body: unknown, identity: number | null) {
   if (typeof body !== "string" || body.length > 4096) return 400;
@@ -23,8 +23,7 @@ function receive(body: unknown, identity: number | null) {
   if (fields.get("revision") !== revision || identityRevision !== identity) return 409;
   const id = webEnquiryId(email);
   withSales(db => db.transaction(() => {
-    if (suppressed(db, email) || removedAddress(db, email) ||
-        db.prepare("SELECT 1 FROM sales_leads WHERE email=?").get(email)) return;
+    if (suppressed(db, email) || removedAddress(db, email) || recipientAddresses(db, email).length) return;
     db.prepare(`INSERT INTO sales_leads (id, organization, sourceUrl, evidence, discoveredAt, stage, email)
       VALUES (?, ?, ?, ?, ?, 'found', ?) ON CONFLICT DO NOTHING`)
       .run(id, organization, `mailto:${email}`, `Public site · one quote by email from Archipelago only. Unverified request for USD supplier audit, terms ${revision}.`, Date.now(), email);
