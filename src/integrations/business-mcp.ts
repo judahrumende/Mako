@@ -338,7 +338,7 @@ export async function recoverBusinessKey(key: string, execution: Execution, auth
 }
 
 export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>,
-  beforeDispatch: (account: string, reference: string, started: number) => void, inboxId?: string) {
+  beforeDispatch: (account: string, reference: string, started: number) => void | Promise<void>, inboxId?: string) {
   if (!isAllowed(tool)) throw new Error("Business MCP tool not allowed.");
   let saved: Connection | undefined;
   let rejected = false;
@@ -354,7 +354,7 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
         throw new Error("Invalid business MCP arguments.");
       }
       const started = Date.now(), reference = randomUUID();
-      beforeDispatch(project(current), reference, started);
+      await beforeDispatch(project(current), reference, started);
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
       return { ...providerData(result, current, started), account: project(current), started, reference };
     }, () => { rejected = true; });

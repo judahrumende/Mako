@@ -37,6 +37,96 @@ function reopenedLead() {
   return JSON.parse(saved);
 }
 
+it("keeps Gmail service notices out of buyer replies and rechecks delivery failure before sending", async () => {
+  await salesService({ ...grant(), id });
+  const first = defaultSalesDraft(id);
+  claimSalesMail(first.id, sender, true).beforeSend();
+  finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
+  const mail = (id: string, from: string, subject: string, body: string) => ({
+    id, threadId: "thread", internalDate: String(Date.now()), payload: {
+      mimeType: "text/plain", headers: [{ name: "From", value: from }, { name: "Subject", value: subject },
+        { name: "Message-ID", value: `<${id}@example.net>` }],
+      body: { data: Buffer.from(body).toString("base64url") },
+    },
+  });
+  const messages = [mail("buyer", email, "Re: audit", "Please quote in AUD"),
+    mail("vacation", email, "Automatic reply: audit", `I accept quote ${first.id}`)];
+  let sends = 0;
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.includes("/messages/send")) sends++;
+    return Response.json({ id: "thread", messages });
+  });
+  await salesService({ action: "check-replies" });
+  await salesService({ action: "check-replies" });
+  expect(salesLead(id).replies).toMatchObject([{ id: "buyer" }]);
+  await salesService({ ...grant(), id, consent: "Buyer asked for AUD." });
+  const next = defaultSalesDraft(id, "AUD");
+  messages.push(mail("unrelated", "unknown@example.net", "Automatic reply", "Away"));
+  await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow();
+  expect(sends).toBe(0);
+  messages.pop();
+  messages.push(mail("failure", "mailer-daemon@example.org", "Delivery failed", "Mailbox unavailable"));
+  await expect(salesService({ action: "send", id: next.id, approved: true })).rejects.toThrow();
+  expect(sends).toBe(0);
+  expect(reopenedLead()).toMatchObject({ notices: [{ kind: "service" }] });
+});
+
+it("only attributes authenticated Gmail failures for the original buyer and message", async () => {
+  const account = "sales@gmail.com";
+  privateWrite("sales-mail-session.json", JSON.stringify({ clientId: "client", clientSecret: "fixture",
+    accessToken: "token", refreshToken: "refresh", check: { state: "connected", at: Date.now() }, email: account, expiresAt: Date.now() + 120_000 }));
+  await salesService({ ...grant(), sender: account, id });
+  const first = defaultSalesDraft(id);
+  claimSalesMail(first.id, account, true).beforeSend();
+  finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
+  const failure = (message: string, recipient: string, original: string, auth = "pass") => ({
+    id: message, threadId: "thread", internalDate: String(Date.now()), payload: {
+      mimeType: "multipart/report", headers: [
+        { name: "From", value: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>" },
+        { name: "To", value: account },
+        { name: "Authentication-Results", value: `mx.google.com; dkim=${auth} header.i=@googlemail.com` },
+        { name: "In-Reply-To", value: `<${original}@archipelago.local>` },
+      ], parts: [{ mimeType: "message/delivery-status", body: {
+        data: Buffer.from(`Reporting-MTA: dns; googlemail.com\r\n\r\nFinal-Recipient: rfc822; ${recipient}\r\nAction: failed\r\nStatus: 5.1.1\r\n`).toString("base64url"),
+      } }],
+    },
+  });
+  const messages = [failure("wrongbuyer", "another@example.org", first.id), failure("wrongmail", email, "other"),
+    failure("spoof", email, first.id, "fail")];
+  vi.stubGlobal("fetch", async () => Response.json({ id: "thread", messages }));
+  await salesService({ action: "check-replies" });
+  expect(salesLead(id)).toMatchObject({ notices: [], replies: [] });
+  messages.push(failure("real", email, first.id));
+  await salesService({ action: "check-replies" });
+  await salesService({ action: "check-replies" });
+  expect(reopenedLead()).toMatchObject({ notices: [{ id: "real", kind: "bounce" }], replies: [] });
+});
+
+it("does not reconcile a Gmail timeout against another thread", async () => {
+  await salesService({ ...grant(), id });
+  const first = defaultSalesDraft(id);
+  claimSalesMail(first.id, sender, true).beforeSend();
+  finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
+  recordSalesReply(id, { id: "new", from: email, text: "Please quote in AUD", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
+  await salesService({ ...grant(), id, consent: "Buyer asked for AUD." });
+  const next = defaultSalesDraft(id, "AUD");
+  claimSalesMail(next.id, sender, true).beforeSend();
+  finishSalesMail(next.id);
+  let threadId = "wrong";
+  vi.stubGlobal("fetch", async (url: string) => url.includes("/messages?") ? Response.json({ messages: [{ id: "match" }] }) :
+    Response.json({ id: "match", threadId, labelIds: ["SENT"], payload: {
+      mimeType: "text/plain", headers: [{ name: "From", value: sender }, { name: "Subject", value: next.subject },
+        { name: "To", value: email }, { name: "Message-ID", value: `<${next.id}@archipelago.local>` }],
+      body: { data: Buffer.from(next.body).toString("base64url") },
+    } }));
+  const reconcile = () => salesService({ action: "check-sent", id: next.id });
+  await expect(reconcile()).rejects.toThrow();
+  expect(salesLead(id).messages.at(-1)?.state).toBe("unconfirmed");
+  threadId = "thread";
+  await expect(reconcile()).resolves.toMatchObject({ id: "match", threadId });
+});
+
 it.each([
   { recipient: email, from: email, legacy: false },
   { recipient: "a.b+intro@googlemail.com", from: "ab@gmail.com", legacy: false },
@@ -47,7 +137,8 @@ it.each([
   const first = defaultSalesDraft(id);
   claimSalesMail(first.id, sender, true).beforeSend();
   finishSalesMail(first.id, { id: "receipt", threadId: "thread" });
-  recordSalesReply(id, { id: "new", from: recipient, text: "Please quote in AUD", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "new", from: recipient, text: "Please quote in AUD", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
   await salesService({ ...grant(), id, email: recipient, consent: "Buyer asked for AUD." });
   const next = defaultSalesDraft(id, "AUD");
   const receivedAt = Date.now();
@@ -133,7 +224,8 @@ it("requires a fresh quote permission after an unrelated reply and rechecks it d
   const draft = defaultSalesDraft(id);
   claimSalesMail(draft.id, sender, true).beforeSend();
   finishSalesMail(draft.id, { id: "receipt", threadId: "thread" });
-  recordSalesReply(id, { id: "support", from: email, text: "Where is your privacy policy?", receivedAt: Date.now() });
+  recordSalesReply(id, { id: "support", from: email, text: "Where is your privacy policy?", receivedAt: Date.now() },
+    { account: sender, threadId: "thread", mode: "all" });
   const next = defaultSalesDraft(id);
   expect(() => claimSalesMail(next.id, sender, true)).toThrow(/permission/);
   await salesService({ ...grant(), id, consent: "Buyer requested a new quote by phone." });

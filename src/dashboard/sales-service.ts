@@ -4,7 +4,7 @@ import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
-import { readSales } from "../sales-store.js";
+import { readSales, salesDraftContext } from "../sales-store.js";
 import { verifyReportMail } from "../sales-orders.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
@@ -107,7 +107,10 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const draft = unconfirmedSalesMail(id, account.email);
   if (draft.orderId && draft.kind !== "quote") await records.order({ leadId: draft.leadId, orderId: draft.orderId });
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
-  const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
+  if (draft.providerId) throw new Error("Review the failed message in the original mailbox.");
+  const receipt = await (account.kind === "mcp"
+    ? confirmBusinessMail(lease, outgoing, message => recordBusinessInbound(account.email, message))
+    : confirmSentMail({ ...outgoing, sender: account.email }));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
   finishSalesMail(id, receipt);
   if (draft.kind === "delivery" && draft.orderId) await reports.recordDelivery(draft.orderId, receipt.id);
@@ -157,19 +160,33 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   }
   const original = salesMailAccount(messageId);
   const account = input.request === undefined ? chooseMailbox(original) : verifiedMailbox(original);
+  const participants = new Map<string, string>();
   if (account.kind === "mcp") {
     requireBusinessSendBudget();
-    const current = await checkBusinessMail(lease, true, message => recordBusinessInbound(account.email, message));
+    const current = await checkBusinessMail(lease, true, message => recordBusinessInbound(account.email, message), messageId);
     if (!current) throw new Error("Finish checking the business inbox for withdrawals before sending.");
     const thread = salesMailThread(messageId);
-    if (thread) await readBusinessThread(lease, thread, message => recordBusinessInbound(account.email, message));
+    if (thread) await readBusinessThread(lease, thread, message => {
+      recordBusinessInbound(account.email, message);
+      if (!message.notice) participants.set(message.id, message.from);
+    });
   }
   const payment = kind === "delivery" || kind === "correction" ? await prepareReportMail(messageId, kind) : null;
   const draft = claimSalesMail(messageId, account.email, input.approved === true, input.qualifiedQuote === true,
     catalogCurrency(input.currency), input.request === undefined ? undefined : fields(input.request));
+  const replyAnchored = !draft.orderId && (draft.kind === "quote" || draft.kind === "repeat");
   let receipt;
   let dispatched = false;
   try {
+    if (account.kind === "mcp" && replyAnchored && draft.threadId) {
+      if (!draft.latestReplyId || participants.get(draft.latestReplyId) !== draft.to ||
+          draft.replyId && participants.get(draft.replyId) !== draft.to) {
+        throw new Error("The original buyer could not be verified in the business thread.");
+      }
+      if (draft.latestReplyId !== draft.remoteReplyId) {
+        throw new Error("A newer buyer reply arrived. Refresh the draft and approve its replacement before sending.");
+      }
+    }
     const outgoing = {
       to: draft.to, sender: account.email, subject: draft.subject, body: draft.body,
       beforeSend() {
@@ -185,12 +202,25 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       },
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
-    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) :
-      sendSalesMail({ ...outgoing, beforeSend(replies) {
+    const threadId = draft.threadId;
+    const replyId = draft.remoteReplyId;
+    const verifyBusinessReply = account.kind === "mcp" && replyAnchored && threadId && replyId ? async () => {
+      const currentParticipants = new Map<string, string>();
+      await readBusinessThread(lease, threadId, message => {
+        recordBusinessInbound(account.email, message);
+        if (!message.notice) currentParticipants.set(message.id, message.from);
+      });
+      const newerBuyerReply = Array.from(currentParticipants).some(([id, from]) => from === draft.to && !participants.has(id));
+      if (currentParticipants.get(replyId) !== draft.to || newerBuyerReply) {
+        throw new MandateError("A newer buyer reply arrived. Refresh the draft and approve its replacement before sending.");
+      }
+    } : undefined;
+    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId,
+      verifyBeforeSend: verifyBusinessReply }) :
+      sendSalesMail({ ...outgoing, inspect(replies) {
         if (draft.threadId) for (const reply of replies) {
           recordSalesReply(draft.leadId, reply, { account: account.email, threadId: draft.threadId, mode: "withdrawals" });
         }
-        outgoing.beforeSend();
       } }));
   } catch (error) {
     if (!dispatched) {
@@ -288,30 +318,39 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const page = salesLeads(offset, query?.get("lead") ?? undefined);
-    const leads = readSales(db => page.map(lead => ({
-      ...lead, messages: lead.messages.map(message => {
-        if (message.state !== "draft") return message;
-        if (message.kind !== "delivery" && message.kind !== "correction") {
-          return staleOffer(message) ? { ...message, staleOffer: true } : message;
-        }
-        const order = lead.orderHistory.find(row => row.orderId === message.orderId);
-        if (!order || !order.issuedAt) return { ...message, reportNeedsReview: true };
-        try {
-          verifyReportMail(db, order, lead.email, message);
-          return message;
-        } catch {
-          return { ...message, reportNeedsReview: true };
-        }
-      }),
-      orderHistory: lead.orderHistory.map(order => {
-        const history = agreementHistory(db, order);
-        const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
-        const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
-          SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
-        return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
-          renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
-      }),
-    }))) ?? [];
+    const leads = readSales(db => page.map(lead => {
+      const { latest, reply } = salesDraftContext(db, lead.id);
+      return {
+        ...lead,
+        messages: lead.messages.map(message => {
+          if (message.state !== "draft") return message;
+          const stale = staleOffer(message);
+          const staleReplyAnchor = message.id === latest?.id && message.replyId !== reply?.id &&
+            Boolean(reply && !message.orderId && (message.kind === "quote" || message.kind === "repeat"));
+          if (message.kind !== "delivery" && message.kind !== "correction") {
+            return stale || staleReplyAnchor
+              ? { ...message, ...(stale ? { staleOffer: true } : {}), ...(staleReplyAnchor ? { staleReplyAnchor: true } : {}) }
+              : message;
+          }
+          const order = lead.orderHistory.find(row => row.orderId === message.orderId);
+          if (!order || !order.issuedAt) return { ...message, reportNeedsReview: true };
+          try {
+            verifyReportMail(db, order, lead.email, message);
+            return message;
+          } catch {
+            return { ...message, reportNeedsReview: true };
+          }
+        }),
+        orderHistory: lead.orderHistory.map(order => {
+          const history = agreementHistory(db, order);
+          const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
+          const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
+            SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
+          return { ...order, ...history, manualCorrections, agreementStatus: acceptedAgreement(order).status,
+            renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
+        }),
+      };
+    })) ?? [];
     const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
     const orders = history.size ? (await reports.list()).flatMap(order => {
       const leadId = history.get(order.id);

@@ -302,7 +302,8 @@ describe("OnlinePay checkout", () => {
     const quote = defaultSalesDraft(id);
     claimSalesMail(quote.id, "mail@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
-    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
+    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() },
+      { account: "mail@example.net", threadId: "thread", mode: "all" });
     const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true, contract: fixtureContract,
       beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
@@ -426,7 +427,8 @@ describe("OnlinePay checkout", () => {
     const quote = defaultSalesDraft(lead.id);
     claimSalesMail(quote.id, "sales@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
-    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() });
+    recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() },
+      { account: "sales@example.net", threadId: "thread", mode: "all" });
     const api = (route: string, body: object) => fetch(`${origin}${route}`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });

@@ -181,6 +181,7 @@ function inventory(db: Database.Database, id: string) {
 const selectors = Object.entries({
   messages: "sales_messages WHERE leadId=?",
   replies: "sales_replies WHERE leadId=?",
+  notices: "sales_mail_notices WHERE leadId=?",
   enquiries: "sales_inbound WHERE leadId=?",
   observations: "demand_observations WHERE leadId=?",
   opportunities: "sales_opportunities WHERE leadId=?",
@@ -221,8 +222,9 @@ function removeConfirmed(id: string, revision: unknown) {
       const email = lead.email ?? threads[0]?.from;
       const remember = db.prepare("INSERT OR IGNORE INTO sales_removed_threads VALUES (?)");
       for (const thread of threads) remember.run(threadHash(thread.account, thread.threadId));
-      const messages = db.prepare<[string, string], { id: string }>(
-        "SELECT id FROM sales_inbound WHERE leadId=? UNION SELECT id FROM sales_replies WHERE leadId=?").all(id, id);
+      const messages = db.prepare<[string, string, string], { id: string }>(
+        `SELECT id FROM sales_inbound WHERE leadId=? UNION SELECT id FROM sales_replies WHERE leadId=?
+         UNION SELECT id FROM sales_mail_notices WHERE leadId=?`).all(id, id, id);
       const rememberMessage = db.prepare("INSERT OR IGNORE INTO sales_removed_messages VALUES (?)");
       for (const message of messages) rememberMessage.run(digest(message.id));
       for (const [name, selector] of selectors) {
