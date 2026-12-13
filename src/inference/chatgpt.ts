@@ -4,7 +4,7 @@ import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus, textEvidence } from "./chatgpt-session.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { InferenceStop, ProviderUnavailable, ResourceWait, requireModelAuthority, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
@@ -128,6 +128,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
       requireOnline();
       ledger.assertResolved();
+      options.beforeDispatch?.(provider);
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { accessToken, model } = credential;
@@ -162,6 +163,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           throw new PrimaryUnavailable("transport", "OpenAI API token count is unavailable.");
         });
         if (!estimate.ok) {
+          if (estimate.status === 429) options.rateLimited?.("openai", estimate);
           evidence.record(accessRejected(estimate.status) ? "rejected" : "unavailable", "Token count");
           await estimate.body?.cancel();
           if ([401, 402, 403, 404, 429, 503].includes(estimate.status)) {
@@ -181,7 +183,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {
         requireOnline();
-        options.beforeDispatch?.();
+        options.beforeDispatch?.(provider);
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
         if (jobBudget && latest) {
@@ -199,6 +201,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           try {
             checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {
+            if (error instanceof ResourceWait) throw error;
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
             throw error;
           }
@@ -218,6 +221,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         });
         if (!response.ok) {
           if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) ledger.reject(attempt);
+          if (response.status === 429) options.rateLimited?.(provider, response);
           await response.body?.cancel();
           const kind = accessRejected(response.status) ? "auth" :
             response.status === 402 || response.status === 429 ? "budget" : "transport";
