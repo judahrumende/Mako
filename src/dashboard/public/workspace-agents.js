@@ -10,7 +10,8 @@ import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { hasPendingConversation } from "./workspace-conversation.js";
-import { pinControl } from "./workspace-sidebar.js";
+import { pinControl, pinnedAgents } from "./workspace-sidebar.js";
+import { teamBrowser } from "./workspace-teams.js";
 import { profileUrl } from "./profile-navigation.js";
 
 const statuses = [["all", "All statuses"], ["running", "Running / unconfirmed"], ["queued", "Queued / scheduled"],
@@ -246,6 +247,7 @@ export async function mountAgents(root) {
   const avatar = agent => agentAvatar(agent, agent.id === "chief-of-staff" ? overview?.profile?.avatar : agent.avatar);
   const identityAvatar = agent => el("span", "agents-avatar-wrap", avatar(agent),
     working(agent) ? el("span", "agents-avatar-badge", mark("running")) : null);
+  const directory = teamBrowser({ route, identityAvatar, agentLabel, refreshChildren });
   const jobHref = job => job.state === "needs_review" ? jobPath(job.agentId || selected.id, job.id)
     : job.conversationId && job.evidenceAvailability?.activity === "not-applicable"
       ? route(job.agentId || selected.id, { chat: job.conversationId }) : route(job.agentId || selected.id, { run: job.id });
@@ -268,20 +270,23 @@ export async function mountAgents(root) {
     return row;
   }
   function renderTree() {
+    const pins = pinnedAgents();
     const sorted = [...(fleet?.agents ?? [])].sort((a, b) => Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff")
+      || Number(b.id === selected?.id) - Number(a.id === selected?.id)
+      || Number(pins.has(b.id)) - Number(pins.has(a.id))
       || (sort.value === "next" ? (Date.parse(a.nextJobAt) || Infinity) - (Date.parse(b.nextJobAt) || Infinity) : 0) || a.name.localeCompare(b.name));
     const q = query.value.trim().toLocaleLowerCase();
     const filtered = sorted.filter(agent => (status.value === "all" || (status.value === "attention" ? agent.attentionCount || agent.state === "unavailable" : agent.state === status.value)) && `${agent.name} ${agent.id}`.toLocaleLowerCase().includes(q));
     setNumber(matches, fleet ? filtered.length : null, { stale, unavailable: "—" });
     setNumber(total, fleet ? sorted.length : null, { stale, unavailable: "—" });
-    const agentRows = filtered.map(agent => {
+    const agentRows = filtered.slice(0, 40).map(agent => {
       const current = selected?.id === agent.id;
       const select = key(link("", route(agent.id), "agents-bot-row"), `bot-${agent.id}`);
       if (current) select.setAttribute("aria-current", "true");
       const live = working(agent);
       select.append(...[identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "agents-truncate", agent.name), meta(agentLabel(agent))),
         live ? mark("running") : null, live ? meta(String(live)) : null].filter(Boolean));
-      const pin = key(pinControl("agents", agent.id, agent.name), `pin-${agent.id}`);
+      const pin = key(pinControl("agents", agent.id, agent.name, pins.has(agent.id)), `pin-${agent.id}`);
       const children = current ? el("div", "agents-children",
         ...((chatsFor(agent)?.conversations ?? []).map(chat => {
           const item = key(link(el("span", "agents-truncate", ph("house"), chat.title), route(agent.id, { chat: chat.id }), "agents-child"), `chat-${chat.id}`);
@@ -292,8 +297,9 @@ export async function mountAgents(root) {
     });
     refreshChildren(rows, filtered.length ? [
       ...agentRows.filter((_, index) => filtered[index].id === "chief-of-staff"),
-      ...(filtered.some(agent => agent.id !== "chief-of-staff") ? [el("p", "agents-tree-role", sorted.some(agent => agent.id === "chief-of-staff") ? "Workers" : "Agents"),
+      ...(filtered.some(agent => agent.id !== "chief-of-staff") ? [el("p", "agents-tree-role", "Agents"),
         ...agentRows.filter((_, index) => filtered[index].id !== "chief-of-staff")] : []),
+      ...(filtered.length > agentRows.length ? [empty("Showing 40. Filter by name or ID to narrow the list.")] : []),
     ] : [empty(fleet && !stale ? sorted.length ? "No agents match those filters." : "No agents yet." : "Agent status unavailable.")]);
   }
   function tab(name, href, active, leading) {
@@ -682,15 +688,7 @@ export async function mountAgents(root) {
     const data = snapshot?.data;
     const current = data?.available !== false ? data : null;
     const counts = Object.fromEntries((current?.groups ?? []).map(item => [item.name, item]));
-    const chiefAgent = fleet.agents.find(agent => agent.id === "chief-of-staff");
-    const workers = fleet.agents.filter(agent => agent.id !== "chief-of-staff");
-    const member = (agent, role) => {
-      const item = key(link("", route(agent.id), "agents-observation-member"), `member-${agent.id}`);
-      item.append(identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "", agent.name),
-        meta(`${role} · ${agentLabel(agent)}`)));
-      if (agent.id === selected.id) item.setAttribute("aria-current", "true");
-      return item;
-    };
+    const role = directory.update(fleet, selected, stale);
     const scope = selected.taskSummary;
     const earnings = stale ? "Receipt status unconfirmed" : {
       earning: "Confirmed receipts recorded",
@@ -732,12 +730,8 @@ export async function mountAgents(root) {
         "agents-task-row"), `job-${job.id}`));
     const dispatcher = overview?.stale ? null : overview?.dispatcher?.agents.find(item => item.agentId === selected.id);
     refreshChildren(observation, [
-      el("header", "agents-observation-header", el("h2", "", "Fleet hierarchy"), meta("Follow the recorded work of your agents.")),
-      el("div", "agents-observation-team cloud-glass", chiefAgent ? member(chiefAgent, "Chief of Staff") : empty("No Chief of Staff recorded."),
-        el("div", "agents-observation-workers", meta(chiefAgent ? "Workers" : "Agents"),
-          ...(workers.length ? workers.map(agent => member(agent, chiefAgent ? "Worker" : "Agent")) : [empty("No Workers recorded.")]))),
       el("header", "agents-observation-header", link(el("div", "agents-observation-identity", identityAvatar(selected),
-        el("div", "agents-bot-copy", el("h2", "", selected.name), meta(`${selected.id === "chief-of-staff" ? "Chief of Staff" : chiefAgent ? "Worker" : "Agent"} · ${agentLabel(selected)}`))), profileUrl(selected.id), "agents-profile-link"),
+        el("div", "agents-bot-copy", el("h2", "", selected.name), meta(`${role} · ${agentLabel(selected)}`))), profileUrl(selected.id), "agents-profile-link"),
         link("Agent details", agentPath(selected.id), "ac-button")),
       lastConfirmed ? evidenceStatus(`Some information is unavailable.${snapshot?.data ? ` Last checked ${localTime(snapshot.data.checkedAt)}.` : ""}`, "waiting") : null,
       block("Business", el("div", "agents-observation-rows",
@@ -797,10 +791,11 @@ export async function mountAgents(root) {
       scroll.append(jobTitle, jobPrompt, jobActivity.element, jobResult.answer, jobFeedback);
       stage.append(scroll);
     } else {
-      observation = el("div", "agents-run-scroll agents-observation");
-      observation.tabIndex = 0;
-      observation.setAttribute("aria-label", "Fleet and agent activity");
-      stage.append(observation);
+      observation = el("div", "agents-observation-detail");
+      const scroll = el("div", "agents-run-scroll agents-observation", el("h2", "", "Fleet hierarchy"), directory.element, observation);
+      scroll.tabIndex = 0;
+      scroll.setAttribute("aria-label", "Fleet and agent activity");
+      stage.append(scroll);
     }
   }
   function renderRun() {
@@ -918,8 +913,18 @@ export async function mountAgents(root) {
     if (refreshing || document.hidden || leaving) return;
     refreshing = true;
     try {
-      const next = await Promise.allSettled([get("/api/agents"), currentChiefOverview()]);
+      const target = selected?.id ?? params.get("bot") ?? "";
+      const next = await Promise.allSettled([get(`/api/agents?roster=${encodeURIComponent(target)}`), currentChiefOverview()]);
       if (leaving) return;
+      if (next[0].status === "rejected" && [401, 403].includes(next[0].reason.status)) {
+        leaving = true;
+        drawer.close();
+        preview.close();
+        tree.replaceChildren();
+        root.replaceChildren(el("h1", "", "Agents"), empty("Agent access unavailable."), link("Try again", location.href));
+        root.setAttribute("aria-busy", "false");
+        return;
+      }
       stale = next[0].status === "rejected";
       if (next[0].status === "fulfilled") fleet = next[0].value;
 

@@ -21,18 +21,22 @@ export function configuredCredential(directory: string, provider: ProviderId) {
   return { config, keySource: openRouterKeySource(config) };
 }
 
+export function managedRouterKeyStatus(directory: string): "present" | "missing" | "unavailable" {
+  try {
+    readProviderCredential(directory, "openrouter");
+    return "present";
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT" ? "missing" : "unavailable";
+  }
+}
+
 export function credentialStatus(directory: string, provider: ProviderId) {
   if (provider === "chatgpt") return { source: "managed" as const, configured: chatGptStatus().connected };
   if (provider === "openai") return { source: "managed" as const, configured: openAiStatus().connected };
   const { keySource } = configuredCredential(directory, provider);
   if (keySource.kind === "environment") return { source: "external" as const, configured: Boolean(keySource.value) };
   if (keySource.kind === "external-file") return { source: "external" as const, configured: true };
-  try {
-    readProviderCredential(directory, provider);
-    return { source: "managed" as const, configured: true };
-  } catch {
-    return { source: "managed" as const, configured: false };
-  }
+  return { source: "managed" as const, configured: managedRouterKeyStatus(directory) === "present" };
 }
 
 export function keyForTest(directory: string, provider: ProviderId, candidate: string): string {
