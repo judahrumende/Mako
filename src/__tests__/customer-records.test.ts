@@ -8,7 +8,7 @@ import { withFinance } from "../manual-finance.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
-import { orderOperations, reportJobPaymentActive } from "../order-operations.js";
+import { orderOperations, reportJobExecutionBlock, reportJobPaymentActive } from "../order-operations.js";
 import { growthService } from "../commerce/growth-service.js";
 
 let home: string;
@@ -113,7 +113,8 @@ it("rechecks the agreed scope at execution and delivery while retaining payment 
   const db = new Database(path.join(home, "sales.db"));
   try { db.prepare("UPDATE sales_orders SET scope='Unexpected scope' WHERE orderId=?").run(key.orderId); }
   finally { db.close(); }
-  expect(reportJobPaymentActive("chief-of-staff", paid.invoiceId)).toBe(false);
+  expect(reportJobPaymentActive("chief-of-staff", paid.invoiceId)).toBe(true);
+  expect(reportJobExecutionBlock("chief-of-staff", paid.invoiceId)).toMatch(/agreement/);
   await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/terms/);
   await expect(customerRecords(actor).order(key)).resolves.toMatchObject({
     state: "queued", agreement: { status: "revised", text: original.agreement.text }, acceptance: original.acceptance,
