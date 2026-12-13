@@ -15,7 +15,10 @@ import { privateWrite } from "../private-storage.js";
 import { saveOpenAiKey } from "../inference/openai-session.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { connectBraveSearch } from "../integrations/brave-search.js";
-import { addSalesLead, closeSalesLead, qualifySalesLead, recordBusinessInbound, recordDemandEvidence, restartSalesDemandTest, salesLeads, saveSalesSearch } from "../sales.js";
+import {
+  addSalesLead, claimSalesMail, closeSalesLead, defaultSalesDraft, finishSalesMail, qualifySalesLead,
+  recordBusinessInbound, recordDemandEvidence, recordSalesReply, restartSalesDemandTest, salesLeads, saveSalesSearch,
+} from "../sales.js";
 import { businessEvidence } from "../integrations/business-mcp.js";
 import { checkMailConnection } from "../sales-mail.js";
 import { withFinance } from "../manual-finance.js";
@@ -171,7 +174,7 @@ it("rechecks Chief research authority, allowance, runtime and access independent
   expect(provider).toHaveBeenCalledTimes(2);
 });
 
-it("withdraws contact readiness immediately on loss of permission without disclosing the recipient", async () => {
+async function verifiedGmail() {
   mandate();
   await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review", openRouterKey: "fixture-secret" });
   const email = "owner@example.org";
@@ -179,6 +182,42 @@ it("withdraws contact readiness immediately on loss of permission without disclo
     accessToken: "access", refreshToken: "refresh", email, expiresAt: Date.now() + day }));
   provider.mockResolvedValueOnce(Response.json({ emailAddress: email }));
   await checkMailConnection();
+  return email;
+}
+
+it("offers a qualified quote only when a buyer thread permits another draft", async () => {
+  const mailbox = await verifiedGmail();
+  restartSalesDemandTest({ hypothesis: "Fixture demand test", approved: true });
+  function buyer(name: string) {
+    const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org/`, evidence: "Enquiry" });
+    qualifySalesLead(lead.id, `${name}@example.org`, "Requested the quote");
+    recordDemandEvidence({ approved: true, kind: "conversation", leadId: lead.id, evidence: "Buyer described purchasing delays." });
+    return lead.id;
+  }
+  const first = buyer("first");
+  const draft = defaultSalesDraft(first);
+  claimSalesMail(draft.id, mailbox, true, true);
+  finishSalesMail(draft.id, { id: "receipt", threadId: "thread" });
+  expect(() => defaultSalesDraft(first)).toThrow(/new reply/);
+  const waiting = (await capabilities()).contact;
+  expect(waiting.state).toBe("blocked");
+  expect(waiting.checks).toContainEqual(expect.objectContaining({ reason: expect.stringContaining("reply") }));
+
+  const other = buyer("other");
+  const ready = { state: "manual", scope: expect.stringContaining("qualified quote") };
+  expect((await capabilities()).contact).toMatchObject(ready);
+  defaultSalesDraft(other);
+  expect(() => defaultSalesDraft(other)).toThrow(/existing draft/);
+  expect((await capabilities()).contact).toMatchObject({ state: "manual", scope: expect.stringContaining("existing draft") });
+
+  recordSalesReply(first, { id: "reply", from: "first@example.org", text: "Please update the quote.", receivedAt: Date.now() });
+  expect((await capabilities()).contact).toMatchObject(ready);
+  defaultSalesDraft(first);
+  expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("withdraws contact readiness immediately on loss of permission without disclosing the recipient", async () => {
+  await verifiedGmail();
   const { lead } = addSalesLead({ organization: "Fixture", sourceUrl: "https://example.org/", evidence: "Enquiry" });
   expect((await capabilities()).contact.state).toBe("blocked");
   qualifySalesLead(lead.id, "customer@example.org", "Requested the quote");

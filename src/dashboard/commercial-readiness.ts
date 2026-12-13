@@ -9,7 +9,7 @@ import { agentIds } from "../fleet-paths.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { braveSearchSettings } from "../integrations/brave-search.js";
-import { readSales } from "../sales-store.js";
+import { readSales, salesDraftContext } from "../sales-store.js";
 import { invoiceDraftsMatch } from "../sales-orders.js";
 import { demandReads } from "../sales-demand.js";
 import { mailStatus } from "../sales-mail.js";
@@ -196,18 +196,27 @@ function salesPermission(mailbox: Connections["mailbox"], inboundOnly: boolean, 
       const leads = db.prepare<typeof parameters, { id: string }>(`
         SELECT l.id FROM sales_leads l WHERE stage='qualified' AND consentAt<=@now
         AND COALESCE(consentExpiresAt, consentAt + 30*86400000)>@now AND ${eligibleThread}`);
-      let permitted = false;
+      let hasDraft = false;
+      let canWrite = false;
+      let awaitingReply = false;
       for (const lead of leads.iterate(parameters)) {
         if (demand?.organizationSuppressed(lead.id)) continue;
-        if (test && demand?.hasConversation(test.id, lead.id)) return "quote";
-        permitted = true;
+        const { blocker } = salesDraftContext(db, lead.id);
+        if (blocker === "draft") hasDraft = true;
+        else if (blocker === "reply") awaitingReply = true;
+        else if (test && demand?.hasConversation(test.id, lead.id)) return "quote";
+        else canWrite = true;
       }
-      return permitted;
+      if (hasDraft) return "draft";
+      if (canWrite) return "correspondence";
+      return awaitingReply ? "reply" : false;
     }) ?? false;
   });
-  const reason = eligible === undefined ? undefined : eligible ? null : "Check recipient permission and discovery limits for this mailbox.";
+  const reason = eligible === "reply" ? "Wait for a new buyer reply before preparing a follow-up."
+    : eligible === undefined ? undefined : eligible ? null : "Check recipient permission and discovery limits for this mailbox.";
   return { check: local("Recipient permission", reason, "Review permitted contacts", sales, now),
-    scope: eligible === "quote" ? "Prepare a qualified quote for exact Owner approval" : "Review permitted correspondence for exact Owner approval" };
+    scope: eligible === "quote" ? "Prepare a qualified quote for exact Owner approval"
+      : eligible === "draft" ? "Review the existing draft for exact Owner approval" : "Review permitted correspondence for exact Owner approval" };
 }
 
 async function deliveryCheck(mailbox: Connections["mailbox"], inboundOnly: boolean, now: number) {
