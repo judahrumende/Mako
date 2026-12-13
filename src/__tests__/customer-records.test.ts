@@ -77,12 +77,16 @@ it("counts verified buyers after late linking, replay and restart without mergin
   const second = await issue("second");
   const independent = await issue("independent");
   const reports = orderOperations("chief-of-staff");
-  for (const { key, actor } of [first, second, independent]) {
+  const acceptance = ({ key, actor }: typeof first) => ({
+    action: "accept", id: key.orderId, customerId: actor.email,
+    evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true,
+  });
+  for (const buyer of [first, second, independent]) {
+    const { key } = buyer;
     await reports.settle(key.orderId, { statementId: `payment-${key.leadId}`, amountCents: 29900, receivedAt: Date.now() - 1 });
     await reports.prepareDelivery(key.orderId);
     await reports.recordDelivery(key.orderId, `receipt-${key.leadId}`);
-    growthService({ action: "accept", id: key.orderId, customerId: actor.email,
-      evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true });
+    growthService(acceptance(buyer));
   }
   await expect(salesService()).resolves.toMatchObject({ customers: 3 });
   const link = { action: "link-demand-organization", leadId: second.key.leadId,
@@ -92,7 +96,10 @@ it("counts verified buyers after late linking, replay and restart without mergin
   await salesService(link);
   vi.resetModules();
   const { salesService: reopened } = await import("../dashboard/sales-service.js");
-  const { growthSnapshot } = await import("../commerce/growth-service.js");
+  const { growthSnapshot, growthService: replay } = await import("../commerce/growth-service.js");
+  replay(acceptance(first));
+  replay(acceptance(second));
+  expect(() => replay({ ...acceptance(second), customerId: first.actor.email })).toThrow(/different recorded acceptance/);
   await expect(reopened()).resolves.toMatchObject({ customers: 2 });
   const snapshot = growthSnapshot();
   expect(snapshot).toMatchObject({ customers: 2, acceptedCents: 89700 });
