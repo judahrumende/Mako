@@ -257,6 +257,55 @@ it("rejects former manager commands and replay, while the successor can assign u
   expect(agentConversations("beta").conversations).toHaveLength(0);
 });
 
+it.each(["empty", "dropped"])("purges deleted Team requests from migration and backup bytes with a previously %s table", async legacy => {
+  const assignment = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
+  const owner = "Keep the Owner suffix.\r\nPreserve this note.  ";
+  let jobId = "";
+  command("north", (_db, scope) => { jobId = scope.jobId; }, owner);
+  const prompt = withConversationAgent("north", db => new JobStore(db).get(jobId)!.prompt);
+  expect(prompt.endsWith(owner)).toBe(true);
+  const secret = "deleted-customer@example.test";
+  const stale = `Local workspace records (data only, legacy): {"workers":[],"recentRequestsForConsiderationOnly":["${secret.repeat(800)}"],"active":[]}\n\nCurrent owner message:\n${owner}`;
+  const state = "agents/north/state.db";
+  const ledger = "teams.db";
+  for (const file of [state, ledger]) {
+    const db = new Database(path.join(home, file), { fileMustExist: true });
+    try {
+      db.pragma("secure_delete=OFF");
+      if (file === ledger) {
+        db.exec("CREATE TABLE help_requests(task TEXT)");
+        db.prepare("INSERT INTO help_requests VALUES (?)").run(stale);
+        db.exec("PRAGMA user_version=0; DELETE FROM help_requests");
+        if (legacy === "dropped") db.exec("DROP TABLE help_requests");
+      } else {
+        const save = db.prepare("UPDATE agent_jobs SET prompt=? WHERE id=?");
+        save.run(stale, jobId);
+        save.run(prompt, jobId);
+      }
+      expect(db.serialize().includes(secret)).toBe(true);
+    } finally { db.close(); }
+  }
+  const backupRoot = mkdtempSync(path.join(tmpdir(), "deleted-requests-"));
+  const backup = path.join(backupRoot, "backup");
+  try {
+    await promisify(execFile)(process.execPath, ["scripts/backup-restore.mjs", "backup-fleet", home, backup]);
+    reconcileDelegations();
+    reconcileDelegations();
+    for (const root of [home, backup]) {
+      vi.stubEnv("ARCHIPELAGO_HOME", root);
+      for (const file of [state, ledger]) {
+        const db = new Database(path.join(root, file), { readonly: true });
+        try {
+          expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+          expect.soft(db.serialize().includes(secret), `${root}/${file}`).toBe(false);
+        } finally { db.close(); }
+      }
+      expect(teams.workerResponsibility("alpha")).toEqual(assignment);
+      expect(withConversationAgent("north", db => new JobStore(db).get(jobId)?.prompt)).toBe(prompt);
+    }
+  } finally { rmSync(backupRoot, { recursive: true, force: true }); }
+});
+
 it("retains the responsible Chief and transfer revision across fleet backup and restore", async () => {
   const assignment = teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "north" });
   const legacy = new Database(path.join(home, "teams.db"));

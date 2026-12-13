@@ -26,6 +26,7 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
   const db = new Database(file, { readonly: !write, fileMustExist: true });
   try {
     if (!write) return action(db);
+    if (stat.size === 0) db.pragma("user_version=1");
     db.exec(`CREATE TABLE IF NOT EXISTS transfers (
       revision INTEGER PRIMARY KEY, workerId TEXT NOT NULL, managerId TEXT NOT NULL,
       previousRevision INTEGER NOT NULL, transferredAt INTEGER NOT NULL,
@@ -40,12 +41,14 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
       id TEXT PRIMARY KEY, requester TEXT NOT NULL, managerId TEXT NOT NULL,
       workerId TEXT NOT NULL, revision INTEGER NOT NULL, topic TEXT NOT NULL
     )`);
-    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get()) {
+    const unversioned = db.pragma("user_version", { simple: true }) === 0;
+    if (unversioned || db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get()) {
       for (const id of agentIds()) {
         const agent = new Database(stateFile(agentDirectory(id)), { fileMustExist: true });
         try { redactTeamRequests(agent); } finally { agent.close(); }
       }
-      db.exec("PRAGMA secure_delete=ON; DROP TABLE IF EXISTS help_requests");
+      redactTeamRequests(db);
+      if (unversioned) db.pragma("user_version=1");
     }
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }

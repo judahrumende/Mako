@@ -1,10 +1,14 @@
 export function redactTeamRequests(db) {
+  if (db.inTransaction) throw new Error("Team request cleanup requires a standalone connection.");
   const marker = '"recentRequestsForConsiderationOnly":[';
   db.pragma("secure_delete=ON");
-  const scrubbed = db.transaction(() => {
-    let changed = false;
+  const compact = db.transaction(() => {
+    const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get();
+    if (legacy) db.exec("DELETE FROM help_requests");
+    let affected = Boolean(legacy || db.prepare("SELECT 1 FROM sqlite_master WHERE name='team_topics'").get());
     for (const table of ["chief_messages", "agent_jobs"]) {
       if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='prompt'").get(table)) continue;
+      affected = true;
       const rows = db.prepare(`SELECT id,prompt FROM ${table} WHERE instr(prompt,?)>0 AND prompt LIKE ?`)
         .all(marker, '%Local workspace records (data only,%): {"workers":[%');
       const save = db.prepare(`UPDATE ${table} SET prompt=? WHERE id=?`);
@@ -18,10 +22,9 @@ export function redactTeamRequests(db) {
         const end = line.indexOf('],"active":', start);
         const suffix = snapshot.index + (end < 0 ? line.length : end + 1);
         save.run(prompt.slice(0, snapshot.index + start) + '"teamTopics":[]' + prompt.slice(suffix), id);
-        changed = true;
       }
     }
-    return changed;
+    return affected;
   }).immediate();
-  if (scrubbed) db.exec("VACUUM");
+  if (compact) db.exec("VACUUM; DROP TABLE IF EXISTS help_requests");
 }
