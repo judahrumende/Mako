@@ -105,7 +105,7 @@ export function withFinanceDatabase<T>(action: (db: Database.Database, finance: 
   }
 }
 
-function financePaymentReads(db: Database.Database, sql = (query: string) => query, evidenceAvailable = true) {
+function financePaymentReads(db: Database.Database, sql = (query: string) => query) {
   const cards = cardSettlementReads(db, sql);
   const reversed = (agent: string) => new Set(db.prepare<[string], { reference: string }>(sql(`
     SELECT bank_reversals.reference FROM bank_reversals JOIN bank_receipts USING (reference)
@@ -113,9 +113,9 @@ function financePaymentReads(db: Database.Database, sql = (query: string) => que
   return {
     cardRoute: cards.route,
     cardRoutes: cards.routes,
-    orderPayments: (agent: string, now = Date.now()) => evidenceAvailable ? activePayments(db, now, { agent }, sql) : [],
+    orderPayments: (agent: string, now = Date.now()) => activePayments(db, now, { agent }, sql),
     exactPayment: (terms: Parameters<typeof exactPayment>[1], now = Date.now()) =>
-      evidenceAvailable ? exactPayment(activePayments(db, now, terms, sql), terms) : undefined,
+      exactPayment(activePayments(db, now, terms, sql), terms),
     orderReversals: (agent: string, now = Date.now()) => new Set([...reversed(agent), ...cards.reversed(agent, now).map(row => row.reference)]),
     reversed,
   };
@@ -124,7 +124,8 @@ function financePaymentReads(db: Database.Database, sql = (query: string) => que
 export function readFinancePayments<T>(action: (finance: ReturnType<typeof financePaymentReads>) => T) {
   return readFinanceDatabase(db => {
     const schema = financeReadSchema(db);
-    return action(financePaymentReads(db, schema.sql, schema.paymentEvidenceAvailable));
+    if (!schema.paymentEvidenceAvailable) return undefined;
+    return action(financePaymentReads(db, schema.sql));
   });
 }
 
