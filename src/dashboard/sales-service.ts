@@ -12,7 +12,7 @@ import {
   salesDemandHistory, salesDemandAttribution, salesOutcomes,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
-  salesSummary, salesOrderHistory, sharedBraveConnection,
+  salesSummary, salesOrderHistory, sharedBraveConnection, groupServiceBuyers,
 } from "../sales.js";
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail, sharedMailConnection } from "../sales-mail.js";
 import {
@@ -238,13 +238,17 @@ export async function salesTick() {
 
 export async function salesService(payload?: unknown, origin?: string, query?: URLSearchParams) {
   if (payload === undefined) {
+    if (query?.has("history")) return records.history(salesText(query.get("history"), "lead ID", 80));
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const leads = salesLeads(offset, query?.get("lead") ?? undefined).map(lead => ({
       ...lead, orderHistory: lead.orderHistory.map(order => ({ ...order, agreementStatus: acceptedAgreement(order).status })),
     }));
-    const history = new Set(salesOrderHistory().map(order => order.orderId));
-    const orders = history.size ? (await reports.list()).filter(order => history.has(order.id)) : [];
+    const history = new Map(salesOrderHistory().map(order => [order.orderId, order.leadId]));
+    const orders = history.size ? (await reports.list()).flatMap(order => {
+      const leadId = history.get(order.id);
+      return leadId ? [{ ...order, leadId }] : [];
+    }) : [];
     let chiefConfigured = false;
     let automatic = false;
     try {
@@ -255,7 +259,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     const business = businessSalesStatus();
     const gmail = mailStatus();
     const mailbox = business.connected ? { connected: business.mailboxActive, email: business.email } : gmail;
-    const accepted = withFinanceDatabase(db => growthAccounting(db).accepted());
+    const accepted = groupServiceBuyers(withFinanceDatabase(db => growthAccounting(db).accepted()), orders);
     const acceptedReferences = new Set(accepted.map(sale => sale.reference));
     const attribution = salesDemandAttribution();
     const acceptedOrders = new Set(orders.filter(order => order.state === "delivered" &&
@@ -325,6 +329,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return lead;
     }
     if (input.action === "decline") return closeSalesLead(id);
+    if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");

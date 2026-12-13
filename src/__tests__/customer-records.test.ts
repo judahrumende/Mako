@@ -9,6 +9,7 @@ import { salesService } from "../dashboard/sales-service.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead, salesOutcomes } from "../sales.js";
 import { customerRecords } from "../customer-records.js";
 import { orderOperations, reportJobPaymentActive } from "../order-operations.js";
+import { growthService } from "../commerce/growth-service.js";
 
 let home: string;
 beforeEach(async () => {
@@ -149,6 +150,66 @@ async function issue(name: string) {
   return { actor: { kind: "customer", leadId: lead.id, email } as const,
     key: { leadId: lead.id, orderId: order.orderId }, fingerprint: order.inputFingerprint };
 }
+
+it("counts two linked contacts and one independent buyer as two customers after delivery acceptance", async () => {
+  const first = await issue("first");
+  const linked = await issue("linked");
+  const independent = await issue("independent");
+  await salesService({ action: "link-demand-organization", leadId: linked.key.leadId,
+    organizationId: first.key.leadId, evidence: "Verified registry number", approved: true });
+  const reports = orderOperations("chief-of-staff");
+  for (const buyer of [first, linked, independent]) {
+    const { orderId, leadId } = buyer.key;
+    await reports.settle(orderId, { statementId: `payment-${leadId}`, amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(orderId);
+    await reports.recordDelivery(orderId, `receipt-${leadId}`);
+    const accept = (customerId: string) => growthService({ action: "accept", id: orderId, customerId,
+      evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true });
+    if (buyer === linked) expect(() => accept("another")).toThrow(/same organization/);
+    accept(buyer === independent ? "independent" : "shared");
+    await expect(salesService()).resolves.toMatchObject({ customers: buyer === independent ? 2 : 1 });
+  }
+  recordSalesReply(first.key.leadId, { id: "opt-out", from: first.actor.email, text: "Unsubscribe", receivedAt: Date.now() });
+  await expect(salesService()).resolves.toMatchObject({ customers: 2 });
+  await expect(salesService({ action: "qualify", id: first.key.leadId, email: first.actor.email,
+    consent: "Original referral", approved: true })).rejects.toThrow(/opted out/);
+});
+
+it("counts verified buyers after late linking, replay and restart without merging orders or access", async () => {
+  const first = await issue("first");
+  const second = await issue("second");
+  const independent = await issue("independent");
+  const reports = orderOperations("chief-of-staff");
+  const acceptance = ({ key, actor }: typeof first) => ({
+    action: "accept", id: key.orderId, customerId: actor.email,
+    evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true,
+  });
+  for (const buyer of [first, second, independent]) {
+    const { key } = buyer;
+    await reports.settle(key.orderId, { statementId: `payment-${key.leadId}`, amountCents: 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(key.orderId);
+    await reports.recordDelivery(key.orderId, `receipt-${key.leadId}`);
+    growthService(acceptance(buyer));
+  }
+  await expect(salesService()).resolves.toMatchObject({ customers: 3 });
+  const link = { action: "link-demand-organization", leadId: second.key.leadId,
+    organizationId: first.key.leadId, evidence: "Verified registry number", approved: true };
+  await salesService(link);
+  await expect(salesService()).resolves.toMatchObject({ customers: 2 });
+  await salesService(link);
+  vi.resetModules();
+  const { salesService: reopened } = await import("../dashboard/sales-service.js");
+  const { growthSnapshot, growthService: replay } = await import("../commerce/growth-service.js");
+  replay(acceptance(first));
+  replay(acceptance(second));
+  expect(() => replay({ ...acceptance(second), customerId: first.actor.email })).toThrow(/different recorded acceptance/);
+  await expect(reopened()).resolves.toMatchObject({ customers: 2 });
+  const snapshot = growthSnapshot();
+  expect(snapshot).toMatchObject({ customers: 2, acceptedCents: 89700 });
+  expect(snapshot.orders).toHaveLength(3);
+  expect(snapshot.customerEconomics).toHaveLength(2);
+  await expect(customerRecords(first.actor).order(second.key)).rejects.toThrow("Record unavailable");
+});
 
 it("binds the issued order, acceptance and approved exports to the same customer", async () => {
   const a = await issue("alpha");
