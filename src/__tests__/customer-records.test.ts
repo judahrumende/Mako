@@ -67,7 +67,7 @@ async function sendReport(leadId: string, kind: "correction" | "delivery") {
       const mime = Buffer.from(JSON.parse(String(init.body)).raw, "base64url").toString();
       expect(mime).toContain("To: alpha@example.org\r\n");
       bodies.push(Buffer.from(mime.split("\r\n\r\n")[1], "base64").toString());
-      return Response.json({ id: "sent-report", threadId: "thread-alpha" });
+      return Response.json({ id: `sent-${kind}`, threadId: "thread-alpha" });
     }
     return Response.json({ id: "thread-alpha", messages: [{ id: "original", internalDate: String(quote.sentAt), payload: {
       mimeType: "text/plain", headers: [{ name: "From", value: "sales@example.net" }, { name: "Message-ID", value: "<quote@example.net>" }],
@@ -113,7 +113,15 @@ it("regenerates only unclaimed legacy report drafts and invalidates old approval
     await expect(reopened(request)).resolves.toMatchObject({ id: replacement?.id, state: "draft" });
     const sent = await sendReport(lead.id, kind);
     expect(sent).toContain(`alpha | Changed | 10.00 | ${kind === "delivery" ? "12" : "11"}.00`);
-    if (kind === "correction") await expect(reopened(request)).resolves.toMatchObject({ id: replacement?.id, state: "sent" });
+    if (kind === "correction") {
+      const db = new Database(path.join(home, "sales.db"));
+      try {
+        for (const state of ["sent", "unconfirmed", "sending"]) {
+          db.prepare("UPDATE sales_messages SET state=?,reportDigest=NULL WHERE kind='correction'").run(state);
+          await expect(reopened(request)).resolves.toMatchObject({ id: replacement?.id, state });
+        }
+      } finally { db.close(); }
+    }
   }
 });
 
