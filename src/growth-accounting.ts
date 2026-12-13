@@ -136,9 +136,9 @@ function priorWorkerNet(db: Database.Database, worker: WorkerCommitment, charges
   return modelTotals(previous, prior.rate)?.net ?? null;
 }
 
-function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation, workers: WorkerCommitment[],
+function costsCovered(costs: ReturnType<typeof growthCostSources>, review: GrowthReconciliation | undefined, workers: WorkerCommitment[],
   db: Database.Database, sql: (query: string) => string) {
-  const audCentsPerUsd = review.usdRateCents;
+  const audCentsPerUsd = review?.usdRateCents ?? null;
   const workerCosts = new Map(workers.map(worker => [worker.agentId, worker]));
   let operating = convertedCents(netToolNanos(costs), audCentsPerUsd);
   if (operating === null) return false;
@@ -152,7 +152,7 @@ function costsCovered(costs: ReturnType<typeof growthCostSources>, review: Growt
       workerCosts.delete(agent);
     }
   }
-  return operating <= review.cashExpensesCents &&
+  return operating <= (review?.cashExpensesCents ?? 0) &&
     [...workerCosts.values()].every(worker => priorWorkerNet(db, worker, [], review, sql) !== "conflict");
 }
 
@@ -279,9 +279,9 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const cardFeesCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(feeCents),0) AS cents
       FROM (SELECT feeCents FROM bank_card_allocations UNION ALL SELECT feeCents FROM bank_card_adjustments)`)).get()?.cents ?? 0;
     const workers = allocations();
-    const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
+    const covered = sourceFingerprint !== null && (!costs || costsCovered(costs, review, workers, db, sql));
+    const reconciled = Boolean(covered && !missingTax.length && review &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
-      (!costs || costsCovered(costs, review, workers, db, sql)) &&
       sales.every(sale => sale.acceptedAt <= review.reconciledAt));
     const basis = reconciled && costs ? deliveryBasis() : [];
     const deliveryCosts = deliveryFloors(acceptanceHistory(), basis, costs, review, workers, basis.length ? costAllocations() : []);
@@ -309,7 +309,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const unusedSeedCents = Math.max(0, seedAfterOperatingCostsCents - discretionaryCommittedCents);
     const growthCommittedCents = Math.max(0, discretionaryCommittedCents - seedAfterOperatingCostsCents);
     const remainingGrowthAllocationCents = growthAllocationCents - growthCommittedCents;
-    const requiresReview = Boolean(missingTax.length) || sourceFingerprint === null ||
+    const requiresReview = !covered || Boolean(missingTax.length) ||
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents,

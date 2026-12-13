@@ -243,6 +243,11 @@ it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
       .toEqual([-150, 150 - first, first - net]);
   });
 
+it("keeps seed above the reserve available before a fresh fleet's first review", () => {
+  withFinance(finance => finance.saveBudget(policy));
+  expect(growthSnapshot()).toMatchObject({ availableCents: 9000, reconciled: false });
+});
+
 it.each([[1_000_000_000, 0], [600_000_000, 400_000_000]])(
   "blocks seed spending when a recorded Worker charge disappears with %i nanos billed first", async (first, second) => {
     const { review } = await chargedOrder("worker", first, 150, second);
