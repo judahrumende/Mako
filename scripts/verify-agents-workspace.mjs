@@ -61,6 +61,8 @@ try {
   const receipt = page.locator("#chief-history .ws-run-disclosure").last();
   await receipt.locator("summary").click();
   await receipt.getByText(/glm-5.3-flash/).waitFor();
+  await page.setViewportSize({ width: 1199, height: 789 });
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Sources" }).click();
   await page.getByText("No sources linked to this work.", { exact: true }).waitFor();
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
@@ -72,6 +74,7 @@ try {
   await page.getByRole("dialog", { name: "Chief of Staff profile" }).waitFor();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-profile-open");
+  await page.keyboard.press("Escape");
   const manageChats = page.getByRole("button", { name: "Manage chats" });
   await manageChats.click();
   await page.getByRole("button", { name: "Archived", exact: true }).click();
@@ -79,12 +82,17 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-conversations-open");
   const needs = page.locator('.agents-group[data-agents-key="Needs you"]');
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await needs.locator("summary").click();
   await page.getByRole("tab", { name: "Connectors", exact: true }).click();
   await page.locator(".agents-context-body").getByRole("link", { name: /Business tools.*Not configured/ }).waitFor();
   await page.getByRole("tab", { name: "Home", exact: true }).click();
   assert.equal(await needs.evaluate(node => node.open), false);
   await needs.locator("summary").click();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1268, height: 789 });
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page.getByRole("button", { name: "Open agent context" }).click();
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;

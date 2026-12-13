@@ -161,7 +161,7 @@ it("records scoped page access and explicit references through authorized conver
     const pending = (await read(first.context)).sourceEvidence;
     expect(pending.sources[0]).toMatchObject({ sourceId, agentId: "alpha", conversationId: first.chat, jobId: first.job, attempts: [{ status: "pending" }] });
     browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+    const page = await browser.newPage({ viewport: { width: 1199, height: 789 }, reducedMotion: "reduce" });
     let loseContext = false;
     await page.context().route("**/*", route => {
       const target = new URL(route.request().url());
@@ -170,6 +170,7 @@ it("records scoped page access and explicit references through authorized conver
       return route.continue();
     });
     await page.goto(`${origin}/agents?bot=alpha&chat=${first.chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Sources" }).click();
     const panel = page.getByRole("tabpanel", { name: "Sources" });
     await panel.getByRole("button", { name: /Actual catalogue.*Access outcome unconfirmed/ }).waitFor();
@@ -207,14 +208,18 @@ it("records scoped page access and explicit references through authorized conver
     await popup.close();
     expect(await dialog.getByRole("link", { name: "View originating job" }).getAttribute("href")).toContain(`run=${first.job}`);
     await dialog.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await panel.getByRole("button", { name: /Redirected page.*Blocked/ }).click();
     expect(await dialog.getByRole("link", { name: "Open website" }).count()).toBe(0);
     await dialog.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Escape");
     const inline = page.getByRole("button", { name: "Source: Actual catalogue", exact: true });
     await inline.click();
     await dialog.getByRole("heading", { name: "Actual catalogue" }).waitFor();
     await dialog.getByRole("button", { name: "Close" }).click();
     loseContext = true;
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await panel.getByText(/Current status unconfirmed/).waitFor();
     expect(await sourceButton.isVisible()).toBe(true);
     loseContext = false;
@@ -230,9 +235,11 @@ it("records scoped page access and explicit references through authorized conver
     expect(otherScope.sources[0].attempts).toEqual([]);
     expect(pageRequests).toHaveLength(5);
     await page.goto(`${origin}/agents?bot=alpha&chat=${second.chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Sources" }).click();
     await panel.getByText("No sources linked to this work.", { exact: true }).waitFor();
     expect(await page.getByRole("button", { name: "Source: Actual catalogue", exact: true }).count()).toBe(0);
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("combobox", { name: "Work context" }).selectOption("agent");
