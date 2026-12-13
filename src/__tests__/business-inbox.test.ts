@@ -246,6 +246,44 @@ it("blocks an approved reply when the provider no longer verifies the original b
   }
 });
 
+it("refreshes and re-approves a draft when a newer buyer reply arrives before sending", async () => {
+  await draft();
+  const original = salesLeads()[0].messages[0];
+  const leadId = original.leadId;
+  const newer = { ...enquiry, message_id: "newer-buyer-reply", timestamp: new Date(Date.now() + 1000).toISOString(),
+    extracted_text: "Please update the quote with the new supplier list." };
+  received.push(newer);
+  thread = [...received];
+
+  await expect(salesService({ action: "send", id: original.id, approved: true }))
+    .rejects.toThrow(/newer buyer reply/);
+  expect(sent).toEqual([]);
+  expect(await salesService()).toMatchObject({
+    leads: [{ messages: [{ id: original.id, staleReplyAnchor: true }] }],
+  });
+
+  const refreshed = await salesService({ action: "replace-draft", id: leadId, draftId: original.id });
+  expect(refreshed.id).not.toBe(original.id);
+  expect(refreshed.body).toContain(`I accept quote ${refreshed.id}`);
+  expect(salesLeads()[0].messages.at(-1)).toMatchObject({
+    id: refreshed.id, state: "draft", replyId: "newer-buyer-reply", quoteExpiresAt: original.quoteExpiresAt,
+  });
+  const reopened = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { salesLeads } from "./src/sales.ts";
+    process.stdout.write(JSON.stringify(salesLeads()[0].messages.at(-1)));
+  `], { encoding: "utf8" });
+  expect(JSON.parse(reopened)).toMatchObject({ id: refreshed.id, state: "draft", replyId: "newer-buyer-reply" });
+
+  await expect(salesService({ action: "send", id: original.id, approved: true })).rejects.toThrow();
+  await expect(salesService({ action: "send", id: refreshed.id }))
+    .rejects.toThrow(/Approve/);
+  expect(sent).toEqual([]);
+  receipt = {};
+  await expect(salesService({ action: "send", id: refreshed.id, approved: true }))
+    .resolves.toMatchObject({ threadId: "original" });
+  expect(sent).toMatchObject([{ thread_id: "original", to: [buyer], in_reply_to: "newer-buyer-reply" }]);
+});
+
 it("sends the first quote in reply to the latest verified buyer email when the enquiry is no longer returned", async () => {
   await check();
   const [{ id }] = salesLeads();
