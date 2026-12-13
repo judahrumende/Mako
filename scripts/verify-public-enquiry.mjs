@@ -22,7 +22,7 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(site.origin);
-    await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
+    await page.locator(`html[data-theme="${colorScheme}"]`).waitFor({ state: "attached" });
     assert(await page.evaluate(async () => (await document.fonts.load("16px Geist")).length > 0));
     for (const width of [1440, 1024, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 600 });
@@ -58,7 +58,7 @@ try {
     await context.addInitScript(theme => localStorage.setItem("archipelago.theme", theme), colorScheme);
     const page = await context.newPage();
     await page.goto(`${dashboard}/work?view=sales&lead=${lead.id}`);
-    await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
+    await page.locator(`html[data-theme="${colorScheme}"]`).waitFor({ state: "attached" });
     const panel = page.locator(".sales-lead[open]").first();
     await panel.getByText(`Requested address: ${lead.email}`).waitFor();
     assert(!(await panel.innerText()).includes("Approved recipient:"));
