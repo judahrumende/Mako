@@ -96,8 +96,11 @@ it("finds due work after an idle scan without admitting paused, manual or unread
       expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: [], unavailable: ["missing"] });
       jobs.enqueue("Prepare later", now + 500);
       expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: [], delayMs: 500 });
-      clock.mockReturnValue(now + 500);
-      expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: ["alpha"] });
+      const timer = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(1).mockReturnValue(15);
+      try {
+        setImmediate(() => clock.mockReturnValue(now + 500));
+        expect(await dispatchQueue(ids, "supervisor")).toMatchObject({ ids: ["alpha"] });
+      } finally { timer.mockRestore(); }
       expect(await dispatchQueue(ids, "dashboard")).toMatchObject({ ids: [], chatIds: [] });
       const conversation = "55783b6a-69ac-4acd-b171-52dd577155ff";
       updateAgentConversation("alpha", { id: conversation });
