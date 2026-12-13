@@ -1,0 +1,55 @@
+body {
+  margin: 0;
+  padding: clamp(12px, 5vw, 72px);
+  color: var(--ac-ink);
+  background: #98acaa url("/halftone-clouds.png") center / cover fixed;
+  font: 16px/1.55 var(--ac-font);
+}
+main {
+  max-width: 660px;
+  margin: auto;
+  padding: clamp(18px, 5vw, 56px);
+  background: var(--ac-surface);
+  border-radius: 21px;
+  overflow-wrap: anywhere;
+}
+header, caption { color: var(--ac-muted); font-size: 14px; }
+h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.08; letter-spacing: -.035em; text-wrap: balance; }
+h2 { margin-top: 36px; font-size: 22px; }
+a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 4px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 28px 0; }
+caption, th:first-child { text-align: left; }
+th, td { text-align: right; padding: 10px 0; border-bottom: 1px solid var(--ac-line); }
+summary { font-weight: 550; cursor: pointer; padding: 12px 0; }
+form { display: grid; gap: 16px; }
+form p { margin: 0; font-size: 14px; }
+input:not([type=checkbox]) {
+  display: block;
+  font: inherit;
+  color: inherit;
+  background: var(--ac-canvas);
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--ac-control);
+  border-radius: 10px;
+}
+label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 0; }
+form button.ar-action { font-size: 15px; min-height: 44px; }
+[role=alert] { color: var(--ac-failed); }
+:focus-visible { outline: 3px solid #4385ef; outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  details::details-content { content-visibility: visible; }
+  details > div {
+    display: grid;
+    grid-template-rows: 0fr;
+    visibility: hidden;
+    transition: grid-template-rows 160ms var(--ease-out, cubic-bezier(.23,1,.32,1)), visibility 160ms;
+  }
+  details[open] > div { grid-template-rows: 1fr; visibility: visible; transition-duration: 200ms; }
+  details > div > div { overflow: hidden; }
+  form button { transition: transform 160ms ease-out; }
+  form button:active { transform: scale(.975); transition-duration: 100ms; }
+}
