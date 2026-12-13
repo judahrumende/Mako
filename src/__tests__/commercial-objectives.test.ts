@@ -187,6 +187,21 @@ it("skips a paused review and resumes the same pending Job once after restart", 
   expect(requests).toHaveLength(2);
 });
 
+it("holds a review paused during token counting until the Owner resumes it", async () => {
+  recordObjective(plan);
+  const jobId = admitObjective(plan.id);
+  vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    setObjectiveStatus(plan.id, "paused");
+    return Response.json({ input_tokens: 40 });
+  });
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "queued" });
+  expect(await work(chief, true)).toMatchObject({ state: "idle" });
+  expect(requests).toHaveLength(0);
+  setObjectiveStatus(plan.id, "active");
+  expect(await work(chief, true)).toMatchObject({ jobId, state: "succeeded" });
+  expect(requests).toHaveLength(1);
+});
+
 it("withholds paused, stopped and expired work and rechecks queued reviews", async () => {
   recordObjective({ ...plan, id: "late", deadline: Date.now() });
   expect(commercialObjectives()[0]).toMatchObject({ blocker: "expired", nextEligibleAction: null });
