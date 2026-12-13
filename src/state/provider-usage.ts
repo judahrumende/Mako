@@ -54,11 +54,11 @@ function periodTotals(db: Database.Database, maximumRequest: number, period: "da
   const today = new Date().toISOString().slice(0, 10);
   const start = period === "day" ? today : `${today.slice(0, 7)}-01`;
   const usage = activeMandate() ? providerCommitments : `
-    SELECT started_at, provider, status, COALESCE(cost_nanos, reserved_cost_nanos) AS amount
+    SELECT started_at, provider, status IN ('pending','unresolved') AS held, COALESCE(cost_nanos, reserved_cost_nanos) AS amount
     FROM provider_usage WHERE status <> 'rejected'`;
   const totals = db.prepare<[number, string, number], { lifetime: number; committed: number }>(`SELECT
     COALESCE(SUM(COALESCE(amount, ?)), 0) AS lifetime,
-    COALESCE(SUM(CASE WHEN started_at >= ? OR status IN ('pending', 'unresolved')
+    COALESCE(SUM(CASE WHEN started_at >= ? OR held
       THEN COALESCE(amount, ?) ELSE 0 END), 0) AS committed
     FROM (${usage}) ${period === "month" ? "WHERE provider = 'openai'" : ""}`)
     .get(maximumRequest, start, maximumRequest);
@@ -268,7 +268,8 @@ export class ProviderUsageLedger {
     try {
       const mandate = activeMandate();
       if (!mandate) return agentNanos;
-      return Math.min(agentNanos, remainingFleetUsdNanos(mandate.terms, businessSalesStatus(), Date.now(), this.db));
+      const now = Date.now();
+      return Math.min(agentNanos, remainingFleetUsdNanos(mandate.terms, businessSalesStatus(now), now, this.db));
     } catch {
       return 0;
     }

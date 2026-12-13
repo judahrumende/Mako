@@ -120,13 +120,14 @@ function modelCheck(now: number, fleetNanos: number | undefined) {
 
 function fleetAllowance(terms: MandateTerms | undefined, now: number) {
   const budget = observe(() => {
-    const tools = businessSalesStatus();
+    const tools = businessSalesStatus(now);
     if (!terms || tools.unreportedReadCalls || tools.unreportedCalls || tools.pending) return;
-    return { remaining: remainingFleetUsdNanos(terms, tools, now), costs: tools.costs };
+    return { remaining: remainingFleetUsdNanos(terms, tools, now), undated: tools.undatedMills > 0, costs: tools.costs };
   });
   function blocker(id: Connections["search"]["id"]) {
     if (!budget) return;
     const { remaining, costs } = budget;
+    if (!remaining && budget.undated) return "Undated tool costs limit the fleet’s monthly USD allowance.";
     if (!remaining) return "The monthly fleet USD ceiling is exhausted.";
     const covered = id === "agentmail" ? remaining >= costs.send * 1_000_000
       : remaining >= minimumReservationNanos + (id === "tavily" ? costs.search * 1_000_000 : 0);
@@ -136,7 +137,7 @@ function fleetAllowance(terms: MandateTerms | undefined, now: number) {
     ...local("Fleet USD allowance", blocker(item.id), "Review fleet costs", "/finance?tab=model-costs", now),
     key: `fleet-${item.id}`,
   });
-  return { check, remaining: budget?.remaining };
+  return { check, remaining: terms?.monthlyUsdCents === 0 ? 0 : budget?.undated ? undefined : budget?.remaining };
 }
 
 function toolAllowance(item: Connections["search"], now: number) {

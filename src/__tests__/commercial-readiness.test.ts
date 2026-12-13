@@ -301,6 +301,7 @@ it("uses only the original verified mailbox and charges the fleet ceiling only f
     pending: null, mailbox, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
   }));
   save(5000);
+  expect((await capabilities()).research.spending.remainingUsdNanos).toBeNull();
   function enquiry(account: string, from: string) {
     recordBusinessInbound(account, { id: from, threadId: from, from, subject: "Request", text: "Please reply.", receivedAt: Date.now() });
     const lead = salesLeads().find(item => item.organization === from);

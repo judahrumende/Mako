@@ -70,3 +70,8 @@ it("does not treat unreadable or mismatched pending identities as spending autho
   save({ mailbox: { ...mailbox, email: "bad@example.org" } });
   expect(() => businessSalesStatus()).toThrow("saved business inbox identity");
 });
+
+it("does not let dated costs consume a pending hold", () => {
+  save({ pending: { operation: "Search", mills: 8 }, confirmedByMonth: { "2020-01": 2000 } });
+  expect(() => businessSalesStatus()).toThrow("monthly business tool costs");
+});

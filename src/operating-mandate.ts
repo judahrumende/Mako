@@ -150,11 +150,11 @@ export function requireMandate(...requirements: Requirement[]) {
   }
 }
 
-type BusinessCosts = { reservedMills: number; reportedMills: number; unreportedReadCalls: number };
+type BusinessCosts = { monthlyMills: number; unreportedReadCalls: number };
 
 export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCosts, now: number, current?: Database.Database) {
   if (business.unreportedReadCalls) throw new Error("Unverified mailbox cost.");
-  let nanos = Math.max(business.reservedMills, business.reportedMills) * 1_000_000;
+  let nanos = business.monthlyMills * 1_000_000;
   if (current) nanos += monthlyCommitments(current, now);
   for (const id of agentIds()) {
     const file = path.join(agentDirectory(id), "state.db");
@@ -168,7 +168,7 @@ export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCo
   return Math.max(0, terms.monthlyUsdCents * 10_000_000 - nanos);
 }
 
-export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (check: (nanos: number | null) => void) => T,
+export function withUsdReservation<T>(business: (now: number) => BusinessCosts, reserve: (check: (nanos: number | null | "mailbox-read") => void) => T,
   current?: Database.Database): T {
   if (!activeMandate()) return reserve(() => {});
   const db = new Database(file(), { fileMustExist: true });
@@ -178,12 +178,13 @@ export function withUsdReservation<T>(business: () => BusinessCosts, reserve: (c
       return reserve(nanos => {
         let remaining;
         try {
-          if (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0) throw new Error("Unverified reservation.");
-          remaining = remainingFleetUsdNanos(decision.terms, business(), Date.now(), current);
+          if (nanos !== "mailbox-read" && (nanos === null || !Number.isSafeInteger(nanos) || nanos <= 0)) throw new Error("Unverified reservation.");
+          const now = Date.now();
+          remaining = remainingFleetUsdNanos(decision.terms, business(now), now, current);
         } catch {
           throw new MandateError(`The operating mandate revision ${decision.revision} requires verified USD headroom before dispatch.`, 503);
         }
-        if (nanos > remaining) {
+        if (nanos === "mailbox-read" ? !remaining : nanos > remaining) {
           throw new MandateError(`The operating mandate revision ${decision.revision} blocks this action. Review "${decision.fields.monthlyUsdCents.label}".`, 403);
         }
       });
