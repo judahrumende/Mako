@@ -499,16 +499,41 @@ describe("OnlinePay checkout", () => {
       evidence: "Buyer confirmed delivery.", deliveryCostCents: 0, approved: true })).status).toBe(200);
     const growth = await (await fetch(`${origin}/api/growth`)).json();
     expect(growth).toMatchObject({ acceptedCents: 29900, revenueCents: 29481, contributionCents: 29481 });
+    withFinance(finance => {
+      finance.saveBudget({ seedCents: 50000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
+      finance.propose({ id: "campaign", agent: "chief-of-staff", merchant: "Ads", checkout: "https://example.com",
+        reason: "Campaign", amountCents: 5000, expectedRevenueCents: 15000 });
+      finance.decide("campaign", "approved");
+      finance.decide("campaign", "paid", 5000);
+    });
+    const results = async () => (await (await fetch(`${origin}/api/finance-position`)).json()).results;
+    expect((await api("/api/growth", { action: "reconcile", approved: true, evidence: "Statement",
+      cashExpensesCents: 200, laborCents: 25000, holdsCents: 0, otherCommitmentsCents: 0 })).status).toBe(200);
+    for (const [target, sourceId, amountCents, category] of [
+      ["shared", "subscription", 200, "cash"], [order.invoiceId, "time", 25000, "labor"],
+    ]) expect((await api("/api/growth", { action: "allocate-cost", approved: true, category,
+      target, sourceId, amountCents, evidence: "Statement" })).status).toBe(200);
+    expect((await results()).orders[0].contributionCents).toBeNull();
+    const assign = { action: "assign-cost", approved: true, sourceId: "purchase:campaign",
+      target: `acquisition:${order.invoiceId}`, evidence: "Campaign invoice" };
+    expect((await api("/api/growth", assign)).status).toBe(200);
+    expect((await api("/api/growth", assign)).status).toBe(200);
+    expect((await api("/api/growth", { ...assign, target: "shared" })).status).toBe(400);
+    expect(await results()).toMatchObject({ profitCents: -719, orders: [{ contributionCents: -519, feesCents: 419 }] });
     related = [{ id: randomUUID(), parent_id: transactionId, transaction_type: "REFUND", transaction_status: "APPROVED" }];
     expect((await (await post({ action: "check", reference })).json()).invoices[0]).toMatchObject({ state: "held", settled: false });
     expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "reversed" });
     expect((await (await fetch(`${origin}/api/growth`)).json()).acceptedCents).toBe(0);
+    expect(await results()).toMatchObject({ profitCents: null, orders: [{ contributionCents: null, accepted: false }] });
     const adjustment = { action: "record-adjustment", reference, statementId: "refund-1", refundAud: "299.00",
       feeAud: "5.00", date: "2026-12-06", evidence: "Actual merchant debit", approved: true };
     expect((await post(adjustment)).status).toBe(200);
     expect((await post(adjustment)).status).toBe(200);
     expect(withFinance(finance => finance.budget())).toMatchObject({ revenueCents: -919, cardDebitsCents: 30400 });
-    expect((await (await fetch(`${origin}/api/growth`)).json())).toMatchObject({ acceptedCents: 0, contributionCents: -919 });
+    expect((await (await fetch(`${origin}/api/growth`)).json())).toMatchObject({
+      acceptedCents: 0, contributionCents: -31119, cardFeesCents: 919,
+    });
+    expect(await results()).toMatchObject({ profitCents: -31119, orders: [{ accepted: false, contributionCents: -30919 }] });
   });
 
   it("connects and reconciles a test invoice from the responsive Finance view", async () => {
