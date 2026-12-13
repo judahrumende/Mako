@@ -137,6 +137,14 @@ it("requires an authorized, funded split on the Owner route and preserves the pi
     expect(await (await fetch(`${origin}/api/chief/conversations/${pinned}`)).json()).toMatchObject({
       messages: [{ text: "Draft a checklist." }],
     });
+    teams.transferWorker({ expected: teams.workerResponsibility("alpha"), managerId: "south" });
+    expect(await roster()).toMatchObject({
+      teamChiefs: ["north", "south"],
+      agents: expect.arrayContaining([
+        expect.objectContaining({ id: chief, originalChat: pinned }),
+        expect.objectContaining({ id: "alpha", managerId: "south" }),
+      ]),
+    });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

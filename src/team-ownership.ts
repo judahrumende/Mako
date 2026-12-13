@@ -117,8 +117,16 @@ export function teamDirectory() {
       JOIN (SELECT MAX(revision) AS revision FROM transfers GROUP BY workerId) USING(revision)`).iterate()) {
       managers.set(workerId, managerId);
     }
-    return { promoted: !!split, defaultManager: split?.firstChief ?? sole?.managerId ?? original, managers };
-  }) ?? { promoted: false, defaultManager: original, managers: new Map<string, string>() };
+    const defaultManager = split?.firstChief ?? sole?.managerId ?? original;
+    const chiefs = new Set(split ? [split.firstChief, split.secondChief] : [defaultManager]);
+    if (split) {
+      for (const { managerId } of db.prepare<[number], { managerId: string }>(`
+        SELECT managerId FROM transfers WHERE revision > ? GROUP BY managerId ORDER BY MIN(revision)
+      `).iterate(split.revision)) chiefs.add(managerId);
+    }
+    for (const managerId of managers.values()) chiefs.add(managerId);
+    return { promoted: !!split, defaultManager, managers, teamChiefs: [...chiefs] };
+  }) ?? { promoted: false, defaultManager: original, managers: new Map<string, string>(), teamChiefs: [original] };
 }
 
 function latestRevision(db: Database.Database) {

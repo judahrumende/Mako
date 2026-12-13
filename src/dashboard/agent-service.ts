@@ -255,12 +255,12 @@ export async function getAgentRoster(requested: string) {
   const detail = selected && roster.some(row => row.id === selected) ? (await summaryFor(selected)).agent : null;
   const agents = roster.map(({ teamChief, ...row }) => {
     const agent = detail?.id === row.id ? detail : row;
-    if (row.id === "chief-of-staff") return { ...agent, role: directory?.promoted ? "principal" : "chief" };
+    if (row.id === "chief-of-staff") return { ...agent, originalChat: row.originalChat, role: directory?.promoted ? "principal" : "chief" };
     if (teamChief === undefined) return { ...agent, role: "unknown" };
     if (teamChief) return { ...agent, role: "chief" };
     return { ...agent, role: "worker", managerId: directory && (directory.managers.get(row.id) ?? directory.defaultManager) };
   });
-  return { agents, teamsUnavailable: !directory };
+  return { agents, teamChiefs: directory?.teamChiefs ?? [], teamsUnavailable: !directory };
 }
 
 export async function getFleetOverview(): Promise<FleetOverview> {

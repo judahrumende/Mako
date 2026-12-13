@@ -36,7 +36,7 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
   function move(direction) {
     page += direction;
     render();
-    results.querySelector("a,button")?.focus();
+    results.querySelector("[data-page-row]")?.focus();
   }
   input.addEventListener("input", () => { page = 0; render(); });
   input.addEventListener("keydown", event => {
@@ -55,10 +55,11 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
       meta(`${role} · ${agentLabel(agent)}`)), href, "agents-observation-member");
     item.prepend(identityAvatar(agent));
     item.dataset.agentsKey = `member-${agent.id}`;
-    if (agent.id === selected.id && href !== "/chief") item.setAttribute("aria-current", "true");
+    if (agent.id === selected.id && !href.startsWith("/chief")) item.setAttribute("aria-current", "true");
     return item;
   }
   function render() {
+    const focused = element.contains(document.activeElement) ? document.activeElement : null;
     const { agents, original, teams, partial } = roster;
     const team = teams.find(item => item.manager.id === managerId);
     const scoped = mode === "Teams" && team;
@@ -78,22 +79,24 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
       button.dataset.agentsKey = `team-${item.manager.id}`;
       return button;
     });
+    for (const row of rows) row.dataset.pageRow = "";
     if (matches.length === 1) rows[0].dataset.searchResult = "";
-    refreshChildren(heading, original ? [member(original, `${roles[original.role]} · Pinned chat`, "/chief")] : [meta("No original Chief recorded.")]);
+    const chat = original?.originalChat ? `/chief?chat=${encodeURIComponent(original.originalChat)}` : "/chief";
+    refreshChildren(heading, original ? [member(original, `${roles[original.role]} · Pinned chat`, chat)] : [meta("No original Chief recorded.")]);
     notice.replaceChildren(...(stale ? [status("Last confirmed Teams. Refresh unavailable.", "waiting")]
       : partial ? [status("Some Team assignments are unavailable. Browse Agents for individual records.", "waiting")] : []));
     notice.hidden = !notice.childNodes.length;
     back.hidden = !scoped || teams.length === 1;
-    const focused = results.contains(document.activeElement);
     refreshChildren(results, [
       ...(scoped ? [meta(`${team.name} · ${progress(team)}`), member(team.manager, "Managing Chief")] : []),
       ...(rows.length ? rows : [meta(query ? "No matches." : partial ? "Team information unavailable."
         : groups ? "No Teams recorded." : scoped ? "No Workers recorded." : "No agents in this group.")]),
     ]);
-    if (focused && !results.contains(document.activeElement)) input.focus({ preventScroll: true });
     pager.hidden = matches.length <= pageSize;
     previous.disabled = !page;
     next.disabled = start + pageSize >= matches.length;
+    if (focused && (focused.disabled || focused.closest("[hidden]") ||
+        (!focused.isConnected && !element.contains(document.activeElement)))) input.focus();
     const range = pager.hidden ? "" : `${start + 1}–${start + rows.length} of ${matches.length}`;
     if (summary.textContent !== range) summary.textContent = range;
     summary.hidden = !range;
@@ -121,17 +124,19 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
       const chiefs = new Map(agents.filter(item => item.role === "chief").map(item => [item.id, item]));
       const groups = new Map();
       let partial = fleet.teamsUnavailable;
+      for (const [index, id] of fleet.teamChiefs.entries()) {
+        const manager = chiefs.get(id);
+        if (!manager) { partial = true; continue; }
+        groups.set(id, { manager, workers: [], name: `Team ${index + 1}` });
+      }
       for (const worker of agents) {
         if (worker.role === "unknown") partial = true;
         if (worker.role !== "worker") continue;
-        const manager = chiefs.get(worker.managerId);
-        if (!manager) { partial = true; continue; }
-        if (!groups.has(manager.id)) groups.set(manager.id, { manager, workers: [] });
-        groups.get(manager.id).workers.push(worker);
+        const group = groups.get(worker.managerId);
+        if (!group) { partial = true; continue; }
+        group.workers.push(worker);
       }
-      if (!groups.size && !partial && original?.role === "chief") groups.set(original.id, { manager: original, workers: [] });
-      const teams = [...groups.values()].sort((a, b) => byId(a.manager, b.manager))
-        .map((group, index) => ({ ...group, name: `Team ${index + 1}` }));
+      const teams = [...groups.values()];
       if (!roster || following || (managerId && !groups.has(managerId))) {
         const target = agent.managerId ?? (groups.has(agent.id) ? agent.id : teams.length === 1 ? teams[0].manager.id : null);
         if (target !== managerId) {
