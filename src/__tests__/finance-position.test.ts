@@ -13,8 +13,9 @@ import { growthService, growthSnapshot } from "../commerce/growth-service.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { tools } from "./fixtures/business-tools.js";
+import { spendingTools } from "./fixtures/spending-tools.js";
 import { withSalesLock } from "../dispatch-lock.js";
-import { checkBusinessMail, searchBusiness, sendBusinessMail } from "../integrations/business-sales.js";
+import { businessSalesStatus, checkBusinessMail, searchBusiness, sendBusinessMail } from "../integrations/business-sales.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentDirectory, createConfiguredAgent, stateFile } from "../local-config.js";
 import { growthAccounting } from "../growth-accounting.js";
@@ -655,6 +656,66 @@ it("holds estimated model work until its scoped USD charge and credit are confir
   expect(await position()).toMatchObject({ expensesCents: 120, availableCents: 8880,
     providerExpenses: { unmatched: 0, audCents: 120, models: [{ estimatedNanos: 7_500, reservedNanos: 20_000,
       actualNanos: 1_000_000_000, creditNanos: 200_000_000 }] } });
+});
+
+it.each([
+  { interruption: "before", creditMills: 0 },
+  { interruption: "after", creditMills: 0 },
+  { interruption: "after", creditMills: 1 },
+])("recovers a search interrupted $interruption its report with $creditMills mills credited", async ({ interruption, creditMills }) => {
+  privateWrite("business-mcp.json", JSON.stringify({ userId: "fixture", key: "fixture-secret", url: "https://backend.composio.dev/fixture" }));
+  await salesService({ action: "configure-business", market: "Australia", enabled: false, approved: true, allowance: "2.50" });
+  const requests: string[] = [];
+  const rename = fs.renameSync;
+  function interruptSave() {
+    return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === path.join(home, "business-sales.json")) throw new Error("Interrupted settings write");
+      rename(from, to);
+    });
+  }
+  let fault: ReturnType<typeof interruptSave> | undefined;
+  vi.stubGlobal("fetch", spendingTools(name => {
+    requests.push(name);
+    if (interruption === "before") throw new Error("Interrupted search");
+    fault = interruptSave();
+  }));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-31T23:59:59Z"));
+  try {
+    await expect(withSalesLock(home, lease => searchBusiness(lease, "fixture"))).rejects.toThrow();
+  } finally {
+    clock.mockRestore();
+    fault?.mockRestore();
+    vi.unstubAllGlobals();
+  }
+  await stopDashboard();
+  await startDashboard();
+  const [hold] = businessSalesStatus().unmatchedReservations;
+  const nextMonth = Date.parse("2026-02-01T00:00:00Z");
+  await salesService({ action: "acknowledge-business-cost", approved: true });
+  const match = { action: "match-business-cost", approved: true, currency: "USD", reference: hold.reference,
+    statementLine: "search-8", actualMills: 8, creditMills };
+  if (interruption === "after") await expect(salesService({ ...match, actualMills: 7 })).rejects.toThrow();
+  const write = interruptSave();
+  try {
+    await expect(salesService(match)).rejects.toThrow("Interrupted settings write");
+  } finally { write.mockRestore(); }
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService({ ...match, statementLine: "other" })).rejects.toThrow();
+  expect(businessSalesStatus(nextMonth)).toMatchObject({ reservedMills: 8, monthlyMills: 8,
+    unreportedCalls: 1, creditMills: 0, unmatchedReservations: [hold] });
+  await salesService(match);
+  await stopDashboard();
+  await startDashboard();
+  await expect(salesService(match)).rejects.toThrow();
+  const reportedMills = interruption === "after" ? 8 : 0;
+  const amounts = { reportedMills, statementMills: 8 - reportedMills, creditMills, reservedMills: 8 };
+  expect((await position()).providerExpenses).toMatchObject({ unmatched: 0, tools: {
+    ...amounts, research: amounts, reportedCharges: [], unmatchedReservations: [],
+  } });
+  expect(businessSalesStatus(hold.started)).toMatchObject({ monthlyMills: 8, undatedMills: 0 });
+  expect(businessSalesStatus(nextMonth)).toMatchObject({ monthlyMills: 0, reservedMills: 8 });
+  expect(requests).toEqual(["TAVILY_SEARCH"]);
 });
 
 it("recovers research and email costs by execution without repeating a search or send", async () => {

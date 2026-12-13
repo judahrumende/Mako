@@ -293,6 +293,7 @@ function reports() {
 export function businessSalesStatus(now = Date.now()) {
   const s = read();
   const reportedCharges = reports().flatMap(({ account: _, creditMills, ...report }) => {
+    if (s.unmatchedReservations.some(entry => entry.reference === report.reference)) return [];
     if (creditMills === null) return [report];
     s[report.category].creditMills += creditMills;
     s.creditMills += creditMills;
@@ -415,9 +416,13 @@ export function matchBusinessCost(lease: SalesLease, input: Record<string, unkno
   assertSalesLease(lease);
   const s = read();
   const { statementLine, actualMills, creditMills = 0 } = input;
-  const report = reports().find(entry => entry.reference === input.reference && entry.creditMills === null);
-  const bill = report ?? s.unmatchedReservations.find(entry => entry.reference === input.reference);
-  if (!bill || (report && (actualMills !== report.actualMills || !creditMills)) || s.pending || input.approved !== true || input.currency !== "USD" ||
+  const reservation = s.unmatchedReservations.find(entry => entry.reference === input.reference);
+  const report = reports().find(entry => entry.reference === input.reference);
+  const bill = reservation ?? report;
+  if (report && reservation && (reservation.account !== report.account || reservation.category !== report.category ||
+      reservation.started !== report.started)) throw new Error("The reported charge conflicts with the reservation.");
+  if (!bill || (report && actualMills !== report.actualMills) ||
+      (!reservation && (report?.creditMills !== null || !creditMills)) || s.pending || input.approved !== true || input.currency !== "USD" ||
       typeof statementLine !== "string" || !statementLine.trim() || statementLine.length > 256 ||
       !nonnegative(actualMills) || actualMills > 1_000_000_000 || !nonnegative(creditMills) || creditMills > actualMills) {
     throw new Error("Confirm an outstanding reservation and its exact USD statement line.");
@@ -440,13 +445,19 @@ export function matchBusinessCost(lease: SalesLease, input: Record<string, unkno
       WHERE reference=excluded.reference AND actualMills=excluded.actualMills AND creditMills=excluded.creditMills`)
       .run(digest, bill.reference, actualMills, creditMills, legacy).changes) throw new Error("This statement line has already been matched.");
   }).immediate());
-  if (!("reservedMills" in bill)) return businessSalesStatus();
-  s[bill.category].statementMills += actualMills;
-  s[bill.category].creditMills += creditMills;
-  const overrun = Math.max(0, actualMills - bill.reservedMills);
-  confirmCost(s, bill.started, bill.reservedMills + overrun);
-  save(lease, { ...s, unmatchedReservations: s.unmatchedReservations.filter(entry => entry !== bill),
-    statementMills: s.statementMills + actualMills, creditMills: s.creditMills + creditMills,
+  if (!reservation) return businessSalesStatus();
+  if (report) {
+    s[reservation.category].reportedMills += actualMills;
+    s.reportedMills = (s.reportedMills ?? 0) + actualMills;
+  } else {
+    s[reservation.category].statementMills += actualMills;
+    s[reservation.category].creditMills += creditMills;
+    s.statementMills += actualMills;
+    s.creditMills += creditMills;
+  }
+  const overrun = Math.max(0, actualMills - reservation.reservedMills);
+  confirmCost(s, reservation.started, reservation.reservedMills + overrun);
+  save(lease, { ...s, unmatchedReservations: s.unmatchedReservations.filter(entry => entry !== reservation),
     reservedMills: s.reservedMills + overrun, enabled: overrun ? false : s.enabled });
   return businessSalesStatus();
 }
