@@ -1,7 +1,6 @@
-import { agentAvatar, button, el, get, primary } from "./workspace-ui.js";
+import { agentAvatar, avatarPresets as presets, button, defaultAvatar, el, get, primary } from "./workspace-ui.js";
 
 const formats = ["image/png", "image/jpeg", "image/webp"];
-const presets = ["initials", "ink", "sage", "rose", "violet"];
 
 async function portrait(file) {
   if (!formats.includes(file.type) || file.size > 5 * 1024 * 1024) {
@@ -23,7 +22,7 @@ async function portrait(file) {
   }
 }
 
-export function editIdentity({ id, name, avatar = "initials" }, onSaved) {
+export function editIdentity({ id, name, avatar = defaultAvatar }, onSaved) {
   const dialog = el("dialog", "identity-editor");
   dialog.setAttribute("aria-label", "Edit profile");
   const field = el("input");

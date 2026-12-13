@@ -1,4 +1,114 @@
-import { get, retainJobEvidence } from "./workspace-ui.js";
+import { button, el, get, retainJobEvidence, workspaceIcon } from "./workspace-ui.js";
+import { copyJob } from "./job-export.js";
+
+const replyTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+export function fitConversationEditor(editor) {
+  if (CSS.supports("field-sizing", "content")) return () => {};
+  function resize() {
+    const top = editor.scrollTop;
+    editor.style.height = "auto";
+    editor.style.height = `${editor.scrollHeight}px`;
+    editor.scrollTop = top;
+  }
+  let measure;
+  new ResizeObserver(([entry]) => {
+    const next = `${entry.contentRect.width}:${getComputedStyle(editor).fontSize}`;
+    if (measure === next) return;
+    measure = next;
+    resize();
+  }).observe(editor);
+  return resize;
+}
+
+export function readingPosition(scroll) {
+  const top = scroll.getBoundingClientRect().top;
+  const node = [...scroll.querySelectorAll(".chief-date-stamp, [data-cloud=owner], .chat-reply-header, .ws-run-activity, .chief-provisional-label, .chief-answer > *, .agents-job-answer > *, .chief-turn-details, .worker-chat-error")]
+    .find(item => !item.hidden && item.getBoundingClientRect().bottom > top + 1);
+  if (!node) return;
+  const parent = node.parentElement;
+  const index = [...parent.children].indexOf(node);
+  const offset = node.getBoundingClientRect().top - top;
+  return () => {
+    const current = node.isConnected ? node : parent.children[index];
+    if (current?.isConnected) scroll.scrollTop += current.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset;
+  };
+}
+
+function arrive(node) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  node.classList.add("chat-arriving");
+  const finish = event => {
+    if (event.target !== node) return;
+    node.classList.remove("chat-arriving");
+    node.removeEventListener("animationend", finish);
+    node.removeEventListener("animationcancel", finish);
+  };
+  node.addEventListener("animationend", finish);
+  node.addEventListener("animationcancel", finish);
+}
+
+export function presentTurn(turn, arriving, follow) {
+  if (follow && arriving) arrive(turn.owner);
+  if (turn.received.hidden) {
+    turn.waitingForAnswer ??= true;
+  } else {
+    if (follow && (arriving || turn.waitingForAnswer)) arrive(turn.received);
+    turn.waitingForAnswer = false;
+  }
+}
+
+export function createReplyHeader(author, activity, received, answer) {
+  received.dataset.cloud = "answer";
+  const timestamp = el("time");
+  const feedback = el("span", "chat-copy-feedback");
+  feedback.setAttribute("role", "status");
+  let raw = "", timer, copyRequest = 0;
+  const copy = button(workspaceIcon("copy"), async () => {
+    const request = ++copyRequest;
+    const message = await copyJob(raw);
+    if (request !== copyRequest || copy.hidden) return;
+    feedback.textContent = message;
+    feedback.dataset.visible = "true";
+    clearTimeout(timer);
+    timer = setTimeout(() => { delete feedback.dataset.visible; }, 2500);
+  }, "chief-control chief-copy");
+  copy.title = "Copy response";
+  copy.setAttribute("aria-label", copy.title);
+  copy.hidden = timestamp.hidden = true;
+  const element = el("div", "chat-reply-header", author, timestamp, copy, feedback);
+  const plain = activity.element.querySelector(".ws-run-plain");
+  const toggle = activity.element.querySelector(".ws-run-toggle");
+  const timeline = activity.element.querySelector(".ws-run-timeline");
+  function update({ state, finishedAt, result, events = [] }) {
+    const active = ["queued", "running", "streaming"].includes(state);
+    const end = finishedAt == null ? null : new Date(finishedAt);
+    timestamp.hidden = !end || !Number.isFinite(end.getTime());
+    if (!timestamp.hidden) {
+      timestamp.dateTime = end.toISOString();
+      timestamp.textContent = replyTime.format(end);
+      timestamp.title = end.toLocaleString();
+    }
+    raw = result.text;
+    copy.hidden = active || !raw || received.hidden;
+    if (copy.hidden && document.activeElement === copy) {
+      answer.tabIndex = -1;
+      answer.focus({ preventScroll: true });
+    }
+    for (const row of [plain, toggle]) {
+      if (active && row === (plain.hidden ? toggle : plain)) row.dataset.cloud = "pending";
+      else delete row.dataset.cloud;
+    }
+    timeline.parentElement.classList.toggle("cloud-plan", timeline.childElementCount > 1);
+    const current = active ? events.findLastIndex(event => event.observation && !event.stale) : -1;
+    const previous = timeline.querySelector('[aria-current="step"]');
+    if (previous !== timeline.children[current]) {
+      previous?.removeAttribute("aria-current");
+      timeline.children[current]?.setAttribute("aria-current", "step");
+    }
+  }
+  return { element, copy, update };
+}
 
 export const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic;
@@ -146,8 +256,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
   const unsavedRejections = new Map();
   const rejectionFor = request => request?.retryRejection ?? unsavedRejections.get(request?.id) ??
     stored.pending.find(item => item.id === request?.id)?.retryRejection;
-  const notify = type => {
-    if (!suspended) changed({ type,
+  const notify = (type, arrivingId) => {
+    if (!suspended) changed({ type, arrivingId,
       restoreDraft: ["selection", "accepted", "draft", "settled", "recovery"].includes(type),
       historyChanged: ["selection", "history", "earlier"].includes(type),
     });
@@ -321,6 +431,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       try {
         const latest = await page(requested, earlier ? before : undefined);
         if (version !== historyGeneration) return;
+        let arrivingId;
         if (earlier) {
           conversation = { ...conversation, messages: [...new Map([...latest.messages, ...previous].map(message => [message.id, message])).values()] };
           cursor = latest.next;
@@ -334,12 +445,14 @@ export function createConversation({ agentId, base, initialSelection, changed })
             next = older.next;
           }
           const messages = mergeHistory(previous, incoming);
+          const last = messages.at(-1);
+          if (last && !retained.has(last.id) && (conversation || last.id === awaiting)) arrivingId = last.id;
           cursor = previous.length && messages[0]?.id === previous[0].id ? before : next;
           conversation = { ...latest, messages };
           historyError = "";
           awaiting = null;
         }
-        notify(earlier ? "earlier" : "history");
+        notify(earlier ? "earlier" : "history", arrivingId);
       } catch {
         if (version !== historyGeneration) return;
         if (earlier) earlierError = "Couldn’t load earlier messages. Try again.";

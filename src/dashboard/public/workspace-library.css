@@ -90,7 +90,7 @@
   min-height: 2rem;
   font: 500 0.8125rem/1.3 var(--ac-font);
   justify-content: center;
-  transition: background var(--ac-fast);
+  transition: background-color var(--ac-fast), color var(--ac-fast);
 }
 .ar-action .ph,
 .ar-flow .ph,
@@ -192,7 +192,27 @@
   background: var(--ac-accent);
 }
 .ar-toggle[role="switch"]:checked::before {
-  margin-left: auto;
+  transform: translateX(100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ar-toggle[role="switch"]:not(:focus-visible) { transition: background-color 130ms; }
+  .ar-toggle[role="switch"]:not(:focus-visible)::before {
+    transition: transform 160ms cubic-bezier(.23,1,.32,1);
+  }
+  .ar-choice input:not([role=switch]):not(:focus-visible),
+  .ar-segments .ar-action:focus-visible { transition: none; }
+  .ar-modal {
+    opacity: 0;
+    scale: .98;
+    transform-origin: center;
+    transition: opacity 140ms, scale 200ms cubic-bezier(.23,1,.32,1),
+      display 200ms allow-discrete, overlay 200ms allow-discrete;
+  }
+  .ar-modal[open] { opacity: 1; scale: 1; }
+  .ar-modal:not([open]) { pointer-events: none; }
+  @starting-style {
+    .ar-modal[open] { opacity: 0; scale: .98; }
+  }
 }
 .ar-face {
   flex: none;
@@ -430,9 +450,11 @@
 .ar-action:not([data-variant="quiet"]):focus-visible {
   box-shadow: 0 3px 0 #6698d7;
 }
-.ar-action:not([data-variant="quiet"]):active:enabled {
+@media (prefers-reduced-motion: no-preference) {
+.ar-action:not([data-variant="quiet"]):active:enabled:not(:focus-visible) {
   transform: translateY(2px);
   box-shadow: 0 1px 3px #0002;
+}
 }
 .ar-draft:focus-visible {
   outline: none;

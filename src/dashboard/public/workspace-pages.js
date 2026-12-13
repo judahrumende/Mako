@@ -99,7 +99,7 @@ async function inbox(retry) {
     list.classList.add("ws-decision-list");
     return list;
   };
-  show(heading("Inbox", "See what needs an owner decision and open the original record."),
+  show(heading("Inbox"),
     workspaceTabs("Inbox filters", filters.map(([id, label]) => [id, label, id === "all" ? "/inbox" : `/inbox?group=${id}`]), selected),
     outcome,
     groups.length && selected === "all"
@@ -228,12 +228,12 @@ async function settings() {
   }
   document.addEventListener("workspace:theme", syncTheme);
   const groups = [
-    ["appearance", "Appearance", el("p", "", "Match your device or choose light or dark for this browser."), themeOptions, themeError],
+    ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
-    ["help", "Help", el("p", "", "Find setup, connection and recovery guidance."), link("Open help", "/help")],
-    ["owner-checkout", "Owner checkout demo", el("p", "", "Try the wallet and receipt printer with fictional cards. No charge or subscription."), link("Open checkout demo", "/settings/owner-checkout")],
-    ["classic", "Classic dashboard", el("p", "", "Open the earlier office view and portfolio overview."), link("Open classic dashboard", "/classic")],
+    ["help", "Help", link("Open help", "/help")],
+    ["owner-checkout", "Owner checkout demo", el("p", "", "Fictional cards only. No charge or subscription."), link("Open checkout demo", "/settings/owner-checkout")],
+    ["classic", "Classic dashboard", el("p", "", "Office and portfolio views."), link("Open classic dashboard", "/classic")],
   ];
   const settingsNav = el("nav", "ws-settings-nav", ...groups.map(([id, label]) => link(label, `#${id}`)));
   settingsNav.setAttribute("aria-label", "Settings sections");
@@ -243,7 +243,7 @@ async function settings() {
     group.id = id;
     return group;
   }));
-  show(heading("Settings", "Manage your local workspace."), el("div", "ws-settings-layout", settingsNav, content));
+  show(heading("Settings"), el("div", "ws-settings-layout", settingsNav, content));
   await refresh();
 }
 
@@ -251,14 +251,14 @@ function help() {
   titleFor("Help");
   const topics = [
     ["setup", "Set up your Chief of Staff", "Connect your shared ChatGPT plan and capped OpenAI API, choose starting funds and review business tools and receiving details before launch. The capped API is required for bounded work.", "/agents/new/chief-of-staff", "Open Chief of Staff setup"],
-    ["jobs", "How work runs", "The Chief of Staff coordinates permitted work and Workers. Follow results on Home, or open Chief of Staff to discuss progress. Work can continue when this browser tab is closed while this Mac and its connections remain available.", "/chief", "Open Chief of Staff"],
-    ["waiting", "Why work is waiting", "Queued means waiting for dispatch. Scheduled means a future due time is recorded. An unconfirmed job has a recorded claim, but current execution cannot be verified. Home shows actual work, and links to recorded details.", "/workspace", "Open Home"],
+    ["jobs", "How work runs", "The Chief of Staff coordinates approved work and Workers. Check Home for results. Work can continue with this tab closed if your Mac stays awake and connected.", "/chief", "Open Chief of Staff"],
+    ["waiting", "Why work is waiting", "Queued jobs await dispatch. Scheduled jobs are due later. Unconfirmed jobs were claimed but may not be running.", "/workspace", "Open Home"],
     ["connection", "Check a model connection", "Connect ChatGPT or manage the capped OpenAI API backup in workspace Settings.", "/settings#connections", "Open connections"],
-    ["runtime", "When work uses paid access", "Creating an agent saves its settings. Running a real job or testing a model can cost money. Check job availability and manage limits in the agent’s Money tab.", "/settings", "Check availability"],
-    ["reviews", "Review a decision", "Home links to original job, proposal, charge, purchase and sales reviews. Review the exact details before approving. Confirm actual bank settlement before a paid report can start.", "/workspace", "Open Home"],
-    ["offline", "The dashboard won’t open", "Open Setup Help.html beside Start Archipelago.command. It works while the app is offline. Follow its instructions to check the launcher, then reopen Archipelago.", null, null],
+    ["runtime", "When work uses paid access", "Real jobs and model tests can cost money. Manage limits in the agent’s Money tab.", "/settings", "Check availability"],
+    ["reviews", "Review a decision", "Open the original record from Home before approving. Paid reports require confirmed bank settlement.", "/workspace", "Open Home"],
+    ["offline", "The dashboard won’t open", "Open Setup Help.html beside Start Archipelago.command. Follow the offline instructions to check the launcher, then reopen Archipelago.", null, null],
   ];
-  show(heading("Help", "Get started and fix common problems."),
+  show(heading("Help"),
     el("nav", "ws-actions", ...topics.map(([id, label]) => link(label, `#${id}`, quiet))),
     el("div", "ws-stack ws-prose", ...[
       ["Setup and operations", ["setup", "jobs", "waiting"]],

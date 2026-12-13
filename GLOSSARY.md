@@ -7,23 +7,68 @@ Archipelago is a private local workspace for a fleet of agents that seeks to ear
 **Owner**:
 The person on whose behalf the fleet operates and who establishes its authority. The **Chief of Staff** handles routine operations.
 
+**Operating mandate**:
+The activities, permissions and limits the **Owner** confirms at setup for the whole fleet. Adding a **Team** does not expand that authority.
+
 **Chief of Staff**:
-The agent responsible for operating the fleet on behalf of the **Owner**, coordinating and assigning work to **Workers**.
+An agent responsible for managing a **Team** or coordinating other Chiefs on behalf of the **Owner**.
+
+**Principal Chief of Staff**:
+The original **Chief of Staff**, promoted when the second Team forms. The Principal retains the Owner conversation, can consult every Chief's operational memory and directs the Chiefs rather than their Workers.
+
+**Chief handover**:
+The operating knowledge a new Chief inherits from the original Chief, together with the commitments assigned to its Team. A handover conveys knowledge, not authority to repeat actions.
+
+**Retention case**:
+The managing Chief's evidence for keeping or reassigning a Worker proposed for Retirement. The Principal rules on the case before the managing Chief can retire the Worker.
+
+**Team**:
+One managing **Chief of Staff** and the **Workers** exclusively assigned to that Chief. Each current Worker belongs to exactly one Team.
+
+**Retirement**:
+Permanent removal of an agent from the operating fleet after its responsibilities have been settled or transferred. Its history remains available for accountability.
 
 **Autopilot**:
 The fleet's ongoing effort to earn revenue under the authority established by the **Owner**, with routine operations handled by the **Chief of Staff** and exceptions requiring an **Owner decision** surfaced to the owner.
+
+**Unattended operation**:
+An operating mode in which the **Owner** completes setup once and no subsequent **Owner** action is required to acquire a customer, fulfil an accepted order, reconcile payment or handle exceptions within the agreed scope. Observation and intervention are optional. A workflow that waits for the **Owner** is not unattended.
 
 **Autopilot pause**:
 A fleet-wide suspension of new work that leaves the status of work already in progress independently observable.
 
 **Worker**:
-An independent agent responsible for its own **Business**. It reports to the **Chief of Staff** and has its own conversations, memory, and workspace.
+An independent agent responsible for its own **Business**. Only its assigned **Chief of Staff** may direct its work or carry out its reviewed Retirement. It has its own conversations, memory, and workspace.
+
+**Connectivity pause**:
+A suspension of online work after connectivity is lost. Eligible offline work may continue. Reconnection alone does not authorize online work to resume.
 
 **Business**:
 An operation owned by one **Worker**, with revenue, expenses, and performance attributed to that worker.
 
 **Business model**:
 How a **Business** expects to earn revenue: what it sells, who pays, and how it charges.
+
+**Fleet-level offer**:
+A service the **Chief of Staff** operates for the **Owner** without requiring a **Worker** to own a **Business** for it.
+
+**Supplier audit**:
+A comparison of two approved price lists for one supplier, in the same currency and comparable units. It identifies changed, added and removed items without claiming actual savings.
+
+**Quote acceptance**:
+The buyer's agreement to the exact scope and price. It establishes neither payment nor acceptance of the finished work.
+
+**Delivery acceptance**:
+The buyer's explicit confirmation that the delivered work meets the agreed scope. Sending a report or receiving no complaint does not establish acceptance.
+
+**Independent paying customer**:
+An external organisation paying on its own behalf without an **Owner** subsidy. Multiple contacts or orders from the same organisation count once.
+
+**Accepted sale**:
+An order for an **Independent paying customer** with **Quote acceptance**, active matching settlement, verified delivery and **Delivery acceptance**. A refund or reversal disqualifies the sale without erasing its history.
+
+**Order contribution**:
+The amount an order earns after attributable costs, including acquisition, delivery and **Owner** time. It is unknown when required costs or conversions are missing and is distinct from **Profit**.
 
 **Delegation**:
 An assignment from the **Chief of Staff** to a **Worker**, subject to the worker's permissions and spending limits.
@@ -96,3 +141,6 @@ The change in **Tracked funds** over a period, excluding the effect of deposits 
 
 **Profit**:
 Revenue less applicable expenses on a reconciled accounting and currency basis. It is unknown when required evidence is missing.
+
+**Owner payout minimum**:
+The amount the **Owner** must receive from earnings by a specified deadline before surplus earnings can be reinvested. A revenue goal, cash set aside and a completed payout are distinct.

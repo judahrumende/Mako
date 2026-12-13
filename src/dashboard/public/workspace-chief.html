@@ -26,7 +26,7 @@
         </div>
       </details>
       <button type="button" class="chief-control chief-icon-control" id="chief-activity-open" aria-label="Team activity" title="Team activity" aria-controls="chief-activity-dialog" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#activity"/></svg><span id="chief-activity-count" class="chief-count" hidden></span></button>
-      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Chief profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg></button>
+      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Show profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg><span>Profile</span></button>
     </div>
   </header>
 <section class="chief-page" aria-label="Chief of Staff">
@@ -73,7 +73,7 @@
         <textarea id="chief-message" aria-label="Message your Chief of Staff" rows="2" maxlength="4000" placeholder="Message Chief of Staff" disabled></textarea>
         <div class="chief-composer-tools">
         <details class="chief-menu chief-prompt-menu" id="chief-prompt-menu">
-          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg>Prompts</summary>
+          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg></summary>
           <div class="chief-menu-items" id="chief-prompt-actions">
             <button type="button" class="chief-control" data-prompt="What should we focus on today?">Today's priorities</button>
             <button type="button" class="chief-control" data-prompt="What needs my approval?">What needs my approval?</button>
@@ -92,7 +92,7 @@
   <div class="visually-hidden" id="chief-announcement" role="status" aria-live="polite" aria-atomic="true"></div>
 </section>
 
-<aside class="chief-card" id="chief-card" aria-label="Chief profile and results" hidden>
+<aside class="chief-card cloud-glass" id="chief-card" aria-label="Chief profile and results" hidden>
   <header class="chief-pane-header"><h2>Profile</h2><button type="button" class="chief-control chief-icon-control" id="chief-card-close" aria-label="Close profile" title="Close profile"><svg aria-hidden="true"><use href="/workspace-icons.svg#close"/></svg></button></header>
   <div class="chief-card-content">
   <a class="chief-card-identity" data-profile-key="card" title="View profile">

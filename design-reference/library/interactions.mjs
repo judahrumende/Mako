@@ -64,6 +64,11 @@ for (const type of [chromium, webkit]) {
     await p.mouse.move(x, y - 180, { steps: 20 });
     await p.mouse.up();
     const paper = p.locator(".owner-receipt .printer-paper");
+    await b("Accept").waitFor();
+    assert.equal(await p.locator(".owner-receipt").count(), 0);
+    await b("Cancel").click();
+    await card.press("Enter");
+    await b("Accept").press("Enter");
     await p.locator('[data-stage="processing"]').waitFor();
     await p.locator('[data-stage="printing"]').waitFor();
     const offset = () =>
@@ -89,6 +94,7 @@ for (const type of [chromium, webkit]) {
     );
     await b("Next card").click();
     await card.click();
+    await b("Accept").click();
     await paper.waitFor();
     assert.match(await paper.innerText(), /8210/);
     await p.locator('[data-stage="complete"]').waitFor();

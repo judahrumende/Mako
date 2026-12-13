@@ -101,7 +101,7 @@ function field(name, label, { type = "text", value = "", optional = false, choic
 
 function form(label, fields, submit) {
   const node = element("form");
-  node.className = "work-form";
+  node.className = "work-form cloud-glass";
   const control = element("button", label);
   control.className = "button button-primary";
   control.type = "submit";
@@ -300,7 +300,7 @@ async function newOrder(kind, prior, replacement, persisted) {
   const layout = element("div");
   layout.className = "work-draft-layout";
   layout.append(draft, summary);
-  live.append(step, element("p", "You can save your progress and return later. For privacy, choose both files again when you reopen a draft."),
+  live.append(step, element("p", "When you reopen a saved draft, choose both files again for privacy."),
     layout, panel, actions);
 }
 
@@ -343,7 +343,7 @@ function openReport(state, result, destination) {
 function showOrder(state) {
   const { order, money: totals } = state;
   const implementation = order.kind === "implementation";
-  showLive(`Work for ${order.buyer}`, "Use the next action shown on this order. Open Payment issues to pause a report.");
+  showLive(`Work for ${order.buyer}`, "Open Payment issues to pause a report.");
   const invoice = implementation ? state.trail.find(row => row.entry.kind === "funding")?.entry.ref : state.invoiceRef;
   const report = element("section");
   report.className = "work-result";

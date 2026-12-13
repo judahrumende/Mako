@@ -1,12 +1,9 @@
 "use client";
 
 import { HouseIcon } from "@phosphor-icons/react/dist/ssr";
-import { useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  ReceiptPrinter,
-  type ReceiptPrinterStage,
-} from "@/components/ReceiptPrinter";
+import { ReceiptPrinter, type ReceiptPrinterStage } from "@/components/ReceiptPrinter";
 import { TactileButton } from "../Composer";
 
 type Props = {
@@ -27,19 +24,10 @@ export function CheckoutStatus({
   onHome,
 }: Props) {
   const reduced = useReducedMotion();
-  const [stage, setStage] = useState<ReceiptPrinterStage>("processing");
+  const [stage, setStage] = useState<ReceiptPrinterStage>(reduced ? "complete" : "processing");
   useEffect(() => {
-    if (stage === "complete") return;
-    if (reduced) {
-      setStage("complete");
-      return;
-    }
-    const timer = window.setTimeout(
-      () => setStage(stage === "processing" ? "printing" : "complete"),
-      stage === "processing" ? 650 : 1800,
-    );
-    return () => window.clearTimeout(timer);
-  }, [stage, reduced]);
+    if (reduced) setStage("complete");
+  }, [reduced]);
 
   return (
     <ReceiptPrinter.Root stage={stage} feedMotion="stepped" animate={!reduced}>
@@ -51,7 +39,13 @@ export function CheckoutStatus({
           </TactileButton>
         </ReceiptPrinter.Header>
         <ReceiptPrinter.Screen>
-          <div className="space-y-4">
+          <motion.div
+            className="space-y-4"
+            initial={reduced ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: reduced ? 0 : .24, ease: [.23, 1, .32, 1] }}
+            onAnimationComplete={() => setStage(current => current === "processing" ? "printing" : current)}
+          >
             <div className="flex justify-between gap-2">
               <div>
                 <p className="font-medium">{plan}</p>
@@ -60,10 +54,10 @@ export function CheckoutStatus({
               <strong>{price}</strong>
             </div>
             <ReceiptPrinter.Status />
-          </div>
+          </motion.div>
         </ReceiptPrinter.Screen>
       </ReceiptPrinter.Machine>
-      <ReceiptPrinter.Output>
+      <ReceiptPrinter.Output onFeedComplete={() => setStage("complete")}>
         <ReceiptPrinter.Paper className="printer-paper">
           <h2>Receipt</h2>
           <p>Archipelago · Demo</p>

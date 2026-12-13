@@ -207,16 +207,25 @@ export function jobTime(job) {
   const due = recordedTime(job.dueAt);
   return due ? `${new Date(job.dueAt).getTime() > Date.now() ? "Scheduled for" : "Due"} ${due}` : "Due time unavailable";
 }
-export function agentAvatar({ name, id, avatar: savedAvatar }, avatarSelection = savedAvatar) {
+export const defaultAvatar = "penguin";
+export const avatarPresets = [defaultAvatar, "initials", "ink", "sage", "rose", "violet"];
+
+export function avatarImage(selection) {
+  if (selection === "penguin") return "/art/penguin.svg";
+  if (typeof selection === "string" && selection.length <= 150000 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(selection)) return selection;
+}
+
+export function agentAvatar({ name, id, avatar: savedAvatar }, avatarSelection = savedAvatar ?? defaultAvatar) {
   const initials = name.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase();
   const avatar = el("span", "ws-avatar", initials || "A");
   avatar.setAttribute("aria-hidden", "true");
   avatar.dataset.tone = String(Array.from(id).reduce((value, char) => value + char.codePointAt(0), 0) % 4);
   if (avatarSelection === "initials") avatar.removeAttribute("data-tone");
-  else if (["ink", "sage", "rose", "violet"].includes(avatarSelection)) avatar.dataset.tone = avatarSelection;
-  else if (typeof avatarSelection === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(avatarSelection)) {
+  else if (avatarPresets.includes(avatarSelection)) avatar.dataset.tone = avatarSelection;
+  const src = avatarImage(avatarSelection);
+  if (src) {
     const image = el("img");
-    image.src = avatarSelection;
+    image.src = src;
     image.alt = "";
     image.addEventListener("error", () => { avatar.textContent = initials || "A"; }, { once: true });
     avatar.replaceChildren(image);

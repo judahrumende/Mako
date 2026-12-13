@@ -71,7 +71,7 @@ function businessRow(agent, profile, stale, working) {
     : unavailable ? clock("Status unavailable")
     : agent.state === "running" ? clock("Execution unconfirmed") : agentStatus(agent);
   return row({
-    title: agent.name, identity: agent.id, avatarSelection: chief ? profile?.avatar : undefined,
+    title: agent.name, identity: agent.id, avatarSelection: chief ? profile?.avatar ?? agent.avatar : agent.avatar,
     subtitle: [chief ? "Chief of Staff" : agent.taskSummary, !chief && !unavailable
       ? agent.earnings === "earning" ? "Confirmed receipts" : agent.earnings === "not-earning" ? "No receipts recorded" : "Receipts unavailable"
       : null].filter(Boolean).join(" · "),
@@ -140,10 +140,6 @@ function setupGuide() {
 
 export async function mountHome(root) {
   root.classList.add("owner-home");
-  const style = el("link");
-  style.rel = "stylesheet";
-  style.href = "/workspace-home.css";
-  document.head.append(style);
   const sources = new Map();
   const value = name => sources.get(name)?.value;
   const stale = name => sources.get(name)?.stale !== false;
@@ -214,17 +210,17 @@ export async function mountHome(root) {
   decisions.node.id = "owner-decisions";
   const recent = panel("Recent results");
   const host = el("footer", "owner-home-host",
-    el("span", "", "Local operation"), meta("You can close this tab. The local service can keep working while this Mac is awake and its connections are available. Work cannot run when the Mac is unavailable."));
+    el("span", "", "Local operation"), meta("You can close this tab. Work can continue while this Mac stays awake and connected."));
   const scope = el("p", "ws-warning owner-home-notice");
   scope.hidden = true;
   scope.setAttribute("role", "status");
   const financialOverview = card(
     el("div", "owner-home-panel-head", el("h2", "", "Financial overview"), link("Finance", "/finance")), headline,
     disclosure("Cost details", costs,
-      meta("Receipts and expenses are not a bank balance. USD model costs are not converted to AUD without verified conversion evidence.")));
+      meta("These totals aren’t your bank balance. USD model costs stay separate until conversion to AUD is verified.")));
   financialOverview.classList.add("owner-home-finance");
   const dashboard = el("div", "owner-home-grid", trend.node, decisions.node, recent.node, businesses.node);
-  showWorkspacePage(root, header, scope, setup, financialOverview, dashboard, host);
+  showWorkspacePage(root, header);
 
   function renderHeader() {
     const fleet = value("fleet");
@@ -342,7 +338,7 @@ export async function mountHome(root) {
     decisionLink.hidden = attention.length === 0;
     decisionLink.textContent = `${countLabel(attention.length, "decision")} to review`;
     replaceRegion(decisions, [
-      decisionsPartial ? meta("Some decisions could not be checked. Available records are shown below.") : null,
+      decisionsPartial ? meta("Some decisions could not be checked.") : null,
       rowList(attention, decisionsPartial ? "Decision status unavailable." : "No owner decisions required right now."),
       !decisionsPartial && summary?.review > attention.length ? meta(`${summary.review} recorded reviews in total. Showing available review links.`) : null]);
     const hasRecords = active.length || results.length || attention.length || overview?.summary?.scheduled ||
@@ -469,6 +465,7 @@ export async function mountHome(root) {
       }
       await Promise.all(reads);
       render();
+      if (!dashboard.isConnected) root.append(scope, setup, financialOverview, dashboard, host);
     } finally {
       refreshing = false;
     }

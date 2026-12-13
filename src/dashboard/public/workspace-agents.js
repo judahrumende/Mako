@@ -140,11 +140,28 @@ export async function mountAgents(root) {
   const scope = el("select"); scope.setAttribute("aria-label", "Work context");
   const scopeControl = el("label", "agents-context-scope", meta("Work context"), scope);
   const files = createFileExplorer();
-  const inspector = el("aside", "agents-inspector", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
+  const inspector = el("aside", "agents-inspector cloud-glass", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
   const close = action("Close context", () => drawer.close(), "quiet", "x");
   const drawer = el("dialog", "agents-context-drawer", el("header", "agents-drawer-head", el("strong", "", "Agent context"), close)); drawer.setAttribute("aria-label", "Agent context");
-  const contextTrigger = button(ph("sidebar-simple"), () => { drawer.append(inspector); drawer.showModal(); close.focus(); }, "agents-mini-action agents-context-trigger");
-  contextTrigger.setAttribute("aria-label", "Open agent context"); contextTrigger.setAttribute("aria-haspopup", "dialog");
+  drawer.dataset.edge = "right";
+  const dock = matchMedia("(min-width: 1200px)");
+  const contextKey = "archipelago.agents.chat.context.expanded";
+  let contextWanted = false;
+  try { contextWanted = localStorage.getItem(contextKey) === "true"; } catch {}
+  const contextTrigger = button(ph("sidebar-simple"), () => {
+    if (dock.matches) {
+      contextWanted = !contextWanted;
+      try { localStorage.setItem(contextKey, String(contextWanted)); } catch {}
+      syncContext();
+    } else {
+      drawer.removeAttribute("data-swiped");
+      if (!drawer.contains(inspector)) drawer.append(inspector);
+      drawer.showModal();
+      close.focus({ preventScroll: true });
+    }
+  }, "agents-mini-action agents-context-trigger");
+  inspector.id = "agent-context";
+  contextTrigger.setAttribute("aria-controls", inspector.id);
   const profileLink = link("Profile", "", "ac-tab agents-work-tab");
   profileLink.dataset.profileKey = "tab";
   const top = el("div", "agents-work-header", tabs, profileLink, contextTrigger);
@@ -494,7 +511,7 @@ export async function mountAgents(root) {
             : researchSources().length ? "All recorded sources have been read." : work ? "No sources linked to this work." : "No sources recorded."),
         ...(!work && selected.id === "chief-of-staff" ? [group("Historical business discovery", businessSources().map(source => sourceButton(source)),
           overview?.searchUnavailable || stale ? "Business discovery status unavailable." : "No business discovery results recorded.")] : []),
-        ...(work && selected.id === "chief-of-staff" ? [empty("Historical business discovery has no recorded work association. Select All agent work to inspect it.")] : []),
+        ...(work && selected.id === "chief-of-staff" ? [empty("For earlier discoveries without linked work, select All agent work.")] : []),
         group("Verified reads", researchSources().filter(verified).map(source => sourceButton(source)),
           evidenceUnavailable("sources") || !data ? "Source status unavailable." : notApplicable("sources") ? "Page reads do not apply to this work." : "No verified page reads recorded."),
         ...(data?.sourceEvidence?.unassociated.length ? [group("Unassociated access attempts", data.sourceEvidence.unassociated.map(attempt =>
@@ -577,7 +594,7 @@ export async function mountAgents(root) {
           : "No file provenance was recorded for this work." : null, exactFile ? requestedFile : null);
         content = [
           ...evidenceNotices("files").map(empty),
-          ...(linkedFile && !exactFile ? [empty("This file reference is unavailable for the selected job.")] : []),
+          ...(linkedFile && !exactFile ? [empty("File reference unavailable for this job.")] : []),
           files.element,
           ...(selected.id === "chief-of-staff" ? [...evidenceNotices("delegatedOutputs").map(empty), group("Delegated Worker outputs", (data?.delegatedOutputs ?? []).map(output =>
             key(el("div", "agents-research-row",
@@ -598,7 +615,7 @@ export async function mountAgents(root) {
       default: content = [group("Needs you", jobGroup("review", [
           ...pending.filter(item => item.failed).map(item => item.node), ...reviewRows(work, data),
           ...(attentionPartial ? [empty("Some decision records unavailable.")] : []), ...evidenceNotices("chargeReviews").map(empty),
-          ...(notApplicable("chargeReviews") ? [empty("No model charge review records are available for this work.")] : []),
+          ...(notApplicable("chargeReviews") ? [empty("No model charge reviews available for this work.")] : []),
         ]), fallback),
         group("In progress", jobGroup("active"), fallback),
         group("Planned", jobGroup("planned", pending.filter(item => !item.failed).map(item => item.node)), fallback),
@@ -637,8 +654,28 @@ export async function mountAgents(root) {
     inspectorTabs.append(item);
   }
   inspectorBody.setAttribute("aria-labelledby", `agents-context-${currentContext.toLowerCase()}`); bindTabKeys(inspectorTabs, true);
-  drawer.addEventListener("close", () => { if (drawer.open) return; layout.append(inspector); if (contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true }); });
-  matchMedia("(min-width: 1200px)").addEventListener("change", event => { if (event.matches && drawer.open) drawer.close(); });
+  drawer.addEventListener("close", () => {
+    if (!drawer.open && contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true });
+  });
+  function syncContext() {
+    const chat = !runId && conversationView;
+    const expanded = dock.matches && (!chat || contextWanted);
+    layout.classList.toggle("agents-chat", chat);
+    layout.classList.toggle("context-collapsed", dock.matches && !expanded);
+    contextTrigger.title = expanded ? "Hide agent context" : "Open agent context";
+    contextTrigger.setAttribute("aria-label", contextTrigger.title);
+    if (dock.matches) {
+      contextTrigger.removeAttribute("aria-haspopup");
+      contextTrigger.setAttribute("aria-expanded", String(expanded));
+      if (drawer.open) drawer.close();
+      if (drawer.contains(inspector)) layout.append(inspector);
+    } else {
+      contextTrigger.setAttribute("aria-haspopup", "dialog");
+      contextTrigger.removeAttribute("aria-expanded");
+      if (inspector.contains(document.activeElement) && !drawer.open) contextTrigger.focus();
+    }
+  }
+  dock.addEventListener("change", syncContext);
   function renderObservation() {
     if (!observation) return;
     const snapshot = contextSnapshot();
@@ -674,7 +711,7 @@ export async function mountAgents(root) {
       key(link(el("span", "", failed ? "Needs review · " : "Queued · ", title(message)), route(selected.id, { chat: message.conversationId }),
         "agents-task-row"), `message-${message.id}`));
     const rows = (records, fallback) => records.length ? el("div", "agents-observation-rows", ...records) : empty(fallback);
-    const block = (label, content, action) => key(el("section", "agents-observation-card",
+    const block = (label, content, action) => key(el("section", "agents-observation-card cloud-glass",
       el("div", "agents-observation-heading", el("h3", "", label), action), content), label);
     const lastConfirmed = snapshot?.error || isStale(selected) || selected.state === "unavailable";
     const unavailable = !current || current.available === false || snapshot?.error;
@@ -696,7 +733,7 @@ export async function mountAgents(root) {
     const dispatcher = overview?.stale ? null : overview?.dispatcher?.agents.find(item => item.agentId === selected.id);
     refreshChildren(observation, [
       el("header", "agents-observation-header", el("h2", "", "Fleet hierarchy"), meta("Follow the recorded work of your agents.")),
-      el("div", "agents-observation-team", chiefAgent ? member(chiefAgent, "Chief of Staff") : empty("No Chief of Staff recorded."),
+      el("div", "agents-observation-team cloud-glass", chiefAgent ? member(chiefAgent, "Chief of Staff") : empty("No Chief of Staff recorded."),
         el("div", "agents-observation-workers", meta(chiefAgent ? "Workers" : "Agents"),
           ...(workers.length ? workers.map(agent => member(agent, chiefAgent ? "Worker" : "Agent")) : [empty("No Workers recorded.")]))),
       el("header", "agents-observation-header", link(el("div", "agents-observation-identity", identityAvatar(selected),
@@ -803,6 +840,7 @@ export async function mountAgents(root) {
     }
   }
   function initialize() {
+    syncContext();
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
     root.setAttribute("aria-busy", "false");
     mountStage(); initialized = true;

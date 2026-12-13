@@ -1,10 +1,9 @@
-import { button, el, jobPath, link, workspaceIcon as glyph } from "./workspace-ui.js";
+import { avatarImage, avatarPresets as presets, button, defaultAvatar, el, jobPath, link, workspaceIcon as glyph } from "./workspace-ui.js";
 import { confirmedRunning, dispatchLabel } from "./workspace-activity.js";
 import { chart } from "./workspace-library.js";
 
 const $ = id => document.getElementById(`chief-${id}`);
 const rendered = new WeakMap();
-const presets = ["initials", "ink", "sage", "rose", "violet"];
 const states = {
   queued: "Queued",
   running: "Running",
@@ -27,17 +26,17 @@ export function time(value) {
   return value == null || Number.isNaN(date.getTime()) ? "" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-export function avatar(node, name, selection) {
+export function avatar(node, name, selection = defaultAvatar) {
   const initials = name === "Chief of Staff" ? "CS" : String(name || "Chief of Staff").trim().split(/\s+/u).slice(0, 2)
     .map(word => Array.from(word)[0]).join("").toLocaleUpperCase() || "C";
-  const image = typeof selection === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(selection) && selection.length <= 150000;
+  const image = avatarImage(selection);
   const tone = presets.includes(selection) ? selection : "initials";
   if (rendered.get(node) === `${initials}:${selection}`) return;
   rendered.set(node, `${initials}:${selection}`);
   node.dataset.tone = tone;
   if (image) {
     const img = el("img", "");
-    img.src = selection;
+    img.src = image;
     img.alt = "";
     img.addEventListener("error", () => { node.textContent = initials; }, { once: true });
     node.replaceChildren(img);
@@ -340,7 +339,7 @@ export function createChiefPanels({ openDialog, chatUrl }) {
 }
 
 export function createChiefProfile({ getProfile, saveProfile, changed, closed }) {
-  let profileAvatar = "initials";
+  let profileAvatar = defaultAvatar;
   let avatarRead = 0;
   function openProfile() {
     const profile = getProfile();
@@ -349,7 +348,7 @@ export function createChiefProfile({ getProfile, saveProfile, changed, closed })
     $("profile-description").value = profile.description || "";
     $("profile-preference").value = profile.preference || "";
     $("avatar-file").value = "";
-    profileAvatar = profile.avatar || "initials";
+    profileAvatar = profile.avatar ?? defaultAvatar;
     error("profile-error");
     renderProfileAvatar();
     if (!$("profile-dialog").open) $("profile-dialog").showModal();

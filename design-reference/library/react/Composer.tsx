@@ -74,10 +74,11 @@ function Radios<T extends string>({
 }
 type PanelProps = {
   model: LlmModel;
+  showRates: boolean;
   config: Configuration;
   update: (config: Configuration) => void;
 };
-function ModelPreviewPanel({ model, config, update }: PanelProps) {
+function ModelPreviewPanel({ model, showRates, config, update }: PanelProps) {
   // Preferences are not matched benchmark measurements. Do not invent speed or index deltas.
   const rows = useMemo(
     () =>
@@ -113,6 +114,13 @@ function ModelPreviewPanel({ model, config, update }: PanelProps) {
       <small>
         {model.provider} · {model.description}
       </small>
+      {showRates && <>
+        <div className="mp-rates">
+          <div>Input<strong>{model.inputPrice}</strong></div>
+          <div>Output<strong>{model.outputPrice}</strong></div>
+        </div>
+        <small>Benchmark rates in USD per million tokens, not account charges.</small>
+      </>}
       <div className="mp-metrics">
         {rows.map(([name, count, tip]) => (
           <div
@@ -180,6 +188,7 @@ export function ModelPicker({
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const [instant, setInstant] = useState(false);
   useEffect(() => {
     if (workspace?.disabled) setOpen(false);
   }, [workspace?.disabled]);
@@ -190,6 +199,7 @@ export function ModelPicker({
     return (
       <ModelPreviewPanel
         model={m}
+        showRates={Boolean(workspace)}
         config={get(m)}
         update={(configuration) => {
           setSettings((prev) => ({ ...prev, [m.value]: configuration }));
@@ -210,7 +220,7 @@ export function ModelPicker({
       itemToStringLabel={(m) => m.label + " " + m.provider}
       itemToStringValue={(m) => m.value}
       disabled={workspace?.disabled}
-      open={workspace ? open && !workspace.disabled : undefined}
+      open={open && !workspace?.disabled}
       onInputValueChange={(input) => {
         hide();
         if (workspace) setQuery(input);
@@ -220,18 +230,19 @@ export function ModelPicker({
           details.cancel();
           return;
         }
-        hide();
-        if (workspace) {
-          setOpen(next);
-          if (next) workspace.onOpen?.();
-        }
+        const event = details.event;
+        setInstant(event instanceof KeyboardEvent || (event.type === "click" && event instanceof MouseEvent && !event.detail));
+        setHover(false);
+        if (next) setExpanded(false);
+        setOpen(next);
+        if (next) workspace?.onOpen?.();
       }}
       onValueChange={(model) => {
         if (model) onChange({ model, configuration: get(model) });
         if (workspace && model) {
           setHover(false);
           setExpanded(true);
-          requestAnimationFrame(() => popup.current?.querySelector<HTMLElement>(".mp-panel .mp-metric")?.focus());
+          requestAnimationFrame(() => popup.current?.querySelector<HTMLElement>(":scope[data-open] > .mp-panel .mp-metric")?.focus());
         }
       }}
     >
@@ -261,6 +272,7 @@ export function ModelPicker({
         >
           <Combobox.Popup
             ref={popup}
+            data-keyboard={instant || undefined}
             className="mp-surface mp-popup"
             aria-label={workspace && "Choose model"}
             initialFocus={workspace?.id ? (interaction) =>
@@ -275,7 +287,11 @@ export function ModelPicker({
               onFocus={() => setHover(false)}
             />
             {workspace && <>
-              {workspace.account(query.trim().toLowerCase(), () => setOpen(false))}
+              {workspace.account(query.trim().toLowerCase(), () => {
+                setInstant(Boolean(popup.current?.querySelector(":focus-visible")));
+                setHover(false);
+                setOpen(false);
+              })}
               <div className="mp-comparison">
                 <strong>Compare models</strong>
                 <small>Benchmarks and preferences only. These choices do not change your request.</small>
@@ -286,12 +302,12 @@ export function ModelPicker({
             </Combobox.Empty>
             <PreviewCard.Root<LlmModel>
               handle={handle}
-              open={hover}
+              open={open && hover}
               onOpenChange={(next) =>
                 setHover(
                   next &&
                     !expanded &&
-                    window.matchMedia("(hover:hover) and (min-width: 700px)")
+                    window.matchMedia("(hover:hover) and (pointer:fine) and (min-width: 700px)")
                       .matches,
                 )
               }
@@ -307,7 +323,7 @@ export function ModelPicker({
                       >
                         <PreviewCard.Trigger
                           render={<div />}
-                          delay={80}
+                          delay={hover ? 0 : 125}
                           closeDelay={180}
                           handle={handle}
                           payload={m}
@@ -376,7 +392,7 @@ export function Composer(props: { workspace: WorkspaceComposer } | {
   });
   const [text, setText] = useState("");
   return (
-    <div className="mp-surface mp-composer flex flex-col gap-3">
+    <div className="mp-surface mp-composer flex flex-col gap-3" data-cloud={workspace ? "composer" : undefined}>
       {workspace ? workspace.editor : <textarea
         rows={2}
         placeholder="Message Chief of Staff"

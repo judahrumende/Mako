@@ -31,11 +31,11 @@ function recordedMoney({ grossCents, spentCents, netCents }, pending) {
   const ledger = card(
     inline(grow(el("h2", "", "Recorded to date")), meta("AUD")),
     grossCents === 0 && spentCents === 0 && netCents === 0
-      ? el("p", "", "No confirmed deposits or paid purchases recorded yet.")
+      ? el("p", "", "No confirmed deposits or paid purchases yet.")
       : el("dl", "ws-finance-ledger-values",
         entry("Confirmed deposits", grossCents), entry("Paid purchases", spentCents),
         entry("Receipts less purchases", netCents, false)),
-    meta("Receipts less purchases is not a bank balance or profit. USD model costs are tracked separately."),
+    meta("This is not your bank balance or profit. USD model costs are separate."),
     pending === null ? state("Couldn’t check pending purchase requests.", "failed") :
       pending.length ? inline(
         grow(state(`${pending.length} ${pending.length === 1 ? "purchase needs" : "purchases need"} approval`, "attention")),
@@ -146,14 +146,14 @@ async function load() {
           el("span", "", modelAmount(record.value))), meta(`${record.calls} ${record.calls === 1 ? "call" : "calls"}`),
           maximum > 0 ? comparisonBar(record.value, maximum) : null));
         pane.replaceChildren(...[
-          el("p", "ws-muted", "Model costs this month (UTC), in USD. API estimates and unconfirmed subscription charges are not confirmed bank spending."),
+          el("p", "ws-muted", "This month (UTC), in USD. API estimates and unconfirmed subscription charges aren’t confirmed bank spending."),
           maximum > 0 ? meta(`Bar scale: USD 0 to ${modelAmount(maximum)}.`) : null,
           rows.length ? el("ul", "ws-list ws-cost-list", ...rows) : null,
           unconfirmed.length ? el("section", "", el("h2", "", "Costs to check"), rowList(unconfirmed, "")) : null,
           empty.length ? rowList(empty, "") : null,
-          !rows.length && !unconfirmed.length && !empty.length ? el("p", "ws-empty", "Model costs appear here after jobs use a provider.") : null].filter(Boolean));
+          !rows.length && !unconfirmed.length && !empty.length ? el("p", "ws-empty", "No model costs reported this month.") : null].filter(Boolean));
       } else if (current === "invoices" && !selected) {
-        $("finance-controls").append(el("p", "ws-empty", "Choose an agent to see its invoices and deposit details."));
+        $("finance-controls").append(el("p", "ws-empty", "Choose an agent for invoices and deposit details."));
       } else {
         $("finance-payments-panel").hidden = false;
         const invoices = $("invoice-title").closest("section");

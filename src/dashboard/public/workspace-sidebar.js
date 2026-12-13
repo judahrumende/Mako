@@ -70,7 +70,7 @@ export function initializeSidebar(sidebar) {
   const search = $("ws-search");
   const showCommand = mountCommand($("ws-command"), updateSearch, navigate);
   $("ws-search-shortcut").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
-  const destinations = [...$("ws-rail").querySelectorAll("a[data-label]")]
+  const destinations = [...$("ws-rail").querySelectorAll(".ws-navigation a[data-label]"), ...sidebar.querySelectorAll(".ws-record-links a")]
     .map(anchor => ({ title: anchor.dataset.label, href: anchor.getAttribute("href") }));
   const live = destinations.find(item => item.href === "/live");
   let saved = readSaved();
@@ -451,7 +451,7 @@ export function initializeSidebar(sidebar) {
     if (search.open) return;
     ++searchSession;
     searchOrigin = trigger;
-    searchScroll = { left: scrollX, top: scrollY, behavior: "instant" };
+    searchScroll = { left: document.body.scrollLeft, top: document.body.scrollTop, behavior: "instant" };
     search.showModal();
     updateSearch("");
     void refresh();
@@ -475,7 +475,7 @@ export function initializeSidebar(sidebar) {
       const target = [$("ws-collapse"), $("ws-expand"), $("ws-menu")].find(control => control?.getClientRects().length);
       target?.focus({ preventScroll: true });
     }
-    if (searchScroll) window.scrollTo(searchScroll);
+    if (searchScroll) document.body.scrollTo(searchScroll);
     searchScroll = undefined;
   });
   document.addEventListener("keydown", event => {
@@ -485,18 +485,19 @@ export function initializeSidebar(sidebar) {
     openSearch(document.activeElement);
   });
 
+  const sidebarVisible = () => !sidebar.hidden && !sidebar.closest("dialog:not([open])");
   window.addEventListener("storage", event => {
     if (event.key !== storageKey) return;
     saved = readSaved();
     render();
-    if (!sidebar.hidden || search.open) void refresh(true);
+    if (sidebarVisible() || search.open) void refresh(true);
   });
   document.addEventListener("sidebar-records-changed", () => {
     saved = readSaved();
     render();
   });
   function refreshWhenVisible() {
-    if (!document.hidden && (!sidebar.hidden || matchMedia("(min-width: 60em)").matches)) void refresh();
+    if (!document.hidden && (sidebarVisible() || matchMedia("(min-width: 60em)").matches)) void refresh();
   }
   window.addEventListener("focus", refreshWhenVisible);
   document.addEventListener("visibilitychange", refreshWhenVisible);

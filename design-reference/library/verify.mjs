@@ -11,14 +11,29 @@ for (const engine of [chromium, webkit]) {
     const button = (name) => page.getByRole("button", { name, exact: true });
     await page.goto(new URL("index.html", import.meta.url).href);
     await page.evaluate(() => document.fonts.ready);
+    for (const [name, href] of [
+      ["Workspace tour", "../cloud-library/tour.html"],
+      ["Chat preview", "../cloud-library/index.html"],
+    ]) {
+      assert.equal(await page.getByRole("link", { name, exact: true }).getAttribute("href"), href);
+    }
     // Check rendered colours independently of the generated token files.
-    const reference = ["#0d0f13", "#232528", "#54cbe1", "#6298ff", "#ac91fa", "#f1a3cd", "#f6cb73"];
+    const reference = ["#54cbe1", "#6298ff", "#ac91fa", "#f1a3cd", "#f6cb73"];
     const checkPalette = async () => {
-      const actual = await page.locator(".ar-card:has(.ar-plot)").first().evaluate(card => {
-        const elements = [document.body, card, ...card.querySelectorAll(".ar-bar:first-child .ar-part")];
-        return elements.map(element => getComputedStyle(element).backgroundColor);
+      const actual = await page.locator(".ar-card:has(.ar-plot)").first().evaluate(async card => {
+        const parts = [...card.querySelectorAll(".ar-bar:first-child .ar-part")];
+        const sky = new Image();
+        sky.src = getComputedStyle(document.body).backgroundImage.slice(5, -2);
+        await sky.decode();
+        return {
+          embedded: sky.src.startsWith("data:image/png;base64,"),
+          card: getComputedStyle(card).backgroundColor,
+          series: parts.map(part => getComputedStyle(part).backgroundColor),
+        };
       });
-      assert.deepEqual(actual, reference.map(hex =>
+      assert.equal(actual.embedded, page.url().startsWith("file:"));
+      assert.equal(actual.card, "rgba(34, 37, 39, 0.76)");
+      assert.deepEqual(actual.series, reference.map(hex =>
         "rgb(" + hex.slice(1).match(/../g).map(pair => parseInt(pair, 16)).join(", ") + ")"
       ));
     };
@@ -34,13 +49,14 @@ for (const engine of [chromium, webkit]) {
           "Work",
           "Data",
           "Feedback",
+          "Owner checkout",
           "Foundations",
           "Overview",
         ]) {
           await button(category).click();
-          assert.ok(await page.locator("#grid section").count());
+          assert.ok(await page.locator("#grid :is(section,.owner-checkout)").count());
           const overflow = await page.evaluate(
-            () => document.documentElement.scrollWidth - innerWidth,
+            () => document.body.scrollWidth - document.body.clientWidth,
           );
           assert.ok(
             overflow <= 1,
@@ -125,6 +141,9 @@ for (const engine of [chromium, webkit]) {
       });
       await checkPalette();
     }
+    await page.goto("about:blank");
+    await page.goto(new URL("index.html#work", import.meta.url).href);
+    assert.equal(await button("Work").getAttribute("aria-pressed"), "true");
     assert.deepEqual(errors, []);
     console.log(engine.name(), count, "recipes passed");
   } finally {

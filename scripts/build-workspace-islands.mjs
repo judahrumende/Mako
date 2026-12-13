@@ -1,9 +1,10 @@
 import { build } from "esbuild";
-import { readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkoutStyles, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
 
 const outdir = "src/dashboard/public";
+copyFileSync("design-reference/backgrounds/halftone-clouds.png", resolve(outdir, "halftone-clouds.png"));
 const threeui = {
   name: "threeui-registered-source",
   setup(builder) {

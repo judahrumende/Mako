@@ -7,9 +7,10 @@ const query = $("search"),
   grid = $("grid"),
   nav = $("tabs");
 const media = matchMedia("(prefers-color-scheme: dark)");
-let preference = "Dark",
-  category =
-    location.hash === "#owner-checkout" ? "Owner checkout" : "Overview";
+const categories = ["Overview", "Controls", "Work", "Data", "Feedback", "Owner checkout", "Foundations"];
+const slug = name => name.toLowerCase().replaceAll(" ", "-");
+const currentCategory = () => categories.find(name => location.hash === "#" + slug(name)) ?? "Overview";
+let preference = "Dark", category = currentCategory();
 function theme(p) {
   preference = p;
   document.documentElement.dataset.theme =
@@ -65,7 +66,7 @@ function source([group, name, description, make]) {
         ? "Use react/checkout with its dependencies and @ alias. See README.md for the Tailwind theme."
         : react
           ? "Copy the react folder from design-reference/library. Requires React, Base UI and Tailwind CSS v4."
-          : "Load workspace-library.css after workspace-theme.css in the workspace shell.",
+          : "Load workspace-theme.css, workspace-library.css and cloud.css in the workspace shell.",
     ),
     el("pre", "", code),
     ui.row(
@@ -77,6 +78,7 @@ function source([group, name, description, make]) {
 function foundations() {
   const entries = [];
   for (const [title, roles] of Object.entries({
+    Cloud: "chat-glass cloud-panel cloud-ink cloud-dim cloud-mint cloud-field cloud-radius cloud-rim cloud-inner cloud-blur",
     Surfaces:
       "canvas sidebar inspector surface raised hover selected owner edge control",
     Text: "ink body muted quiet accent on-accent focus",
@@ -89,7 +91,7 @@ function foundations() {
   })) {
     const tokens = roles
       .split(" ")
-      .map((role) => (title === "Series" ? "--ar-series-" : "--ac-") + role);
+      .map((role) => (title === "Cloud" ? "--" : title === "Series" ? "--ar-series-" : "--ac-") + role);
     entries.push([
       title + " " + tokens.join(" "),
       ui.card(
@@ -178,7 +180,7 @@ function render() {
       const heading = el(
         "div",
         "spec-heading",
-        el("h2", "", name),
+        el("h2", "", name === "Owner checkout" ? "Owner checkout · No charge" : name),
         ui.iconButton("copy", "View code for " + name, () => source(item)),
       );
       add(
@@ -210,22 +212,19 @@ function render() {
   for (const node of nav.children)
     node.setAttribute("aria-pressed", String(node.textContent === category));
 }
-for (const name of [
-  "Overview",
-  "Controls",
-  "Work",
-  "Data",
-  "Feedback",
-  "Owner checkout",
-  "Foundations",
-]) {
+function selectCategory(name) {
+  category = name;
+  query.value = "";
+  render();
+}
+window.addEventListener("hashchange", () => selectCategory(currentCategory()));
+for (const name of categories) {
   nav.append(
     ui.action(
       name,
       () => {
-        category = name;
-        query.value = "";
-        render();
+        if (category !== name) history.pushState(null, "", "#" + slug(name));
+        selectCategory(name);
       },
       "quiet",
     ),

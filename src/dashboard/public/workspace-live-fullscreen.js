@@ -20,7 +20,7 @@ function reveal() {
 }
 
 async function enter() {
-  const scroll = { top: scrollY, left: scrollX, behavior: "instant" };
+  const scroll = { top: document.body.scrollTop, left: document.body.scrollLeft, behavior: "instant" };
   if (document.fullscreenEnabled) {
     toggle.disabled = true;
     try {
@@ -35,7 +35,7 @@ async function enter() {
   reveal();
   toggle.textContent = "Exit fullscreen";
   main.focus({ preventScroll: true });
-  window.scrollTo({ top: 0, behavior: "instant" });
+  document.body.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function restore() {
@@ -45,7 +45,7 @@ function restore() {
   delete root.dataset.spectator;
   toggle.textContent = "Enter fullscreen";
   toggle.focus({ preventScroll: true });
-  window.scrollTo(scroll);
+  document.body.scrollTo(scroll);
 }
 
 function exit() {

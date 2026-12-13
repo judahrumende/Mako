@@ -268,7 +268,10 @@ export function dialog(title, ...children) {
       ...children,
     ),
   );
-  modal.onclose = () => modal.remove();
+  modal.onclose = async () => {
+    await Promise.allSettled(modal.getAnimations().map(animation => animation.finished));
+    if (!modal.open) modal.remove();
+  };
   document.body.append(modal);
   modal.showModal();
   return modal;

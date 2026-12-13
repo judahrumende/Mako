@@ -4,11 +4,11 @@ import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { saveAgentProfile, type LoadedAgentConfig } from "../local-config.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 
-const presets = new Set(["initials", "ink", "sage", "rose", "violet"]);
+const presets = new Set(["penguin", "initials", "ink", "sage", "rose", "violet"]);
 const chief = "chief-of-staff";
 
 export function profileIdentity(config: LoadedAgentConfig) {
-  return { name: config.name, avatar: config.avatar ?? config.chiefProfile?.avatar ?? "initials" };
+  return { name: config.name, avatar: config.avatar ?? config.chiefProfile?.avatar ?? "penguin" };
 }
 
 function avatar(value: unknown): string {

@@ -192,7 +192,7 @@ function invoiceRow(invoice) {
     const form = element("form");
     const checkbox = formField("Remove this deposit from recorded revenue", "confirmed", { type: "checkbox" });
     checkbox.className = "payment-check";
-    form.append(element("p", "Use this after a full refund in Westpac or a mistaken confirmation. This action does not move money or undo work."),
+    form.append(element("p", "Only for full Westpac refunds or mistaken confirmations. Reversing a record won’t move money or undo work."),
       formField("Reason for reversal", "reason", { maxLength: 500 }), checkbox, control("Reverse recorded deposit", null));
     onForm(form, "reverse", "Deposit reversed. Available budget updated.", values =>
       ({ ...values, id: invoice.id, confirmed: values.confirmed === "on" }));

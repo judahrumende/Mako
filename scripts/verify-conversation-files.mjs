@@ -62,6 +62,7 @@ try {
   await page.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
   await page.getByRole("button", { name: "Send message" }).click();
   const inspector = page.locator(".agents-inspector");
+  await page.getByRole("button", { name: "Open agent context" }).click();
   const row = name => inspector.getByRole("treeitem", { name, exact: true });
   await inspector.getByRole("tab", { name: "Files" }).click();
   await row("reports").waitFor();

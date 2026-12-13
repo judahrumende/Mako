@@ -133,6 +133,7 @@
 .owner-home-metric dt { font-size: var(--ac-caption); color: var(--ac-muted); font-weight: 500; }
 .owner-home-metric dd { margin: 0; overflow-wrap: anywhere; }
 .owner-home-metric dd:not(.ws-meta) {
+  min-block-size: 1lh;
   font-size: 1.25rem;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;

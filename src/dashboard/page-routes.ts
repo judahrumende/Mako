@@ -41,6 +41,7 @@ const assets = new Map([
   ["/favicon.svg", { file: "favicon.svg", type: "image/svg+xml" }],
   ["/workspace-icons.svg", { file: "workspace-icons.svg", type: "image/svg+xml" }],
   ["/art/chief-avatar.png", { file: "art/chief-avatar.png", type: "image/png" }],
+  ["/art/penguin.svg", { file: "art/penguin.svg", type: "image/svg+xml" }],
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
@@ -70,6 +71,10 @@ for (const file of ["workspace-library.css", "workspace-live.css", "workspace-ho
 }
 assets.set("/kit/owner-operating-model.css", { file: "owner-operating-model.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
+for (const file of ["cloud.css", "cloud-chat.css", "cloud-setup.css", "cloud-fleet.css", "cloud-work.css"]) {
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
+}
+assets.set("/halftone-clouds.png", { file: "halftone-clouds.png", type: "image/png" });
 assets.set("/workspace-theme.css", { file: "workspace-theme.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-agent-cards.css", { file: "workspace-agent-cards.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-run-activity.css", { file: "workspace-run-activity.css", type: "text/css; charset=utf-8" });
@@ -197,11 +202,11 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
     const content = await readFile(resolve(publicDirectory, asset.file));
     if (pathname === "/settings/owner-checkout") {
       const nonce = randomBytes(18).toString("base64");
-      const html = content.toString("utf8").replace("<main ", `<main nonce="${nonce}" `);
+      const html = existingWorkspacePage("Settings", content.toString("utf8")).replace("<main ", `<main nonce="${nonce}" id="main-content" tabindex="-1" `);
       return send(response, 200, html, asset.type, nonce);
     }
     if (pathname === "/classic") {
-      const html = content.toString("utf8").replace("</head>", '<script src="/workspace-theme.js"></script><link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace-controls.css"></head>');
+      const html = existingWorkspacePage("Home", content.toString("utf8"));
       return send(response, 200, html, asset.type);
     }
     send(response, 200, content, asset.type);

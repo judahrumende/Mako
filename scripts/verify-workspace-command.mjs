@@ -54,6 +54,7 @@ try {
         }
         await opener.press("Control+k");
         await input.fill("e");
+        await dialog.getByRole("option", { name: "Home", selected: true }).waitFor();
         await page.keyboard.press("ArrowDown");
         const selected = dialog.getByRole("option", { selected: true });
         assert.notEqual(await selected.innerText(), "Home");
@@ -69,6 +70,7 @@ try {
         }
         await page.goto(origin + "/workspace");
         if (narrow) await menu.tap();
+        else await page.getByRole("button", { name: "Expand sidebar" }).click();
         const sidebar = page.getByRole("complementary", { name: "Workspace shortcuts" });
         await sidebar.getByRole("button", { name: "Pin Alpha", exact: true }).click();
         await opener.click();
@@ -83,6 +85,15 @@ try {
         await dialog.getByRole("option", { name: /Quarterly review.*Alpha/ }).waitFor();
         await page.keyboard.press("Escape");
         await sidebar.getByRole("button", { name: "Unpin Quarterly review", exact: true }).click();
+        const hold = sidebar.getByRole("button", { name: /Hold to clear recents/ });
+        await hold.press("Space", { delay: 200 });
+        await hold.focus();
+        await page.keyboard.down("Space");
+        const undo = sidebar.getByRole("button", { name: /Undo/ });
+        await undo.waitFor();
+        await page.keyboard.up("Space");
+        await undo.click();
+        await sidebar.getByRole("button", { name: "Pin Quarterly review", exact: true }).waitFor();
         await opener.click();
         await input.fill("Live");
         await dialog.getByRole("option", { name: "Live", exact: true }).waitFor();

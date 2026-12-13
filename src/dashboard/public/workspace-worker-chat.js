@@ -4,7 +4,7 @@ import { createRunActivity, executionPresentation } from "./workspace-run-activi
 import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { renderConversationAnswer } from "./job-export.js";
-import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
+import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 
 const meta = value => el("p", "agents-meta", value);
 
@@ -30,6 +30,7 @@ export function mountWorkerChat(stage, agent, changed) {
   loadEarlier.hidden = true;
   scroll.append(loadEarlier, history);
   const editor = el("textarea");
+  const fitEditor = fitConversationEditor(editor);
   editor.rows = 2; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
   editor.setAttribute("aria-label", `Message ${agent.name}`);
   const mode = el("select", "agents-work-mode");
@@ -65,19 +66,35 @@ export function mountWorkerChat(stage, agent, changed) {
   const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, recoverLink, form, feedback);
   stage.append(scroll, footer);
   const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  let followsLatest = true;
+  let height = scroll.clientHeight;
   function syncScrollEdge() {
-    const hide = !turns.size || nearEnd();
+    height = scroll.clientHeight;
+    followsLatest = nearEnd();
+    const hide = !turns.size || followsLatest;
     if (hide && document.activeElement === jump) scroll.focus({ preventScroll: true });
     jump.hidden = hide;
   }
-  scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
-  new ResizeObserver(syncScrollEdge).observe(scroll);
+  scroll.addEventListener("scroll", () => {
+    if (height === scroll.clientHeight) syncScrollEdge();
+  }, { passive: true });
+  scroll.addEventListener("toggle", syncScrollEdge, true);
+  scroll.addEventListener("transitionend", event => {
+    if (event.pseudoElement === "::details-content") syncScrollEdge();
+  });
+  new ResizeObserver(() => {
+    if (followsLatest && turns.size) scroll.scrollTop = scroll.scrollHeight;
+    syncScrollEdge();
+  }).observe(scroll);
   const restorePosition = trackProfileReturn(agent.id, controller, scroll, turns, syncScrollEdge);
 
   const selectionUrl = selection => conversationUrl(location.href, selection);
 
   function restoreDraft() {
-    if (editor.value !== thread.draft) editor.value = thread.draft;
+    if (editor.value !== thread.draft) {
+      editor.value = thread.draft;
+      fitEditor();
+    }
   }
 
   function syncComposer() {
@@ -115,16 +132,16 @@ export function mountWorkerChat(stage, agent, changed) {
     loadEarlier.disabled = thread.loading;
   }
 
-  function renderHistory() {
+  function renderHistory(arrivingId) {
     const { conversation, cursor } = thread;
     const { id: chatId, automatic } = thread.selection;
     const stale = listUnavailable || Boolean(thread.historyError);
     const messages = conversation?.messages ?? [];
     const follow = nearEnd() && !thread.loadingEarlier;
-    const top = scroll.getBoundingClientRect().top;
-    const anchor = !follow && [...history.children].find(node => node.getBoundingClientRect().bottom > top);
-    const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+    const restore = follow ? null : readingPosition(scroll);
     heading.textContent = conversation?.title || (chatId ? "Opening conversation…" : `Chat with ${agent.name}`);
+    heading.hidden = messages.length > 0;
+    identity.hidden = messages.length > 0;
     const relatedId = conversation?.workSession?.relatedConversationId;
     relatedChat.hidden = !relatedId;
     if (relatedId) relatedChat.href = `/agents?bot=${encodeURIComponent(agent.id)}&chat=${encodeURIComponent(relatedId)}`;
@@ -134,32 +151,39 @@ export function mountWorkerChat(stage, agent, changed) {
     for (const message of messages) {
       let turn = turns.get(message.id);
       if (!turn) {
-        const activity = createRunActivity(`${agent.id}/${message.jobId}`);
+        const activity = createRunActivity(`${agent.id}/${message.jobId}`, { conversation: true });
         const answer = el("div", "agents-job-answer ac-prose");
         const error = el("p", "worker-chat-error");
         const recovery = link("", "#", "ws-link"); recovery.hidden = true;
         const provisional = meta("");
         const sourceNotice = el("div", "agents-meta");
         sourceNotice.hidden = true;
-        const author = link(agent.name, identity.href, "worker-chat-author");
+        const author = link(agentAvatar(agent), identity.href, "worker-chat-author");
+        author.append(el("span", "", agent.name));
         author.dataset.profileKey = message.id;
         author.title = "View profile";
         const owner = chatMessage(message.text, true);
+        owner.dataset.cloud = "owner";
         owner.classList.add("worker-chat-owner");
+        const received = el("div", "worker-chat-received", provisional, answer);
+        const header = createReplyHeader(author, activity, received, answer);
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender ?? "Sender unavailable"} · ${localTime(message.createdAt)}`), owner,
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
-          author, activity.element, provisional, answer, sourceNotice, error, recovery);
+          activity.element, header.element, received, sourceNotice, error, recovery);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);
-        turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
+        turn = { node, owner, activity, header, received, answer, error, recovery, provisional, sourceNotice, output: null };
         turns.set(message.id, turn);
       }
       const presentation = executionPresentation(message, { stale, paused: list?.paused });
       turn.activity.update({ ...presentation,
         outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
+      turn.received.hidden = !presentation.result.text;
+      turn.header.update(presentation);
       renderConversationAnswer(turn, presentation.result.text, message.sources);
+      presentTurn(turn, message.id === arrivingId, follow);
       const notices = presentation.notices;
       const noticeSignature = JSON.stringify(notices);
       if (turn.sourceNotice.dataset.signature !== noticeSignature) {
@@ -181,7 +205,7 @@ export function mountWorkerChat(stage, agent, changed) {
       if (history.children[index] !== node) history.insertBefore(node, history.children[index] ?? null);
     }
     if (follow) scroll.scrollTop = scroll.scrollHeight;
-    else if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - top - offset;
+    else restore?.();
     syncScrollEdge();
   }
 
@@ -195,18 +219,18 @@ export function mountWorkerChat(stage, agent, changed) {
     await restorePosition?.();
   }
 
-  function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
+  function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged, arrivingId }) {
     if (event === "selection") {
       turns.clear(); history.replaceChildren();
       window.history.replaceState(null, "", selectionUrl(thread.selection));
       identity.href = profileUrl(agent.id, true);
     }
     if (draftChanged) restoreDraft();
-    if (historyChanged) renderHistory();
+    if (historyChanged) renderHistory(arrivingId);
     syncComposer();
     if (["selection", "accepted", "settled"].includes(event)) changed();
   }
-  editor.addEventListener("input", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
+  editor.addEventListener("input", () => { fitEditor(); controller.saveDraft(editor.value, mode.value); syncComposer(); });
   mode.addEventListener("change", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
   form.addEventListener("submit", event => {
     event.preventDefault();

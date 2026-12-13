@@ -46,7 +46,7 @@ function existingChief(fleet) {
   return fleet.agents.find(agent => agent.id === chiefId);
 }
 
-export async function mountOwnerSetup({ gmailNotice } = {}) {
+export async function mountOwnerSetup({ gmailNotice, showPlan }) {
   const draft = loadDraft();
   const fleet = await get("/api/agents");
   const pendingDraft = draft?.uncertainId === chiefId;
@@ -73,8 +73,12 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
   let illustrationLoading;
 
   const layout = $("setup-layout");
-  layout.replaceChildren($("owner-setup-template").content.cloneNode(true));
+  $("agent-form").replaceWith($("owner-setup-template").content.cloneNode(true));
+  $("setup-stages").classList.add("owner-setup-stages");
   const form = $("owner-setup-form");
+  let pointerNavigation = false;
+  form.addEventListener("click", event => { pointerNavigation = event.detail > 0; }, true);
+  form.addEventListener("keydown", () => { pointerNavigation = false; });
   const next = $("owner-next");
   const back = $("owner-back");
   const status = $("owner-setup-status");
@@ -145,16 +149,18 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
   }
 
   function selectStep(step, focus = true) {
-    if (current !== step) clearSecrets();
-    current = step;
-    for (const [name, page] of pages) page.hidden = name !== step;
     const index = stages.indexOf(step);
-    for (const item of form.querySelectorAll("[data-owner-stage]")) {
-      const position = stages.indexOf(item.dataset.ownerStage);
-      item.dataset.completed = String(position < index);
-      if (position === index) item.setAttribute("aria-current", "step");
-      else item.removeAttribute("aria-current");
+    const moving = pointerNavigation && current !== step;
+    const direction = index > stages.indexOf(current) ? "forward" : "back";
+    form.dataset.direction = moving ? direction : "instant";
+    if (current !== step) clearSecrets();
+    for (const [name, page] of pages) {
+      page.toggleAttribute("data-leaving", moving && name === current);
+      page.inert = name !== step;
+      page.hidden = name !== step;
     }
+    current = step;
+    showPlan(stages, step, index);
     $("owner-step-caption").textContent = `Step ${index + 1} of ${stages.length}`;
     $("owner-progress").value = index;
     updateControls();
@@ -163,7 +169,8 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
     if (step === "launch") renderReview();
     if (focus) {
       pages.get(step).querySelector("h2").focus({ preventScroll: true });
-      window.scrollTo(0, 0);
+      form.querySelector(".owner-setup-content").scrollTop = 0;
+      document.body.scrollTop = 0;
     }
     saveDraft();
   }
@@ -177,13 +184,13 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
     providerBadge($("owner-chat-badge"), chat);
     providerBadge($("owner-api-badge"), api);
     $("owner-chat-status").textContent = !chat ? "ChatGPT status could not be checked." : chat.connected
-      ? `Connected as ${chat.email}${chat.model ? ` · ${chat.model}` : " · No eligible ChatGPT text model"}.` : "Authorize your ChatGPT account in your browser.";
+      ? `Connected as ${chat.email}${chat.model ? ` · ${chat.model}` : " · No eligible ChatGPT text model"}` : "";
     $("owner-chat-connect").textContent = chat?.connected ? "Reconnect ChatGPT" : "Continue with ChatGPT";
     $("owner-chat-connect").classList.toggle("button-quiet", chat?.connected === true);
     $("owner-api-status").textContent = !api ? "OpenAI API status could not be checked." : api.connected
-      ? "GPT-6 Luna access checked. Your saved API key will be reused." : "Connect an OpenAI API key with GPT-6 Luna access.";
+      ? "GPT-6 Luna access checked." : "";
     const editor = $("owner-api-editor");
-    editor.querySelector("summary").textContent = api?.connected ? "Replace saved API key" : "Connect API key";
+    editor.querySelector("summary").textContent = api?.connected ? "Replace saved API key" : "OpenAI API key";
     $("owner-api-save").textContent = api?.connected ? "Check and replace API key" : "Check and save API key";
     editor.open = !api?.connected;
   }
@@ -260,8 +267,8 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
       $("owner-capability").replaceChildren(
         badge(capability.ready ? "Business operations configured" : "Research-only launch", capability.ready ? "success" : "neutral"),
         el("p", "ws-meta", capability.ready
-          ? "The recorded setup supports the approved discovery and customer workflow. Individual commercial actions still need owner approval."
-          : "The first bounded review can evaluate local evidence and any authorized research. The Chief cannot treat missing permissions, contacts or payment settings as verified."),
+          ? "You still approve each commercial action."
+          : "Your Chief can review local records and run authorized research."),
         capability.blockers.length ? el("ul", "owner-blockers", ...capability.blockers.map(blocker => el("li", "", blocker))) : null);
     }
     updateControls();
@@ -309,8 +316,8 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
       el("div", "ws-stack-small owner-review-capability", el("strong", "", capability.ready ? "Business operations configured" : "Research only"),
         capability.blockers.length ? el("ul", "owner-blockers", ...capability.blockers.map(blocker => el("li", "", blocker))) : null));
     $("owner-launch-note").textContent = capability.ready
-      ? "Your Chief will review actual business evidence and the approved acquisition plan."
-      : "Your Chief will start with a limited research review and identify any missing authorization or information before proposing revenue operations.";
+      ? "Your Chief will review business records and the approved sales plan."
+      : "Your Chief will research first and flag missing information or permissions.";
   }
 
   async function navigateTo(step) {
@@ -451,7 +458,7 @@ export async function mountOwnerSetup({ gmailNotice } = {}) {
       } else await launch();
     } catch (error) { showIssue(error.message); }
     finally {
-      page.inert = false;
+      page.inert = page.hidden;
       status.textContent = "";
       setBusy(false);
       if (!navigating) saveDraft();

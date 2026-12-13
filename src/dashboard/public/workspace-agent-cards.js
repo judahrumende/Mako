@@ -29,7 +29,7 @@ export function agentJobRow(id, job, { output = false } = {}) {
 
 export function agentCardSection(title, content, action) {
   const card = section(title, content, action);
-  card.classList.add("ws-agent-card", "ws-agent-section-card");
+  card.classList.add("ws-agent-card", "ws-agent-section-card", "cloud-glass");
   return card;
 }
 

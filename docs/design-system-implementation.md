@@ -1,6 +1,8 @@
 # Archipelago design system implementation
 
-The [library](../design-reference/library/README.md) supplies components, the December kit supplies tokens and the dashboard owns records and authority. Paths below are relative to `src/dashboard/public/` unless specified. [Evidence directory](../artifacts/design-system-verification/).
+[Cloud UI](../design-reference/cloud-library/README.md) governs visuals. The [library](../design-reference/library/README.md) supplies functional components and the dashboard owns records and authority. Paths below are relative to `src/dashboard/public/` unless specified.
+
+The shared shell loads `cloud.css` after the kit, followed by fleet, work, setup and chat styles. `pnpm build:workspace` copies the original cloud artwork. Keep body scrolling separate from transcript scrolling and use the frame height for fixed-height views. See the [Cloud checklist](cloud-migration.md) and [comparison gallery](../artifacts/cloud/index.html). The inventory below records the earlier [kit audit](../artifacts/design-system-verification/).
 
 ## Route and control inventory
 

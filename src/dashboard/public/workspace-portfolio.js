@@ -160,7 +160,7 @@ function bindInspection(view, { points, name, start, end, x, describe }) {
   inspect(view.selected ?? end, view.selected !== undefined);
 }
 
-function render({ metricChanged = false, previous } = {}) {
+function render({ metricChanged = false } = {}) {
   const data = last;
   const field = metrics[metric];
   const value = data?.[field];
@@ -168,7 +168,6 @@ function render({ metricChanged = false, previous } = {}) {
     format, stale: stale || metricChanged, unavailable: !data && !stale ? "…" : "Unavailable",
   });
   summary.replaceChildren();
-  chart.toggleAttribute("data-changed", previous != null && previous !== value);
   values.panel.hidden = chart.hidden = axis.hidden = value == null;
   if (chart.hidden) {
     clearInspection();
@@ -213,9 +212,8 @@ const reset = observeBusinessData("/api/tracked-funds", {
     render();
   },
   update(data) {
-    const previous = last?.[metrics[metric]];
     stale = !data;
     if (data) last = data;
-    render({ previous });
+    render();
   },
 });

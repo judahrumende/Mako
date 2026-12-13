@@ -84,11 +84,6 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
   background: currentColor;
   box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 14%, transparent);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .live-plot[data-changed] .live-endpoint { transition: top 180ms ease-out, color 180ms; }
-  .live-plot[data-changed] .live-graph svg { animation: live-update 180ms ease-out; }
-}
-@keyframes live-update { from { opacity: .7; } }
 .live-scale, .live-axis:not([hidden]) { display: flex; justify-content: space-between; gap: var(--space-3); }
 .live-scale { inset: 0 0 auto; }
 .live-scale :last-child { text-align: right; }

@@ -341,7 +341,7 @@ function permissionExpired(lead) {
 function leadAttention(lead, order) {
   if (lead.stage === "declined") return null;
   if (lead.messages.some(message => ["sending", "unconfirmed"].includes(message.state))) {
-    return [0, "Check unconfirmed email", "Review the original mailbox. Do not resend an unconfirmed message."];
+    return [0, "Check unconfirmed email", "Check the original mailbox. Don’t resend this message."];
   }
   if (permissionExpired(lead)) return [1, "Renew recipient permission", "Record current permission before further outreach."];
   if (order?.state === "reversed") return [1, "Review reversed payment", "Check the invoice before releasing any report."];
@@ -351,7 +351,7 @@ function leadAttention(lead, order) {
   if (lead.stage === "invoiced" && ["queued", "delivering"].includes(order?.state)) {
     return [5, "Review report delivery", "Check verified report availability and the active bank receipt."];
   }
-  if (lead.stage === "found") return [6, "Qualify prospect", "Public sources are not permission to contact the business."];
+  if (lead.stage === "found") return [6, "Qualify prospect", "Public information isn’t consent to contact."];
   if (lead.stage === "qualified" && !lead.messages.length) return [7, "Prepare offer", "Review the approved scope and the recipient’s permission."];
   return null;
 }

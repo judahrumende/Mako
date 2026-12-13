@@ -68,7 +68,7 @@ async function claimNotices(items) {
 
 export function notificationBell() {
   const sounds = notificationSounds();
-  const bell = iconButton("bell", "Notifications", open);
+  const bell = iconButton("bell-ringing", "Notifications", open);
   bell.className = "ws-icon-control ws-bell";
   bell.setAttribute("aria-haspopup", "dialog");
   const count = el("span", "ws-bell-count");

@@ -80,7 +80,7 @@ export async function mountJobs(root, params) {
   const search = searchField.querySelector("input");
   search.maxLength = 96;
   search.minLength = 2;
-  const form = el("form", "ws-toolbar-form", searchField,
+  const form = el("form", "ws-toolbar-form cloud-glass", searchField,
     el("label", "", "Agent", select), el("button", quiet, "Search"));
   form.addEventListener("submit", event => { event.preventDefault(); location.assign(target(group, null, select.value, search.value.trim())); });
   const checked = el("p", "ws-meta", "Checking jobs…");
@@ -105,7 +105,7 @@ export async function mountJobs(root, params) {
   empty.hidden = true;
   const setup = agentSetupEmpty();
   setup.hidden = true;
-  showWorkspacePage(root, heading("Jobs", "Follow work from its first instruction to its result.",
+  showWorkspacePage(root, heading("Jobs", null,
       el("div", "ws-heading-actions", practice, launch)),
     filters, form, checked, results, paging, setup);
   if (!fleet) select.disabled = true;
@@ -195,7 +195,7 @@ export async function mountJobDetail(root, agentId, jobId) {
         el("div", "ws-grid ws-job-grid",
           statusPanel,
           body,
-          el("aside", "ws-aside ws-stack-small", section("Run details", dates), checked, costs)));
+          el("aside", "ws-aside ws-stack-small cloud-glass", section("Run details", dates), checked, costs)));
     }
     const view = jobRegions;
     const finished = job.state === "succeeded";
@@ -309,7 +309,7 @@ export async function mountJobDetail(root, agentId, jobId) {
         failureCount = 0;
         showWorkspacePage(root, heading(error.status === 404 ? "Job not found" : "Job unavailable", "Check the link or return to Jobs."), link("Back to Jobs", "/jobs", quiet));
       } else {
-        if (!lastJob) showWorkspacePage(root, heading("Couldn’t check this job", "Archipelago couldn’t confirm its current status."));
+        if (!lastJob) showWorkspacePage(root, heading("Couldn’t check this job"));
         if (["running", "queued"].includes(lastJob?.state) && jobRegions) {
           jobRegions.activity.update(executionPresentation(lastJob, { stale: true }));
           jobRegions.announcement.textContent = "Current execution could not be confirmed.";

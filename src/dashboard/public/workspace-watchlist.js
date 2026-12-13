@@ -74,8 +74,8 @@ async function refresh({ from, period }) {
     render(data);
     window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data, period } }));
     status.textContent = data.rows[0].coverage === "missing" ? "No recorded funds or revenue yet."
-      : data.rows[0].revenueCents === null ? "Payment attribution incomplete. Only known activity is shown."
-      : data.rows.length === 1 ? "" : "Trends show tracked funds, or confirmed revenue when opening funds are unavailable.";
+      : data.rows[0].revenueCents === null ? "Payment attribution incomplete. Known activity only."
+      : data.rows.length === 1 ? "" : "Trends show tracked funds, or confirmed revenue if opening funds are unknown.";
   } catch {
     if (request !== reading) return;
     window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data: null, period } }));

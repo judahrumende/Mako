@@ -72,7 +72,7 @@ export async function loadGrowth(root) {
         state.configured && state.reserveShortfallCents > 0 ? row("Reserve shortfall", aud(state.reserveShortfallCents)) : null,
         row("Reinvestment committed or spent", aud(state.growthCommittedCents)),
         row("Available reinvestment", aud(state.growthAvailableCents))),
-      !state.reconciled ? badge("Contribution is unconfirmed until costs and obligations are reconciled.", "waiting") : null);
+      !state.reconciled ? badge("Reconcile costs and obligations to confirm contribution.", "waiting") : null);
     const progress = disclosure("Customer progress and contribution",
       row("Accepted paid work", aud(state.acceptedCents)),
       state.gstCents ? row("GST on accepted work", aud(state.gstCents)) : null,
@@ -100,7 +100,7 @@ export async function loadGrowth(root) {
           gstCents: Number(values.get("gstCents")), evidence: values.get("evidence") }))));
     const costs = ["cashExpensesCents", "laborCents", "holdsCents", "otherCommitmentsCents"];
     const reconcile = disclosure("Reconcile costs and obligations",
-      el("p", "ws-meta", "Use cumulative actual AUD costs with verified bank conversion for USD charges. Exclude recorded purchases, worker costs and separately recorded merchant fees. GST pinned on invoices is already reserved. Include economic labor, other tax and refund holds, and unpaid commitments."),
+      el("p", "ws-meta", "Enter actual AUD costs to date. Verify USD conversions with your bank. Include economic labor, other tax and refund holds, and unpaid commitments. Exclude recorded purchases, worker costs and separately recorded merchant fees. Invoice GST is already reserved."),
       form("Save reconciliation", [
         field("Verified bank and expense evidence", "evidence", "text", state.review?.evidence),
         ...costs.map((name, index) => field(["Additional cash expenses", "Economic labor", "Tax and refund holds", "Other outstanding commitments"][index] + " (AUD cents)", name, "number", state.review?.[name] ?? "")),
@@ -119,7 +119,7 @@ export async function loadGrowth(root) {
     const category = el("select", "", new Option("Cash expense", "cash"), new Option("Economic labor", "labor"));
     category.name = "category";
     const economics = disclosure("Customer and agent economics",
-      el("p", "ws-meta", "Amounts below use accepted payments and recorded costs. Shared and unallocated costs remain separate; these are not final profits."),
+      el("p", "ws-meta", "Accepted payments and recorded costs don’t show final profit. Shared and unallocated costs are separate."),
       row("Unallocated cash expenses", aud(state.unallocatedCash)),
       row("Unallocated economic labor", aud(state.unallocatedLabor)),
       row("Unallocated purchases", aud(state.unallocatedPurchases)),

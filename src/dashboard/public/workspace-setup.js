@@ -237,6 +237,31 @@ async function loadOptionalConnections() {
   }
 }
 
+const stageLabels = {
+  connect: "Connect", invest: "Invest", enable: "Enable", launch: "Launch",
+  task: "Choose a task", instructions: "Instructions", name: "Name", proposal: "Suggested plan",
+  investment: "Investment", bank: "Banking", spending: "Spending limits",
+  connection: "Connect", "optional-connections": "Shared tools", review: "Review",
+};
+
+function showPlan(path, step, completed) {
+  $("setup-stages").replaceChildren(...path.map((key, index) => {
+    const marker = $("setup-marker").content.firstElementChild.cloneNode(true);
+    const item = el("li", "", marker, stageLabels[key]);
+    const glyph = marker.querySelector("path");
+    if (key === step) {
+      item.setAttribute("aria-current", "step");
+      glyph.setAttribute("d", "M4 20v-8m5 8V5m6 15V9m5 11V3");
+    } else if (index < completed) {
+      glyph.setAttribute("d", "m5 12 4 4 10-10");
+      item.dataset.completed = "true";
+      marker.setAttribute("role", "img");
+      marker.setAttribute("aria-label", "Completed");
+    } else glyph.setAttribute("d", "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0");
+    return item;
+  }));
+}
+
 function selectStep(step, focus = true) {
   if (current === "optional-connections") {
     for (const input of form.querySelectorAll("[data-connector-secret]")) input.value = "";
@@ -246,6 +271,7 @@ function selectStep(step, focus = true) {
   const path = flow();
   const position = path.indexOf(step);
   const completed = returnToReview || position < 0 ? path.length - 1 : position;
+  showPlan(position < 0 ? [...path.slice(0, -1), step, "review"] : path, step, completed);
   $("step-caption").textContent = returnToReview ? "Editing setup · Return to review"
     : `Step ${position + 1} of ${path.length} · ${completed} done`;
   $("setup-progress").max = path.length;
@@ -304,7 +330,7 @@ function selectStep(step, focus = true) {
   }
   if (focus) {
     steps.get(step).querySelector("h2").focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
   }
 }
 
@@ -687,7 +713,7 @@ async function init() {
   if (chief && !legacyConnection) {
     try {
       const { mountOwnerSetup } = await import("./workspace-owner-setup.js");
-      await mountOwnerSetup({ gmailNotice });
+      await mountOwnerSetup({ gmailNotice, showPlan });
     } catch {
       $("setup-layout").hidden = true;
       $("setup-loading").hidden = false;

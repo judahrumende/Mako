@@ -55,6 +55,9 @@ try {
   assert.equal(retried.messages[0].id, pendingId);
   assert.equal(await editor.inputValue(), "");
   await editor.fill("An unsent follow-up.");
+  assert.equal(await page.locator(".agents-inspector").isVisible(), false);
+  await page.locator('.worker-chat-author img[src="/art/penguin.svg"]').first().waitFor();
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Chats" }).click();
   await page.locator(".agents-chat-row").getByText("Exact Alpha instructions.").waitFor();
   assert.match(await page.locator(".agents-chat-row").innerText(), /Owner/);
@@ -62,6 +65,7 @@ try {
   await page.reload();
   await editor.waitFor();
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="Message Alpha"]').value === "An unsent follow-up.");
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
   await page.getByRole("link", { name: "Beta", exact: false }).filter({ has: page.locator(".agents-bot-copy") }).click();
   await page.getByRole("heading", { name: "Beta", exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("view"), "overview");

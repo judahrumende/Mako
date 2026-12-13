@@ -2,13 +2,13 @@
 name: Archipelago
 description: A private local workspace for observing autonomous businesses and reviewing owner decisions.
 colors:
-  canvas: "#0d0f13"
-  surface: "#232528"
-  sidebar: "#16191e"
-  panel: "#191c21"
+  canvas: "#98acaa"
+  surface: "rgba(97, 101, 93, 0.52)"
+  sidebar: "#030303"
+  panel: "rgba(97, 101, 93, 0.52)"
   hover: "#30343b"
   selected: "#394352"
-  userMessage: "#292d34"
+  userMessage: "rgba(97, 101, 93, 0.52)"
   text: "#f0f0f0"
   textMuted: "#acacac"
   border: "#33373d"
@@ -62,7 +62,7 @@ typography:
     lineHeight: "20px"
     fontWeight: 400
   chiefMessage:
-    fontSize: "14px"
+    fontSize: "15px"
     lineHeight: "23px"
   chiefMobileMessage:
     fontSize: "14px"
@@ -75,29 +75,31 @@ typography:
 rounded:
   input: "8px"
   navigation: "8px"
-  panel: "#191c21"
+  panel: "21px"
   featurePanel: "14px"
   pill: "9999px"
   chiefProfile: "8px"
-  chiefBubble: "14px"
-  chiefComposer: "14px"
+  chiefBubble: "20px"
+  chiefComposer: "23px"
 ---
 
 # Archipelago workspace
 
-The [component library](design-reference/library/README.md) is authoritative for components. The [design kit](design-reference/archipelago-design-system/README.md) supplies the shell and tokens. Its canonical tokens are in `archipelago.tokens.json`; the host serves the generated tokens and supplied components from `src/dashboard/public/design-system/`. `workspace-theme.css` maps existing semantic roles to those values and supplies the Light variant. Dark is the default; Settings retains explicit System, Light, and Dark choices.
+See [ANIMATION.md](ANIMATION.md) for interaction timing, gestures, interruption and reduced motion.
+
+[Cloud UI](design-reference/cloud-library/README.md) is the visual authority. Keep the [functional library](design-reference/library/README.md), bundled fonts and real dashboard data. `cloud.css` maps Cloud roles over the underlying kit. Dark is the default; Settings retains explicit System, Light, and Dark choices.
 
 Use bundled Geist for interface text and the kit's SF Mono fallback stack for code and technical times. Pair status colors with readable labels and glyphs. Use tinted identity blocks and saved avatars for agent and Chief cards.
 
 ## Activity cards and colour · 12 December 2026
 
-[See the rendered card](design-reference/library/activity-card.png) or [open the interactive library](design-reference/library/index.html). The activity card sets the dark palette for the entire workspace. Older shell screenshots guide layout only.
+[Open the reference](design-reference/cloud-library/index.html) or [compare the production screens](artifacts/cloud/index.html).
 
 ### Surfaces
 
-Use the blue-black canvas `#0D0F13` behind the reading area. Navigation sits one step above it at `#16191E` and the inspector at `#191C21`. Put related figures, labels and actions on one uninterrupted charcoal surface, `#232528`. Use `card()` for new panels and `--ar-face` for component surfaces. Both resolve to `--ac-surface`. Avoid a second tint or translucent layer that shifts the colour.
+Use the original `halftone-clouds.png` centered at cover behind the scrolling workspace. The black frame reaches the viewport edges. Use a 4 px rim and 30 px inner corners on desktop, 3 px and 22 px on tablets, and 2 px and 18 px on phones. Reserve `.cloud-plan` for real operational steps and progress.
 
-Use 14 px corners, 16 px insets and 16 px between sections. Group a figure and its unit with an 8 px gap. Use the shared `--ar-shadow` with a 6 px drop, 18 px blur, 22% black and a faint top highlight. Separate rows through spacing. Reserve dividers for table structure. Use filled hover and selection states. Keep pointer focus free of white or black outlines and show keyboard focus in blue.
+Use `--chat-glass: rgba(97, 101, 93, 0.52)` with `blur(20px) saturate(.82)` and `0 6px 20px #14212a12` for both speakers, thinking and the composer. Group related data on one surface. Show keyboard focus in blue.
 
 ### Data hierarchy
 
@@ -117,7 +119,7 @@ Home lists recent results and links the confirmed working count to Live. Keep th
 
 ## Layout
 
-The shell has a 272 px expanded sidebar at 1100 px and above, a 64 px rail at 768–1099 px, and a drawer below 768 px. The Agents workspace follows the kit's bounded column widths, 36 px tabs, and 24 px status bar; the inspector docks at 1200 px. Dismissal restores focus and page position. Home and job details use a main column and right rail on wide screens, with secondary content moving into the flow at smaller widths. Settings links to the classic dashboard.
+The default 68 px rail narrows to 54 px at 800 px and becomes a drawer at 650 px. The owner can dock the 272 px shortcuts panel at 1100 px and above. The Agents inspector docks at 1200 px. Dismissal restores focus and page position.
 
 Use semantic surface fills and hairlines to separate checklist and activity rows. Provide 44 px touch targets and visible keyboard focus. Keep tables and code scrolling locally. Reduce padding on phones; respect reduced-motion preferences.
 
@@ -139,7 +141,7 @@ Show confirmed job state and provider evidence. Unknown and unresolved data get 
 
 Home at `/` or `/workspace` is the ongoing workspace. First launch enters `/chief?launch=1` to observe the Chief's bounded initial review. The Chief handles routine execution; Agents focuses on observing the fleet and its Businesses. Existing deep-linked work and review routes remain available. At narrow widths, the conversation actions menu contains history navigation, new chat, and team activity.
 
-Use a centered reading column capped at 744 px with 14/23 px answer text at default scale. Keep assistant output on the canvas and owner messages on the user-message surface. Retain a stable answer node through provisional and committed output. Place compact or expanded recorded activity above the answer, with visibly labeled partial text when a response is interrupted. Show public reasoning summaries only when explicitly supplied. The 14 px radius composer grows with multiline text. Follow new output when the reader is near the end, preserve their reading position otherwise, and offer Jump to latest.
+Center the 700 px reading column. Use 15 px answers at default scale and 14 px on phones. Retain a stable answer node through provisional and committed output. Place recorded activity above the answer and label interrupted text. Show public reasoning summaries only when explicitly supplied. The 23 px radius composer grows with multiline text. Follow new output near the end; otherwise preserve reading position and offer Jump to latest.
 
 The dedicated Chief profile docks in a 392 px pane at viewport widths of at least 1280 px when the remaining reading region has at least 600 px. Use a 36 px avatar, concise recorded presence, real discovery, recent activity, and output links. Preserve saved avatars, including the optional Coral illustration. On narrower screens the profile opens in an overlay. Activity filters owner decisions, current and scheduled work, and recent results. Only dated, complete history supports the weekly outcome chart. Keep discovery, verified reads, inputs used, and generated results distinct. Preserve existing review routes and profile permissions.
 
