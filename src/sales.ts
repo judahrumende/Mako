@@ -8,6 +8,7 @@ import { JobStore } from "./state/jobs.js";
 import { braveSearchSettings, braveSearchStatus, saveBraveDiscoverySettings, searchBraveForSales } from "./integrations/brave-search.js";
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
+import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
@@ -470,6 +471,37 @@ export function salesOrganizationIds() {
     return db.prepare<[], { id: string }>("SELECT id FROM sales_leads").all()
       .map(lead => ({ leadId: lead.id, organizationId: store.organization(lead.id) }));
   });
+}
+
+export function groupServiceBuyers(
+  sales: (GrowthAcceptance & { amountCents: number })[],
+  orders: { invoiceId: string; leadId: string }[],
+) {
+  if (sales.length < 2) return sales;
+  const organizations = new Map(salesOrganizationIds().map(row => [row.leadId, row.organizationId]));
+  const byInvoice = new Map(orders.map(order => [order.invoiceId, organizations.get(order.leadId)]));
+  const buyers = new Map<string, string>();
+  const aliases = new Map<string, string>();
+  function buyer(id: string) {
+    let next = aliases.get(id);
+    while (next !== undefined) {
+      id = next;
+      next = aliases.get(id);
+    }
+    return id;
+  }
+  for (const sale of sales) {
+    const organization = byInvoice.get(sale.reference);
+    if (!organization || sale.kind === "product") continue;
+    const existing = buyers.get(organization);
+    const id = buyer(sale.customerId);
+    if (!existing) buyers.set(organization, id);
+    else {
+      const linked = buyer(existing);
+      if (linked !== id) aliases.set(id, linked);
+    }
+  }
+  return sales.map(sale => sale.kind === "product" ? sale : { ...sale, customerId: buyer(sale.customerId) });
 }
 
 export function recordDemandEvidence(input: Record<string, unknown>) {
