@@ -3,7 +3,7 @@ import { agentConversations, agentConversation } from "../conversations/history.
 import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { delegationContext, stableDelegationId } from "../conversations/delegation-records.js";
 import { agentIds } from "../fleet-paths.js";
-import { requestTeamHelp, requireManager } from "../team-ownership.js";
+import { requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
@@ -61,14 +61,13 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
   if (context.kind !== "assignment") return entries;
   register(definition("request_team_help",
     "Ask another Worker's responsible Chief to consider a request in their next conversation. This never directs the Worker. " +
-    "Provide only a public summary. Do not include private data, credentials, approvals or customer records.",
-    ["workerId", "task"], { workerId: worker, task: { type: "string", description: "Public request up to 300 characters." } }), raw => {
+    "Choose a public topic. No free text.",
+    ["workerId", "topic"], { workerId: worker, topic: { type: "string", enum: teamTopics } }), raw => {
     const value = argumentsFor(raw);
-    if (!("task" in value) || typeof value.task !== "string" || !value.task.trim() || value.task.length > 300) {
-      throw new Error("Provide a public request up to 300 characters.");
-    }
-    const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, value.task]);
-    return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, task: value.task }, beforeEffect));
+    const topic = teamTopics.find(item => "topic" in value && value.topic === item);
+    if (!topic || Object.keys(value).length !== 2) throw new Error("Choose a public Team topic.");
+    const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, topic]);
+    return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, topic }, beforeEffect));
   });
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
@@ -90,7 +89,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     requireManager(db, scope.agentId, scope.jobId, value.workerId);
     const archive = "archive" in value && value.archive === true;
     const before = "before" in value && typeof value.before === "string" ? value.before : undefined;
-    const page = agentConversations(value.workerId, archive ? undefined : before, archive ? before : undefined);
+    const page = agentConversations(value.workerId, archive ? undefined : before, archive ? before : undefined, scope.agentId);
     const source = archive ? page.archivedConversations : page.conversations;
     const rows = source.slice(0, 10).map(({ id, title, updatedAt, origin }) => ({ id, title, updatedAt, origin }));
     const last = rows.at(-1);
@@ -103,7 +102,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     if (!agentIds().includes(value.workerId)) throw new Error("Selected Worker is unavailable.");
     requireManager(db, scope.agentId, scope.jobId, value.workerId);
     if (!("conversationId" in value) || typeof value.conversationId !== "string") throw new Error("Choose an exact Worker conversation.");
-    const page = agentConversation(value.workerId, value.conversationId, "before" in value && typeof value.before === "string" ? value.before : undefined, 3);
+    const page = agentConversation(value.workerId, value.conversationId, "before" in value && typeof value.before === "string" ? value.before : undefined, 3, scope.agentId);
     const rows = page.messages.map(message => ({
       id: message.id, sender: message.sender, text: message.text.slice(0, 300),
       jobId: message.jobId, jobExists: message.jobExists, state: message.state,

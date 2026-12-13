@@ -3,7 +3,7 @@ import { agentDirectory, loadAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { chiefChatPromptLimit } from "../state/jobs.js";
 import { agentIds } from "../fleet-paths.js";
-import { isChief, manages, recentTeamRequests } from "../team-ownership.js";
+import { isChief, manages, recentTeamRequests, workerResponsibility } from "../team-ownership.js";
 import { conversationMemory } from "./conversation-memory.js";
 import { supportingJobs } from "../jobs/workspace-reads.js";
 
@@ -12,7 +12,7 @@ const chief = "chief-of-staff";
 function chiefSupportingContext(managerId: string) {
   const { preference, description } = loadAgent(agentDirectory(managerId)).chiefProfile ?? {};
   const workers = agentIds().filter(id => manages(managerId, id));
-  const visible = new Set([managerId, ...workers]);
+  const visible = new Set([managerId, ...workers.filter(id => !workerResponsibility(id).revision)]);
   const active = supportingJobs("active", visible);
   const review = supportingJobs("review", visible);
   const finished = supportingJobs("finished", visible);
@@ -28,7 +28,7 @@ function chiefSupportingContext(managerId: string) {
         const config = loadAgent(agentDirectory(id));
         return [{ id, name: config.name, role: config.instructions.slice(0, 300) }];
       } catch { return []; }
-    }), recentRequestsForConsiderationOnly: recentTeamRequests(managerId),
+    }), teamTopics: recentTeamRequests(managerId),
     active: active.jobs, attention: review.jobs, recent: finished.jobs,
     finances, partial: !!(active.partial.length || review.partial.length || finished.partial.length),
     capturedAt: new Date().toISOString() });
@@ -43,7 +43,7 @@ export function conversationPrompt(options: {
   const currentMessage = `\n\n${delegated ? "Current task assigned by Chief of Staff" : "Current owner message"}:\n${message}`;
   const contextLimit = chiefChatPromptLimit - currentMessage.length - 30;
   const supportingContext = conversationMemory({
-    db, agentId, conversationId, currentMessage: message, limit: Math.min(6000, contextLimit),
+    db, agentId, conversationId, currentMessage: message, delegated, limit: Math.min(6000, contextLimit),
   }) + (isChief(agentId) ? "\n" + chiefSupportingContext(agentId) : "");
   return (supportingContext.length > contextLimit ? `${supportingContext.slice(0, contextLimit)}\n[Context truncated]` : supportingContext) + currentMessage;
 }

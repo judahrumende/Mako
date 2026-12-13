@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { agentDirectory, fleetDirectory, loadAgent } from "./local-config.js";
+import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
+import { agentIds } from "./fleet-paths.js";
+import { redactTeamRequests } from "../scripts/team-request-privacy.mjs";
 import { requireMandate } from "./operating-mandate.js";
 import { conversationMessageId } from "./state/jobs.js";
 
 const original = "chief-of-staff";
 type Responsibility = { workerId: string; managerId: string; revision: number };
 
-export function isChief(id: string) {
-  return id === original || loadAgent(agentDirectory(id)).teamChief === true;
+export function isChief(id: string, config?: Pick<ReturnType<typeof loadAgent>, "teamChief">) {
+  return id === original || (config ?? loadAgent(agentDirectory(id))).teamChief === true;
 }
 
 function ledger<T>(write: true, action: (db: Database.Database) => T): T;
@@ -30,10 +32,21 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
       UNIQUE(workerId, previousRevision)
     );
     CREATE INDEX IF NOT EXISTS team_history ON transfers(workerId,revision);
-    CREATE TABLE IF NOT EXISTS help_requests (
+    CREATE TABLE IF NOT EXISTS handovers (
+      delegationId TEXT PRIMARY KEY, workerId TEXT NOT NULL, messageId TEXT NOT NULL,
+      revision INTEGER NOT NULL, queuedRevision INTEGER, notified INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS team_topics (
       id TEXT PRIMARY KEY, requester TEXT NOT NULL, managerId TEXT NOT NULL,
-      workerId TEXT NOT NULL, revision INTEGER NOT NULL, task TEXT NOT NULL
+      workerId TEXT NOT NULL, revision INTEGER NOT NULL, topic TEXT NOT NULL
     )`);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get()) {
+      for (const id of agentIds()) {
+        const agent = new Database(stateFile(agentDirectory(id)), { fileMustExist: true });
+        try { redactTeamRequests(agent); } finally { agent.close(); }
+      }
+      db.exec("PRAGMA secure_delete=ON; DROP TABLE IF EXISTS help_requests");
+    }
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }
 }
@@ -73,34 +86,72 @@ export function requireManager(db: Database.Database, managerId: string, jobId: 
   }
 }
 
-export function withTeamLock<T>(action: () => T) {
+export function withTeamLock<T>(action: (teams: Database.Database) => T) {
   return ledger(true, action);
 }
 
-type HelpRequest = { id: string; requester: string; workerId: string; task: string };
+export function handoverManagers(teams: Database.Database, workerId: string) {
+  return teams.prepare<[string], { managerId: string }>(
+    "SELECT DISTINCT managerId FROM transfers WHERE workerId=?").all(workerId);
+}
+
+export function transferredQueueRevision(workerId: string, jobId: string, delegationId: string) {
+  return ledger(false, db => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='handovers'").get()) return;
+    return db.prepare(`SELECT queuedRevision FROM handovers
+      WHERE workerId=? AND messageId=? AND delegationId=? AND notified=0`)
+      .pluck().get(workerId, conversationMessageId(jobId), delegationId);
+  });
+}
+
+export function supervisedMessages(managerId: string, workerId: string) {
+  const current = workerResponsibility(workerId);
+  if (managerId !== current.managerId) throw new Error("Only the responsible Chief may inspect this Worker.");
+  if (!current.revision) return;
+  const commitments = ledger(false, db => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='handovers'").get()) return [];
+    return db.prepare<[string, number], { delegationId: string; messageId: string }>(
+      "SELECT delegationId,messageId FROM handovers WHERE workerId=? AND revision=?").all(workerId, current.revision);
+  });
+  const transferred = new Map(commitments?.map(row => [row.messageId, row.delegationId]));
+  return (revision: unknown, message: unknown, delegation: unknown) => Number(
+    typeof revision === "number" && revision >= current.revision ||
+    typeof message === "string" && typeof delegation === "string" && transferred.get(message) === delegation);
+}
+
+export const teamTopics = ["review_public_checklist", "check_capacity", "review_public_offer"] as const;
+type HelpRequest = { id: string; requester: string; workerId: string; topic: typeof teamTopics[number] };
 
 export function requestTeamHelp(request: HelpRequest, beforeEffect: () => void) {
   return ledger(true, db => {
-    const { id, requester, workerId, task } = request;
+    const { id, requester, workerId, topic } = request;
+    if (!teamTopics.includes(topic) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) {
+      throw new Error("Choose a public Team topic.");
+    }
     const { managerId, revision } = latest(db, workerId) ?? legacy(workerId);
     if (!isChief(requester) || requester === managerId) throw new Error("Choose a Worker from another Team.");
-    const prior = db.prepare<[string], Responsibility>("SELECT * FROM help_requests WHERE id=?").get(id);
-    if (prior && prior.revision !== revision) throw new Error("Worker responsibility changed. Review the original request.");
+    const prior = db.prepare<[string], Responsibility & HelpRequest>("SELECT * FROM team_topics WHERE id=?").get(id);
+    if (prior && (prior.revision !== revision || prior.workerId !== workerId || prior.requester !== requester || prior.topic !== topic)) {
+      throw new Error("Worker responsibility changed. Review the original request.");
+    }
     if (!prior) {
       beforeEffect();
       requireMandate("manageTeams");
-      db.prepare("INSERT INTO help_requests (id,requester,managerId,workerId,revision,task) VALUES (?,?,?,?,?,?)")
-        .run(id, requester, managerId, workerId, revision, task);
+      db.prepare("INSERT INTO team_topics (id,requester,managerId,workerId,revision,topic) VALUES (?,?,?,?,?,?)")
+        .run(id, requester, managerId, workerId, revision, topic);
     }
     return { id, managerId, state: "requested" };
   });
 }
 
 export function recentTeamRequests(managerId: string) {
-  return ledger(false, db => db.prepare<[string], HelpRequest>(`
-    SELECT id,requester,workerId,task FROM help_requests h WHERE managerId=?
+  return ledger(false, db => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='team_topics'").get()) return [];
+    return db.prepare<[string], HelpRequest>(`
+    SELECT id,requester,workerId,topic FROM team_topics h WHERE managerId=?
     AND NOT EXISTS (SELECT 1 FROM transfers WHERE workerId=h.workerId AND revision>h.revision)
-    ORDER BY rowid DESC LIMIT 10`).all(managerId)) ?? [];
+    ORDER BY rowid DESC LIMIT 10`).all(managerId).filter(row => teamTopics.includes(row.topic));
+  }) ?? [];
 }
 
 export function transferWorker({ expected, managerId }: { expected: Responsibility; managerId: string }) {

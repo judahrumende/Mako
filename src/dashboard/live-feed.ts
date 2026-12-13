@@ -31,7 +31,7 @@ function agentEvents(agent: string, workerId: string | null) {
   return readAgentSnapshot(agent, (db, config) => {
     const events: FeedEvent[] = [];
     let partial = false;
-    const manager = agent === chief || config.teamChief;
+    const manager = isChief(agent, config);
     if (manager) {
       type Update = Pick<Delegation, "id" | "workerId" | "workerName" | "originJobId" | "state" | "updatedAt">;
       const updates = db.prepare<[string | null, string | null], Update>(`

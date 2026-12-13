@@ -17,6 +17,7 @@ import { recordChiefActivity } from "../state/chief-activity.js";
 import { growthWorkerActive } from "../commerce/growth-service.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { enqueueDelegatedMessage } from "./conversation-admission.js";
+import { reconcileHandover } from "./team-handover.js";
 import { conversationJobId, persistConversationTurn, withConversationAgent } from "./conversation-records.js";
 import { assignmentWorkIdentity, delegationContext, delegationProgress, findDelegation, hasDelegations, importOwnerInstructions, originalAssignment, readDelegationAgent, revisionBlock, stableDelegationId, workerLink, type Delegation, type DelegationProgress, type DelegationResult, type DelegationState } from "./delegation-records.js";
 
@@ -337,27 +338,38 @@ export function reconcileDelegations() {
   }
 }
 
-function reconcileTransferred(db: Database.Database, id: string) {
-  db.transaction(() => {
+function reconcileTransferred(db: Database.Database, teams: Database.Database, id: string) {
+  const commitment = db.transaction(() => {
     const row = findDelegation(db, id)!;
     const progress = delegationProgress(db, row);
     if (progress.kind === "linked") {
       // Keep the original Job's status without delivering new material to the former Chief.
       const observation = observe(progress);
-      recordObservation(db, row, { ...observation, output: null });
+      recordObservation(db, row, { ...observation, output: null, error: null });
     } else if (progress.kind === "intent") {
       const link = workerLink(row);
       if (link) confirmWorkerLink(db, row, link);
-      else db.prepare("UPDATE chief_delegations SET state='blocked',error=?,updatedAt=? WHERE id=?")
-        .run("Worker responsibility changed before admission.", Date.now(), id);
+    } else if (progress.kind !== "outcome" || progress.notified) {
+      return;
     }
+    return findDelegation(db, id);
   }).immediate();
+  if (!commitment) return;
+  reconcileHandover(teams, commitment);
+  if (commitment.state === "pending") {
+    db.prepare("UPDATE chief_delegations SET state='blocked',error=?,updatedAt=? WHERE id=?")
+      .run("Worker responsibility changed before admission.", Date.now(), id);
+  }
 }
 
 function reconcileManager(managerId: string) {
   withConversationAgent(managerId, db => {
     if (!hasDelegations(db)) return;
-    db.transaction(() => importOwnerInstructions(db, managerId)).immediate();
+    const corrections = withTeamLock(() => db.transaction(() => importOwnerInstructions(db, managerId)).immediate());
+    for (const correction of corrections) {
+      try { withTeamLock(teams => reconcileHandover(teams, correction)); }
+      catch { /* Retry the same Owner turn after the Worker becomes available. */ }
+    }
     const rows = db.prepare<[], Delegation>(`SELECT d.* FROM chief_delegations d
       LEFT JOIN chief_messages m ON m.id=d.resultMessageId
       WHERE d.state NOT IN ('blocked','succeeded','failed')
@@ -365,11 +377,11 @@ function reconcileManager(managerId: string) {
         OR (d.state='blocked' AND d.parentId IS NOT NULL AND d.workerConversationId IS NULL)
       ORDER BY d.createdAt,d.rowid`).all();
     for (const row of rows) try {
-      withTeamLock(() => {
+      withTeamLock(teams => {
         if (currentManagerTurn(db, managerId, row.originJobId, workerResponsibility(row.workerId))) {
           return reconcileRecorded(db, row.id, managerId);
         }
-        reconcileTransferred(db, row.id);
+        reconcileTransferred(db, teams, row.id);
       });
     } catch { /* Keep last confirmed state. Retry without creating another assignment. */ }
   });

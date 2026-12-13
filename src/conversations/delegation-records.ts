@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { isChief, manages, workerResponsibility } from "../team-ownership.js";
+import { currentManagerTurn, isChief, workerResponsibility } from "../team-ownership.js";
 import { agentDirectory, stateFile } from "../local-config.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { conversationJobPrefix, conversationMessageId, workerChatJobPrefix, type Job } from "../state/jobs.js";
@@ -37,6 +37,8 @@ export interface Delegation {
 }
 
 export type DelegationResult = Delegation & { state: "succeeded" | "failed" };
+export type Commitment = Pick<Delegation, "id" | "task" | "parentId" | "originJobId" | "originConversationId" |
+  "workerId" | "workerJobId" | "workerMessageId" | "workerConversationId" | "resultMessageId" | "workIdentity">;
 type LinkedDelegation = Delegation & { workerConversationId: string; state: "queued" | "running" | "waiting" };
 
 export type DelegationProgress =
@@ -163,9 +165,10 @@ export function assignmentWorkIdentity(db: Database.Database, originSessionId: s
 }
 
 export function importOwnerInstructions(db: Database.Database, managerId = chief) {
+  const transferred = new Map<string, Commitment>();
   const workers = db.prepare<[], { workerId: string }>("SELECT DISTINCT workerId FROM chief_delegations WHERE workerConversationId IS NOT NULL OR state='pending'").all();
   for (const { workerId } of workers) try {
-    if (!manages(managerId, workerId)) continue;
+    const responsibility = workerResponsibility(workerId);
     readDelegationAgent(workerId, worker => {
       if (!hasMessageColumn(worker, "parentDelegationId")) return;
       const messages = worker.prepare<[], {
@@ -178,18 +181,29 @@ export function importOwnerInstructions(db: Database.Database, managerId = chief
       for (const message of messages) {
         const id = ownerDelegationId(workerId, message.id);
         if (message.delegationId !== id || findDelegation(db, id)) continue;
-        const parent = findDelegation(db, message.parentDelegationId);
+        const local = findDelegation(db, message.parentDelegationId);
+        const parent = local ?? transferred.get(message.parentDelegationId);
         if (!parent || parent.workerId !== workerId || parent.workIdentity !== message.workIdentity) continue;
+        if (!local || !currentManagerTurn(db, managerId, parent.originJobId, responsibility)) {
+          transferred.set(id, {
+            id, task: message.text, parentId: parent.id, workerId, workerMessageId: message.id, workerJobId: `${workerChatJobPrefix}${message.id}`,
+            workerConversationId: message.conversationId, workIdentity: message.workIdentity,
+            originJobId: parent.originJobId, originConversationId: parent.originConversationId,
+            resultMessageId: stableDelegationId([id, "result"]),
+          });
+          continue;
+        }
         db.prepare(`INSERT OR IGNORE INTO chief_delegations
           (id,parentId,requestedBy,originConversationId,originJobId,originSessionId,workerId,workerName,task,workIdentity,
            workerMessageId,workerJobId,workerConversationId,workerSessionId,resultMessageId,state,createdAt,updatedAt)
           VALUES (?,?,'owner',?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)`).run(
-          id, parent.id, parent.originConversationId, parent.originJobId, parent.originSessionId,
-          workerId, parent.workerName, message.text, parent.workIdentity, message.id, `${workerChatJobPrefix}${message.id}`,
+          id, local.id, local.originConversationId, local.originJobId, local.originSessionId,
+          workerId, local.workerName, message.text, local.workIdentity, message.id, `${workerChatJobPrefix}${message.id}`,
           message.conversationId, message.sessionId, stableDelegationId([id, "result"]), message.createdAt, Date.now());
       }
     });
   } catch { /* Missing Worker history is not evidence that an instruction was delivered. */ }
+  return transferred.values();
 }
 
 export function originalAssignment(db: Database.Database, delegationId: string, managerId = chief) {
@@ -204,8 +218,8 @@ export function delegatedWorkerTask(db: Database.Database, jobId: string) {
   if (!hasMessageColumn(db, "delegationId")) return undefined;
   const messageId = conversationMessageId(jobId);
   if (!jobId.startsWith(workerChatJobPrefix) || !messageId) return undefined;
-  return db.prepare<[string], { text: string; teamRevision: number; sender: string | null; managerId: string | null }>(`
-    SELECT text,teamRevision,sender,managerId FROM chief_messages WHERE id=? AND delegationId IS NOT NULL`)
+  return db.prepare<[string], { text: string; teamRevision: number; sender: string | null; managerId: string | null; delegationId: string }>(`
+    SELECT text,teamRevision,sender,managerId,delegationId FROM chief_messages WHERE id=? AND delegationId IS NOT NULL`)
     .get(messageId);
 }
 
@@ -227,8 +241,10 @@ export function ownerTaskEvidence(db: Database.Database, scope: FileWorkScope) {
   if (task.sender === null) return { tasks: [task.text], ownerTaskAt: task.createdAt };
   if (task.sender !== "Chief of Staff" || !task.delegationId || !task.originJobId || !task.originConversationId) return;
   const { delegationId, originJobId, originConversationId } = task;
-  const { managerId } = workerResponsibility(scope.agentId);
+  const current = workerResponsibility(scope.agentId);
+  const { managerId } = current;
   return readDelegationAgent(managerId, db => {
+    if (!currentManagerTurn(db, managerId, originJobId, current)) return;
     const origin = taskFor(db, { agentId: managerId, jobId: originJobId, conversationId: originConversationId });
     const authorized = db.prepare(`SELECT 1 FROM chief_delegations WHERE id=? AND originJobId=? AND workerId=? AND workerJobId=? AND task=?`)
       .get(delegationId, originJobId, scope.agentId, scope.jobId, task.text);

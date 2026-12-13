@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { redactTeamRequests } from "./team-request-privacy.mjs";
 
 function openVerified(file) {
   const db = new Database(file, { readonly: true, fileMustExist: true });
@@ -24,6 +25,10 @@ async function snapshotDatabase(source, target) {
   const snapshot = new Database(target, { fileMustExist: true });
   try {
     snapshot.pragma("journal_mode = DELETE");
+    if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE name='help_requests'").get()) {
+      snapshot.exec("PRAGMA secure_delete=ON; DROP TABLE IF EXISTS help_requests");
+    }
+    redactTeamRequests(snapshot);
   } finally {
     snapshot.close();
   }

@@ -16,7 +16,7 @@ import { conversationTurnRelation, projectTurn, unlinkedTurnEvidence, type Conve
 
 const chief = "chief-of-staff";
 
-function historyRead(agentId: string, db: Database.Database) {
+function historyRead(agentId: string, db: Database.Database, supervisor?: string) {
   const manager = isChief(agentId);
   const prefix = conversationJobPrefix(agentId);
   const tables = new Set(db.prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
@@ -33,13 +33,15 @@ function historyRead(agentId: string, db: Database.Database) {
   const hasSessionTiming = ["started_at", "finished_at", "transition_at"].every(column => jobs.has(column));
   const hasJobTiming = hasSessionTiming && jobs.has("observed_at");
   const sessionActivityComplete = hasActivity && hasSessionTiming && (!manager || hasDelegations);
-  const turns = conversationTurnRelation(db, prefix);
+  const turns = conversationTurnRelation(db, prefix, supervisor ? { managerId: supervisor, workerId: agentId } : undefined);
   const sessions = hasSessions ? workSessionEvidence(db, prefix, undefined, { turns, hasActivity }) : undefined;
   const rows = db.prepare<[], Conversation & { firstOrigin: "delegation" | "owner" | null }>(`
-    SELECT c.id,c.title,c.updatedAt,c.archived,
+    SELECT c.id,${supervisor ? `(SELECT substr(text,1,96) FROM ${turns}
+      WHERE conversationId=c.id ORDER BY messageRow LIMIT 1)` : "c.title"} AS title,c.updatedAt,c.archived,
       (SELECT CASE WHEN sender='Chief of Staff' THEN 'delegation' ELSE 'owner' END
         FROM ${turns} WHERE conversationId=c.id ORDER BY messageRow LIMIT 1) AS firstOrigin
     FROM chief_conversations c
+    ${supervisor ? "WHERE firstOrigin IS NOT NULL" : ""}
   `).all().map(({ firstOrigin, ...row }) => {
     const savedSession = sessions?.get(row.id);
     const workSession = savedSession && manager && !hasDelegations && !savedSession.active
@@ -70,18 +72,18 @@ function conversationPage(rows: ReturnType<typeof historyRead>["rows"], archived
   return { rows: page, next: matching.length > 100 && last ? `${last.updatedAt}:${last.id}` : null };
 }
 
-export function conversationLists(agentId: string, db: Database.Database, before?: string, archivedBefore?: string) {
-  const { rows } = historyRead(agentId, db);
+export function conversationLists(agentId: string, db: Database.Database, before?: string, archivedBefore?: string, supervisor?: string) {
+  const { rows } = historyRead(agentId, db, supervisor);
   const active = conversationPage(rows, false, before);
   const archived = conversationPage(rows, true, archivedBefore);
   return { conversations: active.rows, archivedConversations: archived.rows,
     conversationsNext: active.next, archivedConversationsNext: archived.next };
 }
 
-export function agentConversations(agentId: string, before?: string, archivedBefore?: string) {
+export function agentConversations(agentId: string, before?: string, archivedBefore?: string, supervisor?: string) {
   return readConversationAgent(agentId, db => {
     const jobs = new JobStore(db, false);
-    return { ...conversationLists(agentId, db, before, archivedBefore),
+    return { ...conversationLists(agentId, db, before, archivedBefore, supervisor),
       ...(!isChief(agentId) && { responsibility: workerResponsibility(agentId) }),
       paused: fleetPaused() || Boolean(jobs.pauseReason()) || jobs.reviews().length > 0 };
   });
@@ -133,14 +135,14 @@ function publicJob(agentId: string, db: Database.Database, turn: ConversationTur
   };
 }
 
-export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50) {
+export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50, supervisor?: string) {
   return readConversationAgent(agentId, db => {
     conversationIdentifier(id);
-    const history = historyRead(agentId, db);
+    const history = historyRead(agentId, db, supervisor);
     const conversation = history.rows.find(row => row.id === id);
     if (!conversation) throw new ConversationRejected("Conversation not found.");
     const boundary = before ? db.prepare<[string, string], { rowid: number }>(
-      "SELECT rowid FROM chief_messages WHERE conversationId=? AND id=?",
+      `SELECT messageRow AS rowid FROM ${history.turns} WHERE conversationId=? AND id=?`,
     ).get(id, conversationIdentifier(before)) : undefined;
     if (before && !boundary) throw new ConversationInputError("Conversation page not found.");
     const rows = db.prepare<[string, number | null, number | null, number], TurnRow>(

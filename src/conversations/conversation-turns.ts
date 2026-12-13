@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { chiefChatJobPrefix, workerChatJobPrefix, jobEvidenceFields, type JobState } from "../state/jobs.js";
 import type { ExecutionJob } from "../jobs/job-execution-evidence.js";
 import type { Message } from "./conversation-records.js";
+import { supervisedMessages } from "../team-ownership.js";
 
 type TurnJob = ExecutionJob & { dueAt: number };
 type TurnMessage = Pick<Message, "id" | "dispatchError">;
@@ -21,9 +22,11 @@ export type TurnRow<M extends TurnMessage = Message> = M & (JobRecord | Unlinked
   messageRow: number;
 };
 
-export function conversationTurnRelation(db: Database.Database, prefix: string) {
+export function conversationTurnRelation(db: Database.Database, prefix: string, supervision?: { managerId: string; workerId: string }) {
   if (prefix !== chiefChatJobPrefix && prefix !== workerChatJobPrefix) throw new Error("Invalid conversation job prefix.");
   const columns = new Set(db.prepare<[], { name: string }>("PRAGMA table_info(chief_messages)").all().map(row => row.name));
+  const visible = supervision && supervisedMessages(supervision.managerId, supervision.workerId);
+  if (visible) db.function("visible_team_turn", visible);
   const optional = ["modelSelection", "requestRouting", "delegationId", "parentDelegationId", "sender", "originConversationId", "originJobId", "managerId"]
     .map(column => columns.has(column) ? `m.${column}` : `NULL AS ${column}`).join(",");
   return `(SELECT m.id,m.conversationId,m.text,m.prompt,m.createdAt,m.dispatchError,${optional},
@@ -32,7 +35,8 @@ export function conversationTurnRelation(db: Database.Database, prefix: string) 
     j.resolution,j.failureKind
     FROM chief_messages m LEFT JOIN
       (SELECT id,state,error,output,attempts,due_at AS dueAt,lease_until AS leaseUntil,${jobEvidenceFields(db)} FROM agent_jobs) j
-      ON j.id='${prefix}'||m.id)`;
+      ON j.id='${prefix}'||m.id
+    ${visible ? "WHERE visible_team_turn(m.teamRevision,m.id,m.delegationId)" : ""})`;
 }
 
 export function projectTurn<M extends TurnMessage>(row: TurnRow<M>): ConversationTurn<M> {

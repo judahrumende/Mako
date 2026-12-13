@@ -14,7 +14,7 @@ import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { workerResponsibility } from "../team-ownership.js";
+import { isChief, transferredQueueRevision, workerResponsibility } from "../team-ownership.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
@@ -139,7 +139,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (delegatedTask !== undefined) {
           if (delegatedTask.sender === "Chief of Staff") {
             const current = workerResponsibility(id);
-            if (delegatedTask.teamRevision !== current.revision || (delegatedTask.managerId ?? "chief-of-staff") !== current.managerId) {
+            const original = delegatedTask.teamRevision === current.revision && (delegatedTask.managerId ?? "chief-of-staff") === current.managerId;
+            if (!original && (job.attempts !== 1 || transferredQueueRevision(id, job.id, delegatedTask.delegationId) !== current.revision)) {
               throw new InferenceStop("auth", "Worker responsibility changed. The current Chief must review the assignment.");
             }
           }
@@ -169,7 +170,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
-        delegatedTask = dispatch.kind === "worker-chat" && !config.teamChief ? delegatedWorkerTask(db.raw, job.id) : undefined;
+        delegatedTask = dispatch.kind === "worker-chat" && !isChief(id, config) ? delegatedWorkerTask(db.raw, job.id) : undefined;
         if (delegatedTask !== undefined) {
           active();
           const reason = delegatedExecutionBlock(id, db.raw, delegatedTask.text);
