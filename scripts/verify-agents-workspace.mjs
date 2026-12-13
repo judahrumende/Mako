@@ -275,7 +275,7 @@ try {
   for (const width of [1440, 1000, 390, 320]) {
     await page.setViewportSize({ width, height: 789 });
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth + 1);
-    if (width === 1000) assert.equal(await page.locator("#ws-rail").evaluate(node => node.getBoundingClientRect().width), 64);
+    if (width === 1000) assert.equal(await page.locator("#ws-rail").evaluate(node => node.getBoundingClientRect().width), 68);
     await capture(`agents-${width}`);
     await picker.click();
     const bounds = await modelDialog.boundingBox();
