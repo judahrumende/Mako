@@ -166,6 +166,11 @@ describe("OnlinePay checkout", () => {
     vi.setSystemTime(Date.now() + 179 * 86400000);
     const latest = await (await fetch(`${origin}/api/onlinepay`)).json();
     expect(latest.tradingIdentity).toMatchObject({ owner: "confirmed", external: { expired: true }, professional: { expired: false } });
+    const { capabilities } = await (await fetch(`${origin}/api/workspace-readiness`)).json();
+    expect(capabilities.unattended.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: "Register evidence", freshness: "stale", lastSuccessAt: JSON.parse(evidence.payload).checkedAt }),
+      expect.objectContaining({ source: "Adviser review", freshness: "current", lastSuccessAt: JSON.parse(adviser.payload).checkedAt }),
+    ]));
   });
 
   it("keeps undated legacy details for review without inventing a confirmation date", async () => {
