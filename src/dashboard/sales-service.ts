@@ -385,7 +385,11 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
-    if (input.action === "replace-draft") return replaceSalesDraft(id, salesText(input.draftId, "draft ID", 80));
+    if (input.action === "replace-draft") {
+      const draftId = salesText(input.draftId, "draft ID", 80);
+      const sender = salesMessageKind(draftId) === "repeat" ? verifiedMailbox(salesMailAccount(draftId)).email : null;
+      return replaceSalesDraft(id, draftId, sender);
+    }
     if (input.action === "draft-renewal" || input.action === "renew-agreement") {
       const orderId = salesText(input.orderId, "order ID", 64);
       if (input.action === "draft-renewal") return renewAgreement(id, orderId);

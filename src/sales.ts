@@ -214,7 +214,7 @@ export function staleOffer(message: Message) {
   return { currency, version, text };
 }
 
-export function replaceSalesDraft(leadId: string, draftId: string) {
+export function replaceSalesDraft(leadId: string, draftId: string, repeatSender: string | null) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, leadId);
     const { latest } = salesDraftContext(db, leadId);
@@ -223,9 +223,13 @@ export function replaceSalesDraft(leadId: string, draftId: string) {
       throw new Error("Only an undispatched draft can be replaced.");
     }
     const offer = staleOffer(latest);
-    if (!offer || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") || !liveQuotePermission(lead) ||
-        !lead.email || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+    if (!offer || lead.stage !== (latest.kind === "repeat" ? "invoiced" : "qualified") ||
+        !lead.email || suppressed(db, lead.email) || (latest.kind !== "repeat" && !liveQuotePermission(lead))) {
       throw new Error("Check the draft and current recipient permission.");
+    }
+    if (latest.kind === "repeat") {
+      if (!repeatSender || lastSentMail(db, leadId)?.account !== repeatSender) throw new Error("Use the original mailbox.");
+      responsePermission(db, lead, latest, repeatSender);
     }
     const id = `mail-${digest(draftId)}`;
     const date = quoteExpiryDate();

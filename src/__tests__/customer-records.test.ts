@@ -536,6 +536,8 @@ it("replaces a stale repeat offer on day 15 without renewing consent or reusing 
   const clock = vi.spyOn(Date, "now").mockReturnValue(reply.receivedAt + 15 * 86_400_000);
   try {
     const request = { action: "replace-draft", id: leadId, draftId: repeat.id };
+    connectMailbox("other@example.net");
+    await expect(salesService(request)).rejects.toThrow(/mailbox/);
     connectMailbox();
     await salesService(request);
     const replacement = salesLead(leadId).messages[2];
@@ -549,5 +551,17 @@ it("replaces a stale repeat offer on day 15 without renewing consent or reusing 
     expect(salesLead(leadId).consentExpiresAt).toBe(1);
     expect(salesLead(leadId).messages[2]).toMatchObject({ state: "unconfirmed",
       permission: { purpose: "repeat", proof: reply.id, expiresAt: reply.receivedAt + 30 * 86_400_000 } });
+  } finally { clock.mockRestore(); }
+});
+
+it.each(["expired", "withdrawn"])("keeps a stale repeat draft unchanged when its request is %s", async reason => {
+  const { actor, leadId, reply, repeat } = await returningBuyer();
+  const days = reason === "expired" ? 31 : 15;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(reply.receivedAt + days * 86_400_000);
+  try {
+    connectMailbox();
+    if (reason === "withdrawn") customerRecords(actor).withdrawPermission();
+    await expect(salesService({ action: "replace-draft", id: leadId, draftId: repeat.id })).rejects.toThrow(/permission/);
+    expect(salesLead(leadId).messages[2]).toEqual(repeat);
   } finally { clock.mockRestore(); }
 });
