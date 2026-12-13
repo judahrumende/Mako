@@ -6,6 +6,7 @@ import type { InferenceStop } from "../inference/client.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
 import { interruptSubagents } from "./subagents.js";
+import { agentPauses, legacyOwnerPause, ownerPauseKeys, pauseKey } from "./fleet-state.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -90,7 +91,6 @@ export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "lea
   return job.lastObservedAt !== null && job.lastObservedAt <= now && executionFreshUntil(job) > now
     ? "fresh" as const : "unconfirmed" as const;
 }
-const pauseKey = "archipelago_pause";
 const dashboardJobPrefix = "dashboard-";
 export const chiefChatJobPrefix = "chief-chat-";
 export const workerChatJobPrefix = "worker-chat-";
@@ -332,15 +332,42 @@ export class JobStore {
   }
 
   pause(reason: string): void {
-    this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseKey, reason);
+    this.db.transaction(() => {
+      if (this.pauses().agent) this.setOwnerPause("agent", true);
+      this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseKey, reason);
+    }).immediate();
   }
 
   resume(): void {
-    this.db.prepare("DELETE FROM kv WHERE key = ?").run(pauseKey);
+    this.db.prepare("DELETE FROM kv WHERE key = ? AND value <> ?").run(pauseKey, legacyOwnerPause);
+  }
+
+  changePause(agentId: string, action: "pause" | "resume", scope: unknown = "agent"): void {
+    if (action === "resume" && scope === "recovery") {
+      this.db.transaction(() => {
+        if (this.reviews().length || readUsage(this.db).unresolved) throw new Error("Resolve pending job and charge reviews before resuming.");
+        this.resume();
+      }).immediate();
+      return;
+    }
+    if (scope !== "agent" && !(scope === "business" && agentId !== "chief-of-staff")) throw new Error("Invalid pause scope.");
+    this.setOwnerPause(scope, action === "pause");
+  }
+
+  private setOwnerPause(scope: keyof typeof ownerPauseKeys, paused: boolean): void {
+    const key = ownerPauseKeys[scope];
+    if (paused) this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, '1')").run(key);
+    else this.db.prepare("DELETE FROM kv WHERE key = ? OR (? = 'agent' AND key = ? AND value = ?)")
+      .run(key, scope, pauseKey, legacyOwnerPause);
+  }
+
+  pauses() {
+    return agentPauses(this.db);
   }
 
   pauseReason(): string | undefined {
-    return (this.db.prepare("SELECT value FROM kv WHERE key = ?").get(pauseKey) as { value: string } | undefined)?.value;
+    const { agent, business, recovery } = this.pauses();
+    return [agent && "Agent paused", business && "Business paused", recovery].filter(Boolean).join(" · ") || undefined;
   }
 
   usage(id: string) {
@@ -470,7 +497,7 @@ export class JobStore {
     }).immediate();
   }
 
-  interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {
+  interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "hold" | "fail", maxRetries = 2, recovered = false): JobState {
     return this.db.transaction(() => {
       const chargedOrUnknown = hasUncheckpointedUsage(this.db, job.id);
       const error = typeof failure === "string" ? failure : failure.description;
@@ -481,11 +508,14 @@ export class JobStore {
       if (chargedOrUnknown || current?.effectStarted) state = "needs_review";
       const retry = action === "retry" && state === "queued";
       const nextDue = retry ? Date.now() + (retries + 1) * 2_000 : job.dueAt;
-      this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action, failureKind);
+      this.transition(job, state, null, error, nextDue, recovered ? "recovery" : action === "hold" ? "pause" : action, failureKind);
       interruptSubagents(this.db, job.id, error);
       if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
       if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
       if (action === "pause") this.pause(error);
+      if (action === "hold" && state === "needs_review" && !this.pauses().recovery) {
+        this.pause("Check the interrupted job before resuming.");
+      }
       if (state === "needs_review" || action === "pause") {
         this.db.prepare(`INSERT INTO agent_alerts(job_id, kind) VALUES (?, ?) ON CONFLICT DO NOTHING`)
           .run(job.id, state === "needs_review" ? "needs_review" : "paused");

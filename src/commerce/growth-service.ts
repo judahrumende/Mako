@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory } from "../fleet-paths.js";
-import { requireMandate } from "../operating-mandate.js";
+import { requireChiefDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
@@ -267,7 +267,7 @@ export function reserveGrowthWorkerInTransaction(db: Database.Database, finance:
     throw new Error("Review the funded work and current growth allocation before creating a worker.");
   }
   const audCents = Math.ceil(input.maxSpend * (authority.rate ?? 0) / 100);
-  requireMandate("manageTeams", { usdNanos: input.maxSpend * 10_000_000 },
+  requireChiefDispatch("manageTeams", { usdNanos: input.maxSpend * 10_000_000 },
     { monthlyAudCents: monthlyAudCommitments(db) + audCents, remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - audCents });
   growthAccounting(db).reserveWorker(input.jobId, input.agentId, input.reference, audCents);
   return true;

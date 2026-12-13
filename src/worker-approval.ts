@@ -8,7 +8,7 @@ import { growthAccounting, growthReleasedWorkerCommitments, growthWorkerCommitme
 import { growthProposalAuthority, growthWorkerActive, reserveGrowthWorkerInTransaction } from "./commerce/growth-service.js";
 import { reviewWorkerAssignment } from "./commerce/business-review.js";
 import { checkRevenueExpansion } from "./strict-revenue.js";
-import { requireMandate } from "./operating-mandate.js";
+import { requireChiefDispatch } from "./operating-mandate.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { recordChiefActivity, type ActivityKind } from "./state/chief-activity.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
@@ -211,7 +211,7 @@ export function prepareWorkerCreation(input: NewAgentInput, approval: ProposalAp
     }
     return saved;
   }
-  requireMandate("manageTeams");
+  requireChiefDispatch("manageTeams");
   checkRevenueExpansion();
   const existing = collectWorkerApprovals(readFinanceDatabase, agentIds()).get(approval.jobId);
   if (existing?.state === "retired") throw new WorkerApprovalConflict("This Worker approval was retired.");
@@ -264,7 +264,7 @@ function requireCurrentAuthority(creation: WorkerCreation) {
       allocation.closedAt !== null || !growthWorkerActive(request.id)) {
     throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution. Review its funding before resuming.");
   }
-  requireMandate({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents },
+  requireChiefDispatch({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents },
     { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: snapshot.growthAllocationCents });
 }
 
@@ -330,7 +330,7 @@ export async function publishWorkerCreation(creation: WorkerCreation, openRouter
     return "confirmed" as const;
   }
   if (state === "unconfirmed" || creation.confirmedAt !== null) throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution.");
-  requireMandate("manageTeams", { usdNanos: creation.assignment.workerCapUsdCents * 10_000_000 });
+  requireChiefDispatch("manageTeams", { usdNanos: creation.assignment.workerCapUsdCents * 10_000_000 });
   requireCurrentAuthority(creation);
   const { approval, ...request } = creation.request;
   try {

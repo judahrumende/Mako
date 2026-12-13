@@ -186,6 +186,11 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(searches).toBe(0);
     expect(await (await post("/api/sales", { action: "discover" })).text()).toMatch(/mandate revision 1.*Research/);
     await revise(1, true, true);
+    expect((await post("/api/agents/chief-of-staff/pause", {})).status).toBe(200);
+    await salesTick();
+    expect(searches).toBe(0);
+    expect(await (await post("/api/sales", { action: "discover" })).text()).toMatch(/agent paused/i);
+    expect((await post("/api/agents/chief-of-staff/resume", {})).status).toBe(200);
     await salesTick();
     await page.getByRole("button", { name: "Refresh" }).click();
     const prospect = page.locator("#sales-leads").getByText("Example distributor", { exact: true });

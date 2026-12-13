@@ -3,6 +3,7 @@ import { readFinanceDatabase, readFinanceOverview } from "../manual-finance.js";
 import { operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { remainingMonthlyAllowance, usageToReview } from "../state/provider-usage.js";
 import { monthlyCommitments } from "../state/provider-commitments.js";
@@ -94,8 +95,6 @@ function local(source: string, result: string | null | undefined, remedy: string
 function runtime(now: number): Check {
   const observations = dispatcherObservations(now).filter(record => record.automatic && record.lastObservedAt !== null);
   const latest = observations.sort((a, b) => Number(b.lastObservedAt) - Number(a.lastObservedAt))[0];
-  if (fleetPaused()) return { ...local("Fleet", "The fleet is paused.", "Review fleet pause", "/workspace", now),
-    lastSuccessAt: latest?.lastObservedAt ?? null };
   return { key: "dispatcher", source: "Automatic dispatcher", verification: "automatic", lastSuccessAt: latest?.lastObservedAt ?? null,
     freshness: latest?.fresh ? "current" : latest ? "stale" : "missing",
     reason: latest?.fresh ? null : "No current automatic dispatcher heartbeat.",
@@ -277,13 +276,22 @@ async function mailReadiness(connections: Connections, configured: Check, { term
   return { contact: select("contact"), delivery: select("delivery") };
 }
 
-export async function commercialReadiness(chief: "configured" | "missing" | "unavailable", connections: Connections,
+type ChiefStatus = "configured" | "missing" | "unavailable";
+
+function chiefDispatch(chief: ChiefStatus, now: number) {
+  if (chief !== "configured") return local("Chief", chief === "unavailable" ? undefined : "Set up a Chief first.",
+    "Review Chief setup", chief === "missing" ? "/agents/new" : "/agents", now);
+  if (fleetPaused()) return local("Fleet", "The fleet is paused.", "Review fleet pause", "/workspace", now);
+  return local("Chief", observe(() => readAgentSnapshot(chiefId, db => new JobStore(db, false).pauseReason() ? "The Chief is paused." : null)),
+    "Review Chief pause", "/agents/chief-of-staff", now);
+}
+
+export async function commercialReadiness(chief: ChiefStatus, connections: Connections,
   mode: "real" | "fixture" | "off", now = Date.now()) {
   const mandate = policyCheck(now);
   const { terms, permission } = mandate;
   const allowance = fleetAllowance(terms, now);
-  const configured = local("Chief", chief === "unavailable" ? undefined : chief === "missing" ? "Set up a Chief first." : null,
-    "Review Chief setup", chief === "missing" ? "/agents/new" : "/agents", now);
+  const configured = chiefDispatch(chief, now);
   const bank = confirmation("Receiving bank", 90, () => readFinanceDatabase(db =>
     db.prepare<[], number>(financeReadSchema(db).sql(
       "SELECT confirmedAt FROM bank_confirmation CROSS JOIN bank_details")).pluck().get()),
