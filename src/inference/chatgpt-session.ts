@@ -5,6 +5,9 @@ import { fleetDirectory } from "../fleet-paths.js";
 import { InferenceStop, ProviderUnavailable } from "./client.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { setTimeout as delay } from "node:timers/promises";
+import { privateRead, privateWrite } from "../private-storage.js";
+import { connectionEvidence, type ConnectionStatus } from "../connection-evidence.js";
+export { privateRead, privateWrite } from "../private-storage.js";
 
 const issuer = "https://auth.openai.com";
 const resource = "https://api.openai.com/v1";
@@ -26,38 +29,6 @@ interface Session {
   refreshedAt: number;
 }
 
-export function privateRead(name: string): string | undefined {
-  const file = path.join(fleetDirectory(), name);
-  let fd: number;
-  try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || info.size > 64_000) {
-      throw new Error("ChatGPT connection storage is not private.");
-    }
-    return fs.readFileSync(fd, "utf8");
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-export function privateWrite(name: string, value: string) {
-  const directory = fleetDirectory();
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporary = path.join(directory, `.chatgpt-${randomUUID()}`);
-  try {
-    fs.writeFileSync(temporary, value, { mode: 0o600, flag: "wx", flush: true });
-    fs.renameSync(temporary, path.join(directory, name));
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-
 function session(): Session | undefined {
   const value = privateRead("chatgpt-session.json");
   if (!value) return undefined;
@@ -74,6 +45,19 @@ function session(): Session | undefined {
     throw new Error("Invalid ChatGPT model catalog.");
   }
   return saved;
+}
+
+export function textEvidence(saved: Session) {
+  return connectionEvidence("chatgpt", saved.subject, saved.clientId, saved.email, saved.accessToken, saved.refreshToken);
+}
+
+export function textHealth(): ConnectionStatus | undefined {
+  const saved = session();
+  if (!saved) return;
+  const expired = saved.expiresAt <= Date.now() || saved.refreshedAt + 30 * 86_400_000 <= Date.now();
+  const result = textEvidence(saved).status(expired);
+  if (!expired && saved.models?.length === 0) return { ...result, state: "unavailable" };
+  return result;
 }
 
 export function chatGptStatus() {
@@ -209,15 +193,23 @@ export async function completeChatGptSignIn(query: URLSearchParams) {
   const models = await eligibleModels(tokens.accessToken);
   const model = models.includes("gpt-6.2-sol") ? "gpt-6.2-sol" : models[0];
   if (!model) throw new Error("No eligible ChatGPT text model was found.");
-  privateWrite("chatgpt-session.json", JSON.stringify({ ...tokens, ...identity, clientId, model, models, checkedAt: Date.now() } satisfies Session));
+  const saved = { ...tokens, ...identity, clientId, model, models, checkedAt: Date.now() } satisfies Session;
+  privateWrite("chatgpt-session.json", JSON.stringify(saved));
+  textEvidence(saved).record("verified");
   return attempt.returnUrl;
+}
+
+class CatalogFailure extends InferenceStop {
+  constructor(readonly status: number) {
+    super("auth", "Could not retrieve ChatGPT models. Reconnect your account.");
+  }
 }
 
 async function eligibleModels(accessToken: string): Promise<string[]> {
   const response = await fetch(`${resource}/models`, {
     headers: { Authorization: `Bearer ${accessToken}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) throw new InferenceStop("auth", "Could not retrieve ChatGPT models. Reconnect your account.");
+  if (!response.ok) throw new CatalogFailure(response.status);
   const catalog = await response.json();
   const models: string[] = Array.isArray(catalog.models) ? catalog.models.flatMap((item: { visibility?: string; slug?: string } | null) =>
     item?.visibility === "list" && typeof item.slug === "string" && /^gpt-[0-9][\w.-]*$/.test(item.slug) ? [item.slug] : []) : [];
@@ -229,7 +221,11 @@ async function authorizedSession(): Promise<Session> {
   if (!saved) throw new ProviderUnavailable("auth", "Connect your ChatGPT account first.");
   let current = saved;
   if (saved.expiresAt <= Date.now() + 60_000) {
-    const tokens = await exchange({ grant_type: "refresh_token", client_id: saved.clientId, refresh_token: saved.refreshToken });
+    const tokens = await exchange({ grant_type: "refresh_token", client_id: saved.clientId, refresh_token: saved.refreshToken })
+      .catch(error => {
+        textEvidence(saved).record(error instanceof ProviderUnavailable ? "rejected" : "unavailable");
+        throw error;
+      });
     current = { ...saved, ...tokens, idToken: saved.idToken };
     privateWrite("chatgpt-session.json", JSON.stringify(current));
   }
@@ -257,10 +253,15 @@ export async function chatGptAccess(requestedModel?: string, signal?: AbortSigna
 }
 
 async function refreshModels(current: Session): Promise<Session> {
-  const models = await eligibleModels(current.accessToken);
+  const evidence = textEvidence(current);
+  const models = await eligibleModels(current.accessToken).catch(error => {
+    evidence.record(error instanceof CatalogFailure && [401, 403].includes(error.status) ? "rejected" : "unavailable");
+    throw error;
+  });
   const model = models.includes(current.model) ? current.model : models[0] ?? current.model;
   const refreshed = { ...current, models, model, checkedAt: Date.now() };
   privateWrite("chatgpt-session.json", JSON.stringify(refreshed));
+  evidence.record(models.length ? "verified" : "unavailable");
   return refreshed;
 }
 

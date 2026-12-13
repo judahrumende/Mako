@@ -8,6 +8,7 @@ import { jobAttempts, readUsage, reconcileUsage, usageToReview } from "../state/
 import { createOpenRouter, OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { createChatGpt, createOpenAi } from "../inference/chatgpt.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { connectionHealth } from "../dashboard/connection-health.js";
 
 let home: string;
 beforeEach(() => {
@@ -62,6 +63,11 @@ it.each(["openrouter", "openai", "chatgpt"] as const)("retains attempt and revie
       if (result === "answered") await expect(request).resolves.toMatchObject({ message: { content: "Done." } });
       else if (result === "rejected") await expect(request).rejects.toMatchObject({ reason: "definitive-throttle" });
       else await expect(request).rejects.toMatchObject({ kind: result === "partial" ? "usage" : "transport" });
+      if (provider !== "openrouter") {
+        const health = connectionHealth()[provider === "openai" ? "api" : "text"];
+        expect(health.state).toBe(result === "answered" ? "verified" : "unavailable");
+        if (result !== "rejected") expect(health.lastSuccessAt).toEqual(expect.any(Number));
+      }
       const attempts = jobAttempts(db.raw, jobId);
       const attempt = attempts.at(-1)!;
       const charged = provider === "chatgpt" ? null : 7_500;

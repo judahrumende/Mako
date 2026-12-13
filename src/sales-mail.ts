@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
+import { connectionEvidence } from "./connection-evidence.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -105,6 +106,15 @@ function session(): Session | undefined {
     observation = { state, at };
   }
   return { clientId, clientSecret, accessToken, refreshToken, expiresAt, email, check: observation };
+}
+
+function gmailEvidence(saved: Session) {
+  return connectionEvidence("gmail", saved.email, saved.clientId, saved.clientSecret, saved.accessToken, saved.refreshToken);
+}
+
+export function gmailHealth() {
+  const saved = session();
+  if (saved) return gmailEvidence(saved).status(saved.expiresAt <= Date.now());
 }
 
 export function mailStatus(): { connected: boolean; email: string | null } {
@@ -267,10 +277,12 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
       if (previous.email && previous.email.toLowerCase() !== profile.emailAddress.toLowerCase()) {
         throw new Error("Reconnect the same Gmail mailbox to keep your sales threads associated.");
       }
-      privateWrite(storage, JSON.stringify({
+      const saved: Session = {
         ...tokens, clientId: attempt.clientId, clientSecret: attempt.clientSecret, email: profile.emailAddress,
         check: { state: "connected", at: Date.now() },
-      } satisfies Session));
+      };
+      privateWrite(storage, JSON.stringify(saved));
+      gmailEvidence(saved).record("verified");
     });
     return finish("connected");
   } catch {
@@ -280,6 +292,7 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
 
 function failedMailCheck(saved: Session, error: unknown) {
   const rejected = error instanceof GmailRequestError && error.accessRejected;
+  gmailEvidence(saved).record(rejected ? "rejected" : "unavailable");
   privateWrite(storage, JSON.stringify({ ...saved, check: {
     state: rejected ? "expired" : "unavailable", at: Date.now(),
   } } satisfies Session));
@@ -307,6 +320,7 @@ export function checkMailConnection() {
         throw new Error("Gmail mailbox identity could not be confirmed.");
       }
       privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session));
+      gmailEvidence(current).record("verified");
     } catch (error) {
       failedMailCheck(current, error);
     }
@@ -333,6 +347,8 @@ async function requestSalesJson(saved: Session, url: string, init: RequestInit, 
   } catch (error) {
     if (error instanceof GmailRequestError && error.accessRejected) {
       await withCurrentMailSession(saved, current => failedMailCheck(current, error)).catch(() => undefined);
+    } else {
+      gmailEvidence(saved).record("unavailable");
     }
     throw error;
   }
@@ -546,6 +562,7 @@ async function readOrdinaryMail<T extends object>(read: (saved: Session, headers
   }
   try {
     const result = await read(saved, { Authorization: `Bearer ${saved.accessToken}` });
+    gmailEvidence(saved).record("verified");
     await withCurrentMailSession(saved, current =>
       privateWrite(storage, JSON.stringify({ ...current, check: { state: "connected", at: Date.now() } } satisfies Session)));
     return { mailbox: saved.email.toLowerCase(), ...result };
@@ -597,7 +614,7 @@ export async function readSalesThread(threadId: string): Promise<SalesMessage[]>
   const url = threadUrl(threadId, "full");
   const saved = await access();
   const data = await requestSalesJson(saved, url, { headers: { Authorization: `Bearer ${saved.accessToken}` } }, 4_000_000);
-  return threadMessages(data, threadId).map(message => {
+  const messages = threadMessages(data, threadId).map(message => {
     const receivedAt = typeof message.internalDate === "string" && /^\d+$/.test(message.internalDate)
       ? Number(message.internalDate) : NaN;
     if (!gmailId(message.id) || !Number.isSafeInteger(receivedAt)) throw new Error("Invalid Gmail sales message.");
@@ -609,6 +626,8 @@ export async function readSalesThread(threadId: string): Promise<SalesMessage[]>
       text: text || (snippet ? `${snippet}\n[Preview only. Review the complete message in Gmail.]` : ""), receivedAt,
     };
   });
+  gmailEvidence(saved).record("verified");
+  return messages;
 }
 
 type SentMail = Pick<OutgoingMail, "to" | "subject" | "body" | "messageId">;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
-import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
+import { chatGptAccess, chatGptStatus, textEvidence } from "./chatgpt-session.js";
+import { connectionEvidence } from "../connection-evidence.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
 import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
@@ -118,6 +119,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       const { accessToken, model } = credential;
       if (options.requestedModel && options.requestedModel !== model) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
       if (!accessToken) throw new PrimaryUnavailable("auth", "OpenAI API key is not connected.");
+      const evidence = "subject" in credential ? textEvidence(credential) : connectionEvidence("openai", accessToken);
       const functions = (tools ?? []).map(tool => ({ type: "function", ...record(record(tool).function), strict: false }));
       const input = {
         model, input: responseInput(messages),
@@ -138,15 +140,24 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         const estimate = await transport("https://api.openai.com/v1/responses/input_tokens", {
           method: "POST", redirect: "error", headers, body: JSON.stringify(input),
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        }).catch(() => { throw new PrimaryUnavailable("transport", "OpenAI API token count is unavailable."); });
+        }).catch(() => {
+          evidence.record("unavailable", "Token count");
+          throw new PrimaryUnavailable("transport", "OpenAI API token count is unavailable.");
+        });
         if (!estimate.ok) {
+          evidence.record([401, 403].includes(estimate.status) ? "rejected" : "unavailable", "Token count");
           await estimate.body?.cancel();
           if ([401, 402, 403, 404, 429, 503].includes(estimate.status)) {
             throw new PrimaryUnavailable("budget", `OpenAI API token count returned HTTP ${estimate.status}.`, estimate.status === 429 ? "definitive-throttle" : undefined);
           }
           throw new InferenceStop("transport", `OpenAI API token count returned HTTP ${estimate.status}.`);
         }
-        estimatedInput = count(record(await estimate.json()).input_tokens);
+        try {
+          estimatedInput = count(record(await estimate.json()).input_tokens);
+        } catch (error) {
+          evidence.record("unavailable", "Token count");
+          throw error;
+        }
         if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
       }
       const attempt = randomUUID();
@@ -225,9 +236,11 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         }
         if (!text.length && !calls.length || calls.length > 10) throw new InferenceStop("transport", "ChatGPT did not return a usable answer.");
         ledger.answer(attempt);
+        evidence.record("verified", "Model response");
         return { id: data.id, model: data.model, message: { role: "assistant", content: text.join("\n") },
           toolCalls: calls, usage: { promptTokens: inputTokens, completionTokens: output, totalTokens: inputTokens + output }, finishReason: "stop" };
       } catch (error) {
+        evidence.record(error instanceof InferenceStop && error.kind === "auth" ? "rejected" : "unavailable", "Model response");
         const message = error instanceof InferenceStop ? error.message : `${label} request failed.`;
         const unresolved = ledger.fail(attempt, message);
         if (unresolved) throw new InferenceStop("usage", `${label} request outcome needs reconciliation.`);

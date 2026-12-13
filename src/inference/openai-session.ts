@@ -1,6 +1,7 @@
 import { privateRead, privateWrite } from "./chatgpt-session.js";
 import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { connectionEvidence } from "../connection-evidence.js";
 
 export const OPENAI_MODEL = "gpt-6-luna";
 export { openAiLimits } from "./approved-model-spending.js";
@@ -31,17 +32,26 @@ export function openAiKey(): string | undefined {
 export async function saveOpenAiKey(candidate: string) {
   const key = candidate.trim();
   if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Enter a valid OpenAI API key.");
-  const response = await fetch(`https://api.openai.com/v1/models/${OPENAI_MODEL}`, {
-    headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("OpenAI could not verify access to GPT-6 Luna.");
+  const evidence = connectionEvidence("openai", key);
+  let rejected = false;
+  try {
+    const response = await fetch(`https://api.openai.com/v1/models/${OPENAI_MODEL}`, {
+      headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      rejected = [401, 403].includes(response.status);
+      await response.body?.cancel();
+      throw new Error("OpenAI could not verify access to GPT-6 Luna.");
+    }
+    const model = await response.json();
+    if (model.id !== OPENAI_MODEL) throw new Error("OpenAI did not confirm GPT-6 Luna.");
+  } catch (error) {
+    if (openAiKey() === key) evidence.record(rejected ? "rejected" : "unavailable");
+    throw error;
   }
-  const model = await response.json();
-  if (model.id !== OPENAI_MODEL) throw new Error("OpenAI did not confirm GPT-6 Luna.");
   const saved = await withProviderAccount(fleetDirectory(), "write", async () => {
     privateWrite("openai-connection.json", JSON.stringify({ key, checkedAt: Date.now() }));
+    evidence.record("verified");
     return openAiStatus();
   });
   if (!saved) throw new Error("Wait for the current job to finish before changing the OpenAI connection.");

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
-import { businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
+import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 
 const storage = "business-sales.json";
@@ -140,6 +141,13 @@ export function businessSalesStatus() {
     costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false };
 }
 
+export function businessInboxHealth(): ConnectionStatus | undefined {
+  const { mailbox, pollError } = read();
+  if (!mailbox) return;
+  const result = businessEvidence(mailbox.id)?.status(mailbox.expiresAt <= Date.now());
+  return result && pollError && result.state === "verified" ? { ...result, state: "unavailable" } : result;
+}
+
 export function configureBusinessSales(lease: SalesLease, input: { market: unknown; enabled: unknown; allowance: unknown; approved: unknown }) {
   if (!businessMcpConnected()) throw new Error("Connect business tools first.");
   if (typeof input.market !== "string" || !/^[\p{L}\p{N} .,'-]{1,80}$/u.test(input.market.trim()) ||
@@ -163,7 +171,7 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
     mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
-  const { data, chargeMills } = await businessMcpCall(tool, args);
+  const { data, chargeMills } = await businessMcpCall(tool, args, s.mailbox?.id);
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
@@ -192,8 +200,9 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null) {
 
 async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
   assertSalesLease(lease);
-  if (read().pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
-  const { data, chargeMills } = await businessMcpCall(tool, args);
+  const s = read();
+  if (s.pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
+  const { data, chargeMills } = await businessMcpCall(tool, args, s.mailbox?.id);
   accountReadCharge(lease, chargeMills);
   return data;
 }
@@ -293,14 +302,17 @@ export async function renewBusinessInbox(lease: SalesLease, approved: unknown) {
 }
 
 export async function searchBusiness(lease: SalesLease, query: string) {
+  const evidence = businessEvidence();
   return paid(lease, "TAVILY_SEARCH", { query, search_depth: "basic", max_results: 8,
     include_answer: false, include_raw_content: false, include_images: false }, { kind: "search", query, mills: costs.search }, data => {
     const result = object(data);
     if (!Array.isArray(result.results)) throw new Error("Invalid business search results.");
-    return result.results.slice(0, 8).map(value => {
+    const items = result.results.slice(0, 8).map(value => {
       const item = object(value);
       return { title: item.title, url: item.url, description: item.content };
     });
+    evidence?.record("verified");
+    return items;
   });
 }
 
@@ -360,10 +372,12 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   const s = read();
   if (!businessSalesStatus().mailboxActive || !force && Date.now() - s.lastPoll < 15 * 60_000) return;
   const mailbox = activeMailbox();
+  const evidence = businessEvidence(mailbox.id);
   const cursor = s.cursor ?? { after: s.receivedThrough, before: new Date().toISOString() };
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
     await pollBusinessMail(lease, mailbox, cursor, record);
+    evidence?.record("verified");
   } catch (error) {
     save(lease, { ...read(), pollError: true });
     throw error;
