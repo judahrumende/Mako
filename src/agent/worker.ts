@@ -23,7 +23,6 @@ import { openWorkspace } from "./workspace.js";
 import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobExecutionBlock } from "../order-operations.js";
-import { chiefPlaybookInstructions } from "../business-playbook.js";
 import { jobInstructions } from "./draft-context.js";
 import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
 import { ObjectivePaused, requireObjectiveReview } from "../commerce/objectives.js";
@@ -233,11 +232,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
-            instructions: [
-              config.instructions,
-              id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
-              config.businessAssignment?.procedure,
-            ].filter(Boolean).join("\n\n"),
+            instructions: jobInstructions(id, config, providerId, "conversation"),
             prompt: job.prompt, workspace,
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
