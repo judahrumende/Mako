@@ -3,9 +3,14 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
-import { agentIds } from "./fleet-paths.js";
+import { agentIds, isAgentId } from "./fleet-paths.js";
 import { redactTeamRequests } from "../scripts/team-request-privacy.mjs";
-import { requireChiefDispatch, requireDispatch, requireMandate } from "./operating-mandate.js";
+import { activeMandate, MandateError, requireChiefDispatch, requireDispatch, requireMandate, withUsdReservation } from "./operating-mandate.js";
+import { approvedModelSpending } from "./inference/approved-model-spending.js";
+import { businessSalesStatus } from "./integrations/business-sales.js";
+import { checkMonthlySpendingReservation, checkSpendingReservation } from "./state/provider-usage.js";
+import { requireExecutionHost } from "./state/fleet-state.js";
+import { readAgentSnapshot } from "./state/agent-snapshot.js";
 import { conversationMessageId } from "./state/jobs.js";
 
 const original = "chief-of-staff";
@@ -36,6 +41,9 @@ function ledger<T>(write: boolean, action: (db: Database.Database) => T) {
       UNIQUE(workerId, previousRevision)
     );
     CREATE INDEX IF NOT EXISTS team_history ON transfers(workerId,revision);
+    CREATE TABLE IF NOT EXISTS sole_manager (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), managerId TEXT NOT NULL, revision INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS chief_promotion (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), requestHash TEXT NOT NULL,
       firstChief TEXT NOT NULL, secondChief TEXT NOT NULL, revision INTEGER NOT NULL, promotedAt INTEGER NOT NULL
@@ -69,7 +77,12 @@ function latest(db: Database.Database, workerId: string) {
 function initialResponsibility(workerId: string, db?: Database.Database): Responsibility {
   if (isChief(workerId)) throw new Error("Select a Worker, not a Chief.");
   const split = db && promotion(db);
-  return { workerId, managerId: split?.firstChief ?? original, revision: split?.revision ?? 0 };
+  if (split) return { workerId, managerId: split.firstChief, revision: split.revision };
+  if (db?.prepare("SELECT 1 FROM sqlite_master WHERE name='sole_manager'").get()) {
+    const sole = db.prepare<[], Pick<Responsibility, "managerId" | "revision">>("SELECT managerId,revision FROM sole_manager").get();
+    if (sole) return { workerId, ...sole };
+  }
+  return { workerId, managerId: original, revision: 0 };
 }
 
 function responsibility(db: Database.Database, workerId: string) {
@@ -109,7 +122,38 @@ function recordTransfer(db: Database.Database, current: Responsibility, managerI
     .get(current.workerId, managerId, current.revision, now)!;
 }
 
-export function promoteChief({ expectedRevision, first, second }: { expectedRevision: number; first: Team; second: Team }) {
+function chiefAllowance(id: string) {
+  requireDispatch(id, "manageTeams");
+  return readAgentSnapshot(id, (db, config) => {
+    const monetary = approvedModelSpending(config).monetary;
+    if (!config.unattended || !monetary?.automatic || config.businessAssignment) {
+      throw new MandateError("Each Chief needs an independent approved request limit.", 403);
+    }
+    if (monetary.provider === "openai") {
+      requireMandate("openAi");
+      checkMonthlySpendingReservation(db, monetary.budget);
+      return monetary.budget.maxRequestNanos;
+    }
+    const { maxRequestNanos } = config.unattended;
+    checkSpendingReservation(db, { ...config, maxRequestNanos });
+    return maxRequestNanos;
+  });
+}
+
+function validTeam(team: unknown): team is Team {
+  return !!team && typeof team === "object" && Object.keys(team).length === 2 &&
+    "managerId" in team && typeof team.managerId === "string" && isAgentId(team.managerId) &&
+    "workers" in team && Array.isArray(team.workers) && team.workers.every(id => typeof id === "string" && isAgentId(id));
+}
+
+export function promoteChief(input: unknown) {
+  requireExecutionHost();
+  if (!input || typeof input !== "object" || Object.keys(input).length !== 3 ||
+      !("expectedRevision" in input) || typeof input.expectedRevision !== "number" || !Number.isSafeInteger(input.expectedRevision) ||
+      !("first" in input) || !validTeam(input.first) || !("second" in input) || !validTeam(input.second)) {
+    throw new MandateError("Provide the Team revision and two complete Team assignments.");
+  }
+  const { expectedRevision, first, second } = input;
   const teams = [first, second].map(({ managerId, workers }) => ({ managerId, workers: [...workers].sort() }));
   const requestHash = createHash("sha256").update(JSON.stringify([expectedRevision, teams])).digest("hex");
   return ledger(true, db => {
@@ -119,21 +163,24 @@ export function promoteChief({ expectedRevision, first, second }: { expectedRevi
       return receipt(prior);
     }
     requireChiefDispatch("manageTeams");
-    loadAgent(agentDirectory(original));
+    if (!activeMandate()) throw new MandateError("Confirm an operating mandate before forming Teams.", 403);
     if (latestRevision(db) !== expectedRevision) throw new Error("Worker responsibility changed. Reload the Team.");
     if (first.managerId === second.managerId || teams.some(team => team.managerId === original || !isChief(team.managerId))) {
       throw new Error("Select two distinct Team Chiefs.");
     }
     const remaining = new Set(agentIds().filter(id => !isChief(id)));
+    const allowance = chiefAllowance(original) + chiefAllowance(first.managerId) + chiefAllowance(second.managerId);
+    withUsdReservation(businessSalesStatus, check => check(allowance));
     const promotedAt = Date.now();
     for (const { managerId, workers } of teams) {
-      requireDispatch(managerId, "manageTeams");
       if (!workers.length) throw new Error("Each Team needs a Worker.");
       for (const workerId of workers) {
         if (!remaining.delete(workerId)) throw new Error("Assign each current Worker exactly once.");
-        const current = responsibility(db, workerId);
-        if (current.managerId !== original) throw new Error("Only the original Chief's Team can be split.");
-        recordTransfer(db, current, managerId, promotedAt);
+        requireDispatch(workerId, "manageTeams");
+        const current = latest(db, workerId);
+        if (current?.managerId !== managerId) {
+          recordTransfer(db, current ?? initialResponsibility(workerId, db), managerId, promotedAt);
+        }
       }
     }
     if (remaining.size) throw new Error("Assign each current Worker exactly once.");
@@ -208,23 +255,37 @@ export function supervisedMessages(managerId: string, workerId: string) {
 }
 
 export const teamTopics = ["review_public_checklist", "check_capacity", "review_public_offer"] as const;
-type HelpRequest = { id: string; requester: string; workerId: string; topic: typeof teamTopics[number] };
+type HelpRequest = { id: string; requester: string; topic: typeof teamTopics[number] } &
+  ({ workerId: string } | { managerId: string });
 
 export function requestTeamHelp(request: HelpRequest, beforeEffect: () => void) {
+  requireExecutionHost();
   return ledger(true, db => {
-    const { id, requester, workerId, topic } = request;
+    const { id, requester, topic } = request;
     if (!teamTopics.includes(topic) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) {
       throw new Error("Choose a public Team topic.");
     }
-    const { managerId, revision } = responsibility(db, workerId);
+    const split = promotion(db);
+    const workerId = "workerId" in request ? request.workerId : "";
+    let route: Pick<Responsibility, "managerId" | "revision">;
+    if ("managerId" in request) {
+      if (!split || requester !== original || ![split.firstChief, split.secondChief].includes(request.managerId) ||
+          !isChief(request.managerId)) throw new Error("Choose a current Team Chief.");
+      route = { managerId: request.managerId, revision: split.revision };
+    } else {
+      if (split && requester === original) throw new Error("The Principal directs Chiefs, not Workers.");
+      route = responsibility(db, workerId);
+    }
+    const { managerId, revision } = route;
     if (!isChief(requester) || requester === managerId) throw new Error("Choose a Worker from another Team.");
     const prior = db.prepare<[string], Responsibility & HelpRequest>("SELECT * FROM team_topics WHERE id=?").get(id);
-    if (prior && (prior.revision !== revision || prior.workerId !== workerId || prior.requester !== requester || prior.topic !== topic)) {
+    if (prior && (prior.managerId !== managerId || prior.revision !== revision || prior.workerId !== workerId || prior.requester !== requester || prior.topic !== topic)) {
       throw new Error("Worker responsibility changed. Review the original request.");
     }
     if (!prior) {
+      requireDispatch(requester, "manageTeams");
+      requireDispatch(managerId, "manageTeams");
       beforeEffect();
-      requireMandate("manageTeams");
       db.prepare("INSERT INTO team_topics (id,requester,managerId,workerId,revision,topic) VALUES (?,?,?,?,?,?)")
         .run(id, requester, managerId, workerId, revision, topic);
     }
@@ -235,27 +296,40 @@ export function requestTeamHelp(request: HelpRequest, beforeEffect: () => void) 
 export function recentTeamRequests(managerId: string) {
   return ledger(false, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='team_topics'").get()) return [];
-    return db.prepare<[string], HelpRequest>(`
-    SELECT id,requester,workerId,topic FROM team_topics h WHERE managerId=?
+    return db.prepare<[string], { id: string; requester: string; workerId: string | null; topic: HelpRequest["topic"] }>(`
+    SELECT id,requester,NULLIF(workerId,'') AS workerId,topic FROM team_topics h WHERE managerId=?
     AND NOT EXISTS (SELECT 1 FROM transfers WHERE workerId=h.workerId AND revision>h.revision)
     ORDER BY rowid DESC LIMIT 10`).all(managerId).filter(row => teamTopics.includes(row.topic));
   }) ?? [];
 }
 
 export function transferWorker({ expected, managerId }: { expected: Responsibility; managerId: string }) {
+  requireExecutionHost();
   const { workerId } = expected;
   return ledger(true, db => {
     const current = responsibility(db, workerId);
-    if (managerId === original && promotion(db)) throw new Error("The Principal directs Chiefs, not Workers.");
+    const split = promotion(db);
+    if (managerId === original && split) throw new Error("The Principal directs Chiefs, not Workers.");
     if (current.revision !== expected.revision || current.managerId !== expected.managerId) {
-      if (current.managerId === managerId && db.prepare("SELECT 1 FROM transfers WHERE revision=? AND previousRevision=?")
-        .get(current.revision, expected.revision)) return current;
+      if (current.managerId === managerId && db.prepare("SELECT 1 FROM transfers WHERE workerId=? AND revision=? AND previousRevision=?")
+        .get(workerId, current.revision, expected.revision)) return current;
       throw new Error("Worker responsibility changed. Reload the Team.");
     }
     if (!isChief(managerId)) throw new Error("Select a managing Chief.");
     loadAgent(agentDirectory(managerId));
     if (current.managerId === managerId) return current;
-    requireMandate("manageTeams");
-    return recordTransfer(db, current, managerId, Date.now());
+    requireDispatch(current.managerId, "manageTeams");
+    requireDispatch(managerId, "manageTeams");
+    requireDispatch(workerId, "manageTeams");
+    if (split) {
+      if (![split.firstChief, split.secondChief].includes(managerId)) throw new Error("Choose a current Team Chief.");
+      return recordTransfer(db, current, managerId, Date.now());
+    }
+    if (agentIds().some(id => id !== workerId && !isChief(id) && responsibility(db, id).managerId !== managerId)) {
+      throw new Error("A second Team requires promotion of the original Chief.");
+    }
+    const moved = recordTransfer(db, current, managerId, Date.now());
+    db.prepare("INSERT OR REPLACE INTO sole_manager VALUES (1,?,?)").run(managerId, moved.revision);
+    return moved;
   });
 }

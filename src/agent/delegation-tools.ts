@@ -61,6 +61,23 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     return entries;
   }
   if (context.kind !== "assignment") return entries;
+  if (principal) {
+    const chiefs = [principal.firstChief, principal.secondChief];
+    register(definition("request_team_help",
+      "Ask a Team Chief to consider a public topic in their next conversation. No free text or Worker commands.",
+      ["managerId", "topic"], { managerId: { type: "string", enum: chiefs }, topic: { type: "string", enum: teamTopics } }), raw => {
+      if (raw.length > 20_000) throw new Error("Tool arguments exceed the limit.");
+      const value: unknown = JSON.parse(raw);
+      if (!value || typeof value !== "object" || Object.keys(value).length !== 2 ||
+          !("managerId" in value) || !("topic" in value)) throw new Error("Choose a Team Chief and public topic.");
+      const managerId = chiefs.find(id => id === value.managerId);
+      const topic = teamTopics.find(item => item === value.topic);
+      if (!managerId || !topic) throw new Error("Choose a Team Chief and public topic.");
+      const id = stableDelegationId([scope.agentId, scope.jobId, "chief", managerId, topic]);
+      return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, managerId, topic }, beforeEffect));
+    });
+    return entries;
+  }
   register(definition("request_team_help",
     "Ask another Worker's responsible Chief to consider a request in their next conversation. This never directs the Worker. " +
     "Choose a public topic. No free text.",
@@ -71,7 +88,6 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, topic]);
     return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, topic }, beforeEffect));
   });
-  if (principal) return entries;
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +

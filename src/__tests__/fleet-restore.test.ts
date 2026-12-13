@@ -160,12 +160,12 @@ it("keeps verified legacy orders readable under their issuing agent", async () =
 });
 
 it("preserves transferred work, order and pauses while removing private Team requests from both copies", async () => {
-  await issueOrders();
   for (const id of ["north", "south"]) {
     await createConfiguredAgent({ id, name: id, instructions: "Review the fixture.", openRouterKey: "fixture", teamChief: true });
   }
   const first = transferWorker({ expected: workerResponsibility("alpha"), managerId: "north" });
   transferWorker({ expected: first, managerId: "south" });
+  await issueOrders();
   const ledger = new Database(join(home, "teams.db"), { fileMustExist: true });
   ledger.exec("CREATE TABLE help_requests(task TEXT); INSERT INTO help_requests VALUES ('private-team-request')");
   ledger.close();
