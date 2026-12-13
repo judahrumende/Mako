@@ -17,7 +17,7 @@ type Pending = { mills: number } & (
   | { kind: "read-charge" }
   | { kind: "inbox-overrun" }
 );
-type InboxBill = Execution & { reserved: number; actual: number | null; recovered: boolean };
+type InboxBill = Execution & { reserved: number; actual: number | null; recovered: boolean; mailboxId?: string };
 type Settings = {
   market: string; enabled: boolean; allowanceMills: number; reservedMills: number;
   reportedMills?: number; unreportedCalls?: number;
@@ -106,6 +106,7 @@ function inboxBills(value: unknown): InboxBill[] {
         (bill.actual !== null && !nonnegative(bill.actual))) throw new Error("Invalid inbox billing record.");
     ids.add(logId);
     return { logId, sessionId: text(bill.sessionId, 256), started: bill.started, finished: bill.finished,
+      mailboxId: bill.mailboxId === undefined ? undefined : text(bill.mailboxId),
       reserved: bill.reserved, actual: bill.actual, recovered: bill.recovered };
   });
 }
@@ -157,8 +158,9 @@ function save(lease: SalesLease, settings: Settings) {
   privateWrite(storage, JSON.stringify({ ...settings, inboxBills: [...outstanding, ...recovered, ...reported] }));
 }
 
-function requireBillingSpace(s: Settings) {
-  if (s.inboxBills.filter(bill => bill.actual === null).length >= 32) {
+function requireBillingSpace(s: Settings, operation: "ordinary" | "verify-mailbox" = "ordinary") {
+  const limit = operation === "verify-mailbox" ? 33 : 32;
+  if (s.inboxBills.filter(bill => bill.actual === null).length >= limit) {
     throw new Error("Reconcile outstanding inbox charges before another request.");
   }
 }
@@ -233,11 +235,16 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   return result;
 }
 
+function mailboxExecution(s: Settings) {
+  return currentBusinessExecution(s.inboxBills.filter(bill => bill.actual === null &&
+    (bill.reserved > 0 || (bill.mailboxId !== undefined && bill.mailboxId === s.mailbox?.id))));
+}
+
 export async function reconcileInboxCost(lease: SalesLease) {
   assertSalesLease(lease);
   const s = read();
   const outstanding = s.inboxBills.filter(entry => entry.actual === null);
-  const bill = currentBusinessExecution(outstanding) ?? outstanding[0];
+  const bill = mailboxExecution(s) ?? currentBusinessExecution(outstanding) ?? outstanding[0];
   if (!bill) throw new Error("No identifiable inbox charge is ready for review.");
   const actual = await inboxExecutionCharge(bill);
   const overrun = Math.max(0, actual - bill.reserved);
@@ -257,7 +264,7 @@ function accountReadCharge(lease: SalesLease, chargeMills: number | null, execut
     throw new Error("Duplicate inbox billing log.");
   }
   if (chargeMills === 0) return;
-  if (execution) s.inboxBills.push({ ...execution, reserved: 0, actual: chargeMills, recovered: false });
+  if (execution) s.inboxBills.push({ ...execution, mailboxId: s.mailbox?.id, reserved: 0, actual: chargeMills, recovered: false });
   if (chargeMills === null) {
     if (!execution) s.unreportedReadCalls = (s.unreportedReadCalls ?? 0) + 1;
     save(lease, s);
@@ -282,14 +289,14 @@ async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<s
 export async function connectBusinessSales(lease: SalesLease, key: string) {
   assertSalesLease(lease);
   const s = read();
-  const outstanding = currentBusinessExecution(s.inboxBills.filter(bill => bill.actual === null));
+  const outstanding = mailboxExecution(s);
   if (outstanding) {
     await recoverBusinessKey(key, outstanding);
     return businessSalesStatus();
   }
   if (s.pending?.kind === "read-charge" || s.pending?.kind === "inbox-overrun") throw new Error("Review the unexpected inbox charge first.");
-  const expectedInbox = s.mailbox?.id ?? s.mailboxName;
-  if (expectedInbox) requireBillingSpace(s);
+  const expectedInbox = s.mailbox ?? (s.mailboxName ? { name: s.mailboxName } : null);
+  if (expectedInbox) requireBillingSpace(s, s.mailbox ? "verify-mailbox" : "ordinary");
   await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: (charge, execution) => accountReadCharge(lease, charge, execution) } : undefined);
   return businessSalesStatus();
 }

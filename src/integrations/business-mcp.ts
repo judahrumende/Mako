@@ -173,7 +173,7 @@ async function withSession<T>(
 }
 
 export async function connectBusinessMcp(key: string, verification?: {
-  expectedInbox: string;
+  expectedInbox: { id: string } | { name: string };
   accountRead: (chargeMills: number | null, execution: Execution | null) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
@@ -222,7 +222,8 @@ export async function connectBusinessMcp(key: string, verification?: {
         const { expectedInbox } = verification;
         const ownsInbox = record(data) && Array.isArray(data.inboxes) &&
           data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
-            (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)));
+            ("id" in expectedInbox ? inbox.inbox_id === expectedInbox.id
+              : inbox.inbox_id.startsWith(`${expectedInbox.name}@composio.agentmail.to.`)));
         verification.accountRead(chargeMills, ownsInbox ? execution : null);
         if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
@@ -231,7 +232,8 @@ export async function connectBusinessMcp(key: string, verification?: {
     }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));
   } catch {
-    if (previous?.key === key) projectFailure(previous, verification?.expectedInbox, rejected);
+    const expected = verification?.expectedInbox;
+    if (previous?.key === key) projectFailure(previous, expected && ("id" in expected ? expected.id : expected.name), rejected);
     throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");
   }
 }

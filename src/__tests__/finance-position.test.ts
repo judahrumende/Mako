@@ -220,19 +220,23 @@ it("recovers an expired project key at 32 outstanding reads without another inbo
   expect(nonLogRequests).toBe(requests);
 });
 
-it.each(["new", "legacy", "reused session ID"])("keeps the rejected project's hold without blocking the mailbox owner (%s)", async source => {
+it.each(["new", "legacy", "reused session ID", "legacy reused", "legacy full", "legacy reused full"])("keeps the rejected project's hold without blocking the mailbox owner (%s)", async source => {
   withFinance(finance => finance.saveBudget(policy));
   const email = "fixture@composio.agentmail.to";
   const inbox = { inbox_id: `${email}.fixture` };
   const now = Date.now();
+  const legacy = source.startsWith("legacy");
+  const count = source.endsWith("full") ? 32 : 1;
+  const rejectedSession = source.includes("reused") ? "trs_original" : "trs_wrong";
+  const ownerSession = source === "legacy reused full" ? "trs_original" : "trs_owner";
   privateWrite("business-mcp.json", JSON.stringify({ key: "expired", userId: "archipelago_fixture",
     sessionId: "trs_original", url: "https://backend.composio.dev/mcp/fixture" }));
   privateWrite("business-sales.json", JSON.stringify({
     market: "Australia", enabled: false, allowanceMills: 2000, reservedMills: 2000, reportedMills: 2000, pending: null,
     mailbox: { id: inbox.inbox_id, email, expiresAt: now + 86400000 }, mailboxName: null,
     lastPoll: 0, cursor: null, receivedThrough: new Date(now - 1000).toISOString(),
-    inboxBills: source === "legacy" ? [{ sessionId: "trs_wrong", logId: "log_wrong", started: now, finished: now,
-      reserved: 0, actual: null, recovered: false }] : [],
+    inboxBills: legacy ? Array.from({ length: count }, (_, i) => ({ sessionId: rejectedSession, logId: `log_wrong_${i}`,
+      started: now, finished: now, reserved: 0, actual: null, recovered: false })) : [],
   }));
   const actualFetch = fetch;
   let timestamp = "";
@@ -242,13 +246,17 @@ it.each(["new", "legacy", "reused session ID"])("keeps the rejected project's ho
     if (target.hostname === "127.0.0.1") return actualFetch(input, init);
     const key = new Headers(init?.headers).get("x-api-key");
     if (target.pathname === "/api/v3.1/tool_router/session") {
-      const session = source === "reused session ID" && key === "wrong" ? "trs_original" : `trs_${key}`;
+      const session = key === "wrong" ? rejectedSession : ownerSession;
       return Response.json({ session_id: session, mcp: { url: `${target.origin}/mcp/fixture` } });
     }
     if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
+      if (key === "wrong" && path.basename(target.pathname) === "log_wrong_0") {
+        return Response.json({ id: "log_wrong_0", timestamp: new Date(now).toISOString(), type: "tool.execution",
+          status: "success", metadata: { credential_source: "instant_account", session_id: rejectedSession, instant_charge: "0" } });
+      }
       if (key !== "owner" || path.basename(target.pathname) !== "log_owner") return new Response(null, { status: 403 });
       return Response.json({ id: "log_owner", timestamp, type: "tool.execution", status: "success",
-        metadata: { credential_source: "instant_account", session_id: "trs_owner", instant_charge: "0.01" } });
+        metadata: { credential_source: "instant_account", session_id: ownerSession, instant_charge: "0.01" } });
     }
     if (init?.method !== "POST") return new Response(null, { status: 405 });
     const request = JSON.parse(String(init.body));
@@ -261,24 +269,28 @@ it.each(["new", "legacy", "reused session ID"])("keeps the rejected project's ho
     reads.push(request.params.name);
     timestamp = new Date().toISOString();
     return respond({ content: [{ type: "text", text: JSON.stringify({
-      successful: true, log_id: `log_${key}`, data: { inboxes: key === "owner" ? [inbox] : [] },
+      successful: true, log_id: `log_${key}`, data: { inboxes: key === "owner" ? [inbox] : [{ inbox_id: `${email}.other` }] },
+      instant_charge: legacy && key === "wrong" ? { currency: "USD", amount: "0" } : undefined,
     }) }] });
   });
   const connect = (key: string) => salesService({ action: "connect-business", key });
-  if (source !== "legacy") await expect(connect("wrong")).rejects.toThrow();
-  expect(await salesService()).toMatchObject({ business: { email, unreportedReadCalls: 1 } });
+  await expect(connect("wrong")).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { email, unreportedReadCalls: count } });
   await stopDashboard();
   await startDashboard();
-  expect(await connect("owner")).toMatchObject({ email, unreportedReadCalls: 2, reservedMills: 2000 });
+  expect(await connect("owner")).toMatchObject({ email, unreportedReadCalls: count + 1, reservedMills: 2000 });
+  await stopDashboard();
+  await startDashboard();
+  if (count === 32) await expect(salesService({ action: "check-replies" })).rejects.toThrow(/outstanding inbox charges/);
   await expect(connect("wrong")).rejects.toThrow();
   expect(await salesService({ action: "reconcile-inbox-cost" })).toMatchObject({
-    unreportedReadCalls: 1, reportedMills: 2010, reservedMills: 2010, pending: { mills: 10 },
+    unreportedReadCalls: count, reportedMills: 2010, reservedMills: 2010, pending: { mills: 10 },
   });
   await salesService({ action: "acknowledge-business-cost", approved: true });
   await expect(salesService({ action: "reconcile-inbox-cost" })).rejects.toThrow();
-  expect(await salesService()).toMatchObject({ business: { pending: null, unreportedReadCalls: 1, reportedMills: 2010 } });
+  expect(await salesService()).toMatchObject({ business: { pending: null, unreportedReadCalls: count, reportedMills: 2010 } });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
-  expect(reads).toEqual(Array(source === "legacy" ? 1 : 2).fill("AGENT_MAIL_LIST_POD_INBOXES"));
+  expect(reads).toEqual(["AGENT_MAIL_LIST_POD_INBOXES", "AGENT_MAIL_LIST_POD_INBOXES"]);
 });
 
 it.each(["0", "0.01"])("matches inbox bills after restart and requires a new review for a USD %s read", async readCharge => {
