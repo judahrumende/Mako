@@ -1010,7 +1010,7 @@ describe("local agent dashboard server", () => {
     const [confirmed] = withFinance(finance => finance.receipts("research"));
     if (!confirmed) throw new Error("Fixture deposit missing.");
     const day = Math.floor(confirmed.receivedAt / 86_400_000);
-    expect(withFinance(finance => finance.receiptTrend(day, day + 1))).toEqual([{ day, cents: 250 }]);
+    expect(withFinance(finance => finance.receiptTrend(day, day + 1))).toEqual([{ day, cents: 250, count: 1 }]);
     const trend = await (await fetch(`${origin}/api/finance-receipts-trend?days=7`)).json();
     expect(trend.points).toHaveLength(7);
     expect(trend.points.every((point: { cents: number }) => point.cents === 0)).toBe(true);

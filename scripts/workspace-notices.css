@@ -85,3 +85,63 @@
 .ws-notification-list .ar-row {
   flex-wrap: wrap;
 }
+
+.ws-daily-brief {
+  display: grid;
+  gap: .5rem;
+  padding: .75rem;
+  border: 1px solid var(--ac-line);
+  border-radius: 12px;
+  background: var(--ac-surface);
+  overflow-wrap: anywhere;
+}
+
+.ws-daily-brief h3 {
+  margin: 0;
+  font-size: var(--ac-ui);
+  font-weight: 600;
+}
+
+.ws-daily-brief select,
+.ws-notification-quiet input {
+  min-height: 2.25rem;
+  padding-inline: .6rem;
+  border: 1px solid var(--ac-line);
+  border-radius: 8px;
+  background: var(--ac-surface);
+  color: var(--ac-ink);
+  font: inherit;
+}
+
+.ws-notification-quiet {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.ws-notification-quiet label {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.ws-brief-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.ws-daily-brief .ws-brief-priority {
+  display: flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: .5rem .75rem;
+  border-radius: 8px;
+  background: var(--ac-ink);
+  color: var(--ac-surface);
+  font-weight: 600;
+  text-decoration: none;
+}
