@@ -45,6 +45,7 @@ type Settings = {
   pending: Pending | null; mailbox: Mailbox | null; mailboxName: string | null;
   lastPoll: number; cursor: { after: string; before: string; pageToken?: string } | null;
   receivedThrough: string;
+  lastReceiptCheck?: string;
   pollError?: boolean;
 };
 export type BusinessInbound = Omit<Inbound, "account"> & (
@@ -244,7 +245,8 @@ function parseSettings(raw: string | undefined, directory = fleetDirectory()): S
       unreportedCalls: s.unreportedCalls ?? (s.reservedMills && s.reportedMills === undefined && !s.unmatchedReservations ? 1 : 0),
       confirmedByMonth: confirmedCosts(s.confirmedByMonth, settledLimit), pendingCost: hold,
       inboxBills: inboxBills(s.inboxBills),
-      pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
+      pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError,
+      lastReceiptCheck: s.lastReceiptCheck === undefined ? undefined : text(s.lastReceiptCheck) };
     recoverReports(settings, directory);
     return settings;
   }
@@ -836,18 +838,18 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, detail: "receipt" | "message") {
+function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing) {
   requireInbox(item, mailbox);
   if (input.threadId && item.thread_id !== input.threadId) return false;
   if ([item.cc, item.bcc, item.attachments].some(field => field != null && (!Array.isArray(field) || field.length))) return false;
-  if (Array.isArray(item.labels) && item.labels.some(label => ["blocked", "bounced", "complained"].includes(label))) return false;
-  const exact = detail === "message";
-  if (exact && (!Array.isArray(item.labels) || !item.labels.includes("sent") || !item.labels.includes(input.messageId))) return false;
-  if ((exact || item.from !== undefined) && fromAddress(item.from) !== mailbox.email) return false;
-  if ((exact || item.to !== undefined) && (!Array.isArray(item.to) || item.to.length !== 1 || fromAddress(item.to[0]) !== input.to)) return false;
-  if ((exact || item.subject !== undefined) && item.subject !== input.subject) return false;
+  const labels = item.labels;
+  if (!Array.isArray(labels) || !labels.includes("sent") || !labels.includes(input.messageId) ||
+      labels.some(label => typeof label !== "string" || ["received", "blocked", "bounced", "complained", "spam", "unauthenticated"].includes(label) ||
+        label.endsWith("@archipelago.local") && label !== input.messageId)) return false;
+  if (fromAddress(item.from) !== mailbox.email || !Array.isArray(item.to) || item.to.length !== 1 ||
+      fromAddress(item.to[0]) !== input.to || item.subject !== input.subject) return false;
   const normalize = (value: string) => value.replace(/\r\n/g, "\n");
-  return !exact && item.text === undefined || typeof item.text === "string" && normalize(item.text) === normalize(input.body);
+  return typeof item.text === "string" && normalize(item.text) === normalize(input.body);
 }
 
 export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { sender: string; beforeSend: () => void }) {
@@ -862,7 +864,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing & { se
     ...common, to: [input.to], subject: input.subject,
   }, { kind: "send", messageId: input.messageId, beforeSend: input.beforeSend, mills: costs.send }, data => {
     const response = object(data);
-    if (!matchesReceipt(response, mailbox, input, "receipt")) throw new Error("The sent conversation identity is unconfirmed.");
+    if (!matchesReceipt(response, mailbox, input)) throw new Error("The sent conversation identity is unconfirmed.");
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     evidence?.record("verified", "Mail send");
     return receipt;
@@ -887,7 +889,7 @@ export async function readBusinessThread(lease: SalesLease, threadId: string, re
 
 function fromAddress(value: unknown) {
   const address = text(value, 512).trim();
-  const match = /^[^<>,@\r\n]*<([^<>]+)>$/.exec(address);
+  const match = /^(?:[^"<>,@\r\n]|"(?:[^"\\\r\n]|\\[^\r\n])*")*<([^<>]+)>$/.exec(address);
   return (match?.[1] ?? address).toLowerCase();
 }
 
@@ -903,7 +905,8 @@ function inbound(item: Record<string, unknown>, mailbox: Mailbox): BusinessInbou
   const failure = item.labels.includes("complained") ? "complaint" : item.labels.includes("bounced") ? "bounce" : undefined;
   if (item.labels.includes("sent")) {
     if (!failure) return null;
-    if (fromAddress(item.from) !== mailbox.email || !Array.isArray(item.to) || item.to.length !== 1) {
+    if (item.labels.includes("received") || fromAddress(item.from) !== mailbox.email || !Array.isArray(item.to) || item.to.length !== 1 ||
+        [item.cc, item.bcc].some(field => field != null && (!Array.isArray(field) || field.length))) {
       throw new Error("Cannot verify the original business message.");
     }
     return { id: text(item.message_id), threadId: text(item.thread_id), from: mailbox.email,
@@ -935,12 +938,28 @@ export async function checkBusinessMail(lease: SalesLease, force: boolean, recor
   save(lease, { ...s, lastPoll: Date.now(), cursor, pollError: false });
   try {
     const complete = await pollBusinessMail(lease, mailbox, cursor, record);
+    await recheckSentMessage(lease, mailbox, s.lastReceiptCheck, record);
     if (complete) evidence?.record("verified");
     return complete && !s.cursor;
   } catch (error) {
     save(lease, { ...read(), pollError: true });
     throw error;
   }
+}
+
+async function recheckSentMessage(lease: SalesLease, mailbox: Mailbox, after: string | undefined, record: (message: BusinessInbound) => void) {
+  const sent = readSales(db => db.prepare<[string, string], { id: string; providerId: string; threadId: string }>(`
+    SELECT id,providerId,threadId FROM sales_messages
+    WHERE account=? AND state='sent' AND providerId IS NOT NULL
+    ORDER BY id<=?, id LIMIT 1`).get(mailbox.email, after ?? ""));
+  if (!sent) return;
+  save(lease, { ...read(), lastReceiptCheck: sent.id });
+  const full = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: sent.providerId }));
+  if (full.message_id !== sent.providerId || full.thread_id !== sent.threadId || !Array.isArray(full.labels) || !full.labels.includes("sent")) {
+    throw new Error("Cannot verify the original business message.");
+  }
+  const message = inbound(full, mailbox);
+  if (message) record(message);
 }
 
 async function pollBusinessMail(lease: SalesLease, mailbox: Mailbox, cursor: NonNullable<Settings["cursor"]>, record: (message: BusinessInbound) => void) {
@@ -982,7 +1001,7 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const id = text(candidate.message_id);
   const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }, "reconcile"));
   if (item.message_id !== id || candidate.thread_id !== undefined && candidate.thread_id !== item.thread_id ||
-      !matchesReceipt(item, mailbox, input, "message")) return null;
+      !matchesReceipt(item, mailbox, input) || !matchesReceipt({ ...item, ...candidate }, mailbox, input)) return null;
   const receipt = { id, threadId: text(item.thread_id) };
   evidence?.record("verified", "Mail request");
   const pending = read().pending;

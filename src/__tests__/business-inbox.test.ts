@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { salesService } from "../dashboard/sales-service.js";
+import { chromium, webkit } from "playwright";
+import { createDashboardServer } from "../dashboard/server.js";
+import { salesDecisions, salesService } from "../dashboard/sales-service.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { salesLeads } from "../sales.js";
 import { tools } from "./fixtures/business-tools.js";
@@ -20,6 +22,8 @@ const received: (typeof enquiry)[] = [];
 let thread: (typeof enquiry)[];
 const sent: Record<string, unknown>[] = [];
 let receipt: Record<string, unknown> | undefined;
+let receiptSummary: Record<string, unknown> | undefined;
+let receiptReadCharge = "0";
 const check = () => salesService({ action: "check-replies" });
 
 beforeEach(() => {
@@ -32,6 +36,7 @@ beforeEach(() => {
     pending: null, mailbox: { id: `${email}.fixture`, email, expiresAt: Date.now() + 86400000 },
     mailboxName: name, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 60_000).toISOString(),
   }));
+  enquiry.timestamp = new Date(Date.now() - 500).toISOString();
   received.push(enquiry);
   thread = received;
   vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
@@ -46,14 +51,19 @@ beforeEach(() => {
     const { name, arguments: args } = request.params;
     expect(args.inbox_id).toBe(`${email}.fixture`);
     const result = (data: unknown) => respond({ content: [{ type: "text", text: JSON.stringify({ successful: true,
-      data, instant_charge: { currency: "USD", amount: "0" } }) }] });
-    if (name === "AGENT_MAIL_LIST_MESSAGES") return result({
-      messages: args.labels.includes("sent") ? sent : received.filter(item => args.labels.every((label: string) => item.labels.includes(label))),
-    });
+      data, instant_charge: { currency: "USD", amount: name === "AGENT_MAIL_GET_MESSAGE" &&
+        args.message_id === "receipt" ? receiptReadCharge : "0" } }) }] });
+    if (name === "AGENT_MAIL_LIST_MESSAGES") {
+      const matches = [...received, ...sent].filter(item =>
+        (!args.after || String(item.timestamp) > args.after) && (!args.before || String(item.timestamp) <= args.before) &&
+        args.labels.every((label: string) => Array.isArray(item.labels) && item.labels.includes(label)));
+      const messages = matches.map(item => args.labels.includes("sent") ? { ...item, ...receiptSummary } : item);
+      return result({ messages: messages.slice(0, args.limit) });
+    }
     if (name === "AGENT_MAIL_GET_MESSAGE") return result([...received, ...sent].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: thread.filter(item => item.thread_id === args.thread_id) });
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
-      sent.push({ message_id: "receipt", thread_id: "original", labels: ["sent", ...args.labels],
+      sent.push({ message_id: "receipt", thread_id: "original", labels: ["sent", ...args.labels], timestamp: new Date().toISOString(),
         from: email, to: [args.to], subject: "Re: Supplier audit", text: args.text });
       if (receipt) return result({ ...sent[0], ...receipt });
       throw new Error("Timeout after acceptance");
@@ -63,8 +73,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   sent.length = received.length = 0;
   receipt = undefined;
+  receiptSummary = undefined;
+  receiptReadCharge = "0";
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
@@ -89,10 +102,40 @@ async function draft() {
   return salesLeads()[0].messages[0];
 }
 
+it("accepts quoted commas in a single mailbox but not a second sender", async () => {
+  received[0] = { ...enquiry, from: `"Buyer, Alex" <${buyer}>`, to: [`"Office, Sales" <${email}>`] };
+  const { id } = await draft();
+  const send = () => salesService({ action: "send", id, approved: true });
+  thread = [{ ...enquiry, from: `stranger@example.org, "Buyer, Alex" <${buyer}>` }];
+  await expect(send()).rejects.toThrow();
+  expect(sent).toHaveLength(0);
+  thread = received;
+  receipt = { from: `"Office, Sales" <${email}>`, to: [`"Buyer, Alex" <${buyer}>`] };
+  await expect(send()).resolves.toMatchObject({ id: "receipt" });
+  expect(sent).toHaveLength(1);
+});
+
+it("does not attribute a stranger's complaint, bounce or forged failure subject to the thread owner", async () => {
+  const { id } = await draft();
+  const stranger = { ...enquiry, from: "another@example.net" };
+  received.push({ ...stranger, message_id: "complaint", labels: ["received", "complained"] },
+    { ...stranger, message_id: "bounce", labels: ["received", "bounced"] },
+    { ...stranger, message_id: "spoof", subject: "Undeliverable: Supplier audit" });
+  await check();
+  await check();
+  expect(salesLeads()).toMatchObject([{ stage: "qualified", notices: [], replies: [] }]);
+  receipt = {};
+  await expect(salesService({ action: "send", id, approved: true })).resolves.toMatchObject({ id: "receipt" });
+  received.splice(1, 3, { ...enquiry, message_id: "real", labels: ["received", "complained"], timestamp: new Date().toISOString() });
+  await check();
+  await check();
+  expect(salesLeads()).toMatchObject([{ stage: "declined", notices: [{ id: "real", kind: "complaint" }] }]);
+});
+
 it("records service mail and bounces once without turning either into a buyer reply", async () => {
   const { id } = await draft();
   received.push({ ...enquiry, message_id: "vacation", subject: "Automatic reply: Supplier audit", extracted_text: "Out of office" },
-    { ...enquiry, message_id: "failure", labels: ["received", "bounced"], from: "mailer-daemon@example.net" },
+    { ...enquiry, message_id: "failure", labels: ["received", "bounced"] },
     { ...enquiry, message_id: "unknown", thread_id: "unknown", from: "no-reply@example.org" });
   await check();
   await check();
@@ -104,7 +147,40 @@ it("records service mail and bounces once without turning either into a buyer re
   }] });
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/bounce/);
   expect(sent).toEqual([]);
+  expect(salesDecisions().pending).toContainEqual(expect.objectContaining({
+    id: salesLeads()[0].id, reason: "Review bounced email",
+  }));
 });
+
+it("shows the original mailbox instead of offering approval for a blocked draft", async () => {
+  await draft();
+  received.push({ ...enquiry, message_id: "failure", labels: ["received", "bounced"], timestamp: new Date().toISOString() });
+  await check();
+  const server = createDashboardServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected local listener.");
+    const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+    try {
+      for (const [width, theme] of [[390, "light"], [1440, "dark"]] as const) {
+        const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
+        await page.addInitScript(theme => localStorage.setItem("archipelago.theme", theme), theme);
+        await page.goto(`http://127.0.0.1:${address.port}/work?view=sales`);
+        const next = page.locator(".sales-next h3");
+        await next.waitFor();
+        expect(await next.innerText()).toBe("Review bounced email");
+        await page.getByRole("button", { name: "Open prospect" }).press("Enter");
+        const panel = page.locator(".sales-lead[open]");
+        expect(await panel.innerText()).toContain(`Check the original mailbox at ${email}`);
+        expect(await panel.getByText(/I approve this exact message/).count()).toBe(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await page.close();
+      }
+    } finally { await browser.close(); }
+  } finally { server.close(); }
+  expect(sent).toHaveLength(0);
+}, 60_000);
 
 it("keeps the send uncertain across restart until one exact receipt from the original thread", async () => {
   const { id } = await draft();
@@ -119,6 +195,9 @@ it("keeps the send uncertain across restart until one exact receipt from the ori
   expect(JSON.parse(reopened)).toMatchObject([{ id, state: "unconfirmed", threadId: "original", account: email }]);
   await expect(send()).rejects.toThrow();
   const original = sent[0];
+  receiptSummary = { labels: ["sent", `${id}@archipelago.local`, "bounced"] };
+  await expect(reconcile()).rejects.toThrow();
+  receiptSummary = undefined;
   for (const changed of [{ thread_id: "other" }, { from: "elsewhere@example.org" }, { cc: ["other@example.net"] },
     { inbox_id: "other" }, { text: "different" }]) {
     sent[0] = { ...original, ...changed };
@@ -162,6 +241,36 @@ it("honours a buyer withdrawal beyond the stored preview even on another thread"
   expect(salesLeads()[0].stage).toBe("declined");
 });
 
+it("retains an unexpected lifecycle read charge without dispatching another send", async () => {
+  const { id } = await draft();
+  receipt = {};
+  await salesService({ action: "send", id, approved: true });
+  receiptReadCharge = "0.005";
+  await expect(check()).rejects.toThrow();
+  await expect(check()).rejects.toThrow();
+  expect(await salesService()).toMatchObject({ business: { reservedMills: 2007,
+    pending: { operation: "Unexpected charge for inbox read", mills: 5 } } });
+  expect(sent).toHaveLength(1);
+});
+
+it.each(["bounced", "complained"])("rechecks a %s label added after the mailbox cursor passed the send", async label => {
+  const { id } = await draft();
+  receipt = {};
+  await salesService({ action: "send", id, approved: true });
+  vi.setSystemTime(Date.now() + 60_000);
+  await check();
+  expect(salesLeads()[0].notices).toEqual([]);
+  sent[0].labels = ["sent", `${id}@archipelago.local`, label];
+  await check();
+  await check();
+  expect(salesLeads()[0]).toMatchObject({ stage: label === "complained" ? "declined" : "qualified",
+    notices: [{ id: "receipt", kind: label === "complained" ? "complaint" : "bounce" }] });
+  if (label === "bounced") expect(salesDecisions().pending).toContainEqual(expect.objectContaining({
+    id: salesLeads()[0].id, reason: "Review bounced email",
+  }));
+  expect(sent).toHaveLength(1);
+});
+
 it("matches a provider complaint to the actual sent receipt, not another thread participant", async () => {
   const { id } = await draft();
   await expect(salesService({ action: "send", id, approved: true })).rejects.toThrow(/unconfirmed/);
@@ -170,12 +279,26 @@ it("matches a provider complaint to the actual sent receipt, not another thread 
   received.push(complaint);
   await check();
   expect(salesLeads()[0].stage).toBe("qualified");
-  received[1] = { ...complaint, message_id: "receipt" };
+  sent[0].labels = ["sent", `${id}@archipelago.local`, "complained"];
   await check();
   await check();
   expect(salesLeads()[0]).toMatchObject({ stage: "declined", notices: [{ id: "receipt", kind: "complaint" }] });
   expect(sent).toHaveLength(1);
 });
+
+it.each([{ from: undefined }, { to: undefined }, { text: undefined }, { subject: undefined },
+  { labels: ["received"] }, { labels: ["sent", "another@archipelago.local"] }])(
+  "holds an incomplete or conflicting send receipt until exact recovery: %j", async change => {
+    const { id } = await draft();
+    receipt = change;
+    const send = () => salesService({ action: "send", id, approved: true });
+    await expect(send()).rejects.toThrow(/unconfirmed/);
+    await expect(send()).rejects.toThrow();
+    expect(await salesService()).toMatchObject({ business: { reservedMills: 2002, pending: { mills: 2 } } });
+    expect(salesLeads()[0].messages).toMatchObject([{ state: "unconfirmed" }]);
+    await expect(salesService({ action: "check-sent", id })).resolves.toMatchObject({ id: "receipt" });
+    expect(sent).toHaveLength(1);
+  });
 
 it("does not mark a mismatched or bounced provider receipt as delivered", async () => {
   const { id } = await draft();

@@ -1,5 +1,5 @@
 import { aud, el, get, link, localTime, primary, supplierUploads } from "./workspace-ui.js";
-import { action as button, allocation, card, disclosure, field as inputField, grow, meta, metric, row as inline, status } from "./workspace-library.js";
+import { action as button, allocation, card, disclosure, field as inputField, grow, meta, metric, notice, row as inline, status } from "./workspace-library.js";
 import { braveConnectionPanel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
 const $ = id => document.getElementById(id);
@@ -323,9 +323,15 @@ function demandPanel(state) {
   return panel;
 }
 
+function bouncedEmail(lead) {
+  return lead.notices.findLast(item => item.kind === "bounce");
+}
+
 function stage(lead, order) {
+  if (lead.notices.some(item => item.kind === "complaint")) return "Complaint · contact stopped";
   if (lead.stage === "declined") return "Closed";
   if (lead.messages.some(message => ["sending", "unconfirmed"].includes(message.state))) return "Send outcome unconfirmed";
+  if (bouncedEmail(lead)) return "Email bounced";
   if (permissionExpired(lead)) return "Permission expired";
   if (lead.stage === "invoiced" && order?.state === "reversed") return "Payment reversed";
   if (lead.messages.some(message => message.state === "draft")) return "Draft to review";
@@ -351,6 +357,7 @@ function leadAttention(lead, order) {
   if (lead.messages.some(message => ["sending", "unconfirmed"].includes(message.state))) {
     return [0, "Check unconfirmed email", "Check the original mailbox. Don’t resend this message."];
   }
+  if (bouncedEmail(lead)) return [1, "Review bounced email", "Check the delivery failure in the original mailbox. Further email is blocked."];
   if (permissionExpired(lead)) return [1, "Renew recipient permission", "Record current permission before further outreach."];
   if (order?.state === "reversed") return [1, "Review reversed payment", "Check the invoice before releasing any report."];
   if (lead.messages.some(message => message.state === "draft")) return [2, "Review email draft", "Check the exact message and recipient. Sending requires your approval."];
@@ -573,7 +580,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
   const attention = leadAttention(lead, order);
+  const bounce = bouncedEmail(lead);
   const body = el("div", "ws-stack-small sales-lead-body",
+    bounce ? notice("Email bounced", `Check the original mailbox at ${bounce.account} for the delivery failure. Further email is blocked.`, "attention") : null,
     el("p", "", lead.evidence),
     lead.enquiry ? el("div", "sales-message ws-stack-small",
       el("strong", "", lead.enquiry.subject), el("p", "ws-meta", `From ${lead.enquiry.from}`),
@@ -602,7 +611,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   if (page.summary.total > 1) body.append(organizationLink(lead, page));
   const last = lead.messages.at(-1);
   const revised = last?.id === lead.consentAfter && lead.replies.some(reply => reply.receivedAt >= last.sentAt && reply.id !== last.replyId);
-  if (lead.stage === "qualified" && !expiredPermission && (!last || revised)) {
+  if (!bounce && lead.stage === "qualified" && !expiredPermission && (!last || revised)) {
     body.append(el("p", "ws-meta", "Chief of Staff can draft an offer automatically. You can also use the standard offer."),
       action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
       action("Prepare AUD price list offer", { action: "draft", id: lead.id, currency: "AUD" }));
@@ -615,6 +624,10 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     const correction = message.id.startsWith("correction-");
     const messageOrder = orders.get(message.orderId);
     if (message.orderId) item.prepend(el("p", "ws-meta", `Order ${message.orderId}`));
+    if (bounce && message.state === "draft") {
+      item.append(status("Sending blocked", "attention"));
+      return item;
+    }
     if (cardCheckoutEnabled && message.state === "draft" && message.id.startsWith("invoice-") && messageOrder?.state === "awaiting_payment") {
       item.append(form(messageOrder.cardReference ? "Check linked card payment" : "Use card checkout", [
         field("I approve live card checkout for this exact invoice.", "approved", { type: "checkbox" }),

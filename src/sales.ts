@@ -67,14 +67,17 @@ export function salesAttention(limit = 20) {
     SELECT l.id, l.organization, CASE
       WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND m.state IN ('sending','unconfirmed'))
         THEN 'Check unconfirmed email'
+      WHEN bounce.leadId IS NOT NULL THEN 'Review bounced email'
       WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND m.state='draft'
         AND (l.stage='qualified' OR m.orderId IS NOT NULL OR m.repeatOffer IS NOT NULL))
         THEN 'Review email draft'
       ELSE 'Qualify public prospect' END AS reason
-    FROM sales_leads l WHERE l.stage <> 'declined' AND (l.stage='found' OR EXISTS(
+    FROM sales_leads l
+    LEFT JOIN (SELECT DISTINCT leadId FROM sales_mail_notices WHERE kind='bounce') bounce ON bounce.leadId=l.id
+    WHERE l.stage <> 'declined' AND (bounce.leadId IS NOT NULL OR l.stage='found' OR EXISTS(
       SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND m.state IN ('draft','sending','unconfirmed')
       AND (l.stage='qualified' OR m.orderId IS NOT NULL OR m.repeatOffer IS NOT NULL)))
-    ORDER BY CASE WHEN l.stage='found' THEN 1 ELSE 0 END, l.discoveredAt DESC LIMIT ?`).all(limit));
+    ORDER BY CASE WHEN bounce.leadId IS NOT NULL THEN -1 WHEN l.stage='found' THEN 1 ELSE 0 END, l.discoveredAt DESC LIMIT ?`).all(limit));
 }
 
 export function addSalesLead(input: { organization: unknown; sourceUrl: unknown; evidence: unknown; buyerRequest?: boolean }) {
@@ -514,10 +517,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     const optOut = message.withdrawal || withdrawn(message.text) || withdrawn(message.subject);
     if (removedMessage(db, message, optOut ? null : threadHash(account, message.threadId))) return null;
     if (message.notice) {
-      if (message.failedRecipient && !db.prepare(`SELECT 1 FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
-        WHERE m.account=? AND m.threadId=? AND m.providerId=? AND l.email=? AND m.state='sent'`)
-        .get(account, message.threadId, message.id, message.failedRecipient)) return null;
-      recordNotice(db, { ...message, account, kind: message.notice });
+      recordNotice(db, { ...message, from: email, account, kind: message.notice });
       if (optOut) suppressContact(db, email, message.receivedAt);
       return null;
     }
@@ -625,7 +625,7 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId"> & 
     const optOut = withdrawn(reply.text) || withdrawn(reply.subject ?? "");
     const from = salesEmail(reply.from);
     if (gmail && reply.notice && !(optOut && commercialMailAddressKey(from) === commercialMailAddressKey(lead.email))) {
-      recordNotice(db, { ...reply, ...gmail, kind: reply.notice });
+      recordNotice(db, { ...reply, ...gmail, from, kind: reply.notice });
       return false;
     }
     if (from !== lead.email && (!optOut || commercialMailAddressKey(from) !== commercialMailAddressKey(lead.email))) return false;

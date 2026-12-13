@@ -3,18 +3,29 @@ import { commercialMailAddressKey } from "./sales-retention.js";
 import { salesDate, withSales, type MailNotice } from "./sales-store.js";
 
 export function mailNotice(from: string, subject: string, automatic: boolean): MailNotice["kind"] | undefined {
-  if (/^(mailer-daemon|postmaster)@/i.test(from) || /^(?:delivery status notification \(failure\)|undeliverable:|mail delivery failed)/i.test(subject)) return "bounce";
-  if (automatic || /^(?:no-?reply|do-?not-?reply)@/i.test(from) ||
+  if (/^(mailer-daemon|postmaster)@/i.test(from)) return "bounce";
+  if (automatic || /^(?:no-?reply|do-?not-?reply)@/i.test(from) || /^(?:undeliverable:|mail delivery failed)/i.test(subject) ||
       /^(?:automatic reply|auto[- ]?reply|out of (?:the )?office|delivery status notification)\b/i.test(subject)) return "service";
 }
 
-export function recordNotice(db: Database.Database, notice: MailNotice) {
+export function recordNotice(db: Database.Database, notice: MailNotice & { from: string; failedRecipient?: string }) {
   const owners = db.prepare<[MailNotice], { leadId: string; email: string }>(`
     SELECT leadId,"from" AS email FROM sales_inbound WHERE account=@account AND threadId=@threadId
     UNION SELECT m.leadId,l.email FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
       WHERE m.account=@account AND m.threadId=@threadId AND m.state='sent'`).all(notice);
   if (owners.length !== 1) return;
   const [owner] = owners;
+  if (notice.failedRecipient) {
+    if (notice.from !== notice.account || notice.failedRecipient !== owner.email ||
+        !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
+          AND providerId=@id AND leadId=@leadId AND state='sent'`).get({ ...notice, leadId: owner.leadId })) return;
+  } else if (notice.from !== owner.email) {
+    const localDaemon = /^(mailer-daemon|postmaster)@/.test(notice.from) &&
+      notice.from.split("@")[1] === notice.account.split("@")[1];
+    if (notice.kind !== "bounce" || !localDaemon ||
+        !db.prepare(`SELECT 1 FROM sales_messages WHERE account=@account AND threadId=@threadId
+          AND leadId=@leadId AND state='sent' AND sentAt<=@receivedAt`).get({ ...notice, leadId: owner.leadId })) return;
+  }
   const inserted = db.prepare(`INSERT OR IGNORE INTO sales_mail_notices VALUES (@id,@account,@threadId,@leadId,@receivedAt,@kind)`)
     .run({ ...notice, leadId: owner.leadId });
   if (inserted.changes && notice.kind === "complaint") suppressContact(db, owner.email, notice.receivedAt);
