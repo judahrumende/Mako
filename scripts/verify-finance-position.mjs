@@ -57,17 +57,26 @@ for (const engine of [chromium, webkit]) {
     try {
       db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,reserved_cost_nanos,cost_nanos,billing_account)
         VALUES ('attempt',?,'agent_turn','openai','fixture','actual',20000,7500,?)`).run(new Date().toISOString(), "a".repeat(64));
+      db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,provider,model,status,reserved_cost_nanos,cost_nanos)
+        VALUES ('overrun',?,'agent_turn','openrouter','fixture','actual',8000000,10000000)`).run(new Date().toISOString());
     } finally { db.close(); }
     privateWrite("business-sales.json", JSON.stringify({ ...tools, unmatchedReservations: [{
       reference: crypto.randomUUID(), category: "research", reservedMills: 8, started: Date.parse("2026-04-03T02:01:00.456Z"),
     }] }));
     await page.setViewportSize({ width: 320, height: 800 });
     await page.goto(`${origin}/finance?tab=overview#provider-expenses`);
-    for (const [label, amount, credit] of [["Review OpenAI API", "0.01", "0.002"], ["Match research", "0.008", "0.001"]]) {
+    for (const [label, amount, credit] of [["Review OpenAI API", "0.01", "0.002"], ["Review OpenRouter", "0.01", "0"],
+      ["Match research", "0.008", "0.001"]]) {
       await page.getByText(label, { exact: false }).first().press("Enter");
       const form = page.locator("form:visible").filter({ hasText: "Statement line ID" });
       await form.getByLabel("Statement line ID").fill(`fixture-${label}`);
-      await form.getByLabel("Gross charge (USD)").fill(amount);
+      if (label === "Review OpenRouter") {
+        const gross = form.getByLabel("Gross charge (USD)");
+        await page.getByText(/Reported USD 0\.01 exceeds the reservation/).waitFor();
+        assert.equal(await gross.inputValue(), "0.010000000");
+        assert.notEqual(await gross.getAttribute("readonly"), null);
+      }
+      if (label !== "Review OpenRouter") await form.getByLabel("Gross charge (USD)").fill(amount);
       await form.getByLabel("Credit (USD)").fill(credit);
       await form.getByRole("checkbox").check();
       if (label === "Match research") {

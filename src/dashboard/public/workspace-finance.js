@@ -123,6 +123,12 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
     return values.length ? amount(label, values.reduce((sum, value) => sum + value, 0) / 1e9) : null;
   };
   const providerNames = { openai: "OpenAI API", openrouter: "OpenRouter", chatgpt: "ChatGPT" };
+  const modelDetail = model => {
+    if (model.reportedNanos !== undefined) {
+      return `${model.startedAt} · Reported USD ${usd.format(model.reportedNanos / 1e9)} exceeds the reservation. Match the exact charge to resume paid model work.`;
+    }
+    return `${model.startedAt} · ${model.estimatedNanos === null ? "No estimate" : `Estimated USD ${usd.format(model.estimatedNanos / 1e9)}`}`;
+  };
   const panel = disclosure("Provider expenses",
     unmatched ? state(`${unmatched} unmatched ${unmatched === 1 ? "charge" : "charges"}`, "attention") : null,
     tools.pending ? state("A tool operation needs review.", "attention") : null,
@@ -139,7 +145,7 @@ function providerExpenses({ models, tools, unmatched, audCents }) {
     ...models.filter(model => model.actualNanos === null).map(model => costReview(
       `Review ${providerNames[model.provider] ?? model.provider} · ${model.agent} · ${model.attemptId.slice(0, 8)}`,
       `/api/agents/${encodeURIComponent(model.agent)}/reconcile`, { attemptId: model.attemptId },
-      { decimals: 9, detail: `${model.startedAt} · ${model.estimatedNanos === null ? "No estimate" : `Estimated USD ${usd.format(model.estimatedNanos / 1e9)}`}` })),
+      { decimals: 9, reported: model.reportedNanos, detail: modelDetail(model) })),
     ...models.filter(model => model.creditable).map(model => costReview(
       `Credit OpenRouter · ${model.agent} · ${model.attemptId.slice(0, 8)}`,
       `/api/agents/${encodeURIComponent(model.agent)}/reconcile`, { attemptId: model.attemptId },
