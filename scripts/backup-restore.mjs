@@ -90,7 +90,7 @@ async function fleetManifest(root, entries) {
     }
     files.push({ ...entry, sha256: await sha256(path.join(root, entry.path)) });
   }
-  return { version: 1, entries: files };
+  return { version: 2, entries: files };
 }
 
 const requiredTables = {
@@ -213,6 +213,9 @@ async function copyFleet(command, source, target, evidence) {
   const entries = fleetEntries(root);
   if (!entries.some(entry => entry.kind === "sqlite")) throw new Error("Source has no Archipelago fleet state.");
   const restoring = command === "restore-fleet";
+  const { tsImport } = await import("tsx/esm/api");
+  const business = await tsImport("../src/integrations/business-sales.ts", import.meta.url);
+  const costs = { path: business.businessCostsFile, kind: "file" };
   let expectedManifest;
   if (restoring) {
     const file = path.join(root, manifestName);
@@ -241,7 +244,8 @@ async function copyFleet(command, source, target, evidence) {
         fs.chmodSync(output, 0o600);
       }
     }
-    const manifest = await fleetManifest(temporary, entries);
+    fs.writeFileSync(path.join(temporary, costs.path), JSON.stringify(business.backupBusinessCosts(root)), { mode: 0o600 });
+    const manifest = await fleetManifest(temporary, [...entries, costs]);
     if (restoring && !isDeepStrictEqual(expectedManifest, manifest)) throw new Error("Fleet backup does not match its manifest.");
     await verifyFleetDatabases(temporary, entries, restoring);
     if (restoring) {

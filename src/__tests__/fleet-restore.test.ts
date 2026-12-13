@@ -8,6 +8,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initializeAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { orderOperations } from "../order-operations.js";
+import { privateWrite } from "../private-storage.js";
+import { businessSalesStatus, searchBusiness } from "../integrations/business-sales.js";
+import { withSalesLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { work } from "../agent/worker.js";
 import { supervise } from "../supervisor.js";
@@ -27,6 +30,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -48,6 +52,66 @@ function refreshManifest() {
   }
   writeFileSync(file, JSON.stringify(manifest));
 }
+
+it("rejects missing or invalid Business tools evidence even with a refreshed digest", () => {
+  snapshot();
+  const file = join(backup, "business-costs.json");
+  const evidence = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...evidence, reservedMills: -1, market: "private-canary" }));
+  refreshManifest();
+  expect(restore).toThrow(/invalid Business tools costs/i);
+  expect(existsSync(restored)).toBe(false);
+  rmSync(file);
+  expect(restore).toThrow(/missing Business tools costs/i);
+  expect(existsSync(restored)).toBe(false);
+});
+
+it("never treats unreadable private costs as an unused allowance", () => {
+  privateWrite("business-sales.json", "private-canary");
+  expect(snapshot).toThrow(/invalid private Business tools costs/i);
+  expect(existsSync(backup)).toBe(false);
+});
+
+it("retains Business tools holds without connection data or dispatch after restart", async () => {
+  privateWrite("business-sales.json", JSON.stringify({
+    market: "private-market", enabled: true, allowanceMills: 5000, reservedMills: 2010,
+    confirmedByMonth: { "2026-11": 2000 }, reportedMills: 2000, unreportedCalls: 1,
+    pending: { kind: "search", mills: 8, query: "private-query" },
+    pendingCost: { started: 1000, confirmedMills: null, logId: "private-operation" },
+    inboxBills: [{ sessionId: "private-session", logId: "private-log", started: 101, finished: 102,
+      reserved: 0, actual: null, recovered: false }],
+    mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date().toISOString(),
+  }));
+  const december = Date.UTC(2026, 11, 2);
+  const { outstandingInboxCharges } = businessSalesStatus(december);
+  snapshot();
+  restore();
+  vi.stubEnv("ARCHIPELAGO_HOME", restored);
+  const held = { connected: false, enabled: false, allowanceMills: 0, reservedMills: 2010,
+    reportedMills: 2000, monthlyMills: 10, undatedMills: 10, unreportedCalls: 1,
+    unreportedReadCalls: 1, pending: { operation: "Search", mills: 8 }, outstandingInboxCharges };
+  expect(businessSalesStatus(december)).toMatchObject(held);
+  expect(businessSalesStatus(Date.UTC(2026, 10, 15)).monthlyMills).toBe(2010);
+  for (const copy of [backup, restored]) {
+    expect(existsSync(join(copy, "business-sales.json"))).toBe(false);
+    expect(readFileSync(join(copy, "business-costs.json"), "utf8")).not.toMatch(/private-/);
+  }
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(withSalesLock(restored, lease => searchBusiness(lease, "fixture"))).rejects.toThrow(/dispatch disabled/i);
+  expect(fetch).not.toHaveBeenCalled();
+  const status = run("--import", "tsx", "--input-type=module", "-e",
+    `import {businessSalesStatus} from './src/integrations/business-sales.ts'; console.log(JSON.stringify(businessSalesStatus(${december})))`);
+  expect(JSON.parse(status)).toMatchObject(held);
+  expect(() => cli("fleet-resume")).toThrow(/dispatch disabled/i);
+  const file = join(restored, "business-costs.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace('"reservedMills":2010', '"reservedMills":2009'));
+  expect(() => businessSalesStatus()).toThrow(/invalid Business tools costs/i);
+  writeFileSync(join(restored, "business-costs.json"), "{}");
+  expect(() => businessSalesStatus()).toThrow(/invalid Business tools costs/i);
+  rmSync(join(restored, "business-costs.json"));
+  expect(() => businessSalesStatus()).toThrow(/missing Business tools costs/i);
+});
 
 async function issueOrders() {
   await initializeAgent("beta", "Review the fixture.");
