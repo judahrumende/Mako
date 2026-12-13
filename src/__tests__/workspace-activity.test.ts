@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent, saveAgentProfile, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
-import { workspaceActivity, workspaceJobPreviews } from "../jobs/workspace-reads.js";
+import { workspaceActivity, workspaceJob, workspaceJobPreviews } from "../jobs/workspace-reads.js";
 import { chiefOverview } from "../dashboard/chief-service.js";
 import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { recordChiefActivity } from "../state/chief-activity.js";
@@ -13,6 +13,35 @@ import { pauseFleet } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { dispatchQueue } from "../supervisor.js";
+
+it("matches Job detail as the clock catches up to a pending attempt before a later event", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-clock-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  try {
+    const directory = await initializeAgent("alpha", "Prepare drafts.");
+    const db = createDatabase(stateFile(directory));
+    try {
+      const jobs = new JobStore(db.raw);
+      const id = jobs.enqueue("Draft", started);
+      expect(jobs.claim(started, started + 60_000)).toBeDefined();
+      db.raw.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,provider,model,status)
+        VALUES('request',?,?,'reply','openai','fixture','pending')`).run(new Date(started + 100).toISOString(), id);
+      clock.mockReturnValue(started + 200);
+      recordChiefActivity(db.raw, id, "writing");
+      clock.mockReturnValue(started + 50);
+      expect(workspaceActivity().active[0]).toMatchObject({ id, activity: "Claim acquired", lastEventAt: started + 200 });
+      clock.mockReturnValue(started + 100);
+      expect(workspaceJob("alpha", id)).toMatchObject({ activity: "Waiting for response" });
+      expect(workspaceActivity().active[0]).toMatchObject({ id, activity: "Waiting for response" });
+    } finally { db.close(); }
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("keeps mixed fleet totals current through writes, lease expiry, lost profiles and recovery", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-refresh-"));
