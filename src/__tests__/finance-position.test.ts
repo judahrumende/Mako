@@ -92,23 +92,29 @@ it("requires current converted provider costs and never adds the same expense tw
   try { reconcileUsage(db, "charge", 1_000_000_000); } finally { db.close(); }
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, cashExpensesCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   withFinanceDatabase(db => {
     const accounting = growthAccounting(db);
     accounting.reserveWorker("job", "worker", "AP1", 150);
     accounting.recordWorkerCost("worker", 150, "Worker expense unrelated to Chief usage");
   });
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect(await position()).toMatchObject({ status: "review", availableCents: null });
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
   await createConfiguredAgent({ id: "worker", name: "Worker", instructions: "Review.", openRouterKey: "fixture" });
   recordCharge("worker", 1_000_000_000);
   growthService({ ...review, usdRateCents: 150, cashExpensesCents: 150 });
+  expect(growthSnapshot()).toMatchObject({ reconciled: true, availableCents: 8700 });
   expect(await position()).toMatchObject({ status: "ready", availableCents: 8700, expensesCents: 300 });
   const file = stateFile(agentDirectory(agent));
   fs.renameSync(file, `${file}.unavailable`);
+  expect(() => growthService(review)).toThrow(/unavailable provider cost/);
+  expect(growthSnapshot()).toMatchObject({ reconciled: false, availableCents: 0 });
   expect((await fetch(url)).status).toBe(503);
   expect(fs.existsSync(file)).toBe(false);
 });
