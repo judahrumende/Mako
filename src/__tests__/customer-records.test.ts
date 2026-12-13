@@ -71,7 +71,12 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   const revised = defaultSalesDraft(lead.id, "AUD");
   claimSalesMail(revised.id, "sales@example.net", true);
   finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
-  recordSalesReply(lead.id, { id: "new", from: email, receivedAt: Date.now(), text: "Accept AUD files and the revised terms." });
+  for (const text of ["I accept", `I accept quote ${draft.id}`]) {
+    recordSalesReply(lead.id, { id: text, from: email, receivedAt: Date.now(), text });
+    await expect(salesService({ ...invoice, replyId: text, currency: "AUD" })).rejects.toThrow(/quote/);
+  }
+  expect(await orderOperations("chief-of-staff").list()).toEqual([]);
+  recordSalesReply(lead.id, { id: "new", from: email, receivedAt: Date.now(), text: `I accept quote ${revised.id}` });
   await expect(salesService({ ...invoice, replyId: "new" })).rejects.toThrow(/quote/);
   await expect(salesService({ ...invoice, replyId: "new", currency: "AUD" })).resolves.toMatchObject({ state: "awaiting_payment" });
 });
