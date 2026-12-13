@@ -13,6 +13,7 @@ export type CardAdjustment = {
   statementId: string; reference: string; refundCents: number; feeCents: number;
   receivedAt: number; evidence: string; batchReference: string | null;
 };
+export type CardRefundEntry = { reference: string; signedCents: number; verified: boolean };
 
 export function cardSettlementReads(db: Database.Database, sql = (query: string) => query) {
   return {
@@ -23,6 +24,18 @@ export function cardSettlementReads(db: Database.Database, sql = (query: string)
       WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
         OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
         OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`)).all(agent, now - merchantVerificationMaxAge),
+    refundEntries: (agent: string, now: number) => db.prepare<[number, number, string], CardRefundEntry>(sql(`
+      SELECT a.reference,-a.refundCents AS signedCents,
+        CASE WHEN c.verifiedAt>=? AND c.verifiedAt<=? AND
+          (a.batchReference IS NULL OR EXISTS(SELECT 1 FROM bank_receipts b
+            WHERE b.reference=a.batchReference AND NOT EXISTS(
+              SELECT 1 FROM bank_reversals v WHERE v.reference=b.reference)))
+          THEN 1 ELSE 0 END AS verified
+      FROM bank_card_adjustments a
+      JOIN bank_card_allocations c USING(reference)
+      JOIN bank_card_routes r USING(reference)
+      WHERE r.agent=? AND a.refundCents>0
+    `)).all(now - merchantVerificationMaxAge, now, agent),
   };
 }
 

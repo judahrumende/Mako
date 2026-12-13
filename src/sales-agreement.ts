@@ -75,6 +75,11 @@ function originalQuote(db: Database.Database, reply: Reply) {
     .get(reply.id, quote.id, evidence(quote, reply))) return quote;
 }
 
+export function replyAnchoredToQuote(db: Database.Database, replyId: string, quoteId: string) {
+  const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE id=?").get(replyId);
+  return Boolean(reply && originalQuote(db, reply)?.id === quoteId);
+}
+
 export function agreementForReply(db: Database.Database, reply: Reply, terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
   const quote = originalQuote(db, reply);
   const { text } = offeredAgreement(terms, currency, version);

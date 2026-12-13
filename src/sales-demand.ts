@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { replyAnchoredToQuote } from "./sales-agreement.js";
 
 export const demandChannels = ["introductions", "partners", "buyer-requests", "inbound"] as const;
 export type DemandChannel = typeof demandChannels[number];
@@ -100,7 +101,7 @@ export function demandReads(db: Database.Database) {
     const observationCounts = Object.fromEntries(db.prepare<[number], { kind: Observation["kind"]; count: number }>(
       "SELECT kind, COUNT(*) AS count FROM demand_observations WHERE experimentId=? GROUP BY kind").all(test.id)
       .map(row => [row.kind, row.count]));
-    const funnel = db.prepare<[number, number, number, number, number, number], {
+    const funnel = db.prepare<[number, number, number, number], {
       discoveredOrganizations: number; permissionedOrganizations: number; respondedOrganizations: number;
     }>(`
       WITH cohort AS (
@@ -114,12 +115,30 @@ export function demandReads(db: Database.Database) {
           WHERE d.experimentId=? AND d.kind IN ('research','buyer-request')) AS discoveredOrganizations,
         (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_messages m ON m.leadId=c.leadId
           JOIN sales_response_permissions p ON p.messageId=m.id
-          WHERE m.state='sent' AND m.sentAt BETWEEN ? AND ? AND p.requestedAt<=m.sentAt AND p.expiresAt>m.sentAt)
+          WHERE m.state='sent' AND m.kind='quote' AND m.orderId IS NULL AND p.purpose='quote'
+            AND m.sentAt BETWEEN ? AND ? AND p.requestedAt<=m.sentAt AND p.expiresAt>m.sentAt)
           AS permissionedOrganizations,
-        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_replies r ON r.leadId=c.leadId
-          WHERE r.receivedAt BETWEEN ? AND ?)
-          AS respondedOrganizations
-    `).get(test.id, test.id, test.startedAt, now, test.startedAt, now);
+        0 AS respondedOrganizations
+    `).get(test.id, test.id, test.startedAt, now);
+    const anchoredReplies = db.prepare<[number, number, number, number], { organizationId: string; replyId: string; quoteId: string }>(`
+      WITH cohort AS (
+        SELECT DISTINCT d.leadId, COALESCE(a.organizationId,d.leadId) AS organizationId
+        FROM demand_observations d LEFT JOIN demand_organizations a ON a.leadId=d.leadId
+        WHERE d.experimentId=? AND d.leadId IS NOT NULL
+      )
+      SELECT DISTINCT c.organizationId,r.id AS replyId,q.messageId AS quoteId FROM cohort c
+      JOIN sales_replies r ON r.leadId=c.leadId
+      JOIN sales_reply_quotes l ON l.replyId=r.id
+      JOIN demand_quotes q ON q.messageId=l.quoteId AND q.experimentId=?
+      JOIN sales_messages m ON m.id=q.messageId AND m.leadId=r.leadId
+      JOIN sales_response_permissions p ON p.messageId=m.id
+      WHERE m.kind='quote' AND m.orderId IS NULL AND m.state='sent' AND p.purpose='quote'
+        AND lower(p.recipient)=lower(r."from") AND p.sender=m.account AND m.sentAt<=r.receivedAt
+        AND r.receivedAt BETWEEN ? AND ?
+    `).all(test.id, test.id, test.startedAt, now);
+    const respondedOrganizations = new Set(anchoredReplies
+      .filter(reply => replyAnchoredToQuote(db, reply.replyId, reply.quoteId))
+      .map(reply => reply.organizationId)).size;
     const conversations = db.prepare<[number], { count: number }>(`
       SELECT COUNT(DISTINCT COALESCE(a.organizationId,o.leadId)) AS count FROM demand_observations o
       LEFT JOIN demand_organizations a ON a.leadId=o.leadId WHERE o.experimentId=? AND o.kind='conversation'`).get(test.id)?.count ?? 0;
@@ -130,7 +149,7 @@ export function demandReads(db: Database.Database) {
       : now >= test.startedAt + 14 * 86_400_000 ? "The 14-day discovery test ended."
       : minutes >= test.timeLimitMinutes ? "The approved acquisition time limit was reached." : null);
     return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes,
-      observations, observationCounts, funnel, blocker, conversations };
+      observations, observationCounts, funnel: { ...funnel, respondedOrganizations }, blocker, conversations };
   };
   const current = (now = Date.now()) => {
     const test = db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 1").get();

@@ -120,11 +120,19 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   const now = Date.now();
   const { budget, capital, sales, orders, pilots, paidPreorders, policyInput, source, costs, charges,
     costAllocations, costReferences, unallocatedCash, unallocatedLabor } = growthAuthorityFacts(db, finance, now);
-  const heldCardReferences = finance.orderReversals(chief, now);
   const bankReversedReferences = finance.reversed(chief);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
+  const heldCardReferences = finance.orderReversals(chief, now);
   const adjusted = new Map<string, number>();
   for (const debit of finance.cardAdjustmentHistory()) adjusted.set(debit.reference, (adjusted.get(debit.reference) ?? 0) + debit.refundCents);
+  const cardRefunds = new Map<string, { signedCents: number; verified: boolean }>();
+  for (const entry of finance.cardRefundEntries(chief, now)) {
+    const prior = cardRefunds.get(entry.reference);
+    cardRefunds.set(entry.reference, {
+      signedCents: (prior?.signedCents ?? 0) + entry.signedCents,
+      verified: prior ? prior.verified && entry.verified : entry.verified,
+    });
+  }
   const reconciled = capital.reconciled;
   const outcomes = salesCustomerReview();
   const latestOutcomes = new Map(outcomes.map(outcome => [outcome.orderId, outcome]));
@@ -207,9 +215,15 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       if (order.customerId) repeatCounts.set(order.customerId, (repeatCounts.get(order.customerId) ?? 0) + 1);
     }
     const experimentOrders = orders.filter(order => attribution.get(order.id) === test.id);
-    const refundOrders = experimentOrders.filter(order => heldCardReferences.has(order.invoiceId));
-    const refundAmounts = refundOrders.map(order => bankReversedReferences.has(order.invoiceId)
-      ? order.amountCents : adjusted.get(order.invoiceId) ?? null);
+    const refundOrders = experimentOrders.filter(order => bankReversedReferences.has(order.invoiceId) ||
+      Boolean(cardRefunds.get(order.invoiceId)?.verified && cardRefunds.get(order.invoiceId)!.signedCents < 0));
+    const refundAmounts = experimentOrders.flatMap(order => {
+      if (bankReversedReferences.has(order.invoiceId)) return [order.amountCents];
+      const refund = cardRefunds.get(order.invoiceId);
+      if (!refund) return [];
+      if (!refund.verified) return [null];
+      return refund.signedCents < 0 ? [-refund.signedCents] : [];
+    });
     const refundsCents = refundAmounts.some(amount => amount === null) ? null
       : refundAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
     const costsComplete = policyInput.economicCostsComplete === true;
