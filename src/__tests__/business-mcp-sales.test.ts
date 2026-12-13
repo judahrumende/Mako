@@ -387,6 +387,13 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await state()).orders.filter((order: { state: string }) => order.state === "delivered")).toHaveLength(2);
     expect((await state()).leads.filter((item: { email: string }) => item.email === customer)).toHaveLength(1);
     expect(salesOrderHistory()).toHaveLength(2);
+    const history = await (await actualFetch(`${origin}/api/sales?history=${lead.id}`)).json();
+    expect(history.contacts).toMatchObject([{ email: customer, orders: [
+      { orderId: invoice.id, offer: "audit", amountCents: 29900 },
+      { orderId: second.id, offer: "monitoring", period: "2026-12", amountCents: 24900 },
+    ] }]);
+    expect(history.contacts[0].quotes).toContainEqual(expect.objectContaining({ kind: "repeat", state: "sent" }));
+    expect(await state()).toMatchObject({ customers: 0 });
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(54800);
     withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
     expect(await (await growth()).json()).toMatchObject({ stage: 1, acceptedCents: 0, growthAvailableCents: 0 });

@@ -181,6 +181,14 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         stage TEXT NOT NULL CHECK(stage IN ('found','qualified','declined','invoiced')),
         email TEXT, consent TEXT, consentAt INTEGER, orderId TEXT, acceptedReplyId TEXT
       );
+      CREATE TABLE IF NOT EXISTS sales_opportunities (
+        id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id) ON DELETE CASCADE,
+        opportunity TEXT NOT NULL, requirement TEXT NOT NULL, objection TEXT,
+        nextAction TEXT, dueOn TEXT, lossReason TEXT, recordedAt INTEGER NOT NULL,
+        CHECK ((lossReason IS NULL AND nextAction IS NOT NULL AND dueOn IS NOT NULL)
+          OR (lossReason IS NOT NULL AND nextAction IS NULL AND dueOn IS NULL))
+      );
+      CREATE INDEX IF NOT EXISTS sales_opportunity_history ON sales_opportunities(leadId, recordedAt);
       CREATE TABLE IF NOT EXISTS sales_messages (
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id), subject TEXT NOT NULL, body TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('draft','sending','sent','unconfirmed')), createdAt INTEGER NOT NULL,

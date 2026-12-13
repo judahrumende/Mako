@@ -108,8 +108,9 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
     if (lead.email !== address && db.prepare(`
       SELECT 1 FROM sales_messages WHERE leadId=?
-      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=? LIMIT 1
-    `).get(id, id)) {
+      UNION ALL SELECT 1 FROM sales_replies WHERE leadId=?
+      UNION ALL SELECT 1 FROM sales_opportunities WHERE leadId=? AND ? IS NOT NULL LIMIT 1
+    `).get(id, id, id, lead.email)) {
       throw new Error("Keep the original recipient for this conversation.");
     }
     if (db.prepare("SELECT 1 FROM sales_leads WHERE email = ? AND id <> ?").get(address, id)) {
@@ -493,7 +494,8 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
       if (!leadId) throw new Error("Choose a lead.");
       const other = salesText(input.organizationId, "organization lead ID", 80);
       requireLead(db, other);
-      return demand.linkOrganization(leadId, demand.organization(other), evidence);
+      demand.linkOrganization(leadId, demand.organization(other), evidence);
+      return { leadId, organizationId: demand.organization(leadId) };
     }
     const kind = input.kind;
     if (kind !== "research" && kind !== "buyer-request" && kind !== "conversation" && kind !== "loss") {

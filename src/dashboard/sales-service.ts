@@ -235,6 +235,7 @@ export async function salesTick() {
 
 export async function salesService(payload?: unknown, origin?: string, query?: URLSearchParams) {
   if (payload === undefined) {
+    if (query?.has("history")) return records.history(salesText(query.get("history"), "lead ID", 80));
     const offset = Number(query?.get("offset") ?? "0");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Choose a valid sales page.");
     const leads = salesLeads(offset, query?.get("lead") ?? undefined);
@@ -315,6 +316,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return lead;
     }
     if (input.action === "decline") return closeSalesLead(id);
+    if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");

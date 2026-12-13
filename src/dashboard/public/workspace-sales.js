@@ -58,11 +58,13 @@ function fieldGroup(title, ...children) {
 
 async function perform(control, action) {
   if (busy) return;
+  const historyId = control.closest("details[id^=history-]")?.id;
   busy = control.disabled = true;
   $("sales-status").textContent = "Working…";
   try {
     await action();
     await load();
+    if (historyId) $(historyId)?.querySelector("summary")?.focus();
     $("sales-status").textContent = "Saved.";
   } catch (error) {
     $("sales-status").textContent = error.message;
@@ -383,6 +385,66 @@ function currencyField(value = "USD") {
   return el("label", "ws-stack-small", "Price list currency", choice);
 }
 
+function contactHistory(contact) {
+  const seen = new Set();
+  const rows = contact.opportunities.map(update => {
+    const previous = seen.has(update.opportunity);
+    seen.add(update.opportunity);
+    const outcome = update.lossReason ? `Lost: ${update.lossReason}`
+      : `${update.nextAction} · due ${update.dueOn}`;
+    return el("div", "sales-message ws-stack-small",
+      el("strong", "", update.opportunity), meta(`${previous ? "Earlier update · " : ""}${localTime(update.recordedAt)}`),
+      el("p", "", update.requirement), update.objection ? el("p", "", `Objection: ${update.objection}`) : null,
+      el("p", previous || contact.stage === "declined" ? "ws-meta" : "", outcome));
+  });
+  return el("section", "ws-stack-small", el("strong", "", contact.email ?? contact.organization),
+    meta(`${contact.organization} · ${contact.stage === "declined" ? "Closed" : contact.stage}`),
+    el("p", "", contact.evidence), ...rows,
+    ...contact.observations.map(item => el("p", "", `${item.kind === "loss" ? "Lost" : item.kind.replace("-", " ")} · ${localTime(item.recordedAt)} · ${item.evidence}`,
+      item.deadline ? ` · deadline ${item.deadline}` : null)),
+    ...contact.quotes.map(quote => el("p", "", `Quote · ${quote.state} · ${localTime(quote.sentAt ?? quote.createdAt)} · ${quote.subject}`,
+      quote.quoteExpiresAt ? ` · expires ${localTime(quote.quoteExpiresAt)}` : null)),
+    ...contact.orders.map(order => disclosure(`${order.offer === "audit" ? "Audit" : `Monitoring · ${order.period}`} · ${aud(order.amountCents)}`,
+      meta(`Agreed ${localTime(order.acceptedAt)} · ${order.issuedAt ? "Invoice issued" : "Invoice pending"}`),
+      el("p", "", order.scope), meta(order.orderId))));
+}
+
+function organizationHistory(lead) {
+  const notice = meta("");
+  notice.setAttribute("role", "status");
+  const contacts = el("div", "ws-stack-small");
+  const panel = disclosure("Organization history", notice, contacts);
+  panel.id = `history-${lead.id}`;
+  if (lead.stage !== "declined") {
+    panel.append(disclosure("Record opportunity", form("Save opportunity", [
+      field("Opportunity name", "opportunity", { max: 160 }),
+      field("Buyer requirement", "requirement", { multiline: true, max: 1200 }),
+      field("Objection (optional)", "objection", { required: false, max: 600 }),
+      meta("Record a next action and date, or a reason the opportunity was lost. This does not send a message."),
+      field("Next action", "nextAction", { required: false, max: 600 }),
+      field("Action due", "dueOn", { type: "date", required: false }),
+      field("Reason lost", "lossReason", { required: false, max: 600 }),
+    ], values => post({ action: "record-opportunity", id: lead.id, ...Object.fromEntries(values), approved: true }))));
+  }
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    notice.textContent = "Checking history…";
+    try {
+      const history = await get(`/api/sales?history=${encodeURIComponent(lead.id)}`);
+      contacts.replaceChildren(el("h3", "", history.organization), ...history.contacts.map(contactHistory));
+      notice.textContent = "";
+    } catch (error) {
+      if (error.status === 400 || error.status === 403) contacts.replaceChildren();
+      notice.textContent = `${contacts.childElementCount ? "History may be out of date." : "History unavailable."} ${error.message}`;
+    } finally {
+      loading = false;
+    }
+  });
+  return panel;
+}
+
 function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnabled, leads, versions) {
   const history = lead.orderHistory;
   const order = orders.get(lead.orderId);
@@ -392,7 +454,8 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     lead.enquiry ? el("div", "sales-message ws-stack-small",
       el("strong", "", lead.enquiry.subject), el("p", "ws-meta", `From ${lead.enquiry.from}`),
       el("p", "sales-message-text", lead.enquiry.text)) : el("p", "ws-meta", "Public source: ", external(lead.sourceUrl, lead.sourceUrl)),
-    el("p", "ws-meta", `Found ${localTime(lead.discoveredAt)}`));
+    el("p", "ws-meta", `Found ${localTime(lead.discoveredAt)}`),
+    organizationHistory(lead));
   const expiredPermission = permissionExpired(lead);
   if (lead.stage === "found" || expiredPermission) {
     body.append(form(expiredPermission ? "Renew permission" : "Record permission", [
@@ -411,7 +474,9 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
   if (leads.length > 1) {
     const organization = el("select");
     organization.name = "organizationId";
-    for (const other of leads.filter(item => item.id !== lead.id)) organization.append(new Option(other.organization, other.id));
+    for (const other of leads.filter(item => item.id !== lead.id)) {
+      organization.append(new Option(`${other.organization} · ${other.email ?? other.enquiry?.from ?? other.sourceUrl}`, other.id));
+    }
     body.append(disclosure("Link same organization",
       form("Confirm organization identity", [
         el("label", "", "Existing organization", organization),
@@ -658,6 +723,7 @@ async function load() {
     !state.chiefConfigured ? el("div", "ws-actions", link("Set up Chief of Staff", "/agents/new/chief-of-staff", primary))
       : el("p", "ws-meta", state.automatic ? "Chief of Staff is configured for unattended reviews of new prospects and replies." : "Chief of Staff is not scheduled for automatic work."));
   connectionPanels(state, revision);
+  const histories = [...document.querySelectorAll(".sales-lead details[id^=history-][open]")].map(node => node.id);
   $("sales-leads").replaceChildren(...(leads.length ? leads.map(lead => {
     const account = lead.messages.find(message => message.account)?.account ?? lead.enquiry?.account;
     const canSend = account ? [state.mailbox.connected ? state.mailbox.email : null, state.gmail.connected ? state.gmail.email : null].includes(account)
@@ -666,6 +732,7 @@ async function load() {
     panel.open = open.has(lead.id);
     return panel;
   }) : [el("p", "ws-empty", "No prospects yet. Enable business discovery or add an opt-in referral.")]));
+  for (const id of histories) if ($(id)) $(id).open = true;
   if (state.summary.total > 100) $("sales-leads").append(el("div", "ws-actions",
     salesOffset > 0 ? button("Previous prospects", event => perform(event.currentTarget, async () => { salesOffset -= 100; }), "quiet") : null,
     salesOffset + 100 < state.summary.total ? button("Next prospects", event => perform(event.currentTarget, async () => { salesOffset += 100; }), "quiet") : null));
