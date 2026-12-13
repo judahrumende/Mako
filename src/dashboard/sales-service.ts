@@ -15,7 +15,7 @@ import {
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest, queueIncomingReview,
   salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, replaceSalesDraft, staleOffer, recordDemandEvidence,
-  salesDemandHistory, salesDemandAttribution, salesOutcomes,
+  salesDemandHistory, salesDemandAttribution, salesOutcomes, salesTaxEvidence,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
   salesSummary, salesOrderHistory, sharedBraveConnection, groupServiceBuyers,
@@ -299,7 +299,16 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     catalog: { before, after, maxDirectCostAud: "10.00", currency, contract, sourceDigest: files.sourceDigest },
   });
   markSalesInvoiced(acceptance, order);
-  return order;
+  const invoiceDraft = salesLead(id).messages.find(message =>
+    message.orderId === acceptance.orderId && message.kind === "invoice");
+  const taxEvidence = salesTaxEvidence().find(evidence => evidence.orderId === acceptance.orderId);
+  return {
+    ...order,
+    currency: "AUD" as const,
+    gstCents: taxEvidence?.gstCents ?? null,
+    dueDate: null,
+    paymentRoute: invoiceDraft?.paymentRoute ?? null,
+  };
 }
 
 export async function salesTick() {

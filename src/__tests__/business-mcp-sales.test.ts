@@ -402,7 +402,46 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
     const invoice = await (await post(initialTerms)).json();
-    expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
+    expect(invoice).toMatchObject({
+      state: "awaiting_payment",
+      amountCents: 29900,
+      currency: "AUD",
+      gstCents: 0,
+      dueDate: null,
+      paymentRoute: "bank",
+    });
+    const retry = await (await post(initialTerms)).json();
+    expect(retry).toMatchObject({
+      id: invoice.id,
+      invoiceId: invoice.invoiceId,
+      amountCents: invoice.amountCents,
+      currency: "AUD",
+      gstCents: 0,
+      dueDate: null,
+      paymentRoute: "bank",
+    });
+    expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)
+      .messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(1);
+    const legacyInvoice = new Database(path.join(home, "sales.db"));
+    const savedTax = legacyInvoice.prepare("SELECT gstCents FROM sales_orders WHERE orderId=?").get(invoice.id) as { gstCents: number | null };
+    const savedDraft = legacyInvoice.prepare("SELECT body,paymentRoute FROM sales_messages WHERE orderId=? AND kind='invoice'").get(invoice.id) as {
+      body: string; paymentRoute: "bank" | "card" | null;
+    };
+    try {
+      legacyInvoice.prepare("UPDATE sales_orders SET gstCents=NULL WHERE orderId=?").run(invoice.id);
+      legacyInvoice.prepare("UPDATE sales_messages SET body=replace(body,'Bank: Westpac\n',''),paymentRoute=NULL WHERE orderId=? AND kind='invoice'").run(invoice.id);
+      const legacyRetry = await (await post(initialTerms)).json();
+      expect(legacyRetry).toMatchObject({
+        id: invoice.id, invoiceId: invoice.invoiceId, gstCents: null, dueDate: null, paymentRoute: null,
+      });
+      expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)
+        .messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(1);
+    } finally {
+      legacyInvoice.prepare("UPDATE sales_orders SET gstCents=? WHERE orderId=?").run(savedTax.gstCents, invoice.id);
+      legacyInvoice.prepare("UPDATE sales_messages SET body=?,paymentRoute=? WHERE orderId=? AND kind='invoice'")
+        .run(savedDraft.body, savedDraft.paymentRoute, invoice.id);
+      legacyInvoice.close();
+    }
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     const thread = () => withSalesLock(home, lease => readBusinessThread(lease, "first-thread", () => {}));

@@ -133,7 +133,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 20_000_000,
     });
     withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
-    const identity = { name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true };
+    const identity = { name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "registered-taxable", approved: true };
     withFinance(finance => finance.saveBusinessIdentity(identity));
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -374,7 +374,28 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await rejected).status()).toBe(400);
     await page.locator("#sales-status").getByText(/Old file.*name.*csv/).waitFor();
     await page.getByLabel("Old price list").setInputFiles(before);
+    withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abnUnresolved: true,
+      contact: "fixture@example.net", gst: "not-registered", approved: true }));
+    const incompleteIdentity = await post("/api/sales", {
+      action: "invoice", id: lead.id, replyId: (await sales()).leads[0].replies[0].id,
+      offer: "audit", period: null, offerVersion: "standard", currency: "AUD",
+      approved: true, approvedFiles: true,
+      contract: { version: 2, supplier: "Fixture supplier", unit: "AUD each", currency: "AUD",
+        before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 1000 },
+      beforeName: before.name, before: before.buffer.toString(),
+      afterName: after.name, after: after.buffer.toString(),
+    });
+    expect(incompleteIdentity.status).toBe(400);
+    expect(await incompleteIdentity.text()).toMatch(/business identity and GST treatment/i);
+    expect((await sales()).leads[0].orderHistory).toHaveLength(0);
+    expect((await sales()).leads[0].messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(0);
+    withFinance(finance => finance.saveBusinessIdentity(identity));
+    const invoiceResponse = page.waitForResponse(response =>
+      response.url().endsWith("/api/sales") && response.request().method() === "POST");
     await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
+    expect(await (await invoiceResponse).json()).toMatchObject({
+      amountCents: 29_900, currency: "AUD", gstCents: 2718, dueDate: null, paymentRoute: "bank",
+    });
     await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
     const record = (await sales()).leads[0];
     expect(record.stage).toBe("invoiced");
