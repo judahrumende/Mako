@@ -32,7 +32,8 @@ afterEach(() => {
 it.each([
   { recipient: email, from: email, legacy: false },
   { recipient: "a.b+intro@googlemail.com", from: "ab@gmail.com", legacy: false },
-  { recipient: email, from: email, legacy: true },
+  { recipient: email, from: email, legacy: "body" },
+  { recipient: email, from: email, legacy: "subject" },
 ])("checks Gmail withdrawals for $recipient before dispatch, legacy=$legacy", async ({ recipient, from, legacy }) => {
   await salesService({ ...grant(), id, email: recipient });
   const first = defaultSalesDraft(id);
@@ -41,11 +42,12 @@ it.each([
   recordSalesReply(id, { id: "new", from: recipient, text: "Please quote in AUD", receivedAt: Date.now() });
   await salesService({ ...grant(), id, email: recipient, consent: "Buyer asked for AUD." });
   const next = defaultSalesDraft(id, "AUD");
+  const receivedAt = Date.now();
   if (legacy) {
     const db = new Database(path.join(home, "sales.db"));
     try {
       db.prepare(`INSERT INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
-        .run("withdraw", id, recipient, "STOP", Date.now());
+        .run("withdraw", id, recipient, legacy === "body" ? "STOP" : "Thanks", receivedAt);
     } finally { db.close(); }
   }
   let sent = false;
@@ -54,8 +56,9 @@ it.each([
       sent = true;
       return Response.json({ id: "second", threadId: "thread" });
     }
-    return Response.json({ id: "thread", messages: [{ id: "withdraw", internalDate: String(Date.now()), payload: {
-      mimeType: "text/plain", headers: [{ name: "From", value: from }, { name: "Message-ID", value: "<stop@example.net>" }],
+    return Response.json({ id: "thread", messages: [{ id: "withdraw", internalDate: String(receivedAt), payload: {
+      mimeType: "text/plain", headers: [{ name: "From", value: from }, { name: "Message-ID", value: "<stop@example.net>" },
+        { name: "Subject", value: legacy === "subject" ? "STOP" : "Re: quote" }],
       body: { data: Buffer.from(legacy ? "Thanks" : "Please remove me.").toString("base64url") },
     } }] });
   });
@@ -63,6 +66,14 @@ it.each([
   expect(sent).toBe(false);
   expect(salesLead(id).stage).toBe("declined");
   expect(salesLead(id).messages.at(-1)?.state).toBe("draft");
+  if (legacy === "subject") {
+    await salesService({ action: "check-replies" });
+    const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { salesLead } from "./src/sales.ts";
+      process.stdout.write(JSON.stringify(salesLead(process.argv[1])));
+    `, id], { encoding: "utf8" });
+    expect(JSON.parse(restarted)).toMatchObject({ stage: "declined", replies: [{ id: "new" }, { id: "withdraw", text: "Thanks" }] });
+  }
 });
 
 it("does not qualify a listing, an introduction, an expired referral or an unrelated request", async () => {
