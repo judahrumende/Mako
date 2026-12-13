@@ -7,6 +7,17 @@ import { jobEvidenceFields, jobResolvedByOwner, type Job } from "../state/jobs.j
 import { readSales, type SalesAcceptance, type Lead } from "../sales-store.js";
 import { availableHistory, type FinanceHistory, type Posting } from "../finance-history.js";
 
+type ChiefStatus = "chief" | "worker" | "unavailable";
+
+function chiefStatus(agent: string): ChiefStatus {
+  try {
+    return isChief(agent) ? "chief" : "worker";
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return "unavailable";
+    throw error;
+  }
+}
+
 export type FeedEvent = {
   id: string;
   at: number;
@@ -84,13 +95,28 @@ const feedIndex = agentSummaryIndex((id, now) => {
 export function liveFeed(workerId: string | null = null) {
   const checkedAt = Date.now();
   const agents = agentIds();
-  if (workerId !== null && (!agents.includes(workerId) || isChief(workerId))) throw new Error("Unknown Business.");
+  let workerUnavailable = false;
+  if (workerId !== null) {
+    if (!agents.includes(workerId)) throw new Error("Unknown Business.");
+    const status = chiefStatus(workerId);
+    if (status === "chief") throw new Error("Unknown Business.");
+    workerUnavailable = status === "unavailable";
+  }
   const { events, unavailable } = businessEvents(availableHistory(checkedAt), workerId, limit);
+  if (workerUnavailable) unavailable.add("Agents");
   const read = feedIndex(agents, checkedAt);
   for (const agent of agents) {
     try {
+      if (workerUnavailable && agent === workerId) continue;
       const scoped = workerId !== null && agent !== workerId;
-      if (scoped && !isChief(agent)) continue;
+      if (scoped) {
+        const status = chiefStatus(agent);
+        if (status === "unavailable") {
+          unavailable.add("Agents");
+          continue;
+        }
+        if (status !== "chief") continue;
+      }
       const row = scoped ? agentEvents(agent, workerId) : read(agent);
       if (row.partial) unavailable.add("Agents");
       events.push(...row.events);
