@@ -27,12 +27,11 @@ export function growthCostSources({ requireAgentHistory = false } = {}) {
 export function growthCostFingerprint(source?: ReturnType<typeof growthCostSources>): string | null {
   try {
     const { unreportedReadCalls, ...costs } = source ?? growthCostSources();
-    const { pending, usage, reservedMills } = costs;
-    if (pending || usage.some(agent => agent.charges.some(charge =>
+    const { pending, usage, reservedMills, unreportedCalls } = costs;
+    if (pending || unreportedCalls || unreportedReadCalls || usage.some(agent => agent.charges.some(charge =>
       charge.status === "pending" || charge.status === "unresolved"))) return null;
-    const evidence = unreportedReadCalls ? { ...costs, unreportedReadCalls } : costs;
-    const hash = createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
-    return `${reservedMills || unreportedReadCalls || usage.length ? "activity" : "empty"}:${hash}`;
+    const hash = createHash("sha256").update(JSON.stringify(costs)).digest("hex");
+    return `${reservedMills || costs.reportedMills || usage.length ? "activity" : "empty"}:${hash}`;
   } catch {
     return null;
   }
