@@ -18,24 +18,7 @@ import { JobStore } from "../state/jobs.js";
 import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
-
-const schemas = {
-  TAVILY_SEARCH: { query: "string", max_results: "integer", search_depth: "string", include_answer: "boolean", include_raw_content: "boolean", include_images: "boolean" },
-  AGENT_MAIL_CREATE_INBOX: { months: "integer", client_id: "string", display_name: "string", username: "string" },
-  AGENT_MAIL_EXTEND_INBOX: { inbox_id: "string", months: "integer" },
-  AGENT_MAIL_LIST_POD_INBOXES: { limit: "integer", page_token: "string" },
-  AGENT_MAIL_LIST_MESSAGES: { inbox_id: "string", limit: "integer", page_token: "string", labels: "array", ascending: "boolean", after: "string", before: "string" },
-  AGENT_MAIL_GET_THREAD: { inbox_id: "string", thread_id: "string", limit: "integer" },
-  AGENT_MAIL_GET_MESSAGE: { inbox_id: "string", message_id: "string" },
-  AGENT_MAIL_SEND_MESSAGE: { inbox_id: "string", to: "array", subject: "string", text: "string", attachments: "array", headers: "object", labels: "array" },
-  AGENT_MAIL_REPLY_TO_MESSAGE: { inbox_id: "string", message_id: "string", to: "string", text: "string", attachments: "array", headers: "object", labels: "array", reply_all: "boolean" },
-};
-const required: Record<string, string[]> = {
-  TAVILY_SEARCH: ["query"], AGENT_MAIL_EXTEND_INBOX: ["inbox_id", "months"],
-  AGENT_MAIL_LIST_MESSAGES: ["inbox_id"], AGENT_MAIL_GET_THREAD: ["inbox_id", "thread_id"],
-  AGENT_MAIL_GET_MESSAGE: ["inbox_id", "message_id"], AGENT_MAIL_SEND_MESSAGE: ["inbox_id"],
-  AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
-};
+import { tools } from "./fixtures/business-tools.js";
 
 it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
@@ -46,7 +29,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
-  let replacementCharge: string | null = mode === "withdrawal" || mode === "mandate" ? "0" : null;
+  let replacementCharge: string | null = mode === "unverified" ? null : "0";
   let connections = 0;
   let rejectProject = false;
   let searches = 0;
@@ -78,10 +61,6 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     extracted_text: "We accept the AUD $299 audit and the scope.", timestamp: acceptanceAt });
   const repeatReplies: ReturnType<typeof acceptance>[] = [];
   const receivedMessages = () => received ? [inbound(), ...(accepted ? [acceptance()] : []), ...repeatReplies] : [];
-  const tools = Object.entries(schemas).map(([name, fields]) => ({
-    name, inputSchema: { type: "object", properties: Object.fromEntries(Object.entries(fields).map(([field, type]) =>
-      [field, type === "array" ? { type, items: { type: "string" } } : { type }])), required: required[name] ?? [] },
-  }));
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
@@ -345,7 +324,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     await post({ action: "check-replies" });
     expect((await state()).leads.find((item: { id: string }) => item.id === lead.id).replies).toHaveLength(1);
     const invoice = await (await post({ action: "invoice", id: lead.id, replyId: acceptance().message_id,
-      approved: true, approvedFiles: true, before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" })).json();
+      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" })).json();
     expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
@@ -392,10 +371,14 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(400);
     expect(sends).toBe(3);
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29900);
-    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true,
+    const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
-    expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
+    const unverified = await post({ ...initialTerms, before: "sku,unit_price\nABC,10" });
+    expect(unverified.status).toBe(400);
+    expect(await unverified.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
+    expect((await post(initialTerms)).status).toBe(400);
+    expect((await state()).orders).toMatchObject([{ id: invoice.id, state: "delivered" }]);
     const appendReply = async (id: string, text: string) => {
       await new Promise(resolve => setTimeout(resolve, 10));
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });
@@ -465,7 +448,7 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
@@ -476,18 +459,25 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
     expect((await state()).outcomes).toHaveLength(1);
     expect((await (await growth()).json()).customerCorrections).toBe(1);
     const correctionRequest = { action: "draft-correction", id: lead.id, orderId: second.id,
-      evidence: "Buyer approved the corrected price list.", approved: true, approvedFiles: true,
+      evidence: "Buyer approved the corrected price list.", approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.25" };
     const corrected = await (await post(correctionRequest)).json();
     expect(corrected.body).toContain("ABC,12.50,13.25");
     expect((await (await post(correctionRequest)).json()).id).toBe(corrected.id);
+    expect((await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" })).status).toBe(400);
+    const oldCorrections = new Database(path.join(home, "sales.db"));
+    try { oldCorrections.exec("ALTER TABLE sales_corrections DROP COLUMN sourceDigest"); }
+    finally { oldCorrections.close(); }
+    const unverifiedCorrection = await post({ ...correctionRequest, before: "sku,unit_price\nABC,12.5" });
+    expect(unverifiedCorrection.status).toBe(400);
+    expect(await unverifiedCorrection.json()).toMatchObject({ error: expect.stringMatching(/review/i) });
     expect((await post({ action: "send", id: corrected.id, approved: true })).status).toBe(200);
     expect((await post({ ...outcome, requestId: "fixture-resolved", kind: "resolved",
       evidence: "Buyer confirmed correction.", nextUpdateOn: "2026-12-06", followUpPermission: "Buyer requested a follow-up." })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     const expense = { action: "allocate-cost", sourceId: "fixture-bank-charge", target: invoice.invoiceId,
       category: "cash", amountCents: 1000, evidence: "Verified direct cost", approved: true };
     const allocated = await growth(expense);
@@ -677,6 +667,9 @@ it.each(["legacy", "mandate", "withdrawal", "unverified"])("gates discovery, inb
       mailbox: { state: "unverified", lastSuccessAt: null },
     });
     expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
+    expect((await growth({ action: "reconcile", evidence: "Fixture statement without read charges", cashExpensesCents: 2200,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(400);
+    expect(await (await growth()).json()).toMatchObject({ reconciled: false, availableCents: 0 });
     expect(inboxes).toBe(1);
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
     expect((await post({ action: "renew-business-inbox", approved: true })).status).toBe(400);

@@ -1,15 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
+import { salesService } from "../dashboard/sales-service.js";
 import { checkOnlinePayInvoices } from "../dashboard/onlinepay.js";
 import { withFinance } from "../manual-finance.js";
 import Database from "better-sqlite3";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { createConfiguredAgent } from "../local-config.js";
-import { addSalesLead, qualifySalesLead, recordSalesReply } from "../sales.js";
+import { addSalesLead, claimSalesMail, qualifySalesLead, recordSalesReply, salesLead, setSalesCardInvoice } from "../sales.js";
 import { runOrders } from "../order-operations.js";
 
 describe("OnlinePay checkout", () => {
@@ -79,6 +80,7 @@ describe("OnlinePay checkout", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await new Promise<void>(resolve => server.close(() => resolve()));
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -136,6 +138,213 @@ describe("OnlinePay checkout", () => {
     expect(fs.statSync(path.join(home, "onlinepay-credentials.db")).mode & 0o777).toBe(0o600);
   });
 
+  const identity = { action: "save-business-identity", name: "Fixture Business", tradingName: "Fixture Trading",
+    abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true };
+  const keys = { register: generateKeyPairSync("ed25519"), adviser: generateKeyPairSync("ed25519") };
+  function signed(kind: keyof typeof keys, fields: object) {
+    vi.stubEnv(`ARCHIPELAGO_${kind.toUpperCase()}_PUBLIC_KEY`, keys[kind].publicKey.export({ type: "spki", format: "pem" }));
+    const payload = JSON.stringify({ kind, name: identity.name, tradingName: identity.tradingName, contact: identity.contact,
+      abn: identity.abn, gst: identity.gst, ...fields });
+    return { payload, signature: sign(null, Buffer.from(payload), keys[kind].privateKey).toString("base64") };
+  }
+
+  async function importCheck(kind: keyof typeof keys, fields: object, revision = 1) {
+    const evidence = signed(kind, { gst: "registered-taxable", ...fields });
+    const result = await post({ action: "import-trading-evidence", evidence, approved: true, expectedRevision: revision });
+    expect(result.status).toBe(200);
+  }
+
+  it("imports only trusted evidence and dates checks independently from Owner confirmation", async () => {
+    const evidence = signed("register", { checkedAt: Date.now() - 86400000, reference: "ABR-1", active: true, gstRegistered: false });
+    const input = { action: "import-trading-evidence", evidence, approved: true, expectedRevision: null };
+    expect((await post({ ...input, evidence: { ...evidence, payload: evidence.payload.replace("Fixture", "Other") } })).status).toBe(400);
+    const saved = await (await post(input)).json();
+    expect(saved.tradingIdentity).toMatchObject({ owner: "confirmed", external: { status: "verified", expired: false } });
+    expect((await post(input)).status).toBe(200);
+    const adviser = signed("adviser", { checkedAt: Date.now(), reference: "Review-1", registerReference: "ABR-1", outcome: "reviewed" });
+    expect((await post({ ...input, evidence: adviser, expectedRevision: 1 })).status).toBe(200);
+    vi.setSystemTime(Date.now() + 179 * 86400000);
+    const latest = await (await fetch(`${origin}/api/onlinepay`)).json();
+    expect(latest.tradingIdentity).toMatchObject({ owner: "confirmed", external: { expired: true }, professional: { expired: false } });
+  });
+
+  it("keeps undated legacy details for review without inventing a confirmation date", async () => {
+    const legacy = new Database(path.join(home, "manual-finance.db"));
+    legacy.exec(`CREATE TABLE business_identity (id INTEGER PRIMARY KEY, name TEXT, abn TEXT, contact TEXT, gst TEXT);
+      INSERT INTO business_identity VALUES (1, 'Legacy', '51824753556', 'legacy@example.net', 'not-registered')`);
+    legacy.close();
+    const saved = await (await fetch(`${origin}/api/onlinepay`)).json();
+    expect(saved.businessIdentity).toMatchObject({ name: "Legacy", tradingName: null });
+    expect(saved.tradingIdentity).toMatchObject({ owner: "undated", confirmedAt: null, invoiceBlocked: true });
+    expect(withFinance(finance => finance.businessIdentity())).toBeUndefined();
+    await post(identity);
+    expect(withFinance(finance => finance.businessIdentity()?.name)).toBe(identity.name);
+  });
+
+  it("shows only Owner confirmation after saving a non-GST identity, even with forged checks", async () => {
+    const read = async () => (await fetch(`${origin}/api/onlinepay`)).json();
+    expect((await read()).tradingIdentity).toMatchObject({ owner: "missing", revision: null });
+    expect((await post({ ...identity, external: "verified", professional: "reviewed" })).status).toBe(200);
+    const saved = await read();
+    expect(saved.tradingIdentity).toMatchObject({ owner: "confirmed", revision: 1,
+      external: null, professional: null, unresolved: [expect.stringMatching(/ABN/), expect.stringMatching(/adviser/)] });
+    expect(saved.businessIdentity).toMatchObject({ name: identity.name, tradingName: identity.tradingName,
+      abn: identity.abn, contact: identity.contact, gst: "not-registered" });
+    expect(saved.invoices).toEqual([]);
+    expect(creates).toBe(0);
+  });
+
+  it("blocks conflicting GST evidence, requires a fresh review on change and expires after 180 days", async () => {
+    const saved = await (await post({ ...identity, gst: "registered-taxable" })).json();
+    const revision = saved.tradingIdentity.revision;
+    const observed = { revision, name: identity.name, tradingName: identity.tradingName, abn: identity.abn,
+      active: true, gstRegistered: false, reference: "fixture-register-1", checkedAt: Date.now() };
+    const read = async () => (await (await fetch(`${origin}/api/onlinepay`)).json()).tradingIdentity;
+    await importCheck("register", observed);
+    expect(await read()).toMatchObject({ external: { status: "conflict" }, unresolved: expect.arrayContaining([expect.stringMatching(/conflict/)]) });
+    expect(withFinance(finance => finance.businessIdentity())).toBeUndefined();
+    await post({ ...identity, gst: "registered-taxable" });
+    expect((await read()).revision).toBe(revision);
+    const matching = { ...observed, reference: "fixture-register-2", gstRegistered: true, checkedAt: Date.now() + 1 };
+    vi.setSystemTime(matching.checkedAt);
+    await importCheck("register", matching);
+    const review = { registerReference: matching.reference, reference: "fixture-review", checkedAt: Date.now(), outcome: "reviewed" };
+    await importCheck("adviser", review);
+    expect(await read()).toMatchObject({ external: { status: "verified", reference: matching.reference },
+      professional: { status: "reviewed", reference: review.reference }, unresolved: [] });
+    expect(withFinance(finance => finance.businessIdentity())?.gst).toBe("registered-taxable");
+    await importCheck("register", { ...matching, reference: "fixture-register-3" });
+    expect(await read()).toMatchObject({ professional: null });
+    await importCheck("adviser", { ...review, registerReference: "fixture-register-3",
+      reference: "fixture-concern", outcome: "concern" });
+    await post({ ...identity, contact: "changed@example.net" });
+    expect(await read()).toMatchObject({ revision: 2, external: null, professional: null });
+    expect(withFinance(finance => finance.businessIdentity())).toBeUndefined();
+    expect((await post({ ...identity, expectedRevision: 1 })).status).toBe(400);
+    expect((await post({ action: "import-trading-evidence", approved: true, expectedRevision: 2,
+      evidence: signed("adviser", review) })).status).toBe(400);
+    const changed = { gst: "not-registered", contact: "changed@example.net", checkedAt: Date.now() };
+    await importCheck("register", { ...changed, reference: "fixture-register-4", active: true, gstRegistered: false }, 2);
+    expect((await read()).invoiceBlocked).toBe(true);
+    const correction = { ...changed, registerReference: "fixture-register-4", reference: "fixture-resolution", outcome: "reviewed" };
+    const forged = signed("register", { ...correction, kind: "adviser" });
+    expect((await post({ action: "import-trading-evidence", approved: true, expectedRevision: 2, evidence: forged })).status).toBe(400);
+    expect((await read()).invoiceBlocked).toBe(true);
+    await importCheck("adviser", correction, 2);
+    expect(await read()).toMatchObject({ invoiceBlocked: false, unresolved: [] });
+    vi.setSystemTime(Date.now() + 180 * 86400000);
+    expect(await read()).toMatchObject({ owner: "stale" });
+    expect(withFinance(finance => finance.businessIdentity())).toBeUndefined();
+  });
+
+  it("records an unresolved ABN without claiming registration or permitting a tax invoice", async () => {
+    const draft = { ...identity, abn: "", abnUnresolved: true };
+    expect((await post({ ...draft, gst: "registered-taxable" })).status).toBe(400);
+    expect((await post({ ...draft, abn: identity.abn })).status).toBe(400);
+    const saved = await (await post(draft)).json();
+    expect(saved.businessIdentity).toMatchObject({ abn: null, gst: "not-registered" });
+    expect(saved.tradingIdentity.unresolved).toContainEqual(expect.stringMatching(/ABN applies/));
+    expect(withFinance(finance => finance.businessIdentity())).toBeUndefined();
+  });
+
+  it("holds a contradictory invoice and prints both names and the confirmed GST treatment after correction", async () => {
+    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Review orders.", openRouterKey: "fixture" });
+    withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" }));
+    await post({ ...identity, gst: "registered-taxable" });
+    const { id } = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested an offer." }).lead;
+    qualifySalesLead(id, "buyer@example.net", "Requested this offer.");
+    recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: "Accept AUD 299.", receivedAt: Date.now() });
+    const issue = () => salesService({ action: "invoice", id, replyId: "reply", approved: true, approvedFiles: true,
+      beforeName: "old.csv", afterName: "new.csv",
+      before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
+    const observed = { revision: 1, name: identity.name, tradingName: identity.tradingName, abn: identity.abn,
+      active: true, gstRegistered: false, reference: "fixture-conflict", checkedAt: Date.now() };
+    await importCheck("register", observed);
+    await expect(issue()).rejects.toThrow(/identity/);
+    expect(salesLead(id).orderHistory).toEqual([]);
+    await importCheck("register", { ...observed, gstRegistered: true, reference: "fixture-corrected", checkedAt: Date.now() });
+    await issue();
+    const draft = salesLead(id).messages[0];
+    expect(draft.body).toContain("Tax invoice\nFixture Business\nTrading as: Fixture Trading\nABN: 51824753556");
+    expect(draft.body).toContain("GST included: AUD $27.18");
+    expect(draft.state).toBe("draft");
+    await importCheck("register", { ...observed, reference: "fixture-dispute", checkedAt: Date.now() });
+    await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow(/identity/);
+    await expect(salesService({ action: "card-checkout", id: draft.id, approved: true })).rejects.toThrow(/identity/);
+    await importCheck("register", { ...observed, gstRegistered: true, reference: "fixture-resolved", checkedAt: Date.now() });
+    await post({ ...identity, contact: "changed@example.net" });
+    await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow(/identity/);
+    await expect(salesService({ action: "card-checkout", id: draft.id, approved: true })).rejects.toThrow(/identity/);
+    expect(() => claimSalesMail(draft.id, "mail@example.net", true)).toThrow(/identity/);
+    expect(() => setSalesCardInvoice(draft.id, { reference: "fixture", url: "https://example.net", amountCents: 29900 })).toThrow(/identity/);
+    expect(salesLead(id).messages[0]).toMatchObject({ state: "draft", body: draft.body });
+    expect(creates).toBe(0);
+  });
+
+  it.each(["chromium", "webkit"])("reviews signed trading files without typing in %s", async name => {
+    const engine = name === "chromium" ? chromium : webkit;
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 900 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(6000);
+      await page.goto(`${origin}/finance?tab=checkout`);
+      await page.getByText("Payment settings", { exact: true }).press("Enter");
+      const file = page.getByLabel("Signed trading evidence");
+      const select = (evidence: object) => file.setInputFiles({ name: "signed.json", mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(evidence)) });
+      await select(signed("register", { checkedAt: Date.now() - 86400000, reference: "Register-1", active: true, gstRegistered: false }));
+      await page.getByText(/Fixture Business.*51824753556/).waitFor();
+      expect(await page.getByLabel("Legal business name").inputValue()).toBe("");
+      await page.getByRole("button", { name: "Confirm identity and register check" }).press("Enter");
+      await page.getByText(/External verification · verified/).waitFor();
+      expect(await page.getByLabel("Legal business name").inputValue()).toBe(identity.name);
+      await select(signed("adviser", { checkedAt: Date.now(), reference: "Review-1", registerReference: "Register-1", outcome: "reviewed" }));
+      await page.getByRole("button", { name: "Record professional review" }).press("Enter");
+      await page.getByText(/Professional review · reviewed/).waitFor();
+      vi.setSystemTime(Date.now() + 179 * 86400000);
+      await page.reload();
+      await page.getByText("Payment settings", { exact: true }).press("Enter");
+      await page.getByText(/External verification · expired/).waitFor();
+      await page.getByText(/Professional review · reviewed/).waitFor();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    } finally { await browser.close(); }
+  }, 45000);
+
+  it.each(["chromium", "webkit"])("shows dated trading checks and no default GST choice in Billing (%s)", async name => {
+    const engine = name === "chromium" ? chromium : webkit;
+    const browser = await engine.launch();
+    try {
+      for (const theme of ["light", "dark"]) {
+        const page = await browser.newPage({ viewport: { width: theme === "light" ? 390 : 1280, height: 900 }, reducedMotion: "reduce" });
+        await page.addInitScript(value => localStorage.setItem("archipelago.theme", value), theme);
+        await page.goto(`${origin}/finance?tab=checkout`);
+        await page.getByText("Payment settings", { exact: true }).press("Enter");
+        const form = page.locator("form").filter({ hasText: "Invoice identity" });
+        if (theme === "light") {
+          expect(await form.getByLabel("GST treatment").inputValue()).toBe("");
+          await form.getByLabel("Legal business name").fill(identity.name);
+          await form.getByLabel("Trading name").fill(identity.tradingName);
+          await form.getByLabel(/^ABN/).fill("12345678901");
+          await form.getByLabel("Business contact details").fill(identity.contact);
+          await form.getByLabel("GST treatment").selectOption("registered-taxable");
+          await form.getByRole("checkbox").check();
+          await form.getByRole("button").click();
+          await page.getByText("Enter a valid 11-digit ABN.").waitFor();
+          await form.getByLabel(/^ABN/).fill(identity.abn);
+          await form.getByRole("button").click();
+          await form.getByText(/Owner confirmed/).waitFor();
+          vi.setSystemTime(Date.now() + 181 * 86400000);
+        } else {
+          await form.getByText(/Owner confirmation expired/).waitFor();
+          expect(await form.getByLabel("Trading name").inputValue()).toBe(identity.tradingName);
+        }
+        expect(await form.innerText()).toContain("External verification pending");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.close();
+      }
+    } finally { await browser.close(); }
+  }, 45000);
+
   it("requires explicit live approval and keeps merchant card receipts separate from bank deposits", async () => {
     vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
     expect((await post({ ...connection, mode: "live" })).status).toBe(200);
@@ -170,9 +379,10 @@ describe("OnlinePay checkout", () => {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const order = await (await api("/api/sales", { action: "invoice", id: lead.id, replyId: "fixture-accepted",
-      approved: true, approvedFiles: true, before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
+      approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" })).json();
     const sales = await (await fetch(`${origin}/api/sales`)).json();
     const draft = sales.leads[0].messages.find((message: { orderId: string }) => message.orderId === order.id);
+    expect(draft.body).toContain("No GST charged.");
     expect((await post({ ...connection, mode: "live" })).status).toBe(200);
     expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: false })).status).toBe(400);
     lostResponse = true;
@@ -246,6 +456,15 @@ describe("OnlinePay checkout", () => {
       const checkoutUrl = `https://cst.checkout.verifone.cloud/v2/checkout/${checkoutId}/view`;
       expect(await pay.getAttribute("href")).toBe(checkoutUrl);
       expect(await pay.textContent()).toBe("Pay");
+      await page.getByText("Payment settings", { exact: true }).click();
+      await page.route("**/api/onlinepay", async route => {
+        await post(identity);
+        const response = await route.fetch();
+        await pay.focus();
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await page.getByText(/saved trading identity changed/).waitFor({ timeout: 12000 });
+      expect(await pay.evaluate(link => link === document.activeElement)).toBe(true);
       expect(await page.getByRole("button", { name: "Check payment" }).isVisible()).toBe(false);
       await page.context().route(checkoutUrl, route => route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Hosted checkout fixture</h1>" }));
       const popupPromise = page.waitForEvent("popup");

@@ -13,6 +13,7 @@ import { demandChannels, demandStore, type AuditVersion, type DemandChannel } fr
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
+import { requireInvoiceIdentity } from "./sales-orders.js";
 import {
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesText, salesEmail,
   salesScope, salesOffers, auditVersion, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
@@ -198,6 +199,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
   return withSales(db => db.transaction(() => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
     if (!message || message.state !== "draft" || message.kind === "unknown") throw new Error("The message was already sent, claimed or needs review.");
+    if (message.kind === "invoice") requireInvoiceIdentity(db, message);
     const lead = requireLead(db, message.leadId);
     const orderDraft = lead.stage === "invoiced" && (message.orderId !== null || message.repeatOffer !== null);
     if ((lead.stage !== "qualified" && !orderDraft) || !lead.email || !lead.consentAt) throw new Error("The recipient is no longer approved.");

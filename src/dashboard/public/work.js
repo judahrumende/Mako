@@ -1,4 +1,4 @@
-import { agentSetupEmpty, supplierComparison } from "./workspace-ui.js";
+import { agentSetupEmpty, supplierComparison, supplierUploads } from "./workspace-ui.js";
 import { action, card, disclosure, field as inputField, label, meta, row, status as badge } from "./workspace-library.js";
 const byId = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -136,24 +136,12 @@ function cents(value) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
 
-async function csv(file) {
-  if (!(file instanceof File) || !file.size || file.size > 256 * 1024) {
-    throw new Error("Choose a CSV file no larger than 256 KB.");
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-  } catch {
-    throw new Error("Save the file as UTF-8 CSV, then choose it again.");
-  }
-}
-
 function fileFields() {
   return [field("before", "Old price file", { type: "file" }), field("after", "New price file", { type: "file" })];
 }
 
 async function approvedPair(data) {
-  const [before, after] = await Promise.all([csv(data.get("before")), csv(data.get("after"))]);
-  return { before, after, approvedFiles: data.get("approvedFiles") === "on" };
+  return { ...await supplierUploads(data), approvedFiles: data.get("approvedFiles") === "on" };
 }
 
 function fileHelp() {

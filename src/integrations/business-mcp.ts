@@ -23,6 +23,13 @@ interface Connection {
   key: string;
   url: string;
   userId: string;
+  sessionId?: string;
+}
+
+export type Execution = { logId: string; sessionId: string; started: number; finished: number };
+
+function identifier(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,256}$/.test(value) ? value : undefined;
 }
 
 type Tool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
@@ -63,7 +70,7 @@ function connection(): Connection | undefined {
   if (!record(value) || !validKey(value.key) || typeof value.userId !== "string" || !value.userId) {
     throw new Error("Invalid business MCP connection.");
   }
-  return { key: value.key, userId: value.userId, url: trustedUrl(value.url).href };
+  return { key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
 }
 
 export function businessMcpConnected(): boolean {
@@ -167,8 +174,8 @@ async function withSession<T>(
 }
 
 export async function connectBusinessMcp(key: string, verification?: {
-  expectedInbox: string;
-  accountRead: (chargeMills: number | null) => void;
+  expectedInbox: { id: string } | { name: string };
+  accountRead: (chargeMills: number | null, execution: Execution | null) => void;
 }): Promise<void> {
   let previous: Connection | undefined;
   let rejected = false;
@@ -207,23 +214,27 @@ export async function connectBusinessMcp(key: string, verification?: {
     }
     const result: unknown = await response.json();
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
-    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href };
+    const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id) };
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
+        const started = Date.now();
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
-        const { data, chargeMills } = providerData(response, saved);
-        verification.accountRead(chargeMills);
+        const { data, chargeMills, execution } = providerData(response, saved, started);
         const { expectedInbox } = verification;
-        if (!record(data) || !Array.isArray(data.inboxes) ||
-            !data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
-              (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)))) {
+        const ownsInbox = record(data) && Array.isArray(data.inboxes) &&
+          data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
+            ("id" in expectedInbox ? inbox.inbox_id === expectedInbox.id
+              : inbox.inbox_id.startsWith(`${expectedInbox.name}@composio.agentmail.to.`)));
+        verification.accountRead(chargeMills, ownsInbox ? execution : null);
+        if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
         }
       }
     }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));
   } catch {
-    if (previous?.key === key) projectFailure(previous, verification?.expectedInbox, rejected);
+    const expected = verification?.expectedInbox;
+    if (previous?.key === key) projectFailure(previous, expected && ("id" in expected ? expected.id : expected.name), rejected);
     throw new Error("Could not verify the business tools connection. Check the Composio project key and Instant Tools settings.");
   }
 }
@@ -232,7 +243,7 @@ function decoded(value: unknown): unknown {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
 
-function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Connection): { data: unknown; chargeMills: number | null } {
+function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Connection, started: number) {
   if (result.isError) throw new Error("Business MCP reported an error.");
   const content = Array.isArray(result.content) ? result.content : [];
   const first: unknown = content[0];
@@ -251,15 +262,60 @@ function providerData(result: Awaited<ReturnType<Client["callTool"]>>, saved: Co
     throw new Error("Business MCP returned private connection information.");
   }
   const charge = envelope.instant_charge ?? (record(body) ? body.instant_charge : undefined);
-  let chargeMills: number | null = null;
-  if (charge !== undefined && charge !== null) {
-    if (!record(charge) || charge.currency !== "USD" || typeof charge.amount !== "string" ||
-        !/^\d{1,6}(?:\.\d{1,9})?$/.test(charge.amount)) throw new Error("Invalid reported tool charge.");
-    const [whole, fraction = ""] = charge.amount.split(".");
-    const roundedUp = /[1-9]/.test(fraction.slice(3));
-    chargeMills = Number(whole) * 1000 + Number(fraction.padEnd(3, "0").slice(0, 3)) + Number(roundedUp);
+  if (charge != null && (!record(charge) || charge.currency !== "USD")) throw new Error("Invalid reported tool charge.");
+  const logId = identifier(envelope.log_id);
+  const execution = logId && saved.sessionId ? { logId, sessionId: saved.sessionId, started, finished: Date.now() } : null;
+  return { data, chargeMills: charge == null ? null : usdMills(charge.amount), execution };
+}
+
+function usdMills(amount: unknown) {
+  if (typeof amount !== "string" || !/^\d{1,6}(?:\.\d{1,12})?$/.test(amount)) throw new Error("Invalid reported tool charge.");
+  const [whole, fraction = ""] = amount.split(".");
+  return Number(whole) * 1000 + Number(fraction.padEnd(3, "0").slice(0, 3)) + Number(/[1-9]/.test(fraction.slice(3)));
+}
+
+async function inboxExecutionLog(saved: Connection, execution: Execution) {
+  if (!identifier(execution.logId)) throw new Error("Missing business tool log.");
+  const response = await trustedFetch(`${origin}/api/v3.1/logs/tool_execution/${execution.logId}`, {
+    headers: { "x-api-key": saved.key }, cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Business tool log unavailable.");
+  const log: unknown = await response.json();
+  if (!record(log) || log.id !== execution.logId || log.type !== "tool.execution" || log.status !== "success" ||
+      !record(log.metadata) || log.metadata.session_id !== execution.sessionId ||
+      log.metadata.credential_source !== "instant_account" || typeof log.timestamp !== "string" ||
+      !(Date.parse(log.timestamp) >= execution.started && Date.parse(log.timestamp) <= execution.finished) ||
+      (log.user_id !== undefined && log.user_id !== saved.userId) ||
+      (record(log.context) && log.context.session_id !== undefined && log.context.session_id !== execution.sessionId) ||
+      (record(log.context) && log.context.user_id !== undefined && log.context.user_id !== saved.userId) ||
+      (log.metadata.user_id !== undefined && log.metadata.user_id !== saved.userId)) {
+    throw new Error("Business tool log does not match the inbox request.");
   }
-  return { data, chargeMills };
+  return log.metadata;
+}
+
+export async function inboxExecutionCharge(execution: Execution) {
+  const saved = connection();
+  if (!saved) throw new Error("Missing business tool connection.");
+  const metadata = await inboxExecutionLog(saved, execution);
+  return usdMills(metadata.instant_charge);
+}
+
+export function currentBusinessExecution<T extends Execution>(outstanding: T[]) {
+  const sessionId = connection()?.sessionId;
+  return outstanding.find(entry => entry.sessionId === sessionId);
+}
+
+export async function recoverBusinessKey(key: string, execution: Execution) {
+  const saved = connection();
+  if (!saved || execution.sessionId !== saved.sessionId || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
+  const replacement = { ...saved, key };
+  try {
+    await inboxExecutionLog(replacement, execution);
+  } catch {
+    throw new Error("Could not verify the original inbox log. Check the Composio project key.");
+  }
+  privateWrite(storage, JSON.stringify(replacement));
 }
 
 export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, beforeDispatch: () => void, inboxId?: string) {
@@ -278,8 +334,9 @@ export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string
         throw new Error("Invalid business MCP arguments.");
       }
       beforeDispatch();
+      const started = Date.now();
       const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout });
-      return providerData(result, current);
+      return providerData(result, current, started);
     }, () => { rejected = true; });
   } catch (error) {
     if (error instanceof MandateError) throw error;

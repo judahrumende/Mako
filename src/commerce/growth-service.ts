@@ -6,7 +6,7 @@ import { agentDirectory } from "../fleet-paths.js";
 import { requireMandate } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
-import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources.js";
+import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
 import { queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
@@ -50,10 +50,8 @@ function currentObligations(db: Database.Database, finance: Finance, now = Date.
 }
 
 function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Date.now()) {
-  let source: ReturnType<typeof growthCostSources> | null = null;
-  try { source = growthCostSources(); } catch {}
-  const sourceFingerprint = source ? growthCostFingerprint(source) : null;
-  const { budget, capital } = finance.cashCapital(sourceFingerprint, now);
+  const source = readGrowthCostSources();
+  const { budget, capital } = finance.cashCapital(source, now);
   const { orders, pilots } = currentObligations(db, finance, now);
   const fees = new Map(finance.cardFeeHistory().map(row => [row.reference, row.feeCents]));
   const paidPreorders = pilots.filter(pilot => pilot.kind === "product" && pilot.activePaid && pilot.cancelledAt === null);
@@ -81,10 +79,9 @@ function growthAuthorityFacts(db: Database.Database, finance: Finance, now = Dat
   const policyInput = {
     ...capital, sales: economicSales, configured: budget.configured, paidPreorderCustomers,
     fundedOrders: orders.filter(order => order.paid && !order.deliveryReceipt).length,
-    economicCostsComplete: unallocatedCash === 0 && unallocatedLabor === 0 && source !== null &&
-      source.usage.every(agent => agent.charges.every(charge => charge.status === "actual" && charge.costNanos !== null)),
+    economicCostsComplete: capital.reconciled && unallocatedCash === 0 && unallocatedLabor === 0,
   };
-  return { budget, capital, orders, pilots, paidPreorders, policyInput, source, sourceFingerprint, costs,
+  return { budget, capital, orders, pilots, paidPreorders, policyInput, source, costs,
     costAllocations, unallocatedCash, unallocatedLabor };
 }
 

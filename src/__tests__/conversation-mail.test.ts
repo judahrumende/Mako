@@ -231,7 +231,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     });
     const email = "customer@example.com";
     recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: "Accept AUD 299" });
-    await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true,
+    await salesService({ action: "invoice", id: lead.id, replyId: "accept", approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv",
       before: "sku,unit_price\nABC,10", after: "sku,unit_price\nABC,12" });
     const { messages, orderHistory: [issued] } = salesLead(lead.id);
     const invoice = messages.find(message => message.kind === "invoice");
