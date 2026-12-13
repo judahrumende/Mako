@@ -24,6 +24,8 @@ const sent: Record<string, unknown>[] = [];
 let receipt: Record<string, unknown> | undefined;
 let receiptSummary: Record<string, unknown> | undefined;
 let receiptReadCharge = "0";
+let injectBuyerReplyBeforeDispatch: typeof enquiry | undefined;
+let threadReadBeforeDispatch = false;
 const check = () => salesService({ action: "check-replies" });
 
 beforeEach(() => {
@@ -47,7 +49,14 @@ beforeEach(() => {
       protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
     });
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (request.method === "tools/list") return respond({ tools });
+    if (request.method === "tools/list") {
+      if (threadReadBeforeDispatch && injectBuyerReplyBeforeDispatch) {
+        received.push(injectBuyerReplyBeforeDispatch);
+        injectBuyerReplyBeforeDispatch = undefined;
+        threadReadBeforeDispatch = false;
+      }
+      return respond({ tools });
+    }
     const { name, arguments: args } = request.params;
     expect(args.inbox_id).toBe(`${email}.fixture`);
     const result = (data: unknown) => respond({ content: [{ type: "text", text: JSON.stringify({ successful: true,
@@ -61,7 +70,10 @@ beforeEach(() => {
       return result({ messages: messages.slice(0, args.limit) });
     }
     if (name === "AGENT_MAIL_GET_MESSAGE") return result([...received, ...sent].find(item => item.message_id === args.message_id));
-    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: thread.filter(item => item.thread_id === args.thread_id) });
+    if (name === "AGENT_MAIL_GET_THREAD") {
+      if (injectBuyerReplyBeforeDispatch) threadReadBeforeDispatch = true;
+      return result({ messages: thread.filter(item => item.thread_id === args.thread_id) });
+    }
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
       const threadId = thread.find(item => item.message_id === args.message_id)?.thread_id ?? "original";
       sent.push({ message_id: sent.length ? `receipt-${sent.length}` : "receipt", thread_id: threadId, labels: ["sent", ...args.labels], timestamp: new Date().toISOString(),
@@ -79,6 +91,8 @@ afterEach(() => {
   receipt = undefined;
   receiptSummary = undefined;
   receiptReadCharge = "0";
+  injectBuyerReplyBeforeDispatch = undefined;
+  threadReadBeforeDispatch = false;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
@@ -282,6 +296,32 @@ it("refreshes and re-approves a draft when a newer buyer reply arrives before se
   await expect(salesService({ action: "send", id: refreshed.id, approved: true }))
     .resolves.toMatchObject({ threadId: "original" });
   expect(sent).toMatchObject([{ thread_id: "original", to: [buyer], in_reply_to: "newer-buyer-reply" }]);
+});
+
+it("blocks a buyer reply that arrives after preflight but before the provider send", async () => {
+  const original = await draft();
+  const newer = { ...enquiry, message_id: "last-boundary-reply", timestamp: new Date(Date.now() + 1000).toISOString(),
+    extracted_text: "Please update the quote." };
+  receipt = {};
+  injectBuyerReplyBeforeDispatch = newer;
+
+  await expect(salesService({ action: "send", id: original.id, approved: true }))
+    .rejects.toThrow(/newer buyer reply/);
+  expect(sent).toEqual([]);
+  expect(salesLeads()[0].messages[0]).toMatchObject({ id: original.id, state: "draft", quoteExpiresAt: original.quoteExpiresAt });
+  expect(salesLeads()[0].replies).toMatchObject([{ id: newer.message_id, from: buyer }]);
+
+  const replacement = await salesService({ action: "replace-draft", id: original.leadId, draftId: original.id });
+  expect(replacement.id).not.toBe(original.id);
+  expect(salesLeads()[0].messages.at(-1)).toMatchObject({
+    id: replacement.id, state: "draft", replyId: newer.message_id, quoteExpiresAt: original.quoteExpiresAt,
+  });
+  await expect(salesService({ action: "send", id: replacement.id })).rejects.toThrow(/Approve/);
+  expect(sent).toEqual([]);
+
+  await expect(salesService({ action: "send", id: replacement.id, approved: true }))
+    .resolves.toMatchObject({ threadId: "original" });
+  expect(sent).toMatchObject([{ thread_id: "original", to: [buyer], text: replacement.body, in_reply_to: newer.message_id }]);
 });
 
 it("sends the first quote in reply to the latest verified buyer email when the enquiry is no longer returned", async () => {
