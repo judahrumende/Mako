@@ -369,6 +369,24 @@ it("continues a Worker order once across promotion, transfer replay and restart 
   } finally { ledger.close(); }
   await orders.reverse(input.id, "Deposit corrected");
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
+  const { current, policyVersion } = operatingMandate();
+  if (!current) throw new Error("Missing fixture mandate");
+  confirmOperatingMandate({ policyVersion, expectedRevision: current.revision, confirm: true,
+    terms: { ...current.terms, supplierAudits: true } });
+  const audit = await orders.issue({ ...input, id: "private-audit",
+    catalog: { before: '{"PrivateSKU":100}', after: '{"PrivateSKU":200}', maxDirectCostAud: "1.00" } });
+  await orders.settle(audit.id, { ...payment, statementId: "audit-payment" });
+  const report = await orders.prepareDelivery(audit.id);
+  expect(JSON.parse(report.artifact)).toEqual([{ sku: "PrivateSKU", beforeCents: 100, afterCents: 200 }]);
+  inspect("south", read => {
+    const result = read();
+    expect(JSON.parse(result).commitments).toEqual([
+      { invoiceId: audit.invoiceId, state: "delivering", amountCents: 29900, jobId: audit.invoiceId },
+    ]);
+    expect(result).not.toMatch(/Private|buyer@example|032001|123456|fixture-/);
+  });
+  await orders.recordDelivery(audit.id, "private-receipt");
+  inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
   mandate(500, false);
   inspect("south", blocked);
 }, 20_000);
