@@ -386,6 +386,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
     blocked(read);
   });
   const payment = { statementId: "deposit", amountCents: 29900, receivedAt: Date.now() - 1 };
+  const revenueBeforeDeposit = withFinance(store => store.budget()).revenueCents;
   await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
     `import {transferWorker} from "./src/team-ownership.ts";
      import {orderOperations} from "./src/order-operations.ts";
@@ -399,7 +400,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
       commitments: [{ invoiceId, state: "queued", jobId: invoiceId }] });
   });
   expect(await orders.list()).toMatchObject([{ invoiceId, jobId: invoiceId }]);
-  expect(withFinance(store => store.budget()).revenueCents).toBe(29900);
+  expect(withFinance(store => store.budget()).revenueCents).toBe(revenueBeforeDeposit + 29900);
   for (const manager of ["north", "south"]) expect(await orderOperations(manager).list()).toEqual([]);
   const ledger = new Database(path.join(home, "manual-finance.db"), { fileMustExist: true });
   try {
@@ -408,6 +409,7 @@ it("continues a Worker order once across promotion, transfer replay and restart 
     ledger.exec("ALTER TABLE unavailable_reversals RENAME TO bank_reversals");
   } finally { ledger.close(); }
   await orders.reverse(input.id, "Deposit corrected");
+  expect(withFinance(store => store.budget()).revenueCents).toBe(revenueBeforeDeposit);
   inspect("south", read => expect(JSON.parse(read()).commitments).toEqual([]));
   const { current, policyVersion } = operatingMandate();
   if (!current) throw new Error("Missing fixture mandate");
