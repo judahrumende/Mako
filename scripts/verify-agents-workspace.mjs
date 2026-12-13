@@ -273,7 +273,7 @@ try {
   await page.waitForFunction(() => {
     const trigger = document.getElementById("chief-model-trigger");
     return trigger === document.activeElement;
-  }, { timeout: 2000 });
+  }, undefined, { timeout: 2000 });
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
   for (const width of [1440, 1000, 390, 320]) {
     await page.setViewportSize({ width, height: 789 });
