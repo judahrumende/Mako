@@ -1,5 +1,8 @@
 import Database from "better-sqlite3";
-import { agentIds } from "../fleet-paths.js";
+import { agentDirectory, agentIds } from "../fleet-paths.js";
+import { openRouterKeySource } from "../agent/provider.js";
+import { managedRouterKeyStatus } from "../inference/credentials.js";
+import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
 import { JobStore, conversationJobPrefix, executionFreshMs, executionFreshUntil, executionStatus, nextExecutionChange, isSupervisedJob, jobEvidenceFields, type Job, type JobState } from "../state/jobs.js";
 import { dispatcherObservations } from "../state/dispatcher-observations.js";
@@ -403,6 +406,9 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
     const monetary = approvedModelSpending(config).monetary;
     const automatic = monetary?.automatic ?? false;
     const apiBackup = monetary?.provider === "openai";
+    const originalChat = agentId === "chief-of-staff" && hasTable(db, "chief_conversations")
+      ? db.prepare<[], { id: string }>("SELECT id FROM chief_conversations ORDER BY rowid LIMIT 1").get()?.id
+      : undefined;
     const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
       error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
     const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
@@ -475,10 +481,52 @@ const activityIndex = agentSummaryIndex((agentId, checkedAt) =>
       undated: (completed?.undated ?? 0) + (failed?.undated ?? 0), review: (byState("needs_review")?.count ?? 0) + usageReviewCount,
     };
     return { expiresAt, value: {
-      agentName, pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
+      agentName, teamChief: config.teamChief === true, avatar: config.avatar?.startsWith("data:") ? undefined : config.avatar,
+      providerChain: config.providerChain, keyEnv: config.keyEnv, originalChat,
+      pauseReason, businessPaused: jobs.pauses().business, automatic, apiBackup, working, upcoming, active, recent,
       review, scheduled, next, days, usageReviewCount, counts: totals,
     } };
   }));
+
+const routerKeyIndex = agentSummaryIndex((id, now) => {
+  const value = managedRouterKeyStatus(agentDirectory(id));
+  return { value, expiresAt: value === "unavailable" ? now : Infinity };
+}, "openrouter");
+
+export function workspaceRoster() {
+  const ids = agentIds();
+  const now = Date.now();
+  const activity = activityIndex(ids, now);
+  const routerKey = routerKeyIndex(ids, now);
+  let subscription: boolean | undefined, api: boolean | undefined;
+  const paused = fleetPaused();
+  return ids.map(id => {
+    try {
+      const { counts, agentName, avatar, pauseReason, next, usageReviewCount, teamChief, providerChain, keyEnv, originalChat } = activity(id);
+      const state = counts.running || counts.unconfirmed ? "running" : paused || pauseReason ? "paused"
+        : counts.queued || counts.scheduled ? "queued" : "idle";
+      const keys = state === "running" ? [] : providerChain.map(provider => {
+        if (provider === "chatgpt") return (subscription ??= chatGptStatus().connected) ? "present" : "missing";
+        if (provider === "openai") return (api ??= openAiStatus().connected) ? "present" : "missing";
+        if (openRouterKeySource({ keyEnv }).kind !== "managed") return "external";
+        try {
+          return routerKey(id);
+        } catch {
+          return "unavailable";
+        }
+      });
+      const needsKey = keys.includes("missing");
+      return {
+        id, name: agentName, teamChief, avatar, needsKey, originalChat,
+        state: keys.includes("unavailable") ? "unavailable" : state,
+        fresh: counts.running > 0, usageReviewCount, needsReview: counts.review - usageReviewCount,
+        attentionCount: counts.review + Number(needsKey), nextJobAt: next.length ? new Date(Math.min(...next.map(job => job.dueAt))).toISOString() : null,
+      };
+    } catch {
+      return { id, name: id, state: "unavailable" };
+    }
+  });
+}
 
 export function workspaceActivity(at?: number) {
   const checkedAt = at ?? Date.now();
