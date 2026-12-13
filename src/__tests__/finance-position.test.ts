@@ -109,6 +109,43 @@ it("traces a card deposit and partial refund without counting the settlement or 
   });
 });
 
+async function chargedOrder(id = agent, nanos = 1_000_000_000) {
+  const directory = await createConfiguredAgent({ id, name: "Agent", instructions: "Review.", openRouterKey: "fixture" });
+  const usage = new Database(stateFile(directory));
+  try {
+    usage.prepare(`INSERT INTO provider_usage (attempt_id,started_at,purpose,model,status,cost_nanos,job_id,billing_account)
+      VALUES ('charge',?,'agent_turn','fixture','actual',?,'AP1','fixture-account')`).run(new Date().toISOString(), nanos);
+  } finally { usage.close(); }
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget(policy);
+    finance.confirm({ reference: "AP1", agent, statementId: "transfer", amountCents: 5000, receivedAt: Date.now() });
+    const ledger = growthAccounting(db);
+    ledger.accept({ reference: "AP1", customerId: "buyer", kind: "audit", period: null,
+      evidence: "Buyer confirmed", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 0 });
+    if (id === "worker") ledger.reserveWorker("job", id, "AP1", 200);
+  });
+  if (id === "worker") growthService({ action: "worker-cost", approved: true, agentId: id, jobId: "job",
+    actualCents: 150, evidence: "Worker statement" });
+  const review = (cashExpensesCents: number) => growthService({ action: "reconcile", approved: true,
+    evidence: "Bank statement", usdRateCents: 150, cashExpensesCents, laborCents: 0, holdsCents: 0, otherCommitmentsCents: 0 });
+  const allocate = (amountCents: number, target = "AP1", sourceId = `provider:${id}:charge`, category = "cash") =>
+    growthService({ action: "allocate-cost", approved: true, sourceId, category, target, amountCents, evidence: "Receipt" });
+  review(150);
+  allocate(0, "acquisition:AP1", "ads");
+  allocate(0, "AP1", "time", "labor");
+  return { review, allocate };
+}
+
+it("requires the exact net conversion on the recorded order, including after reversal", async () => {
+  const { allocate } = await chargedOrder();
+  expect(() => allocate(0)).toThrow();
+  expect(() => allocate(150, "shared")).toThrow();
+  allocate(150);
+  expect((await position()).results).toMatchObject({ profitCents: 4850, orders: [{ contributionCents: 4850 }] });
+  withFinance(finance => finance.reverse("AP1", agent, "Refund"));
+  expect((await position()).results).toMatchObject({ profitCents: -150, orders: [{ contributionCents: -150 }] });
+});
+
 function recordCharge(id: string, costNanos: number | null) {
   const db = new Database(stateFile(agentDirectory(id)));
   try {
