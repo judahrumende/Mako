@@ -473,9 +473,10 @@ it("isolates a provider outage, defers probes and mail, and retains an ambiguous
   await expect(checkCredential("test", unavailable)).rejects.toThrow(/503/);
   expect((await app.status()).state).toBe("online");
   const { lead } = addSalesLead({ organization: "Buyer", sourceUrl: "https://buyer.example.org", evidence: "Requested audit" });
-  qualifySalesLead(lead.id, "buyer@example.org", "Requested an offer");
+  const sender = "owner@example.org";
+  qualifySalesLead(lead.id, "buyer@example.org", "Buyer asked us to email a supplier audit quote.", { requestedAt: Date.now() }, sender);
   const draft = defaultSalesDraft(lead.id);
-  const mail = claimSalesMail(draft.id, "owner@example.org", true);
+  const mail = claimSalesMail(draft.id, sender, true);
   mail.beforeSend();
   network.change(false);
   await expect(checkCredential("test", unavailable)).rejects.toThrow(/paused/i);
@@ -488,7 +489,7 @@ it("isolates a provider outage, defers probes and mail, and retains an ambiguous
   const response = await app.resume(outage);
   expect(await response.json()).toMatchObject({ state: "online", review: { pendingMail: 1 } });
   expect(salesLead(lead.id).messages[0].state).toBe("unconfirmed");
-  expect(() => claimSalesMail(mail.id, "owner@example.org", true)).toThrow();
+  expect(() => claimSalesMail(mail.id, sender, true)).toThrow();
   await expect(checkCredential("test", unavailable)).rejects.toThrow(/503/);
   expect(calls).toBe(2);
 });
