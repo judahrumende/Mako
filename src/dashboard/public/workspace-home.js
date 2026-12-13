@@ -2,7 +2,7 @@ import { audNumber, setNumber } from "./workspace-numbers.js";
 import { observeWorking, workingLabel } from "./workspace-activity.js";
 import { receiptLine } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
-import { agent, card, disclosure, grow, icon, label, meta, row as inline } from "./workspace-library.js";
+import { agent, card, disclosure, grow, icon, label, meta, row as inline, stack } from "./workspace-library.js";
 
 const executionFreshMs = 20_000;
 const readInterval = 10_000;
@@ -17,6 +17,27 @@ const status = (label, state, mark) => {
 };
 const clock = (label, state = "unavailable") => status(label, state, "ph ph-clock");
 const fresh = (at, now = Date.now()) => Number.isFinite(at) && at <= now && now - at < executionFreshMs;
+
+const healthLabels = {
+  unconfigured: "Not configured", unverified: "Unverified", expired: "Expired", unavailable: "Unavailable",
+  rejected: "Access rejected", stale: "Stale", verified: "Verified",
+};
+function renderConnections(region, connections) {
+  const rows = [];
+  if (!connections) rows.push(meta("Connection health unavailable. Home will check again automatically."));
+  else for (const item of Object.values(connections)) {
+    const last = recordedTime(item.lastSuccessAt);
+    const remedy = item.remedy ? link(item.remedy, item.href) : null;
+    if (remedy) remedy.dataset.provider = item.id;
+    rows.push(stack(
+      label(`${item.provider} · ${healthLabels[item.state] ?? "Unavailable"}`),
+      meta(`${item.work} · ${last ? `Last success ${last}` : "No confirmed success"}`),
+      item.source ? meta(`${item.source} checked ${recordedTime(item.checkedAt)}`) : null,
+      remedy,
+    ));
+  }
+  replaceRegion(region, rows);
+}
 
 function panel(title, action) {
   const heading = el("h2", "", title);
@@ -33,7 +54,8 @@ function replaceRegion(region, content) {
   if (region.body.innerHTML === next.innerHTML) return;
   region.body.replaceChildren(...next.childNodes);
   if (focused) {
-    const links = [...region.body.querySelectorAll("a")].filter(item => item.href === focused.href);
+    const links = [...region.body.querySelectorAll("a")].filter(item =>
+      focused.dataset.provider ? item.dataset.provider === focused.dataset.provider : item.href === focused.href);
     const replacement = links.find(item => item.querySelector("strong")?.textContent === focused.querySelector("strong")?.textContent) ?? links[0];
     (replacement ?? region.heading).focus({ preventScroll: true });
   }
@@ -187,11 +209,19 @@ export async function mountHome(root) {
   pauseControl.setAttribute("aria-disabled", "true");
   const updated = meta("Checking workspace…");
   const configuration = meta("Checking Chief and execution mode…");
+  const connections = stack();
+  const health = disclosure("Connection health", connections,
+    meta("Verified means access succeeded in the last 15 minutes. Home does not contact providers."),
+    meta("You can review saved work. Other services can continue within existing permissions and limits."),
+    meta("ChatGPT and Gmail try to refresh expired sessions on use. Reconnect if access is rejected."),
+    meta("Only default replies can switch to the approved, capped API if ChatGPT definitively rejects the request or is unavailable before dispatch. A selected model never switches."),
+    meta("Jobs and delegated work require the capped API and never use the subscription."));
+  const healthRegion = { body: connections, heading: health.querySelector("summary") };
   const decisionLink = link("", "#owner-decisions", "ws-link");
   decisionLink.hidden = true;
   const autopilotControl = el("div", "owner-home-control", pauseControl, pauseNote, pauseFeedback);
   const header = el("header", "owner-home-header",
-    el("div", "owner-home-title", el("h1", "", "Home"), operating, configuration, updated, decisionLink), autopilotControl);
+    el("div", "owner-home-title", el("h1", "", "Home"), operating, configuration, updated, decisionLink, health), autopilotControl);
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
   const receipts = el("span");
@@ -234,6 +264,7 @@ export async function mountHome(root) {
       : readiness?.mode === "real" ? "Real execution mode"
       : readiness?.mode === "off" ? "Dashboard execution off" : "Execution mode unavailable";
     configuration.textContent = `${chief} · ${mode}`;
+    renderConnections(healthRegion, readiness?.connections);
     let label;
     if (!pauseKnown) label = clock("Fleet pause status unavailable");
     else if (paused) label = clock("Fleet paused");

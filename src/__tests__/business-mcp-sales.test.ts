@@ -8,6 +8,8 @@ import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesTick } from "../dashboard/sales-service.js";
+import { withSalesLock } from "../dispatch-lock.js";
+import { readBusinessThread, searchBusiness } from "../integrations/business-sales.js";
 import { createConfiguredAgent, stateFile, loadAgent } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
@@ -44,7 +46,14 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
   const replacementKey = "fixture-replacement-secret";
   let replacementCharge: string | null = null;
   let connections = 0;
+  let rejectProject = false;
   let searches = 0;
+  let searchResponse: unknown = { results: [
+    { title: "Example distributor", url: "https://example.org/business", content: "Public business evidence." },
+    { title: "Another source", url: "https://example.net/source" },
+    { title: "Duplicate result", url: "https://example.net/source" },
+  ] };
+  let threadOffline = false;
   let inboxes = 0;
   let sends = 0;
   let email = "";
@@ -77,6 +86,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect([key, replacementKey]).toContain(new Headers(init?.headers).get("x-api-key"));
     if (url.pathname === "/api/v3.1/tool_router/session") {
       connections++;
+      if (rejectProject) return new Response(null, { status: 401 });
       const request = JSON.parse(String(init?.body));
       expect(request.toolkits.enable).toEqual(["tavily", "agent_mail"]);
       expect(request.workbench.enable).toBe(false);
@@ -99,11 +109,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     if (name === "TAVILY_SEARCH") {
       searches++;
       expect(args.max_results).toBe(8);
-      return result({ results: [
-        { title: "Example distributor", url: "https://example.org/business", content: "Public business evidence." },
-        { title: "Another source", url: "https://example.net/source" },
-        { title: "Duplicate result", url: "https://example.net/source" },
-      ] }, "0.008");
+      return result(searchResponse, "0.008");
     }
     if (name === "AGENT_MAIL_CREATE_INBOX") {
       inboxes++;
@@ -127,7 +133,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
       return result({ messages: receivedMessages().slice(-args.limit) });
     }
-    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: receivedMessages().slice(-args.limit) });
+    if (name === "AGENT_MAIL_GET_THREAD") {
+      if (threadOffline) throw new Error("Fixture outage");
+      return result({ messages: receivedMessages().slice(-args.limit) });
+    }
     if (name === "AGENT_MAIL_GET_MESSAGE") return result(args.message_id === inbound().message_id
       ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
@@ -165,6 +174,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const state = async () => (await actualFetch(`${origin}/api/sales`)).json();
+    const health = async () => (await (await actualFetch(`${origin}/api/workspace-readiness`)).json()).connections;
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(5000);
@@ -174,6 +184,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Connect business tools" }).click();
     await page.getByLabel("Total approved business tool allowance (USD)").waitFor();
     expect(connections).toBe(1);
+    expect(await health()).toMatchObject({
+      search: { provider: "Tavily", state: "unverified" },
+      mailbox: { provider: "AgentMail", state: "unconfigured" },
+    });
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     expect(inboxes).toBe(0);
     await page.getByLabel("Total approved business tool allowance (USD)").fill("2.50");
@@ -191,6 +205,7 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await salesTick();
     await post({ action: "discover" });
     expect(searches).toBe(1);
+    expect((await health()).search).toMatchObject({ state: "verified", lastSuccessAt: expect.any(Number) });
     expect((await state()).leads[0]).toMatchObject({ stage: "found", email: null });
     expect(await (await actualFetch(`${origin}/api/chief/overview`)).json()).toMatchObject({
       searchStatus: { state: "complete" },
@@ -237,6 +252,9 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     firstAt = new Date().toISOString();
     expect((await post({ action: "check-replies" })).status).toBe(200);
     expect((await post({ action: "check-replies" })).status).toBe(200);
+    const mailbox = (await health()).mailbox;
+    expect(mailbox).toMatchObject({ state: "verified", lastSuccessAt: expect.any(Number) });
+    expect(JSON.stringify(await health())).not.toContain(signedId);
     const current = await state();
     const lead = current.leads.find((item: { enquiry: unknown }) => item.enquiry);
     expect(lead.stage).toBe("found");
@@ -254,7 +272,11 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "send", id: draft.id, approved: true, qualifiedQuote: true })).status).toBe(400);
     expect((await post({ action: "send", id: draft.id, approved: true })).status).toBe(400);
     expect(sends).toBe(1);
+    const interrupted = (await health()).mailbox;
+    expect(interrupted.state).toBe("unavailable");
+    expect(interrupted.lastSuccessAt).toBeGreaterThanOrEqual(mailbox.lastSuccessAt);
     expect((await post({ action: "check-sent", id: draft.id })).status).toBe(200);
+    expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail request" });
     const final = await state();
     expect(final.leads.find((item: { id: string }) => item.id === lead.id).messages[0].state).toBe("sent");
     expect(final.business.pending).toBeNull();
@@ -274,7 +296,19 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect(invoice).toMatchObject({ state: "awaiting_payment", amountCents: 29900 });
     expect((await state()).experiments[0]).toMatchObject({ offers: 1, accepted: 1, paidCustomers: 0 });
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
+    const thread = () => withSalesLock(home, lease => readBusinessThread(lease, "first-thread", () => {}));
+    const outage = async () => {
+      threadOffline = true;
+      await expect(thread()).rejects.toThrow();
+      threadOffline = false;
+      expect((await health()).mailbox.state).toBe("unavailable");
+    };
+    await outage();
+    await thread();
+    expect.soft((await health()).mailbox.state).toBe("verified");
+    await outage();
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
+    expect.soft((await health()).mailbox).toMatchObject({ state: "verified", source: "Mail send" });
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: "2026-12-06", confirmed: true })).status).toBe(400);
     expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
@@ -513,7 +547,37 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    const search = () => withSalesLock(home, lease => searchBusiness(lease, "Australia"));
+    searchResponse = { results: [] };
+    await expect(search()).resolves.toEqual([]);
+    const priorSearch = (await health()).search;
+    expect(priorSearch.state).toBe("verified");
+    const source = { title: "Distributor", url: "https://example.org/business" };
+    for (searchResponse of [
+      {},
+      { results: [{}] },
+      { results: [source, { ...source, url: "not a URL" }] },
+      { results: [{ ...source, title: " " }] },
+      { results: [{ ...source, content: 42 }] },
+    ]) {
+      const beforeMalformed = (await state()).business;
+      const priorCalls = searches;
+      await expect(search()).rejects.toThrow();
+      expect((await health()).search).toMatchObject({ state: "unavailable", lastSuccessAt: priorSearch.lastSuccessAt });
+      await expect(search()).rejects.toThrow("unresolved");
+      expect(searches).toBe(priorCalls + 1);
+      expect((await state()).business).toMatchObject({ pending: { operation: "Search", mills: 8 },
+        reservedMills: beforeMalformed.reservedMills + 8, reportedMills: beforeMalformed.reportedMills + 8 });
+      expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
+    }
     const beforeReconnect = (await state()).business;
+    rejectProject = true;
+    expect((await post({ action: "connect-business", key })).status).toBe(400);
+    expect(await health()).toMatchObject({
+      search: { state: "rejected", lastSuccessAt: expect.any(Number) },
+      mailbox: { state: "rejected", lastSuccessAt: expect.any(Number) },
+    });
+    rejectProject = false;
     replacementCharge = "0.005";
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(400);
     expect((await state()).business).toMatchObject({
@@ -527,6 +591,10 @@ it("connects one fleet MCP session and gates discovery, inbox provisioning and a
     expect((await post({ action: "acknowledge-business-cost", approved: true })).status).toBe(200);
     replacementCharge = null;
     expect((await post({ action: "connect-business", key: replacementKey })).status).toBe(200);
+    expect(await health()).toMatchObject({
+      search: { state: "unverified", lastSuccessAt: null },
+      mailbox: { state: "unverified", lastSuccessAt: null },
+    });
     expect((await state()).business).toMatchObject({ email, pending: null, unreportedReadCalls: beforeReconnect.unreportedReadCalls + 1 });
     expect(inboxes).toBe(1);
     expect((await post({ action: "configure-business", market: "Australia", allowance: "5", enabled: false, approved: true })).status).toBe(200);
