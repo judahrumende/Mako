@@ -839,7 +839,7 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, failure?: string) {
+function matchesEnvelope(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, failure?: string) {
   requireInbox(item, mailbox);
   if (input.threadId && item.thread_id !== input.threadId) return false;
   if ([item.cc, item.bcc, item.attachments].some(field => field != null && (!Array.isArray(field) || field.length))) return false;
@@ -847,8 +847,12 @@ function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: 
   if (!Array.isArray(labels) || !labels.includes("sent") || !labels.includes(input.messageId) ||
       labels.some(label => typeof label !== "string" || label !== failure && ["received", "blocked", "bounced", "complained", "spam", "unauthenticated"].includes(label) ||
         label.endsWith("@archipelago.local") && label !== input.messageId)) return false;
-  if (fromAddress(item.from) !== mailbox.email || !Array.isArray(item.to) || item.to.length !== 1 ||
-      fromAddress(item.to[0]) !== input.to || item.subject !== input.subject) return false;
+  return fromAddress(item.from) === mailbox.email && Array.isArray(item.to) && item.to.length === 1 &&
+    fromAddress(item.to[0]) === input.to && item.subject === input.subject;
+}
+
+function matchesReceipt(item: Record<string, unknown>, mailbox: Mailbox, input: Outgoing, failure?: string) {
+  if (!matchesEnvelope(item, mailbox, input, failure)) return false;
   const normalize = (value: string) => value.replace(/\r\n/g, "\n");
   return typeof item.text === "string" && normalize(item.text) === normalize(input.body);
 }
@@ -952,7 +956,7 @@ type PriorMail = { id: string; providerId: string | null; threadId: string | nul
 
 async function recheckSentMessages(lease: SalesLease, mailbox: Mailbox, after: string | undefined,
   record: (message: BusinessInbound) => void, draftId?: string) {
-  const limit = 5;
+  const limit = 16;
   const history = readSales(db => {
     const query = `SELECT m.id,m.providerId,m.threadId,l.email AS recipient,m.subject,m.body
       FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
@@ -981,7 +985,7 @@ async function recheckSentMessages(lease: SalesLease, mailbox: Mailbox, after: s
         !Array.isArray(full.labels) || !full.labels.includes("sent")) throw new Error("Cannot verify the original business message.");
     const message = inbound(full, mailbox);
     if (message) record(message);
-    if (draftId && (message || !matchesReceipt(full, mailbox, outgoing))) {
+    if (draftId && (message || !matchesEnvelope(full, mailbox, outgoing))) {
       throw new Error("Review the original business message before further contact.");
     }
   }
