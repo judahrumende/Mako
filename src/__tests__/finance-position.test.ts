@@ -149,6 +149,7 @@ it.each(["unreportedReadCalls", "unreportedCalls"])("withholds funds across retr
 });
 
 it("recovers an expired project key at 32 outstanding reads without another inbox request", async () => {
+  withFinance(finance => finance.saveBudget(policy));
   const email = "fixture@composio.agentmail.to";
   const now = Date.now();
   const sessionId = "trs_original";
@@ -169,7 +170,7 @@ it("recovers an expired project key at 32 outstanding reads without another inbo
     const key = new Headers(init?.headers).get("x-api-key");
     if (target.pathname.startsWith("/api/v3.1/logs/tool_execution/")) {
       if (key === "expired") return new Response(null, { status: 401 });
-      const id = target.pathname.split("/").at(-1)!;
+      const id = path.basename(target.pathname);
       return Response.json({ id, timestamp: logs.get(id), type: "tool.execution", status: "success",
         context: { user_id: key === "wrong-user" ? "another" : userId },
         metadata: { credential_source: "instant_account", session_id: key === "replacement" || key === "wrong-user" ? sessionId : "other",
@@ -208,9 +209,14 @@ it("recovers an expired project key at 32 outstanding reads without another inbo
   await expect(poll()).rejects.toThrow(/outstanding inbox charges/);
   await expect(check()).rejects.toThrow(/Invalid reported tool charge/);
   expect(await salesService()).toMatchObject({ business: held });
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
   amount = "0.01";
-  expect(await check()).toMatchObject({ email, unreportedReadCalls: 31, reservedMills: 2010, reportedMills: 2010,
-    pending: { operation: "Unexpected charge for inbox read", mills: 10 } });
+  const charged = { email, unreportedReadCalls: 31, reservedMills: 2010, reportedMills: 2010,
+    pending: { operation: "Unexpected charge for inbox read", mills: 10 } };
+  expect(await check()).toMatchObject(charged);
+  expect(await connect("replacement")).toMatchObject(charged);
+  await expect(poll()).rejects.toThrow(/unexpected inbox charge/);
+  expect(await position()).toMatchObject({ status: "review", availableCents: null });
   expect(nonLogRequests).toBe(requests);
 });
 

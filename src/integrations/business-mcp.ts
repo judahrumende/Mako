@@ -270,9 +270,8 @@ function usdMills(amount: unknown) {
   return Number(whole) * 1000 + Number(fraction.padEnd(3, "0").slice(0, 3)) + Number(/[1-9]/.test(fraction.slice(3)));
 }
 
-export async function inboxExecutionCharge(execution: Execution) {
-  const saved = connection();
-  if (!saved || !identifier(execution.logId)) throw new Error("Missing business tool connection or log.");
+async function inboxExecutionLog(saved: Connection, execution: Execution) {
+  if (!identifier(execution.logId)) throw new Error("Missing business tool log.");
   const response = await trustedFetch(`${origin}/api/v3.1/logs/tool_execution/${execution.logId}`, {
     headers: { "x-api-key": saved.key }, cache: "no-store",
   });
@@ -282,10 +281,33 @@ export async function inboxExecutionCharge(execution: Execution) {
       !record(log.metadata) || log.metadata.session_id !== execution.sessionId ||
       log.metadata.credential_source !== "instant_account" || typeof log.timestamp !== "string" ||
       !(Date.parse(log.timestamp) >= execution.started && Date.parse(log.timestamp) <= execution.finished) ||
-      (record(log.context) && log.context.session_id !== undefined && log.context.session_id !== execution.sessionId)) {
+      (log.user_id !== undefined && log.user_id !== saved.userId) ||
+      (record(log.context) && log.context.session_id !== undefined && log.context.session_id !== execution.sessionId) ||
+      (record(log.context) && log.context.user_id !== undefined && log.context.user_id !== saved.userId) ||
+      (log.metadata.user_id !== undefined && log.metadata.user_id !== saved.userId)) {
     throw new Error("Business tool log does not match the inbox request.");
   }
-  return usdMills(log.metadata.instant_charge);
+  return log.metadata;
+}
+
+export async function inboxExecutionCharge(execution: Execution) {
+  const saved = connection();
+  if (!saved) throw new Error("Missing business tool connection.");
+  const metadata = await inboxExecutionLog(saved, execution);
+  return usdMills(metadata.instant_charge);
+}
+
+export async function recoverBusinessKey(key: string, outstanding: Execution[]) {
+  const saved = connection();
+  const execution = outstanding.find(entry => entry.sessionId === saved?.sessionId);
+  if (!saved || !execution || !validKey(key)) throw new Error("Cannot verify the original business tools session.");
+  const replacement = { ...saved, key };
+  try {
+    await inboxExecutionLog(replacement, execution);
+  } catch {
+    throw new Error("Could not verify the original inbox log. Check the Composio project key.");
+  }
+  privateWrite(storage, JSON.stringify(replacement));
 }
 
 export async function businessMcpCall(tool: BusinessMcpTool, args: Record<string, unknown>, inboxId?: string) {
