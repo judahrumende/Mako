@@ -81,6 +81,7 @@ try {
       assert.equal(await costs.evaluate(el => el.getBoundingClientRect().right <= innerWidth), true);
       await page.goto(`${origin}/agents`);
       if (page.viewportSize().width < 768) await page.getByRole("button", { name: "Menu", exact: true }).click();
+      else await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
       await page.getByText("Filters", { exact: true }).click();
       const search = page.getByRole("searchbox", { name: "Search agents" });
       await search.pressSequentially("ledger");
