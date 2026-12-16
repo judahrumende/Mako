@@ -862,47 +862,76 @@ it("shares Chief overview requests, retains the confirmed record after failure a
     const now = Date.now();
     const snapshot = { ...initial, active: [{ id: "fixture-active", agentId: "chief-of-staff", agentName: "Chief of Staff", title: "Recorded work", state: "running", fresh: true, activity: "Preparing response", dueAt: now, startedAt: now, lastObservedAt: now }] };
     for (const routePath of ["/chief", "/agents?bot=chief-of-staff"]) {
+      const browser = page.context().browser();
+      if (!browser) throw new Error("Expected a browser-backed fixture.");
+      const routePage = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+      const errors: string[] = [];
+      routePage.on("pageerror", error => errors.push(error.message));
+      await routePage.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       let active = 0, maximum = 0, requests = 0;
       let release!: () => void;
       const first = new Promise<void>(resolve => { release = resolve; });
       let fail = false;
       const overviewRoute = `${origin}/api/chief/overview`;
-      await page.route(overviewRoute, async route => {
+      await routePage.route(overviewRoute, async route => {
         requests++; active++; maximum = Math.max(active, maximum);
         try {
-          if (requests === 1) await first;
+          if (requests === 1) {
+            await first;
+          }
           if (fail) { fail = false; await route.abort(); }
           else await route.fulfill({ json: { ...snapshot, checkedAt: Date.now() } });
         } finally { active--; }
       });
-      await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded" });
+      await routePage.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded" });
       await expect.poll(() => requests).toBeGreaterThan(0);
-      await page.evaluate(() => {
+      await routePage.evaluate(() => {
         window.dispatchEvent(new Event("focus"));
         document.dispatchEvent(new Event("visibilitychange"));
       });
+      await routePage.waitForTimeout(100);
       release();
-      await expect.poll(() => page.locator("#chief-status").textContent()).toContain("Running");
-      const status = routePath === "/chief" ? page.locator(".ws-chief-status") : page.locator(".agents-bot-row[aria-current=true]");
+      await expect.poll(() => routePage.locator("#chief-status").textContent()).toContain("Running");
+      if (routePath.startsWith("/agents?")) {
+        await routePage.getByRole("button", { name: "Open agent context", exact: true }).click();
+        await routePage.getByRole("tab", { name: "Chats", exact: true }).click();
+        await routePage.getByRole("link", { name: /Retained fixture conversation/ }).waitFor();
+      } else {
+        await routePage.getByRole("button", { name: /^Team activity/ }).click();
+      }
+      const retainedRecord = routePath === "/chief"
+        ? routePage.locator("#chief-activity-dialog").getByText("Recorded work", { exact: true })
+        : routePage.locator(".agents-work-tabs").getByText("Recorded work", { exact: true });
+      await retainedRecord.waitFor({ timeout: 5000 });
+      if (routePath === "/chief") {
+        await routePage.locator("#chief-activity-dialog").getByRole("button", { name: "Close", exact: true }).click();
+      }
+      const status = routePath === "/chief" ? routePage.locator(".ws-chief-status") : routePage.locator(".agents-bot-row[aria-current=true]");
       expect(await status.textContent()).toMatch(/Running|working/i);
-      const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+      const editor = routePage.getByRole("textbox", { name: "Message your Chief of Staff" });
       await editor.fill("Preserve this unsent draft.");
       // Hold the failed observation until the next visibility event, not the active polling clock.
-      await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
-      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await routePage.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+      await routePage.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await expect.poll(() => active).toBe(0);
       fail = true;
-      await page.evaluate(() => {
+      await routePage.evaluate(() => {
         Object.defineProperty(document, "hidden", { configurable: true, value: false });
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      await expect.poll(() => page.locator("#chief-status").textContent()).toBe("Status unavailable");
+      await expect.poll(() => routePage.locator("#chief-status").textContent()).toBe("Status unavailable");
       await expect.poll(() => status.textContent()).toContain("Status unavailable");
-      expect(await editor.inputValue()).toBe("Preserve this unsent draft.");
-      expect(await page.getByRole("link", { name: "Retained fixture conversation", exact: true }).count()).toBeGreaterThan(0);
-      await expect.poll(() => page.locator("#chief-status").textContent(), { timeout: 10000 }).toContain("Running");
-      expect(maximum).toBe(1);
-      await page.unroute(overviewRoute);
+      expect(await editor.inputValue(), `Unsent draft on ${routePath}`).toBe("Preserve this unsent draft.");
+      if (routePath === "/chief") {
+        await routePage.getByRole("button", { name: /^Team activity/ }).click();
+      }
+      await retainedRecord.waitFor({ timeout: 5000 });
+      expect(await routePage.getByRole("link", { name: /Retained fixture conversation/ }).count(),
+        `${routePath} should retain the conversation link after overview failure`).toBeGreaterThan(0);
+      await expect.poll(() => routePage.locator("#chief-status").textContent(), { timeout: 10000 }).toContain("Running");
+      expect(maximum, `Concurrent overview requests on ${routePath}`).toBe(1);
+      expect(errors).toEqual([]);
+      await routePage.close();
     }
   });
 }, 30000);
