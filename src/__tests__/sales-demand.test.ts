@@ -41,6 +41,7 @@ function conversation(threadId: string) {
 }
 
 it("requires an explicitly accepted payment date for a new order", () => {
+  restartSalesDemandTest({ hypothesis: "Test explicit payment terms", approved: true });
   const person = buyer(1);
   const draft = defaultSalesDraft(person.id);
   claimSalesMail(draft.id, "fixture-mail@example.net", true);

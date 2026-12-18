@@ -18,7 +18,7 @@ import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { verifyReportMail, requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwner, withdrawn } from "./sales-permission.js";
-import { agreedDueDate, agreementHistory, bindReplyQuote, offeredAgreement, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, orderDueDate, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   incomingReview,
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
@@ -30,7 +30,7 @@ export {
   type LeadStage, type SalesMessageState, type SalesAcceptance, type SalesLead, type SalesOutcome,
 } from "./sales-store.js";
 export {
-  approvedSalesOrder, salesTaxEvidence, markSalesInvoiced, salesMessageOrder, salesInvoiceDraft,
+  approvedSalesOrder, salesTaxEvidence, salesInvoiceDueDate, markSalesInvoiced, salesMessageOrder, salesInvoiceDraft,
   salesInvoiceTexts, salesMessageKind, setSalesCardInvoice, salesDeliveryOrder, draftSalesDelivery, draftSalesCorrection,
   salesOutcomes, salesCustomerReview, recordSalesOutcome,
 } from "./sales-orders.js";
@@ -440,9 +440,8 @@ function salesMessagePrice(db: Database.Database, lead: Lead, message: Exclude<M
     const date = new Date(quoteExpiresAt).toISOString().slice(0, 10);
     if (quoteExpiresAt !== Date.parse(date) + 86_400_000 - 1) return 0;
     const audit = { offer: "audit", period: null } satisfies OfferTerms;
-    const agreement = offeredAgreement(audit, quoteCurrency, quoteVersion, message.orderId
-      ? agreedDueDate(orderHistory(db, lead.id).find(row => row.orderId === message.orderId)?.agreementText)
-      : message.quoteDueDate);
+    const order = message.orderId ? orderHistory(db, lead.id).find(row => row.orderId === message.orderId) : undefined;
+    const agreement = offeredAgreement(audit, quoteCurrency, quoteVersion, order ? orderDueDate(db, order) : message.quoteDueDate);
     if (message.orderId) {
       const order = orderHistory(db, lead.id).find(row => row.orderId === message.orderId);
       return order?.offer === "audit" && order.amountCents === agreement.amountCents && order.scope === agreement.scope &&

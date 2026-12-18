@@ -90,6 +90,12 @@ function originalQuote(db: Database.Database, reply: Reply) {
     .get(reply.id, quote.id, evidence(quote, reply))) return quote;
 }
 
+export function orderDueDate(db: Database.Database, order: SalesAcceptance) {
+  const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?")
+    .get(order.replyId, order.leadId);
+  return reply ? agreedDueDate(originalQuote(db, reply)?.body) : null;
+}
+
 export function replyAnchoredToQuote(db: Database.Database, replyId: string, quoteId: string) {
   const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE id=?").get(replyId);
   return Boolean(reply && originalQuote(db, reply)?.id === quoteId);
@@ -144,7 +150,7 @@ export function pendingRenewal(db: Database.Database, order: SalesAcceptance, la
     ORDER BY rowid DESC LIMIT 1`).get(order.orderId);
   if (!latest || latest.leadId !== order.leadId || latest.id === last?.quoteId || !order.currency || !order.version ||
       !latest.quoteExpiresAt || latest.quoteExpiresAt <= Date.now()) return { previousId: latest?.id };
-  const terms = offeredAgreement(order, order.currency, order.version, agreedDueDate(order.agreementText));
+  const terms = offeredAgreement(order, order.currency, order.version, orderDueDate(db, order));
   const date = new Date(latest.quoteExpiresAt).toISOString().slice(0, 10);
   if (terms.scope !== order.scope || terms.amountCents !== order.amountCents ||
       latest.body !== renewalBody(order.orderId, latest.id, date, terms.text)) return { previousId: latest.id };
@@ -167,7 +173,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
         db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
       throw new Error("Choose an existing order and approved recipient.");
     }
-    const terms = offeredAgreement(order, order.currency, order.version, agreedDueDate(order.agreementText));
+    const terms = offeredAgreement(order, order.currency, order.version, orderDueDate(db, order));
     if (terms.scope !== order.scope || terms.amountCents !== order.amountCents) {
       throw new Error("Review the original price and scope. Renewing terms cannot change the order.");
     }

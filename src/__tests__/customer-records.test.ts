@@ -1,3 +1,5 @@
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
+import { offeredAgreement } from "../sales-agreement.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -41,6 +43,7 @@ beforeEach(async () => {
     finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
     finance.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
   });
+  verifyFixtureTradingIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered" });
 });
 
 afterEach(() => {
@@ -59,7 +62,7 @@ function buyer(name: string, quote = true) {
   qualifySalesLead(lead.id, email, "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
   let text = "Please send a quote.";
   if (quote) {
-    const draft = defaultSalesDraft(lead.id);
+    const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
     claimSalesMail(draft.id, "sales@example.net", true);
     finishSalesMail(draft.id, { id: `quote-${name}`, threadId: `thread-${name}` });
     text = `I accept quote ${draft.id}`;
@@ -704,7 +707,7 @@ it("attributes only an exact reply received after dispatch when a quote send is 
   const { lead, email, invoice } = buyer("alpha");
   qualifySalesLead(lead.id, email, "Update the quote", { requestedAt: Date.now() }, "sales@example.net");
   const thread = conversation("thread-alpha");
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   const text = `I accept quote ${draft.id}`;
   recordSalesReply(lead.id, { id: "early", from: email, receivedAt: 1, text }, thread);
   claimSalesMail(draft.id, "sales@example.net", true);
@@ -722,7 +725,7 @@ it("attributes only an exact reply received after dispatch when a quote send is 
 it("requires a fresh reply to the current sent terms, even outside a demand experiment", async () => {
   const { lead, email, invoice } = buyer("alpha", false);
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   claimSalesMail(draft.id, "sales@example.net", true);
   finishSalesMail(draft.id, { id: "sent", threadId: "thread" });
   await expect(salesService(invoice)).rejects.toThrow(/quote/);
@@ -731,7 +734,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
   expect(await orderOperations("chief-of-staff").list()).toEqual([]);
   expect(salesLead(lead.id).orderHistory).toEqual([]);
   qualifySalesLead(lead.id, email, "Buyer requested an updated AUD quote.", { requestedAt: Date.now() }, "sales@example.net");
-  const revised = defaultSalesDraft(lead.id, "AUD");
+  const revised = defaultSalesDraft(lead.id, "AUD", "2027-01-15");
   claimSalesMail(revised.id, "sales@example.net", true);
   finishSalesMail(revised.id, { id: "revised", threadId: "thread" });
   vi.resetModules();
@@ -740,7 +743,7 @@ it("requires a fresh reply to the current sent terms, even outside a demand expe
     const offer = await reopened(undefined, undefined, new URLSearchParams({ offer: "audit", currency }));
     expect(offer).toMatchObject({ sourceCurrency: currency, billingCurrency: "AUD", amountCents: 29900 });
     if (!("text" in offer)) throw new Error("Missing offer terms");
-    expect(quote.body).toContain(offer.text);
+    expect(quote.body).toContain(offeredAgreement({ offer: "audit", period: null }, currency, "standard", "2027-01-15").text);
   }
   expect(salesLead(lead.id).messages.map(message => message.body)).toEqual([draft.body, revised.body]);
   for (const text of ["I accept", `I accept quote ${draft.id}`]) {
@@ -829,7 +832,7 @@ it("keeps an older agreement visible but holds replay, invoice send and fulfilme
   const records = customerRecords({ kind: "customer", leadId: lead.id, email });
   const key = { leadId: lead.id, orderId: original.orderId };
   const before = await records.order(key);
-  const prior = `Terms revision 0123456789abcdef0123456789abcdef\nService: ${original.scope}\nPrivacy: Prior handling terms.\nCorrections: Prior procedure.\nRefunds: Prior procedure.`;
+  const prior = `Terms revision 0123456789abcdef0123456789abcdef\nService: ${original.scope}\nPayment due date: 2027-01-15 (UTC).\nPrivacy: Prior handling terms.\nCorrections: Prior procedure.\nRefunds: Prior procedure.`;
   const db = new Database(path.join(home, "sales.db"));
   try { db.prepare("UPDATE sales_orders SET agreementText=? WHERE orderId=?").run(prior, original.orderId); }
   finally { db.close(); }

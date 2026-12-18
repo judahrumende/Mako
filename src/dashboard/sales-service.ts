@@ -3,7 +3,7 @@ import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { agreedDueDate, acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
+import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales, salesDraftContext } from "../sales-store.js";
 import { verifyReportMail } from "../sales-orders.js";
 import { setDraftPaymentDueDate } from "../sales.js";
@@ -16,7 +16,7 @@ import {
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest, queueIncomingReview,
   salesLead, salesDeliveryOrder, salesOfferTerms, salesOffers, repeatSalesDraft, replaceSalesDraft, staleOffer, recordDemandEvidence,
-  salesDemandHistory, salesDemandAttribution, salesOutcomes, salesTaxEvidence,
+  salesDemandHistory, salesDemandAttribution, salesOutcomes, salesTaxEvidence, salesInvoiceDueDate,
   salesInvoiceDraft, setSalesCardInvoice, draftSalesCorrection, salesMessageKind,
   auditVersion, auditOfferVersions,
   salesSummary, salesOrderHistory, sharedBraveConnection, groupServiceBuyers,
@@ -301,7 +301,6 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   });
   markSalesInvoiced(acceptance, order);
   const updatedLead = salesLead(id);
-  const issued = updatedLead.orderHistory.find(row => row.orderId === acceptance.orderId && row.issuedAt !== null);
   const invoiceDraft = updatedLead.messages.find(message =>
     message.orderId === acceptance.orderId && message.kind === "invoice");
   const taxEvidence = salesTaxEvidence().find(evidence => evidence.orderId === acceptance.orderId);
@@ -309,7 +308,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     ...order,
     currency: "AUD" as const,
     gstCents: taxEvidence?.gstCents ?? null,
-    dueDate: issued ? agreedDueDate(issued.agreementText) : null,
+    dueDate: salesInvoiceDueDate(acceptance.orderId),
     paymentRoute: invoiceDraft?.paymentRoute ?? null,
   };
 }

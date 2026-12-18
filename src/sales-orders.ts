@@ -129,6 +129,14 @@ export function salesTaxEvidence() {
   return withSales(db => db.prepare<[], { orderId: string; gstCents: number | null }>("SELECT orderId,gstCents FROM sales_orders WHERE issuedAt IS NOT NULL").all());
 }
 
+export function salesInvoiceDueDate(orderId: string) {
+  return withSales(db => {
+    const order = db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=? AND issuedAt IS NOT NULL").get(orderId);
+    if (!order) return null;
+    return agreedDueDate(requireCurrentAgreement(db, order));
+  });
+}
+
 export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrder) {
   return withSales(db => db.transaction(() => {
     const { leadId: id, replyId } = acceptance;
