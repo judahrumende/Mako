@@ -16,6 +16,7 @@ import { withFinance } from "../manual-finance.js";
 import { salesLeads, defaultSalesDraft } from "../sales.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
+import { productTool, productToolDescription, productToolFields } from "../commerce/chief-product-tools.js";
 import { growthStatusForAgent } from "../commerce/growth-service.js";
 import { toolActivity, type ActivityKind } from "../state/chief-activity.js";
 
@@ -127,6 +128,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
     });
   }
   if (purchase?.agent === "chief-of-staff" && !focusedCatalog) {
+    tools.set("business_products", { description: productToolDescription, fields: productToolFields, run: args => productTool(args, beforeEffect) });
     tools.set("growth_status", {
       description: "Read the cash-first business stage, verified receipts, contribution, available AUD capital, and eligible methods. Forecasts never authorize spending.",
       fields: {},

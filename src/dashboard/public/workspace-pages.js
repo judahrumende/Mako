@@ -303,6 +303,7 @@ async function settings() {
   const groups = [
     ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
     ["mandate", "Operating mandate", mandatePanel()],
+    ["products", "Product workflows", link("Open product workflows", "/product-workflows")],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
     ["agent-inboxes", "Agent inboxes", agentInboxes],
