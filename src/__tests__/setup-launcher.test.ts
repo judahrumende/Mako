@@ -125,3 +125,17 @@ test("doctor explains a missing isolated browser without starting a download", a
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("doctor reports the dedicated browser VM without starting it or installing local Chromium", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "browser-vm-doctor-"));
+  try {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("ARCHIPELAGO_BROWSER_ISOLATION", "docker");
+    vi.stubEnv("PLAYWRIGHT_BROWSERS_PATH", path.join(home, "empty"));
+    const result = doctor("45981", home);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Isolated browser setup pending");
+    expect(existsSync(path.join(home, ".colima"))).toBe(false);
+    expect(existsSync(path.join(home, "empty"))).toBe(false);
+  } finally { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); }
+});

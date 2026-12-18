@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir, totalmem } from "node:os";
+import { createHash } from "node:crypto";
+import { homedir, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -24,7 +25,7 @@ function childMemory() {
   for (let previous = -1; previous !== children.size;) {
     previous = children.size;
     for (const [pid, parent, , command] of rows) {
-      if (children.has(parent) || (Number(parent) === process.pid && !command.endsWith("ps"))) children.add(pid);
+      if (children.has(parent) || (Number(parent) === process.pid && !command.endsWith("ps") && !command.endsWith("esbuild"))) children.add(pid);
     }
   }
   const kib = rows.reduce((sum, [pid, , rss]) => sum + (children.has(pid) ? Number(rss) : 0), 0);
@@ -33,6 +34,19 @@ function childMemory() {
 
 const { browserForJob, performBrowserAction, readBrowserView, captureBrowserFrame, closeBrowserForJob } =
   await import("../src/browser/agent-browser.ts");
+const dockerMode = (process.env.ARCHIPELAGO_BROWSER_ISOLATION ?? "docker") === "docker";
+const profile = join(home, "agents", scope.agentId, "browser-profile");
+const name = "archipelago-browser-" + createHash("sha256").update(profile).digest("hex");
+function docker(...args) {
+  return execFileSync("docker", ["--host", "unix://" + join(homedir(), ".colima", "archipelago-isolation", "docker.sock"), ...args],
+    { encoding: "utf8", timeout: 10000 }).trim();
+}
+function memory() {
+  if (!dockerMode) return childMemory();
+  const usage = docker("exec", name, "cat", "/sys/fs/cgroup/memory.current");
+  assert.ok(Number(usage) > 0);
+  return { containerMiB: Math.round(Number(usage) / 2 ** 20) };
+}
 const samples = [];
 const active = () => {};
 try {
@@ -48,16 +62,22 @@ try {
     assert.equal(view.tabs.length, count);
     const frame = await captureBrowserFrame({ ...scope, generation: view.generation });
     assert.ok(frame?.length);
-    samples.push({ tabs: count, frameMs: Math.round(performance.now() - lastAction), ...childMemory() });
+    samples.push({ tabs: count, frameMs: Math.round(performance.now() - lastAction), ...memory() });
   }
   while (readBrowserView(scope.agentId).status !== "idle" && performance.now() - lastAction < 25000) await delay(200);
   assert.equal(readBrowserView(scope.agentId).status, "idle");
   const idleMs = Math.round(performance.now() - lastAction);
   await delay(1000);
   const released = childMemory();
+  if (dockerMode) {
+    released.containerRemoved = !docker("ps", "-a", "--format", "{{.Names}}").split("\n").includes(name);
+    assert.ok(released.containerRemoved);
+  }
   console.log(JSON.stringify({ hostGiB: Math.round(totalmem() / 2 ** 30), launchMs, samples, idleMs, released }));
   assert.equal(released.childProcesses, 0);
 } finally {
   await closeBrowserForJob(scope);
   rmSync(home, { recursive: true, force: true });
+  if (dockerMode && docker("volume", "ls", "--filter", "label=org.archipelago.browser=1", "-q").split("\n").includes(name))
+    docker("volume", "rm", name);
 }

@@ -84,13 +84,23 @@ if [ "${1:-}" = dashboard ] || [ "${1:-}" = doctor ]; then
     22) fail storage "Archipelago's data path is not a real folder." "Choose a private folder on this Mac. Leave existing data in place." ;;
     *) fail startup "Archipelago could not finish its setup check." "Rerun the launcher. If it stops again, share the short error code, not API keys." ;;
   esac
-  # Check the pinned headless shell without launching a browser or touching user profiles.
-  shell_dir=$(node node_modules/playwright/cli.js install --dry-run --only-shell chromium | sed -n 's/^ *Install location: *//p' | head -1)
-  if [ -z "$shell_dir" ] || [ ! -f "$shell_dir/INSTALLATION_COMPLETE" ]; then
+  if [ "${ARCHIPELAGO_BROWSER_ISOLATION:-docker}" = docker ]; then
+    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
     if [ "$1" = doctor ] || [ -n "${ARCHIPELAGO_FIXTURE_URL:-}" ]; then
-      printf 'Agent browser is not installed. Run pnpm exec playwright install --only-shell chromium.\n'
-    elif ! run_pnpm exec playwright install --only-shell chromium; then
-      printf 'Agent browser unavailable. Other dashboard features can still run.\n' >&2
+      ./scripts/setup-isolated-browser.sh --check 2>/dev/null ||
+        printf 'Isolated browser setup pending. The native launcher will prepare it.\n'
+    elif ! ./scripts/setup-isolated-browser.sh; then
+      printf 'Isolated browser unavailable. Check Colima and Docker. Other dashboard features can still run.\n' >&2
+    fi
+  else
+    # Check the pinned headless shell without launching a browser or touching user profiles.
+    shell_dir=$(node node_modules/playwright/cli.js install --dry-run --only-shell chromium | sed -n 's/^ *Install location: *//p' | head -1)
+    if [ -z "$shell_dir" ] || [ ! -f "$shell_dir/INSTALLATION_COMPLETE" ]; then
+      if [ "$1" = doctor ] || [ -n "${ARCHIPELAGO_FIXTURE_URL:-}" ]; then
+        printf 'Agent browser is not installed. Run pnpm exec playwright install --only-shell chromium.\n'
+      elif ! run_pnpm exec playwright install --only-shell chromium; then
+        printf 'Agent browser unavailable. Other dashboard features can still run.\n' >&2
+      fi
     fi
   fi
   if [ "$1" = doctor ]; then

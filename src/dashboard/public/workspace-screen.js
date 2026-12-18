@@ -60,9 +60,12 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
   erase.hidden = true;
   const workflow = el("section", "screen-workflow");
   workflow.hidden = true;
+  const verification = el("section", "screen-workflow");
+  verification.hidden = true;
+  verification.setAttribute("role", "status");
   const registration = el("section", "screen-workflow");
   registration.hidden = true;
-  const dialog = el("dialog", "screen-dialog", controls, registration, panel, detail, alert, workflow,
+  const dialog = el("dialog", "screen-dialog", controls, verification, registration, panel, detail, alert, workflow,
     el("div", "screen-storage", saveFrame, erase), snapshots, history);
 
   async function refreshHistory() {
@@ -160,8 +163,15 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
         el("p", "", request.url), meta("Expected confirmation: " + request.receipt),
         action("Approve registration", () => decide(true)), action("Decline registration", () => decide(false), "quiet"));
     }
-    registration.hidden = !next.registration;
-    triggerText.textContent = next.registration ? "Review registration" : state;
+    registration.hidden = !next.registration || !!view.verification;
+    verification.hidden = !view.verification;
+    if (verification.dataset.kind !== (view.verification || "")) {
+      verification.dataset.kind = view.verification || "";
+      verification.textContent = view.verification === "authentication"
+        ? "Check your trusted device for a sign-in request. Codes stay private. The agent will recheck this page without resubmitting."
+        : view.verification ? "This site needs a human check. Take control to review it, then hand back. If unavailable, the agent will defer this step." : "";
+    }
+    triggerText.textContent = view.verification ? "Verification needed" : next.registration ? "Review registration" : state;
     trigger.title = title + " · " + state;
     card.hidden = !view.jobId;
     if (openRequested) {
@@ -169,7 +179,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       reveal();
       expand();
     }
-    saveFrame.hidden = !available || !view.jobId || view.sensitive;
+    saveFrame.hidden = !!view.verification || !available || !view.jobId || view.sensitive;
     if (!view.jobId) {
       take.hidden = hand.hidden = teach.hidden = true;
       detail.textContent = "No active browser tab.";
@@ -179,10 +189,10 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       lastShown = view.jobId;
       if (matchMedia("(min-width: 1200px)").matches && !dialog.open) reveal();
     }
-    take.hidden = !available || view.control === "owner";
+    take.hidden = view.sensitive || !available || view.control === "owner";
     hand.hidden = teach.hidden = !owns;
     hand.disabled = view.teaching || !workflow.hidden;
-    teach.disabled = !workflow.hidden || (view.sensitive && !view.teaching);
+    teach.disabled = !!view.verification || !workflow.hidden || (view.sensitive && !view.teaching);
     teach.textContent = view.teaching ? "End recording" : "Teach a task";
     const seconds = Math.max(0, Math.floor((Date.now() - view.teachingSince) / 1000));
     recording.hidden = !view.teaching;
