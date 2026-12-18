@@ -37,7 +37,31 @@ test('CI retains full checks and bounded time for the suite and rehearsals', () 
   assert.ok(workflow.jobs['security-audit']);
   for (const step of steps) {
     assert.ok(!step['continue-on-error']);
-    assert.ok(!step.if, 'Required checks must not be conditional');
   }
   assert.ok(!build['continue-on-error']);
+});
+
+test('rehearsals run independently after a completed suite only when prerequisites passed', () => {
+  const suite = steps.find(step => step.name === 'Run tests');
+  const prerequisites = steps.find(step => step.name === 'Verify CI workflow contract');
+  assert.equal(suite.id, 'suite');
+  assert.equal(prerequisites.id, 'prerequisites');
+  assert.ok(steps.indexOf(prerequisites) < steps.indexOf(suite));
+  const rehearsals = [
+    'Verify standalone jobs, fleet dispatch, and fleet restore',
+    'Rehearse the commercial pilot',
+    'Verify dashboard in Chromium',
+    'Verify delegated business in WebKit',
+  ];
+  const condition = "${{ !cancelled() && steps.prerequisites.outcome == 'success' && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}";
+  for (const name of rehearsals) {
+    const step = steps.find(step => step.name === name);
+    assert.ok(step, name);
+    assert.ok(steps.indexOf(step) > steps.indexOf(suite));
+    assert.equal(step.if, condition, name);
+    assert.ok(!step['continue-on-error'], name);
+  }
+  for (const step of steps.filter(step => !rehearsals.includes(step.name))) {
+    assert.ok(!step.if, 'Prerequisites and suite must use default success gating');
+  }
 });
