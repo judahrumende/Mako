@@ -29,6 +29,16 @@ function position(db: Database.Database, now: number) {
   return { budget, capital, rows, refunds, payouts: payoutState.payouts, payoutState, paid, spent, reserved, allocation, available, selfFunded };
 }
 
+// Owner allocation is limited by both eligible earnings and cash remaining
+// after liabilities, reserves, expenses and transfers already debited.
+function distributableOwnerCents(p: ReturnType<typeof position>, mandate: NonNullable<ReturnType<typeof activeMandate>>) {
+  if (!p.budget.configured || !p.capital.reconciled || p.payoutState.legacyCents > 0) return 0;
+  const owner = p.allocation.ownerCents - p.paid - p.payoutState.pendingCents;
+  const cash = p.capital.unrestrictedCashCents - p.payoutState.outgoingCents - p.payoutState.legacyCents -
+    p.spent - p.reserved - p.allocation.reserveCents - Math.max(0, mandate.terms.reserveAudCents - p.budget.reserveCents);
+  return Math.max(0, Math.min(owner, cash));
+}
+
 export function operatingExpensePosition(now = Date.now()) {
   return readFinanceDatabase(db => {
     const p = position(db, now);
@@ -68,12 +78,19 @@ export function operatingExpensePosition(now = Date.now()) {
         }
       } catch { /* Incomplete history remains unknown. */ }
     }
+    const mandate = activeMandate();
     return { configured: p.budget.configured, reconciled: p.capital.reconciled, allocation: p.allocation,
+      distributableOwnerCents: mandate ? distributableOwnerCents(p, mandate) : 0,
       calendar: payoutCalendar(payoutLaunchTime(db, now), now, p.payoutState),
       pendingPayoutCents: p.payoutState.pendingCents, restorationCents: p.payoutState.restorationCents,
       legacyPayoutCents: p.payoutState.legacyCents,
       verifiedPayoutCents: p.paid, availableCents: p.available, reservedCents: p.reserved, spentCents: p.spent,
-      monthly, fundedDays, earningsCoveragePercent, renewals, payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
+      monthly, fundedDays, earningsCoveragePercent, renewals,
+      simulatedPayouts: db.prepare("SELECT 1 FROM sqlite_schema WHERE name='simulated_owner_payouts'").get()
+        ? db.prepare<[], Pick<SimulatedPayout, "id" | "amountCents" | "status" | "preparedAt" | "submittedAt">>(
+          "SELECT id,amountCents,status,preparedAt,submittedAt FROM simulated_owner_payouts ORDER BY preparedAt,id"
+        ).all().map(row => ({ ...row, mode: "simulation" as const })) : [],
+      payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
       expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
         availableCents: p.available, gapCents: Math.max(0, row.audCents - p.available) })) };
   }) ?? null;
@@ -316,5 +333,89 @@ export function cancelExpenseReservation(id: string, noPaymentInitiated: boolean
     if (row.status !== "reserved") throw new Error("Only an unspent reservation can be released.");
     db.prepare("UPDATE operating_expenses SET status='cancelled' WHERE id=?").run(id);
     return { cancelled: true };
+  }).immediate());
+}
+
+// This adapter describes a simulated bank only. It cannot submit a real transfer.
+export type SimulatedPayoutBank = {
+  mode: "simulation"; verifiedDestination: string | null;
+  perTransferLimitCents: number; dailyRemainingCents: number; availableCents: number;
+};
+type SimulatedPayout = {
+  id: string; amountCents: number; destination: string; mandateRevision: number;
+  status: "prepared" | "pending"; preparedAt: number; submittedAt: number | null;
+};
+function installSimulatedPayouts(db: Database.Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS simulated_owner_payouts (
+    id TEXT PRIMARY KEY, amountCents INTEGER NOT NULL CHECK(amountCents>0),
+    destination TEXT NOT NULL, mandateRevision INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('prepared','pending')),
+    preparedAt INTEGER NOT NULL, submittedAt INTEGER
+  )`);
+}
+
+function validateSimulatedPayout(db: Database.Database, finance: Pick<ReturnType<typeof financeOverview>, "bank">, bank: SimulatedPayoutBank,
+  amount: number, excludeId?: string) {
+  const mandate = activeMandate();
+  if (!mandate) throw new Error("A current operating mandate is required.");
+  const destination = finance.bank();
+  const confirmedAt = db.prepare<[], number>("SELECT confirmedAt FROM bank_confirmation WHERE id=1").pluck().get();
+  if (bank.mode !== "simulation" || !destination || !bank.verifiedDestination ||
+      !confirmedAt || confirmedAt > Date.now() || Date.now() - confirmedAt > 90 * 86_400_000 ||
+      bank.verifiedDestination !== destination.bsb + ":" + destination.accountNumber) {
+    throw new Error("The verified Owner destination does not match the saved receiving account.");
+  }
+  if (![bank.perTransferLimitCents, bank.dailyRemainingCents, bank.availableCents].every(
+    value => Number.isSafeInteger(value) && value >= 0)) throw new Error("Unverified bank limits.");
+  const now = Date.now(), p = position(db, now);
+  if (!p.budget.configured || !p.capital.reconciled) throw new Error("Reconciled earnings are required.");
+  const other = db.prepare<[string], SimulatedPayout>(
+    "SELECT * FROM simulated_owner_payouts WHERE id<>?"
+  ).all(excludeId ?? "");
+  const held = other.reduce((sum, row) => sum + row.amountCents, 0);
+  const day = new Date(now).toISOString().slice(0, 10);
+  const submittedToday = other.filter(row => row.submittedAt !== null && new Date(row.submittedAt).toISOString().slice(0, 10) === day)
+    .reduce((sum, row) => sum + row.amountCents, 0);
+  if (amount > distributableOwnerCents(p, mandate) - held || amount > bank.availableCents - held) {
+    throw new Error("Insufficient eligible earnings or protected cash.");
+  }
+  if (amount > bank.perTransferLimitCents || amount > bank.dailyRemainingCents - submittedToday) {
+    throw new Error("The payout exceeds the simulated bank limits.");
+  }
+  return { destination: hash(bank.verifiedDestination), mandateRevision: mandate.revision };
+}
+
+export function prepareOwnerPayout(input: { id: string; amountCents: number; confirm: boolean }, bank: SimulatedPayoutBank) {
+  if (input.confirm !== true) throw new Error("Explicit payout authority is required.");
+  const id = text(input.id, "payout identity", 128), amount = cents(input.amountCents);
+  return withFinanceDatabase((db, finance) => db.transaction(() => {
+    initializeExpenses(db);
+    installSimulatedPayouts(db);
+    const prior = db.prepare<[string], SimulatedPayout>("SELECT * FROM simulated_owner_payouts WHERE id=?").get(id);
+    if (prior) {
+      if (prior.amountCents !== amount || prior.destination !== hash(bank.verifiedDestination ?? "")) {
+        throw new Error("Payout identity already has different terms.");
+      }
+      return { id, amountCents: amount, status: prior.status, mode: "simulation" as const };
+    }
+    const authority = validateSimulatedPayout(db, finance, bank, amount);
+    db.prepare(`INSERT INTO simulated_owner_payouts VALUES (@id,@amountCents,@destination,@mandateRevision,'prepared',@preparedAt,NULL)`)
+      .run({ id, amountCents: amount, ...authority, preparedAt: Date.now() });
+    return { id, amountCents: amount, status: "prepared" as const, mode: "simulation" as const };
+  }).immediate());
+}
+
+export function submitSimulatedOwnerPayout(id: string, bank: SimulatedPayoutBank) {
+  return withFinanceDatabase((db, finance) => db.transaction(() => {
+    installSimulatedPayouts(db);
+    const row = db.prepare<[string], SimulatedPayout>("SELECT * FROM simulated_owner_payouts WHERE id=?").get(id);
+    if (!row) throw new Error("Prepared payout not found.");
+    if (row.status === "pending") return { id, amountCents: row.amountCents, status: "pending" as const, mode: "simulation" as const };
+    const authority = validateSimulatedPayout(db, finance, bank, row.amountCents, id);
+    if (row.destination !== authority.destination || row.mandateRevision !== authority.mandateRevision) {
+      throw new Error("Payout authority or destination changed. Prepare a new payout.");
+    }
+    db.prepare("UPDATE simulated_owner_payouts SET status='pending',submittedAt=? WHERE id=?").run(Date.now(), id);
+    return { id, amountCents: row.amountCents, status: "pending" as const, mode: "simulation" as const };
   }).immediate());
 }
