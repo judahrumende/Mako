@@ -20,6 +20,7 @@ export type BrowserViewScope = BrowserScope & { generation: number };
 export type BrowserView = {
   agentId: string; jobId: string | null; generation: number; status: "idle" | "queued" | "loading" | "live" | "paused" | "blocked" | "unavailable";
   site: string | null; sensitive: boolean; control: "agent" | "owner" | "waiting";
+  tabs?: { id: string; site: string | null; active: boolean }[];
   pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
 };
 export type BrowserControl = "takeover" | "handback" | "teach-start" | "teach-end" | "teach-discard" | "disconnect";
@@ -27,6 +28,7 @@ export type BrowserInput = { type: "click"; x: number; y: number } | { type: "sc
   { type: "key"; key: string } | { type: "text"; text: string };
 type Session = {
   scope: BrowserScope; context: BrowserContext; page: Page; generation: number;
+  tabs: { id: string; page: Page }[]; tabLimit: number; watchTab?: (page: Page) => void;
   control: BrowserView["control"]; status: BrowserView["status"]; sensitive: boolean;
   origins: Set<string>; active: () => void; transport: BrowserTransport; release: () => void;
   busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; teachingSince: number | null; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
@@ -44,6 +46,11 @@ function view(session: Session): BrowserView {
     let site: string | null = null;
     try { site = publicBrowserUrl(session.page.url()).origin; } catch {}
     return { ...session.scope, generation: session.generation, status: session.status, site,
+      tabs: session.tabs.map(tab => {
+        let site: string | null = null;
+        try { site = publicBrowserUrl(tab.page.url()).origin; } catch {}
+        return { id: tab.id, site, active: tab.page === session.page };
+      }),
       sensitive: session.sensitive, pointer: session.pointer, lastStep: session.lastStep, control: session.control, teaching: session.teachingSince !== null,
       teachingSince: session.teachingSince, actions };
   } finally { db.close(); }
@@ -160,6 +167,8 @@ async function routeRequest(session: Session, route: Route) {
   const request = route.request();
   try {
     const url = publicBrowserUrl(request.url());
+    // Background tabs and unsolicited popups cannot issue requests.
+    if (request.frame().page() !== session.page) throw new Error("Inactive tab.");
     const method = request.method().toUpperCase();
     const navigation = request.isNavigationRequest();
     if (/(?:^|\/)(?:pay|payment|checkout|purchase|billing|transfer|send|mail|orders?|subscribe|delete|unsubscribe)(?:\/|$)/i.test(url.pathname)) {
@@ -206,7 +215,7 @@ function idle(session: Session) {
 
 // The caller supplies the current job's trusted task and the existing execution guard.
 export async function browserForJob(scope: BrowserScope, task: string, active: () => void,
-  transport: BrowserTransport = publicTransport): Promise<Session> {
+  transport: BrowserTransport = publicTransport, options: { tabLimit?: 1 | 2 | 3 } = {}): Promise<Session> {
   active();
   if (current && current.scope.agentId === scope.agentId && current.scope.jobId === scope.jobId) {
     if (current.timer) clearTimeout(current.timer);
@@ -272,18 +281,30 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     for (const restored of restoredPages) await restored.close();
     const releaseLock = release;
     const ownedProxy = proxy;
-    const session: Session = { scope, context, page, generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
+    const session: Session = { scope, context, page, tabs: [{ id: randomUUID(), page }], tabLimit: Math.max(1, Math.min(3, options.tabLimit ?? 3)), generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
       sensitive: true, origins, active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
     current = session;
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
     await context.route("**/*", route => routeRequest(session, route));
     await context.routeWebSocket("**/*", socket => socket.close());
-    context.on("page", newPage => { if (newPage !== page) void newPage.close(); });
-    page.on("framenavigated", frame => {
-      if (frame === page.mainFrame()) { session.generation = randomInt(1, 2 ** 48); session.sensitive = true; session.pointer = null; session.lastStep = undefined; }
+    const watchTab = (tab: Page) => {
+      tab.on("framenavigated", frame => {
+        if (tab === session.page && frame === tab.mainFrame()) {
+          session.generation = randomInt(1, 2 ** 48); session.sensitive = true;
+          session.pointer = null; session.lastStep = undefined;
+        }
+      });
+      tab.on("crash", () => {
+        if (tab === session.page) { session.status = "blocked"; session.sensitive = true; }
+      });
+    };
+    watchTab(page);
+    session.watchTab = watchTab;
+    context.on("page", newPage => {
+      // Explicit tab creation registers the page before the next event-loop turn.
+      setImmediate(() => { if (!session.tabs.some(tab => tab.page === newPage)) void newPage.close().catch(() => {}); });
     });
-    page.on("crash", () => { session.status = "blocked"; session.sensitive = true; });
     session.status = "live";
     const db = openBrowserRecords();
     try {
@@ -396,7 +417,7 @@ export async function browserInput(scope: BrowserViewScope, input: BrowserInput)
   });
 }
 
-type BrowserAction = { action: "navigate" | "inspect" | "click" | "fill" | "scroll" | "submit" | "verify" | "upload" | "download" | "credential" | "confirm" | "request-registration" | "registration-status" | "reload" | "dismiss-overlay"; url?: string;
+type BrowserAction = { action: "navigate" | "inspect" | "click" | "fill" | "scroll" | "submit" | "verify" | "upload" | "download" | "credential" | "confirm" | "request-registration" | "registration-status" | "reload" | "dismiss-overlay" | "tab-new" | "tab-switch" | "tab-close"; url?: string;
   index?: number; text?: string; grantId?: string; path?: string; field?: "email" | "password" };
 
 const safeLabels = new Set(["close", "dismiss", "cancel", "next", "back", "continue", "search", "register", "sign up", "submit", "save", "open"]);
@@ -443,13 +464,49 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       session.repeat = session.repeat?.key === key ? { key, count: session.repeat.count + 1 } : { key, count: 1 };
       if (session.repeat.count > 3) return "Repeated action stopped. Reinspect the page and choose a different step.";
       session.status = "loading";
-      const page = session.page;
+      let page = session.page;
       const index = raw.index;
       const target = () => {
         if (!Number.isInteger(index) || index! < 0 || index! >= 150) throw new Error("Invalid control index.");
         return page.locator("a,button,input,select,textarea,[role=button]").nth(index!);
       };
-      if (raw.action === "navigate") {
+      if (raw.action === "tab-new" || raw.action === "tab-switch" || raw.action === "tab-close") {
+        const rotate = () => {
+          session.generation = randomInt(1, 2 ** 48);
+          session.pointer = null; session.lastStep = undefined;
+          session.sensitive = true; session.needsInspection = false;
+        };
+        if (raw.action === "tab-new") {
+          if (session.tabs.length >= session.tabLimit) throw new Error("The tab limit has been reached.");
+          if (!browserMemoryAvailable()) throw new Error("Memory pressure prevents opening another tab.");
+          let destination: URL | undefined;
+          if (raw.url) {
+            destination = publicBrowserUrl(raw.url);
+            if (!session.origins.has(destination.origin) || !allowed.has(destination.origin)) throw new Error("Site is outside the approved task.");
+          }
+          const next = await session.context.newPage();
+          session.tabs.push({ id: randomUUID(), page: next });
+          session.watchTab?.(next);
+          session.page = page = next;
+          rotate();
+          if (destination) await page.goto(destination.href, { waitUntil: "domcontentloaded", timeout: 20000 });
+        } else {
+          if (!Number.isInteger(index) || index! < 0 || index! >= session.tabs.length) throw new Error("Invalid tab index.");
+          const tab = session.tabs[index!]!;
+          if (pageHasSite(tab.page) && !allowed.has(new URL(tab.page.url()).origin)) throw new Error("Tab is outside this assignment.");
+          if (raw.action === "tab-switch") {
+            session.page = page = tab.page;
+            rotate();
+          } else {
+            if (session.tabs.length <= 1) throw new Error("Keep at least one tab open.");
+            session.tabs.splice(index!, 1);
+            if (session.page === tab.page) session.page = session.tabs[0]!.page;
+            page = session.page;
+            rotate();
+            await tab.page.close();
+          }
+        }
+      } else if (raw.action === "navigate") {
         const url = publicBrowserUrl(raw.url ?? "");
         if (!session.origins.has(url.origin) || !allowed.has(url.origin)) throw new Error("Site is outside the approved task.");
         await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 20_000 });
@@ -615,11 +672,18 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       if (raw.action !== "click") session.lastStep = raw.action;
       record(session, raw.action, "Completed");
       checkpointBrowser(session, raw.action);
-      if (raw.action === "inspect" || raw.action === "navigate" || raw.action === "click" || raw.action === "submit") {
+      if (["inspect","navigate","click","submit","tab-new","tab-switch","tab-close"].includes(raw.action)) {
+        if (!pageHasSite(page)) return JSON.stringify({ site: null, controls: [], tabs: session.tabs.map((tab, index) => ({ index, active: tab.page === page })) });
         const text = session.sensitive ? "Sensitive form. Page text withheld." : (await page.locator("body").innerText({ timeout: 3000 })).slice(0, 5000);
         const site = new URL(page.url()).origin;
         const guide = savedBrowserGuide(scope.agentId, site);
-        return JSON.stringify({ site, text, controls: await controls(page), ...(guide.length ? { approvedGuide: guide, guidanceOnly: true } : {}) });
+        const tabs = session.tabs.flatMap((tab, index) => {
+          let site: string | null = null;
+          try { site = publicBrowserUrl(tab.page.url()).origin; } catch {}
+          if (site && !allowed.has(site)) return [];
+          return [{ index, site, active: tab.page === page }];
+        });
+        return JSON.stringify({ site, text, controls: await controls(page), tabs, ...(guide.length ? { approvedGuide: guide, guidanceOnly: true } : {}) });
       }
       return "Browser action completed.";
     } catch (error) {

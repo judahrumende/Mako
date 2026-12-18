@@ -48,3 +48,43 @@ describe("private browser runtime", () => {
     expect(readBrowserView(scope.agentId).control).toBe("agent");
   }, 60000);
 });
+
+it("keeps at most three scoped tabs and fences old viewer generations", async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "arch-browser-tabs-"));
+  process.env.ARCHIPELAGO_HOME = home;
+  scope = { agentId: "worker-one", jobId: "tabs-job" };
+  const task = "Inspect https://example.com/";
+  const transport: BrowserTransport = async () => ({
+    status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<h1>Example</h1>"),
+  });
+  await browserForJob(scope, task, () => {}, transport);
+  await performBrowserAction(scope, task, () => {}, { action: "navigate", url: "https://example.com/" });
+  const first = readBrowserView(scope.agentId);
+  await performBrowserAction(scope, task, () => {}, { action: "tab-new", url: "https://example.com/second" });
+  const second = readBrowserView(scope.agentId);
+  expect(second.tabs).toHaveLength(2);
+  expect(second.generation).not.toBe(first.generation);
+  await expect(browserInput({ ...scope, generation: first.generation }, { type: "click", x: 1, y: 1 })).rejects.toThrow();
+  await performBrowserAction(scope, task, () => {}, { action: "tab-new", url: "https://example.com/third" });
+  expect(readBrowserView(scope.agentId).tabs).toHaveLength(3);
+  expect(await performBrowserAction(scope, task, () => {}, { action: "tab-new" })).toContain("limit");
+  await performBrowserAction(scope, task, () => {}, { action: "tab-switch", index: 0 });
+  expect(readBrowserView(scope.agentId).tabs?.[0]?.active).toBe(true);
+  await performBrowserAction(scope, task, () => {}, { action: "tab-close", index: 1 });
+  expect(readBrowserView(scope.agentId).tabs).toHaveLength(2);
+}, 60000);
+
+it("supports a lower tab limit for capacity tests without raising the production ceiling", async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "arch-browser-tab-limit-"));
+  process.env.ARCHIPELAGO_HOME = home;
+  scope = { agentId: "worker-one", jobId: "limited-tabs" };
+  const task = "Inspect https://example.com/";
+  const transport: BrowserTransport = async () => ({
+    status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<h1>Example</h1>"),
+  });
+  await browserForJob(scope, task, () => {}, transport, { tabLimit: 2 });
+  await performBrowserAction(scope, task, () => {}, { action: "tab-new", url: "https://example.com/" });
+  expect(await performBrowserAction(scope, task, () => {}, { action: "tab-new" })).toContain("limit");
+  expect(readBrowserView(scope.agentId).tabs).toHaveLength(2);
+  expect(await performBrowserAction(scope, task, () => {}, { action: "tab-new", url: "https://other.example/" })).toContain("limit");
+}, 60000);
