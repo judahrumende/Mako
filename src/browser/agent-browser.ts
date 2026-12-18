@@ -64,6 +64,10 @@ export function readBrowserView(agentId: string): BrowserView {
   const queued = [...waiting.values()].find(scope => scope.agentId === agentId);
   if (queued) return { ...queued, generation: 0, status: "queued", site: null, sensitive: false,
     control: "waiting", pointer: null, teaching: false, teachingSince: null, actions: [] };
+  return idleBrowserView(agentId);
+}
+
+export function idleBrowserView(agentId: string): BrowserView {
   return { agentId, jobId: null, generation: 0, status: "idle", site: null, sensitive: false,
     control: "agent", pointer: null, teaching: false, teachingSince: null, actions: [] };
 }

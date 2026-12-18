@@ -1,7 +1,7 @@
 import { browserRegistrationRequests, decideBrowserRegistration } from "../browser/records.js";
 import { saveBrowserGuide, saveScreenshot, deleteScreenshots, screenHistory, screenshot } from "../browser/screen-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
-import { browserControl, browserInput, captureBrowserFrame, readBrowserView,
+import { browserControl, browserInput, captureBrowserFrame, idleBrowserView, readBrowserView,
   type BrowserInput, type BrowserViewScope } from "../browser/agent-browser.js";
 import { localReadOrMutation, readJsonBody, send, sendJson, type RouteHandler } from "./dashboard-http.js";
 
@@ -61,7 +61,10 @@ export const agentScreenRoutes: RouteHandler = async ({ request, response, pathn
       const image = screenshot(agentId, stored);
       return image ? send(response, 200, image, "image/png") : sendJson(response, 404, {});
     }
-    if (job && view.jobId !== job) return sendJson(response, 404, {});
+    if (job && view.jobId !== job) {
+      if (request.method === "GET" && !searchParams.has("frame")) return sendJson(response, 200, idleBrowserView(agentId));
+      return sendJson(response, 404, {});
+    }
     if (request.method === "GET") {
       if (!searchParams.has("frame")) {
         const registrations = view.jobId ? browserRegistrationRequests(agentId, view.jobId) as

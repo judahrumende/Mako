@@ -287,13 +287,13 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .screen-surface { aspect-ratio: 4/3; place-items: center; color: var(--ac-muted); font-size: 13px; background: var(--cloud-inset); }
 .screen-image { width: 100%; height: auto; display: block; }
 .screen-image[tabindex="0"] { cursor: crosshair; outline-offset: -3px; }
-.screen-open { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; display: flex; align-items: center; gap: 6px; padding: 7px 13px; background: #1765de; border-radius: 30px; color: white; font-size: 13px; font-weight: 550; opacity: 0; transform: translateY(4px); transition: opacity 150ms, transform 150ms; }
+.screen-open { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; display: flex; align-items: center; gap: 6px; padding: 7px 13px; background: oklch(from var(--activity-blue) .54 .2 h); border-radius: 30px; color: white; font-size: 13px; font-weight: 550; opacity: 0; transform: translateY(4px); transition: opacity 150ms, transform 150ms; }
 .screen-preview:is(:hover,:focus-visible) .screen-open { opacity: 1; transform: none; }
 .screen-caption, .screen-controls { display: flex; align-items: center; gap: 7px; }
 .screen-caption { margin: 9px 2px 0; justify-content: space-between; }
 .screen-caption .ar-meta { font-size: 13px; font-weight: 500; color: var(--ac-ink); }
 .screen-recording { font: 500 12px var(--ac-mono,monospace); color: var(--ac-ink); background: #ed374433; border-radius: 20px; padding: 3px 7px; white-space: nowrap; }
-.screen-dialog { width: min(976px, 94vw, calc((100dvh - 160px) * 4 / 3 + 16px)); min-width: min(310px, 94vw); max-height: 95dvh; margin: auto; padding: 0 8px 8px; border: 0; border-radius: 16px; background: var(--ac-raised); color: var(--ac-ink); font: inherit; box-shadow: 0 20px 80px #0004; }
+.screen-dialog { width: min(976px, 94vw, calc((100dvh - 160px) * 4 / 3 + 16px)); min-width: min(310px, 94vw); max-height: 95dvh; margin: auto; padding: 0 8px 8px; border: 0; border-radius: 16px; background: var(--ac-raised); color: var(--ac-ink); font: inherit; box-shadow: var(--shadow-dialog); }
 .screen-dialog::backdrop { background: rgb(12 15 20 / .40); }
 .screen-controls { min-height: 44px; padding: 4px 6px; flex-wrap: wrap; }
 .screen-controls strong { font-size: 13px; font-weight: 600; margin-right: auto; overflow-wrap: anywhere; }

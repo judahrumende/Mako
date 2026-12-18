@@ -164,6 +164,11 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     triggerText.textContent = next.registration ? "Review registration" : state;
     trigger.title = title + " · " + state;
     card.hidden = !view.jobId;
+    if (openRequested) {
+      openRequested = false;
+      reveal();
+      expand();
+    }
     saveFrame.hidden = !available || !view.jobId || view.sensitive;
     if (!view.jobId) {
       take.hidden = hand.hidden = teach.hidden = true;
@@ -172,8 +177,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     }
     if (lastShown !== view.jobId) {
       lastShown = view.jobId;
-      if (matchMedia("(min-width: 1200px)").matches || openRequested) reveal();
-      if (openRequested) { openRequested = false; expand(); }
+      if (matchMedia("(min-width: 1200px)").matches && !dialog.open) reveal();
     }
     take.hidden = !available || view.control === "owner";
     hand.hidden = teach.hidden = !owns;
@@ -184,7 +188,9 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     recording.hidden = !view.teaching;
     recording.textContent = view.teaching ? "● REC " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "";
     (dialog.open ? titleLabel : caption).after(recording);
-    detail.textContent = [state, view.site].filter(Boolean).join(" · ");
+    const activeTab = view.tabs?.findIndex(tab => tab.active);
+    const tab = activeTab >= 0 && view.tabs.length > 1 ? "Tab " + (activeTab + 1) + " of " + view.tabs.length : null;
+    detail.textContent = [state, tab, view.site].filter(Boolean).join(" · ");
     frame.tabIndex = owns ? 0 : -1;
 
   }

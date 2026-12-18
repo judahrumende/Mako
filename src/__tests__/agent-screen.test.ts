@@ -55,6 +55,9 @@ it("streams a real tab, fences competing input, and keeps the job open when the 
         body: Buffer.from('<button style="position:fixed;inset:0;width:100%;height:100%" onclick="this.textContent=123">Compare</button>'),
       }));
       await performBrowserAction(scope, url, () => {}, { action: "navigate", url });
+      const inactive = await fetch(origin + "/api/agent-screen/alpha?job=finished");
+      expect(inactive.status).toBe(200);
+      expect(await inactive.json()).toMatchObject({ status: "idle", jobId: null, site: null, actions: [] });
       const { requestBrowserRegistration } = await import("../browser/records.js");
       requestBrowserRegistration(scope, "https://catalogue.example.com/register", "Registration complete");
       const page = await browser.newPage({ viewport: { width: 1360, height: 850 }, reducedMotion: "reduce" });
@@ -70,6 +73,7 @@ it("streams a real tab, fences competing input, and keeps the job open when the 
       await viewer.getByRole("button", { name: "Hand back" }).waitFor();
       const screen = viewer.getByRole("img", { name: "Current browser tab" });
       await screen.waitFor();
+      if (process.env.ARCHIPELAGO_SCREEN_CAPTURE) await page.screenshot({ path: ".scratch/158-live.png" });
       await viewer.getByRole("button", { name: "Teach a task" }).click();
       await viewer.getByRole("button", { name: "End recording" }).waitFor();
       await screen.click();
