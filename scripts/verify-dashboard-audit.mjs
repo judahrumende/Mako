@@ -334,6 +334,7 @@ try {
     assert.equal(await page.locator("#run-review").isVisible(), false);
   }
   await page.setViewportSize(desktop);
+  const jobsBeforeRun = await agentJobs();
   await page.goto(origin + "/jobs/new?agent=chief-of-staff&first=1");
   await page.getByLabel("What should the Chief of Staff do?").waitFor();
   await page.getByRole("button", { name: "Review job" }).click();
@@ -392,7 +393,19 @@ try {
   await capture("job-finished-phone");
   await page.reload();
   await page.getByText("The original fixture draft", { exact: true }).waitFor();
-  assert.equal((await agentJobs()).length, 1);
+  const jobsAfterRecovery = await agentJobs();
+  const priorIds = new Set(jobsBeforeRun.map(job => job.id));
+  assert.deepEqual(
+    jobsAfterRecovery.filter(job => job.id.startsWith("dashboard-")).map(job => job.id).sort(),
+    [...priorIds].filter(id => id.startsWith("dashboard-")).concat(`dashboard-${requestId}`).sort(),
+    "Recovery must admit the requested dashboard job exactly once.",
+  );
+  for (const id of priorIds) assert.ok(jobsAfterRecovery.some(job => job.id === id), `Missing prior job ${id}`);
+  // Growth can record local sales reviews while the dashboard job is running.
+  for (const job of jobsAfterRecovery.filter(job => !priorIds.has(job.id) && job.id !== `dashboard-${requestId}`)) {
+    assert.match(job.id, /^sales-/);
+    assert.ok(job.output, "An additional sales review must have recorded local output.");
+  }
   assert.equal(providerCalls, 1);
   console.log("Chief setup, job recovery, exact status reads and durable results verified.");
 
