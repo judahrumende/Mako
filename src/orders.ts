@@ -1,3 +1,4 @@
+import { bankAccountFingerprint, type BankStatementEntry, type BankStatements } from "./bank-reconciliation.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
@@ -332,6 +333,24 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     return finance ? paymentProjection(agent, finance)(order) : withFinance(store => paymentProjection(agent, store)(order));
   }
 
+  function bankInvoices() {
+    return db.prepare<[], { id: string; reference: string; amountCents: number; bankBsb: string; bankAccount: string }>(
+      "SELECT id, invoiceId AS reference, amountCents, bankBsb, bankAccount FROM bank_report_orders").all();
+  }
+
+  function reconcile(entries: BankStatementEntry[], settlement: "supervised" | "unattended" = "supervised") {
+    const invoices = bankInvoices();
+    const results = withFinance(finance => finance.reconcileBankStatement(agent, invoices, entries, settlement));
+    for (const result of results) {
+      if (result.outcome !== "matched") continue;
+      const invoice = invoices.find(row => row.reference === result.reference);
+      if (invoice && withFinance(finance => finance.exactPayment({ reference: invoice.reference, agent, amountCents: invoice.amountCents }))) {
+        enqueue(invoice.id);
+      }
+    }
+    return results;
+  }
+
   function enqueue(id: string): ReportOrder {
     return withFinanceDatabase((financeDb, finance) => financeDb.transaction(() => {
       const order = requireOrder(id);
@@ -451,6 +470,25 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
         ORDER BY rowid`).all(manualConnectorId).map(order => orderView(order, payment(order)))
           .filter(order => order.state !== "reversed" && order.state !== "awaiting_payment");
       });
+    },
+    reconcileBankStatement(entries: BankStatementEntry[]) {
+      return reconcile(entries);
+    },
+    reconcileVerifiedBankStatement(provider: BankStatements, ids: string[]) {
+      if (!Array.isArray(ids) || ids.length > 1000) throw new Error("Import at most 1,000 bank entries.");
+      const invoices = bankInvoices();
+      const entries = ids.map(id => {
+        const row = provider.read(id);
+        if (!row || row.statementId.trim().toUpperCase() !== id.trim().toUpperCase() || row.currency !== "AUD") {
+          throw new Error("No matching verified AUD bank statement.");
+        }
+        const invoice = invoices.find(item => item.reference === row.reference);
+        if (!invoice || row.destination !== bankAccountFingerprint(invoice.bankBsb, invoice.bankAccount)) {
+          throw new Error("Bank statement account does not match the invoice account.");
+        }
+        return row;
+      });
+      return reconcile(entries, "unattended");
     },
     settle(id: string, payment: { statementId: string; amountCents: number; receivedAt: number }): ReportOrder {
       const order = requireOrder(id);
