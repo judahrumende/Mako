@@ -74,11 +74,15 @@ export async function operatingFinance() {
     }
     panel.append(meta("Allocations are calculated from reconciled earnings. Only verified bank receipts count as payouts."));
     if (!position.reconciled) panel.append(status("Earnings and available growth funds need reconciliation.", "attention"));
-    else if (allocation) {
-      panel.append(moneyRow("Owner allocation", allocation.ownerCents), moneyRow("Verified Owner payouts", position.verifiedPayoutCents),
+    if (allocation) {
+      const additional = position.reconciled ? Math.max(0, allocation.ownerCents - allocation.minimumCents) : null;
+      panel.append(moneyRow("Minimum by " + new Date(allocation.deadline).toLocaleDateString(), allocation.minimumCents),
+        moneyRow("Verified Owner payouts", position.verifiedPayoutCents),
         moneyRow("Minimum still due", allocation.outstandingCents),
-        meta(`Milestone ${new Date(allocation.deadline).toLocaleDateString()} · ${audNumber(allocation.minimumCents).textContent || ""}`),
-        moneyRow("Growth allocation", allocation.growthCents), moneyRow("Additional reserve", allocation.reserveCents));
+        moneyRow("Additional Owner share", additional),
+        moneyRow("Owner allocation", position.reconciled ? allocation.ownerCents : null),
+        moneyRow("Growth allocation", position.reconciled ? allocation.growthCents : null),
+        moneyRow("Additional reserve", position.reconciled ? allocation.reserveCents : null));
     }
     if (position.pendingPayoutCents) panel.append(moneyRow("Payout awaiting receipt or recovery", position.pendingPayoutCents));
     if (position.restorationCents) panel.append(moneyRow("Returned payouts to restore", position.restorationCents));
@@ -90,6 +94,7 @@ export async function operatingFinance() {
           moneyRow("Cumulative minimum", milestone.minimumCents), moneyRow("Confirmed by deadline", milestone.receivedCents),
           moneyRow("Shortfall", milestone.shortfallCents)))));
     }
+    panel.append(meta("No automatic vendor payment route is connected. Reserve funds here and record payment after checking the statement."));
     panel.append(moneyRow("Available operating funds", position.availableCents),
       moneyRow("Reserved expenses", position.reservedCents), moneyRow("Settled operating expenses", position.spentCents),
       inline(grow("Estimated funded days"), Number.isFinite(position.fundedDays) ? String(position.fundedDays) : "Insufficient evidence"),

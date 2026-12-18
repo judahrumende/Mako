@@ -3,6 +3,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { agentIds, fleetDirectory } from "../fleet-paths.js";
 import { availableHistory } from "../finance-history.js";
+import { financeReadSchema } from "../finance-read-schema.js";
 import { readFinanceDatabase, readFinanceRecords } from "../manual-finance.js";
 import { workerApprovalStatuses } from "../worker-approval.js";
 import { activePayments } from "../payment-evidence.js";
@@ -176,7 +177,11 @@ function notificationSnapshot(now: number) {
     const ledger = availableHistory(now, read);
     const confirmed = new Set<string>();
     if (ledger?.ordered.some(event => event.type === "payment")) {
-      for (const row of read(db => activePayments(db, now)) ?? []) {
+      const payments = available(() => read(db => {
+        const schema = financeReadSchema(db);
+        return schema.paymentEvidenceAvailable ? activePayments(db, now, {}, schema.sql) : [];
+      }));
+      for (const row of payments ?? []) {
         confirmed.add(`${row.rail === "card" ? "card" : "payment"}:${row.reference}`);
       }
     }

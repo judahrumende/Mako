@@ -450,3 +450,53 @@ it.each(["//example.org", "/jobs/../api/payments", "javascript:void(0)"])(
     expect(notificationHistory().items).toEqual([]);
   },
 );
+
+it("shows a legacy bank receipt and pending purchase without migrating the store", async () => {
+  const file = join(home, "manual-finance.db");
+  const db = new Database(file);
+  db.exec(`
+    CREATE TABLE bank_receipts (reference TEXT PRIMARY KEY, agent TEXT NOT NULL, statementId TEXT UNIQUE NOT NULL,
+      amountCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, confirmedAt INTEGER NOT NULL);
+    CREATE TABLE bank_reversals (reference TEXT PRIMARY KEY, reason TEXT NOT NULL, reversedAt INTEGER NOT NULL);
+    CREATE TABLE purchase_requests (id TEXT PRIMARY KEY, agent TEXT NOT NULL, merchant TEXT NOT NULL,
+      checkout TEXT NOT NULL, reason TEXT NOT NULL, amountCents INTEGER NOT NULL, expectedRevenueCents INTEGER NOT NULL,
+      status TEXT NOT NULL, createdAt INTEGER NOT NULL, actualCents INTEGER);
+  `);
+  const at = Date.now() - 1000;
+  db.prepare("INSERT INTO bank_receipts VALUES (?,?,?,?,?,?)").run("AP01", "alpha", "statement", 29900, at, at);
+  db.prepare("INSERT INTO purchase_requests VALUES (?,?,?,?,?,?,?,?,?,?)")
+    .run("purchase1", "alpha", "Supplier", "https://example.com", "Catalog", 100, 500, "pending", at, null);
+  db.close();
+  const server = createDashboardServer();
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test listener");
+    const refresh = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/notifications`);
+      expect(response.status).toBe(200);
+      return response.json() as Promise<{ items: { id: string; payment?: unknown; resolved: boolean }[] }>;
+    };
+    const before = await refresh();
+    expect(before.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "payment:AP01", payment: expect.objectContaining({ amountCents: 29900 }) }),
+      expect.objectContaining({ kind: "decision", message: "Review purchase · Supplier", resolved: false }),
+    ]));
+    const writer = new Database(file);
+    try {
+      expect(writer.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").pluck().all())
+        .toEqual(["bank_receipts", "bank_reversals", "purchase_requests"]);
+      writer.prepare("INSERT INTO bank_reversals VALUES (?,?,?)").run("AP01", "Correction", Date.now());
+    } finally { writer.close(); }
+    const after = await refresh();
+    expect(after.items).not.toContainEqual(expect.objectContaining({ payment: expect.anything() }));
+    expect(after.items).toContainEqual(expect.objectContaining({ kind: "decision", message: "Review purchase · Supplier", resolved: false }));
+    const incomplete = new Database(file);
+    try { incomplete.exec("DROP TABLE bank_reversals"); } finally { incomplete.close(); }
+    const missingEvidence = await refresh();
+    expect(missingEvidence.items).not.toContainEqual(expect.objectContaining({ payment: expect.anything() }));
+    expect(missingEvidence.items).toContainEqual(expect.objectContaining({ kind: "decision", message: "Review purchase · Supplier", resolved: false }));
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
