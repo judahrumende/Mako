@@ -17,6 +17,7 @@ import { createDatabase } from "../state/database.js";
 import { JobStore, type Job } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 import { commercialStrategy, strategyPeriods } from "./strategy-review.js";
+import { businessAllocationReview, changeBusinessAllocation } from "./business-allocation.js";
 
 const chief = "chief-of-staff";
 const deliveryAction = "Check delivery for ";
@@ -361,8 +362,16 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     delivered: orders.filter(order => order.paid && order.deliveryReceipt).length,
     orders: orders.map(order => order.invoiceId), demand: demand ?? null,
   }, now);
+  const allocationFacts = {
+    strategy, contributionCents: capital.contributionCents, growthAvailableCents: capital.growthAvailableCents,
+    unresolvedObligations: orders.filter(order => order.paid && !order.accepted).length +
+      pilots.filter(pilot => pilot.activePaid && (!pilot.accepted ||
+        pilot.kind === "monitoring" && pilot.period === today.slice(0, 7))).length +
+      corrections.length + refundReviews + Number(!reconciled || capital.payoutBlocked || capital.reserveShortfallCents > 0),
+  };
   return { ...policy, configured: budget.configured, reserveCents: budget.reserveCents,
     strategy,
+    businessAllocation: businessAllocationReview(db, allocationFacts),
     revenueCents: budget.revenueCents, acceptedCents: capital.acceptedCents,
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
@@ -568,6 +577,17 @@ export function growthService(payload?: unknown) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Choose a growth action.");
   const input = Object.fromEntries(Object.entries(payload));
   if (input.approved !== true) throw new Error("Confirm the exact owner action.");
+  if (["allocate-business", "business-worker-disposition", "close-business"].includes(String(input.action))) {
+    withFinanceDatabase((db, finance) => db.transaction(() => {
+      const snapshot = inspectGrowth(db, finance);
+      changeBusinessAllocation(db, {
+        strategy: snapshot.strategy, contributionCents: snapshot.contributionCents,
+        growthAvailableCents: snapshot.growthAvailableCents,
+        unresolvedObligations: snapshot.businessAllocation.unresolvedObligations,
+      }, input);
+    }).immediate());
+    return growthSnapshot();
+  }
   const result = withFinanceDatabase((db, finance) => db.transaction(() => {
     const accounting = growthAccounting(db);
     const pilots = createGrowthPilotStore(db, finance);
