@@ -13,7 +13,7 @@ import { executionStatus, JobStore, nextExecutionChange } from "../state/jobs.js
 import { usageToReview } from "../state/provider-usage.js";
 import { workspaceOwnerDecisions } from "./chief-service.js";
 import { businessEvents } from "./live-feed.js";
-import { getRevenueGoals } from "./revenue-goals.js";
+import { getRevenueMilestones } from "./revenue-goals.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 import { parseBriefPeriod, workspaceBrief } from "./workspace-briefing.js";
 
@@ -214,7 +214,7 @@ function refreshNotifications() {
       message: event.kind === "payment" ? `${aud.format(event.amountCents / 100)} · ${event.label}` : event.label,
     });
   }
-  for (const goal of getRevenueGoals(checkedAt, { ledger }).milestones) {
+  for (const goal of getRevenueMilestones(checkedAt, { ledger }).milestones) {
     if (goal.achievedAt === null) continue;
     notices.push({
       id: `milestone:${goal.id}:${goal.targetAud}`, kind: "milestone", occurredAt: goal.achievedAt,

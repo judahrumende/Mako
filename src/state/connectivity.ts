@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import { privateRead, privateWrite } from "../private-storage.js";
 import { fleetCopyMarker } from "./fleet-state.js";
+import { hostIdentity, hostMayDispatch, reconnectAllowed } from "../host-authority.js";
 
 const file = () => path.join(fleetDirectory(), "connectivity.db");
 const identity = "connectivity-host";
@@ -26,14 +27,15 @@ type ConnectivityStatus = { state: "online"; review?: unknown } | { state: "inac
   { state: "awaiting"; outage: string };
 
 export function connectivityStatus(): ConnectivityStatus {
-  if (fleetCopyMarker()) return { state: "inactive" };
+  const paired = hostIdentity();
+  if ((paired && !hostMayDispatch()) || (fleetCopyMarker() && !hostMayDispatch())) return { state: "inactive" };
   if (!fs.lstatSync(file(), { throwIfNoEntry: false })) return { state: "online" };
   const db = new Database(file(), { readonly: true, fileMustExist: true });
   try {
     const last = db.prepare<[], Outage & { review: string; continued: number | null }>(
       "SELECT outage, host, state, continued, review FROM outages ORDER BY rowid DESC LIMIT 1").get();
     if (!last) return { state: "online" };
-    if (!onCurrentHost(last)) return { state: "inactive" };
+    if (!onCurrentHost(last) && !(paired && last.continued !== null)) return { state: "inactive" };
     if (last.continued !== null) return { state: "online", review: JSON.parse(last.review) };
     return last.state === "offline" ? { state: "offline" } : { state: "awaiting", outage: last.outage };
   } finally { db.close(); }
@@ -47,6 +49,7 @@ export function connectivity() {
 export class OnlineWorkPaused extends Error {}
 
 export function requireOnline() {
+  if (reconnectAllowed()) return;
   if (connectivity()) throw new OnlineWorkPaused("Online work is paused. Check Home or Live.");
 }
 

@@ -1,7 +1,7 @@
 import { requireChiefDispatch, requireMandate, withUsdReservation } from "../operating-mandate.js";
 import { requireOnline } from "../state/connectivity.js";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionStatus } from "../connection-evidence.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
@@ -483,7 +483,7 @@ export function businessSalesStatus(now = Date.now()) {
 }
 
 export function businessInboxHealth(): ConnectionStatus | undefined {
-  const { mailbox, pollError } = read();
+  const { mailbox, pollError } = parseSettings(privateRead(storage));
   if (!mailbox) return;
   const result = businessEvidence(mailbox.id)?.status(mailbox.expiresAt <= Date.now());
   return result && pollError && result.state === "verified" ? { ...result, state: "unavailable" } : result;
@@ -1073,4 +1073,17 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, re
   const pending = read().pending;
   if (pending?.kind === "send" && pending.messageId === input.messageId) finishPaid(lease);
   return receipt;
+}
+
+// The encrypted host transfer carries operating state separately from the
+// provider connection. It never includes the Composio API key.
+export function exportBusinessHostState() {
+  const raw = privateRead(storage);
+  if (raw !== undefined) parseSettings(raw);
+  return raw ?? null;
+}
+export function restoreBusinessHostState(raw: string | null, directory: string) {
+  if (raw === null) return;
+  parseSettings(raw, directory);
+  writeFileSync(join(directory, storage), raw, { flag: "wx", mode: 0o600, flush: true });
 }
