@@ -16,12 +16,14 @@ import { macBrowserEnvironment } from "./mac-isolation.js";
 import { browserIsolationMode, launchIsolatedBrowser } from "./docker-isolation.js";
 import { publicBrowserUrl, publicTransport, type BrowserTransport } from "./network.js";
 import { openBrowserRecords, requestBrowserRegistration, browserRegistrationRequests, type BrowserScope, type BrowserGrant } from "./records.js";
+import { verificationRequired, type Verification } from "./verification.js";
 import { savedBrowserGuide } from "./screen-history.js";
 
 export type BrowserViewScope = BrowserScope & { generation: number };
 export type BrowserView = {
   agentId: string; jobId: string | null; generation: number; status: "idle" | "queued" | "loading" | "live" | "paused" | "blocked" | "unavailable";
   site: string | null; sensitive: boolean; control: "agent" | "owner" | "waiting";
+  verification?: Verification;
   tabs?: { id: string; site: string | null; active: boolean }[];
   pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
 };
@@ -37,6 +39,7 @@ type Session = {
   control: BrowserView["control"]; status: BrowserView["status"]; sensitive: boolean;
   origins: Set<string>; active: () => void; transport: BrowserTransport; release: () => void;
   busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; teachingSince: number | null; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
+  verification?: Verification; verificationDeferred?: boolean;
   protected: boolean; reloads: number; needsInspection: boolean; lastStep?: string; repeat: { key: string; count: number } | null; pointer: { x: number; y: number } | null;
 };
 let current: Session | undefined;
@@ -50,7 +53,7 @@ function view(session: Session): BrowserView {
     ).all(session.scope.agentId, session.scope.jobId);
     let site: string | null = null;
     try { site = publicBrowserUrl(session.page.url()).origin; } catch {}
-    return { ...session.scope, generation: session.generation, status: session.status, site,
+    return { ...session.scope, generation: session.generation, status: session.status, site, verification: session.verification,
       tabs: session.tabs.map(tab => {
         let site: string | null = null;
         try { site = publicBrowserUrl(tab.page.url()).origin; } catch {}
@@ -167,7 +170,7 @@ function lockBrowser(profile: string): () => void {
 async function sensitivePage(page: Page): Promise<boolean> {
   try {
     return await page.evaluate(() => Boolean(document.querySelector(
-      'input[type=password],input[autocomplete*=password],input[autocomplete*=credit],input[autocomplete=email],input[type=email],input[name*=token i],input[name*=secret i]',
+      'input[autocomplete="one-time-code"],input[name="otp" i],input[name="totp" i],input[name="verification_code" i],input[type=password],input[autocomplete*=password],input[autocomplete*=credit],input[autocomplete=email],input[type=email],input[name*=token i],input[name*=secret i]',
     )));
   } catch { return true; }
 }
@@ -230,7 +233,7 @@ async function closeSession(session: Session) {
 }
 
 function idle(session: Session) {
-  if (session.control !== "agent") return;
+  if (session.control !== "agent" || session.verification) return;
   if (session.timer) clearTimeout(session.timer);
   session.timer = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 15_000);
   session.timer.unref();
@@ -389,11 +392,11 @@ export async function browserControl(scope: BrowserViewScope, action: BrowserCon
     if (action === "handback") {
       if (session.control !== "owner") throw new Error("Take control before handing it back.");
       session.sensitive = session.protected || await sensitivePage(session.page);
-      session.control = "agent"; session.status = "live"; session.needsInspection = true;
+      session.control = "agent"; session.status = session.verification ? "paused" : "live"; session.needsInspection = true;
       record(session, "Owner handback", "Inspection required");
       idle(session);
     } else if (action === "teach-start") {
-      if (session.control !== "owner" || session.teachingSince !== null) throw new Error("Take control before teaching.");
+      if (session.verification || session.control !== "owner" || session.teachingSince !== null) throw new Error("Take control before teaching.");
       session.teachingSince = Date.now();
       const db = openBrowserRecords();
       try { db.prepare("INSERT INTO teaching VALUES (?,?,?,'recording',?,NULL)")
@@ -416,7 +419,7 @@ export async function browserInput(scope: BrowserViewScope, input: BrowserInput)
   return serial(session, async () => {
     if (current !== session || session.generation !== scope.generation) throw new Error("Browser view changed.");
     if (session.control !== "owner") throw new Error("Exclusive owner control is required.");
-    if (session.sensitive || session.protected || await sensitivePage(session.page)) throw new Error("Sensitive input is unavailable in the viewer.");
+    if (session.verification === "authentication" || session.sensitive || session.protected || await sensitivePage(session.page)) throw new Error("Sensitive input is unavailable in the viewer.");
     if (input.type === "click") {
       if (![input.x, input.y].every(Number.isFinite) || input.x < 0 || input.y < 0 || input.x >= 960 || input.y >= 720) throw new Error("Invalid pointer.");
       // Owner input cannot bypass the external submission gate.
@@ -490,6 +493,64 @@ async function controls(page: Page) {
     }));
 }
 
+export function browserAttention() {
+  const session = current;
+  if (!session) return [];
+  const { agentId, jobId, site, verification } = view(session);
+  const registration = !verification && browserRegistrationRequests(agentId, session.scope.jobId)
+    .some(row => (row as { state: string }).state === "pending");
+  return verification || registration ? [{ agentId, jobId, site, kind: verification ?? "registration" }] : [];
+}
+
+const waitingForVerification = "This site requires verification.";
+
+async function checkVerification(session: Session) {
+  const reason = await verificationRequired(session.page);
+  if (!reason) return false;
+  if (!session.verification) record(session, "Verification required", "Waiting for owner");
+  session.verification = reason;
+  session.status = "paused";
+  session.sensitive = reason === "authentication" || session.protected || await sensitivePage(session.page);
+  if (session.timer) clearTimeout(session.timer);
+  return true;
+}
+
+async function waitForVerification(session: Session, active: () => void) {
+  const deadline = Date.now() + 90_000;
+  const blocked = "Verification required. Do not retry the submission. Use an authorised alternative or defer this step.";
+  try {
+    while (current === session && Date.now() < deadline && !session.verificationDeferred) {
+      active();
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const cleared = await serial(session, async () => {
+        if (current !== session || session.control !== "agent" || !pageHasSite(session.page)) return false;
+        const origin = new URL(session.page.url()).origin;
+        if (!session.requestOrigins.has(origin) || await verificationRequired(session.page)) return false;
+        session.sensitive = session.protected || await sensitivePage(session.page);
+        if (current !== session || session.control !== "agent") return false;
+        session.verification = undefined;
+        session.needsInspection = true;
+        session.status = "live";
+        record(session, "Verification prompt cleared", "Inspection required");
+        return true;
+      }).catch(() => false);
+      if (cleared) return "Inspect the page to check the outcome. Do not repeat any submission.";
+    }
+    return blocked;
+  } finally {
+    if (current === session) {
+      if (session.verification) {
+        session.verification = undefined;
+        session.verificationDeferred = true;
+        session.status = "blocked";
+        session.sensitive = true;
+        record(session, "Verification required", "Deferred without resubmission");
+      }
+      idle(session);
+    }
+  }
+}
+
 export async function performBrowserAction(scope: BrowserScope, task: string, active: () => void, raw: BrowserAction,
   files?: { db: Database.Database; conversationId?: string; workspace: string; readOnlyFiles: readonly string[]; writtenFiles?: Set<string>; beforeEffect?: () => void },
   parentTask?: string): Promise<string> {
@@ -509,6 +570,9 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       session.requestOrigins = allowed;
       if (pageHasSite(session.page) && !allowed.has(new URL(session.page.url()).origin)) throw new Error("Website is outside this assignment.");
       if (session.control !== "agent") return "Browser is waiting for explicit owner handback.";
+      if (session.verificationDeferred) return "Verification was deferred. Use an authorised alternative.";
+      if (session.verification) return "Waiting for owner verification. Do not retry.";
+      if (pageHasSite(session.page) && await checkVerification(session)) return waitingForVerification;
       if (session.needsInspection && raw.action !== "inspect") return "Inspect the page and reconcile the owner's changes before continuing.";
       if (raw.action === "inspect") session.needsInspection = false;
       const key = JSON.stringify(raw);
@@ -792,6 +856,7 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
           throw error;
         }
       } else if (raw.action !== "inspect") throw new Error("Unsupported browser action.");
+      if (await checkVerification(session)) return waitingForVerification;
       const sensitiveForm = await sensitivePage(page);
       session.sensitive = session.protected || sensitiveForm;
       if (session.signedInOrigin && pageHasSite(page)) {
@@ -822,12 +887,14 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       }
       return "Browser action completed.";
     } catch (error) {
+      if (await checkVerification(session).catch(() => false)) return waitingForVerification;
       session.status = "blocked";
       record(session, raw.action, "Blocked or unconfirmed");
       return !session.protected && error instanceof Error && !/locator|call log|password|https?:\/\//i.test(error.message) ? error.message.slice(0, 180) :
         "Browser action blocked or unconfirmed. Reinspect before continuing.";
     } finally { idle(session); }
   });
+  if (result === waitingForVerification) return waitForVerification(session, active);
   if (raw.action !== "request-registration") return result;
   let requestId: string | undefined;
   try { requestId = (JSON.parse(result) as { requestId?: string }).requestId; } catch {}
