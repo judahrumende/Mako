@@ -9,8 +9,9 @@ type Runtime = {
   read: (agentId: string) => BrowserView;
   attention: () => unknown;
   frame: (scope: BrowserViewScope) => Promise<Buffer | null>;
-  control: (scope: BrowserViewScope, action: BrowserControl) => Promise<BrowserView>;
-  input: (scope: BrowserViewScope, input: BrowserInput) => Promise<BrowserView>;
+  control: (scope: BrowserViewScope, action: BrowserControl, client: string, teachingId?: string) => Promise<BrowserView>;
+  heartbeat: (scope: BrowserViewScope, client: string) => Promise<BrowserView>;
+  input: (scope: BrowserViewScope, input: BrowserInput, client: string) => Promise<BrowserView>;
 };
 type Owner = { pid: number; token: string };
 type Descriptor = Owner & { port: number; secret: string };
@@ -29,22 +30,6 @@ export async function startBrowserRelay(scope: { agentId: string; jobId: string 
   const owner = readOwner();
   if (owner.pid !== process.pid) throw new Error("Browser lock is not owned.");
   const secret = randomBytes(32).toString("hex");
-  let lease: { client: string; timer?: NodeJS.Timeout } | undefined;
-  const clear = () => { clearTimeout(lease?.timer); lease = undefined; };
-  const revoke = async () => {
-    clear();
-    const view = runtime.read(scope.agentId);
-    if (view.jobId !== scope.jobId || view.control !== "owner") return;
-    const current = { ...scope, generation: view.generation };
-    await runtime.control(current, "disconnect");
-    if (view.teaching) await runtime.control(current, "teach-discard");
-  };
-  const renew = () => {
-    if (!lease) return;
-    clearTimeout(lease.timer);
-    lease.timer = setTimeout(() => { void revoke().catch(() => {}); }, 12000);
-    lease.timer.unref();
-  };
   const server = createServer(async (request, response) => {
     const reply = (status: number, value: unknown) => {
       response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -58,7 +43,7 @@ export async function startBrowserRelay(scope: { agentId: string; jobId: string 
         body += String(chunk);
         if (Buffer.byteLength(body) > 8192) return reply(413, {});
       }
-      const data = JSON.parse(body) as { op?: string; scope?: BrowserViewScope; client?: string; action?: BrowserControl | "heartbeat"; input?: BrowserInput; agentId?: string };
+      const data = JSON.parse(body) as { op?: string; scope?: BrowserViewScope; client?: string; action?: BrowserControl | "heartbeat"; teachingId?: string; input?: BrowserInput; agentId?: string };
       const view = runtime.read(scope.agentId);
       if (data.op === "attention") return reply(200, runtime.attention());
       if (data.op === "view") return reply(200, data.agentId === scope.agentId ? view : null);
@@ -67,22 +52,11 @@ export async function startBrowserRelay(scope: { agentId: string; jobId: string 
           view.jobId !== s.jobId || view.generation !== s.generation) return reply(409, {});
       if (data.op === "frame") return reply(200, (await runtime.frame(s))?.toString("base64") ?? null);
       if (typeof data.client !== "string" || !/^[0-9a-f-]{36}$/.test(data.client)) return reply(400, {});
-      if (data.op === "control" && data.action === "takeover") {
-        if (lease || view.control === "owner") return reply(409, {});
-        lease = { client: data.client };
-        renew();
-        try { return reply(200, await runtime.control(s, "takeover")); }
-        catch (error) { clear(); throw error; }
-      }
-      if (!lease || lease.client !== data.client || view.control !== "owner") return reply(409, {});
-      renew();
-      if (data.op === "control" && data.action === "heartbeat") return reply(200, view);
-      if (data.op === "input" && data.input) return reply(200, await runtime.input(s, data.input));
-      if (data.op === "control" && data.action &&
-          ["handback", "disconnect", "teach-start", "teach-end", "teach-discard"].includes(data.action)) {
-        const result = await runtime.control(s, data.action as BrowserControl);
-        if (data.action === "handback" || data.action === "disconnect") clear();
-        return reply(200, result);
+      if (data.op === "control" && data.action === "heartbeat") return reply(200, await runtime.heartbeat(s, data.client));
+      if (data.op === "input" && data.input) return reply(200, await runtime.input(s, data.input, data.client));
+      if (data.op === "control" && data.action && data.action !== "heartbeat" &&
+          ["takeover", "handback", "disconnect", "teach-start", "teach-end", "teach-discard", "teach-save"].includes(data.action)) {
+        return reply(200, await runtime.control(s, data.action, data.client, data.teachingId));
       }
       return reply(400, {});
     } catch { return reply(409, {}); }
@@ -97,7 +71,6 @@ export async function startBrowserRelay(scope: { agentId: string; jobId: string 
   try { fs.writeFileSync(descriptorPath(), JSON.stringify(descriptor), { mode: 0o600, flag: "wx" }); }
   catch (error) { server.close(); throw error; }
   return () => {
-    clear();
     try {
       const saved = JSON.parse(fs.readFileSync(descriptorPath(), "utf8")) as Descriptor;
       if (saved.secret === secret) fs.unlinkSync(descriptorPath());

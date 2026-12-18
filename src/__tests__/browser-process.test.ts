@@ -52,6 +52,11 @@ it("shows and controls a separately running worker browser through the dashboard
     expect((await post("takeover", { client: crypto.randomUUID() })).status).toBe(409);
     expect((await post("input", { client: crypto.randomUUID(), input: { type: "click", x: 50, y: 50 } })).status).toBe(409);
     expect((await post("input", { input: { type: "click", x: 50, y: 50 } })).status).toBe(200);
+    const teaching = await (await post("teach-start")).json() as { teachingId: string };
+    expect((await post("input", { input: { type: "click", x: 50, y: 50 } })).status).toBe(200);
+    expect((await post("teach-end", { teachingId: teaching.teachingId })).status).toBe(200);
+    expect((await post("save-guide", { teachingId: teaching.teachingId, client: crypto.randomUUID() })).status).toBe(409);
+    expect((await post("save-guide", { teachingId: teaching.teachingId })).status).toBe(200);
     expect((await post("handback")).status).toBe(200);
     worker.send("inspect");
     expect((await message(worker)).result).toContain("123");

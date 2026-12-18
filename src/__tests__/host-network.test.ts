@@ -22,7 +22,7 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     execFileSync(process.execPath, ["--import", "tsx", "src/index.ts", "init", "alpha", "Review the fixture."],
       { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: "ignore" });
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      "import {saveBrowserGuide} from './src/browser/screen-history.ts'; saveBrowserGuide('alpha','https://example.com',['Review page']);"],
+      "import {startTeaching,appendTeaching,transitionTeaching} from './src/browser/teaching.ts'; const scope={agentId:'alpha',jobId:'fixture'}; const t=startTeaching(scope,'https://example.com'); appendTeaching(scope,t.id,t.site,'Review page'); transitionTeaching(scope,t.id,'end'); transitionTeaching(scope,t.id,'save');"],
       { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: "ignore" });
     cli(source, ["enroll", file]);
     const networkFile = path.join(root, "network-coordinator.db");
