@@ -262,7 +262,12 @@ export function upgradeFinanceHistory() {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return;
   checkFinanceFile(file, 0);
   const db = new Database(file, { fileMustExist: true, timeout: 100 });
-  try { initializeCapitalHistory(db); } finally { db.close(); }
+  try {
+    // A bank-only store has no configured capital to record.
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='purchase_budget'").get()) {
+      initializeCapitalHistory(db);
+    }
+  } finally { db.close(); }
 }
 
 export function financeStore(db: Database.Database, beforeApproval?: () => void, cashFirst = false) {
