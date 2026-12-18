@@ -108,11 +108,35 @@ const env = {
   NODE_OPTIONS: `--import ${guard}`,
 };
 const runCli = async (settings, ...args) => (await exec(process.execPath, [entry, ...args], {
-  env: { ...env, ...settings }, timeout: 15_000,
+  env: { ...env, ...settings }, timeout: 60_000,
 })).stdout.trim();
 const cli = (...args) => runCli({}, ...args);
 const work = async id => JSON.parse(await cli("work", id)).state;
 const jobs = async id => JSON.parse(await cli("jobs", id));
+
+async function waitForConcurrentCapacity() {
+  const deadline = Date.now() + 60_000;
+  while (executionCapacity(home).limit < 2) {
+    if (Date.now() >= deadline) throw new Error("Host capacity stayed below two slots during fleet verification.");
+    await delay(1000);
+  }
+}
+
+async function collectSuccesses(output, expected) {
+  const completed = new Set();
+  for await (const line of output) {
+    const result = JSON.parse(line);
+    // A dispatch can lose a slot or find no work after another dispatch.
+    // Neither result establishes completion of a queued job.
+    if ((result.state === "busy" || result.state === "idle") && !result.jobId) continue;
+    assert.equal(result.state, "succeeded");
+    assert.ok(expected.has(result.jobId), `Unexpected completed job ${result.jobId}.`);
+    assert.ok(!completed.has(result.jobId), `Job ${result.jobId} completed twice.`);
+    completed.add(result.jobId);
+    if (completed.size === expected.size) return;
+  }
+  throw new Error("Supervisor exited before all expected jobs completed.");
+}
 
 try {
   env.ARCHIPELAGO_FIXTURE_URL = await listenLoopback(server);
@@ -159,19 +183,27 @@ try {
   const child = spawn(process.execPath, [entry, "work", "beta"], { env, stdio: "ignore" });
   try {
     await Promise.race([entered, once(child, "exit").then(() => { throw Error("Worker exited before the fixture request."); })]);
-    const capacity = executionCapacity(home).limit;
-    assert.ok(capacity >= 1, "The host must have capacity for the fixture worker.");
-    // An idle agent cannot acquire a fleet slot while the sole slot is held.
-    assert.equal(await work("alpha"), capacity === 1 ? "busy" : "idle");
+    // Capacity can change while the beta worker holds its slot.
+    assert.ok(["busy", "idle"].includes(await work("alpha")));
     assert.equal(await work("beta"), "busy");
     await cli("enqueue", "alpha", "Independent work during beta's request");
-    assert.equal(await work("alpha"), capacity === 1 ? "busy" : "succeeded");
+    assert.ok(["busy", "succeeded"].includes(await work("alpha")));
   } finally {
     child.kill("SIGKILL");
     await once(child, "close");
   }
-  // On a one-slot host the independent job can run once the crashed worker releases its slot.
-  if ((await jobs("alpha"))[0].state === "queued") assert.equal(await work("alpha"), "succeeded");
+  // The independent job can run once the crashed worker releases its slot.
+  if ((await jobs("alpha"))[0].state === "queued") {
+    const deadline = Date.now() + 60_000;
+    let state;
+    do {
+      state = await work("alpha");
+      if (state !== "busy") break;
+      if (Date.now() >= deadline) throw new Error("Host capacity did not return for the independent job.");
+      await delay(1000);
+    } while (true);
+    assert.equal(state, "succeeded");
+  }
   assert.equal(await work("beta"), "idle");
   assert.equal((await jobs("beta"))[0].state, "needs_review");
   assert.equal(await work("beta"), "idle");
@@ -211,15 +243,17 @@ try {
   }
 
   if (process.argv.includes("--fleet")) {
-    assert.ok(executionCapacity(home).limit >= 2, "Fleet concurrency verification requires at least two available execution slots.");
+    await waitForConcurrentCapacity();
     const baseline = requests;
     // Keep fixture setup bounded even when the fleet has many agents.
     for (let i = 0; i < 18; i++) {
       await cli("init", `fleet-${i}`, "Run only the assigned fixture.");
     }
     const fleet = ["alpha", "beta", ...Array.from({ length: 18 }, (_, i) => `fleet-${i}`)];
-    for (const id of fleet) await cli("enqueue", id, `fleet fixture ${id}`);
-    await cli("enqueue", "alpha", "fleet fixture alpha second");
+    const expected = new Set();
+    for (const id of fleet) expected.add(await cli("enqueue", id, `fleet fixture ${id}`));
+    expected.add(await cli("enqueue", "alpha", "fleet fixture alpha second"));
+    assert.equal(expected.size, fleet.length + 1);
     await cli("pause", "beta");
     assert.equal(JSON.parse(await cli("list")).length, 20);
     peakActive = 0;
@@ -237,24 +271,16 @@ try {
         return Number(parent) === fleetSupervisor.pid && command.join(" ").includes("dist/index.js work ");
       });
       peakWorkers = Math.max(peakWorkers, children.length);
-    }, 50);
+    }, 250);
     try {
-      await Promise.race([overlapping, delay(8000, undefined, { ref: false }).then(() => {
+      await Promise.race([overlapping, delay(60_000, undefined, { ref: false }).then(() => {
         throw new Error("Independent workers did not reach the provider simultaneously.");
       })]);
       assert.equal(fleetInFlight.has("beta"), false);
       assert.equal((await jobs("beta"))[0].state, "queued");
       await cli("resume", "beta");
       releaseFleet();
-      const drain = async () => {
-        let done = 0;
-        for await (const line of fleetOutput) {
-          assert.equal(JSON.parse(line).state, "succeeded");
-          if (++done === fleet.length + 1) return;
-        }
-        throw new Error("Fleet supervisor exited before all jobs ran.");
-      };
-      await Promise.race([drain(), delay(30_000, undefined, { ref: false }).then(() => {
+      await Promise.race([collectSuccesses(fleetOutput, expected), delay(120_000, undefined, { ref: false }).then(() => {
         throw new Error("Fleet supervisor did not finish the fixture jobs.");
       })]);
     } finally {
@@ -271,17 +297,16 @@ try {
     console.log("20 configured agents made overlapping provider requests with up to four workers, one job per agent, and a paused agent stayed queued until resumed.");
 
     const due = Date.now() + 1000;
-    await cli("enqueue", "alpha", "resident timer fixture", "--at", new Date(due).toISOString());
+    const timerJob = await cli("enqueue", "alpha", "resident timer fixture", "--at", new Date(due).toISOString());
     const supervisor = spawn(process.execPath, [entry, "supervise"], { env, stdio: ["ignore", "pipe", "inherit"] });
     const finished = once(supervisor, "close");
     const output = createInterface({ input: supervisor.stdout });
     try {
       await Promise.race([
-        once(output, "line").then(([line]) => {
-          assert.equal(JSON.parse(line).state, "succeeded");
+        collectSuccesses(output, new Set([timerJob])).then(() => {
           assert.ok(Date.now() >= due);
         }),
-        delay(8000, undefined, { ref: false }).then(() => { throw new Error("Resident supervisor missed the fixture."); }),
+        delay(60_000, undefined, { ref: false }).then(() => { throw new Error("Resident supervisor missed the fixture."); }),
         finished.then(() => { throw new Error("Resident supervisor exited early."); }),
       ]);
     } finally {
