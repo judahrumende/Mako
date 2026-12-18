@@ -1,0 +1,17 @@
+.product-workflows { max-width: 76rem; margin-inline: auto; }
+.product-workflows #result:empty { display: none; }
+.product-workflows #result { padding: .75rem 1rem; border-radius: 12px; background: var(--cloud-inset); }
+.product-workflows #result[data-tone=error] { color: var(--ws-warning-ink, var(--text)); }
+.product-workflows #app, .product-workflows .product-stage { display: grid; gap: 1rem; min-width: 0; }
+.product-workflows .product-stage { margin-block: 1.25rem 2rem; }
+.product-workflows .product-stage > :is(h2,p) { margin: 0; }
+.product-workflows .product-stage > p { color: var(--text-muted); }
+.product-workflows .ar-card { min-width: 0; overflow-wrap: anywhere; }
+.product-workflows .ar-field { max-width: 38rem; min-width: 0; }
+.product-workflows .ar-input { max-width: 100%; }
+.product-workflows .ar-row { flex-wrap: wrap; }
+.product-workflows .product-result:empty { display: none; }
+.product-workflows .product-result, .product-workflows .product-input { white-space: pre-wrap; overflow-wrap: anywhere; }
+.product-workflows details > summary { cursor: pointer; padding-block: .65rem; }
+.product-workflows details[open] > :not(summary) { margin-block: .5rem; }
+.product-workflows .ar-action { justify-self: start; }
