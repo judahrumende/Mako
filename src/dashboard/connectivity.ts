@@ -50,7 +50,7 @@ function review() {
 export function connectivityRoutes(server: Server, network?: Network): RouteHandler {
   let active = false;
   let stop: (() => void) | undefined;
-  let notified: string | undefined;
+  let recovery: NodeJS.Timeout | undefined;
   function resume(outage: string) {
     if (!network || !active) return false;
     if (!network.online()) {
@@ -63,13 +63,33 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
     if (!network) return;
     try {
       observePath(online);
+      if (!active) return;
       const saved = connectivity();
-      if (!active || saved?.state !== "awaiting" || notified === saved.outage) return;
-      notified = saved.outage;
-      network.notify(() => {
-        try { resume(saved.outage); } catch { /* Home and Live retain the action. */ }
-      });
-    } catch { /* The dashboard reads the saved outage independently. */ }
+      if (saved?.state !== "awaiting") {
+        clearTimeout(recovery);
+        recovery = undefined;
+        return;
+      }
+      if (recovery) return;
+      // Allow the network path to settle. The durable outage ID fences stale callbacks.
+      recovery = setTimeout(() => {
+        recovery = undefined;
+        if (!active) return;
+        try {
+          if (resume(saved.outage)) return;
+        } catch { /* A failed review leaves the connectivity hold in place. */ }
+        observe(network.online());
+      }, 1500);
+      recovery.unref();
+    } catch {
+      if (active && !recovery) {
+        recovery = setTimeout(() => {
+          recovery = undefined;
+          if (active) observe(network.online());
+        }, 5000);
+        recovery.unref();
+      }
+    }
   }
   server.once("listening", () => {
     if (!network) return;
@@ -77,6 +97,7 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
     const closed = new Promise<void>(resolve => server.once("close", () => {
       active = false;
       clearTimeout(retry);
+      clearTimeout(recovery);
       stop?.();
       resolve();
     }));

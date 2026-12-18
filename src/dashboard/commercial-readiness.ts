@@ -296,7 +296,7 @@ export async function commercialReadiness(chief: ChiefStatus, connections: Conne
   const dispatch = [configured];
   const path = observe(() => connectivity()?.state ?? null);
   if (path !== null) dispatch.push(local("Connectivity", path === "offline" ? "Offline."
-    : path === "awaiting" ? "Waiting for Continue." : undefined, "Check connection", "/workspace", now));
+    : path === "awaiting" ? "Checking recovery." : undefined, "Check connection", "/workspace", now));
   const bank = confirmation("Receiving bank", 90, () => readFinanceDatabase(db =>
     db.prepare<[], number>(financeReadSchema(db).sql(
       "SELECT confirmedAt FROM bank_confirmation CROSS JOIN bank_details")).pluck().get()),

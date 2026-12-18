@@ -119,7 +119,7 @@ function fixture(notifications = true) {
   } };
 }
 
-it("requires Continue after a CLI path loss even when the next probe is online", async () => {
+it("revalidates after a CLI path loss even when the next probe is online", async () => {
   const network = fixture();
   network.change(true);
   checkCliExit(["supervise", "--once"], 0);
@@ -193,7 +193,7 @@ it("keeps online jobs queued while a permitted local review finishes, then uses 
   } finally { db.close(); }
 });
 
-it("blocks dispatch without an observer and requires Continue after recovery", async () => {
+it("blocks dispatch without an observer and revalidates after recovery", async () => {
   const network = fixture();
   network.change(true);
   network.observer(false);
@@ -244,7 +244,7 @@ it("reports the network blocker for online capabilities but not local settlement
   for (const key of ["research", "contact", "delivery"]) expect(offline[key].checks).toContainEqual(blocker);
   expect(offline.settlement.checks).not.toContainEqual(blocker);
   network.change(true);
-  expect((await read()).research.checks).toContainEqual(expect.objectContaining({ reason: "Waiting for Continue." }));
+  expect((await read()).research.checks).toContainEqual(expect.objectContaining({ reason: "Checking recovery." }));
 });
 
 it("preserves an interrupted provider charge and the agent review after a restart", async () => {
@@ -369,55 +369,29 @@ it.each(["none", "cleared", "awaiting"])("fences a restored host with outage his
   await expect(checkCredential("fixture", async () => new Response(null, { status: 503 }))).rejects.toThrow(/paused/i);
 });
 
-it.each([chromium, webkit])("keeps focus visible after external Continue on Home and Live", async engine => {
-  const network = fixture();
-  const app = await network.start();
-  const browser = await engine.launch();
-  try {
-    const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 320, height: 600 } });
-    page.setDefaultTimeout(7000);
-    await page.route("**/*", route => route.request().url().startsWith(`${app.origin}/`) ? route.continue() : route.abort());
-    for (const route of ["/workspace", "/live"]) {
-      network.change(false);
-      network.change(true);
-      await page.goto(app.origin + route);
-      const button = page.getByRole("button", { name: "Continue", exact: true });
-      await button.focus();
-      if (route === "/live") network.alerts.at(-1)?.();
-      else expect((await app.resume((await app.status()).outage)).status).toBe(200);
-      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-      await button.waitFor({ state: "hidden" });
-      expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).toBe("status");
-      expect(await page.locator(":focus").isVisible()).toBe(true);
-    }
-  } finally { await browser.close(); }
-}, 40_000);
-
-it.each([chromium, webkit])("offers keyboard Continue on Home and Live when notifications are denied", async engine => {
+it.each([chromium, webkit])("automatically recovers on Home and Live without stealing focus", async engine => {
   const network = fixture(false);
   const app = await network.start();
   const browser = await engine.launch();
   try {
     const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 320, height: 600 } });
-    page.setDefaultTimeout(7000);
-    await page.route("**/*", route => route.request().url().startsWith(`${app.origin}/`) ? route.continue() : route.abort());
+    page.setDefaultTimeout(10000);
+    await page.route("**/*", route => route.request().url().startsWith(app.origin + "/") ? route.continue() : route.abort());
     for (const route of ["/workspace", "/live"]) {
       network.change(false);
       await page.goto(app.origin + route);
-      await page.getByText("Offline", { exact: true }).waitFor();
-      const button = page.getByRole("button", { name: "Continue", exact: true });
-      expect(await button.isVisible()).toBe(false);
-      network.change(true);
-      await button.waitFor();
       for (const theme of ["light", "dark"]) {
         await page.evaluate(value => localStorage.setItem("archipelago.theme", value), theme);
         await page.reload();
-        await button.waitFor();
+        await page.getByText("Offline", { exact: true }).waitFor();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       }
-      await button.focus();
-      await page.keyboard.press("Enter");
+      const focused = page.locator("button:visible").first();
+      await focused.focus();
+      network.change(true);
       await page.getByText("Connectivity pause cleared.", { exact: true }).waitFor();
+      expect(await page.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
+      expect(await focused.evaluate(node => node === document.activeElement)).toBe(true);
       expect((await app.status()).state).toBe("online");
       if (route === "/workspace") {
         await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft", openRouterKey: "fixture" });
@@ -437,12 +411,12 @@ it("only accepts Continue once on the active host for the current restored conne
   const first = await app.status();
   expect(first.state).toBe("awaiting");
   network.change(false);
-  network.alerts[0]();
+  expect(network.alerts).toHaveLength(0);
   expect((await app.resume(first.outage)).status).toBe(409);
   network.change(true);
   const second = await app.status();
   expect(second.outage).not.toBe(first.outage);
-  network.alerts[0]();
+  expect(network.alerts).toHaveLength(0);
   expect((await app.resume(first.outage)).status).toBe(409);
   await close();
   const restarted = await network.start();
@@ -456,8 +430,7 @@ it("only accepts Continue once on the active host for the current restored conne
   expect((await restarted.status()).state).toBe("online");
   network.change(false);
   network.change(true);
-  network.alerts.at(-1)?.();
-  expect((await restarted.status()).state).toBe("online");
+  await vi.waitFor(async () => expect((await restarted.status()).state).toBe("online"), { timeout: 5000 });
   expect(fleetPaused()).toBe(true);
 });
 
@@ -492,4 +465,21 @@ it("isolates a provider outage, defers probes and mail, and retains an ambiguous
   expect(() => claimSalesMail(mail.id, sender, true)).toThrow();
   await expect(checkCredential("test", unavailable)).rejects.toThrow(/503/);
   expect(calls).toBe(2);
+});
+
+it("automatically clears only the recovered connectivity pause once without a viewer", async () => {
+  const network = fixture(false);
+  const app = await network.start();
+  pauseFleet(true);
+  network.change(true);
+  const previous = await app.status();
+  await vi.waitFor(async () => expect(await app.status()).toMatchObject({
+    state: "online", review: { paused: true },
+  }), { timeout: 5000 });
+  expect(fleetPaused()).toBe(true);
+  expect((await app.resume(previous.outage)).status).toBe(409);
+  network.burst();
+  network.change(false);
+  expect((await app.status()).state).toBe("offline");
+  expect(fleetPaused()).toBe(true);
 });

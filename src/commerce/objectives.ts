@@ -266,7 +266,7 @@ function nextChiefWork(db: Database.Database, config: LoadedAgentConfig) {
 
 function objectiveBlocker(block: string, jobs: JobStore) {
   if (block === "paused") return fleetPaused() ? "Fleet paused" : jobs.pauseReason() ?? "Objective paused";
-  if (block === "online work paused") return connectivity()?.state === "awaiting" ? "Waiting for Continue" : "Online work paused";
+  if (block === "online work paused") return connectivity()?.state === "awaiting" ? "Checking recovery" : "Online work paused";
   if (block === "unaffordable") return "The remaining allowance or review limit cannot cover this request.";
   if (block === "mandate") return "The operating mandate does not allow research with OpenAI.";
   if (block === "expired") return "The objective deadline has passed.";

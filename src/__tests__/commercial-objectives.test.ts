@@ -413,7 +413,7 @@ it("keeps paused and stopped reviews out of competing ticks and never retries an
   observePath(false);
   observePath(true);
   expect((await tick()).ids).toEqual([]);
-  expect(chiefWork()).toMatchObject({ status: "Waiting for Continue" });
+  expect(chiefWork()).toMatchObject({ status: "Checking recovery" });
   const outage = connectivity();
   if (outage?.state !== "awaiting") throw new Error("Missing outage");
   pauseFleet(true);
