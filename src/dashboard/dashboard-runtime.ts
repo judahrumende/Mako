@@ -86,10 +86,15 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;
     checkingSales = true;
-    try { await salesTick(); recordGrowthReview(); }
+    try { await salesTick(); }
     catch { /* Check connection status in Sales. */ }
     finally { checkingSales = false; }
   }, 30_000);
   salesTimer.unref();
   server.once("close", () => clearInterval(salesTimer));
+  const growthTimer = setInterval(() => {
+    try { recordGrowthReview(); } catch { /* Retry when growth evidence is available. */ }
+  }, 30_000);
+  growthTimer.unref();
+  server.once("close", () => clearInterval(growthTimer));
 }
