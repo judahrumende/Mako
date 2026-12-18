@@ -115,12 +115,6 @@ export function productRoutes(){
       <p id="result" role="status" aria-live="polite"></p><div id="app"></div></div>`, "product-workflows.js")
       .replace("<title>Settings · Archipelago</title>","<title>Product workflows · Archipelago</title>"),"text/html; charset=utf-8");
     }
-    if((pathname==="/product-workflows.js" || pathname==="/product-workflows.css") && request.method==="GET"){
-      if(!localReadOrMutation(request))return sendJson(response,403,{error:"Local access only."});
-      const {readFile}=await import("node:fs/promises");
-      const css=pathname.endsWith(".css");
-      return send(response,200,await readFile(new URL("./public/"+(css?"product-workflows.css":"product-workflows.js"),import.meta.url)),css?"text/css; charset=utf-8":"text/javascript; charset=utf-8");
-    }
     if(pathname!=="/api/product-workflows")return false;
     if(!localReadOrMutation(request))return sendJson(response,403,{error:"Local access only."});
     try{
