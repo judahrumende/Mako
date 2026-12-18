@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { withHostAuthority } from "./host-authority.js";
 
 const heldWorkerLock = Symbol("held worker lock");
 export type WorkerLease = { readonly [heldWorkerLock]: () => boolean; readonly directory: string };
@@ -109,7 +110,7 @@ type LockName = "worker" | "supervisor" | "reports" | "onlinepay" | "sales" | "w
   "chatgpt-session" | `execution-${number}` | `provider-key-${string}`;
 
 export function withFleetLock<T>(directory: string, name: LockName, action: () => Promise<T>): Promise<T | undefined> {
-  return withDatabaseLock(directory, name, "IMMEDIATE", action);
+  return withDatabaseLock(directory, name, "IMMEDIATE", () => withHostAuthority(action));
 }
 
 async function withDatabaseLock<T>(directory: string, name: LockName | "provider-account", mode: "IMMEDIATE" | "DEFERRED" | "EXCLUSIVE", action: () => Promise<T>): Promise<T | undefined> {

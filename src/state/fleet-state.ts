@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
+import { hostIdentity, hostMayDispatch } from "../host-authority.js";
 
 export const pauseKey = "archipelago_pause";
 export const ownerPauseKeys = { agent: "owner_agent_pause", business: "owner_business_pause" };
@@ -30,7 +31,15 @@ export function fleetCopyMarker(directory = fleetDirectory()) {
 
 export function requireExecutionHost({ inspection = false } = {}): void {
   const marker = fleetCopyMarker();
-  if (marker && (!inspection || marker === "backup-manifest.json")) {
+  if (!inspection) {
+    try {
+      if (hostIdentity() && !hostMayDispatch()) throw new Error("No authority.");
+    } catch {
+      throw new Error("Dispatch disabled. This host has no current execution authority.");
+    }
+  }
+  if (marker && (!inspection || marker === "backup-manifest.json") &&
+      !(marker === "restore-rehearsal.json" && hostMayDispatch())) {
     throw new Error("Dispatch disabled. A backup or restored copy has no execution authority. Use the original fleet.");
   }
 }

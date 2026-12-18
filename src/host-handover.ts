@@ -1,0 +1,351 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import os from "node:os";
+import Database from "better-sqlite3";
+import { fleetDirectory, agentIds, agentDirectory, stateFile } from "./fleet-paths.js";
+import { fleetCopyMarker, fleetPaused, pauseFleet } from "./state/fleet-state.js";
+import { readAgentSnapshot } from "./state/agent-snapshot.js";
+import { JobStore } from "./state/jobs.js";
+import { usageToReview } from "./state/provider-usage.js";
+import { pendingOrdinaryMail } from "./state/ordinary-mail.js";
+import { readSales } from "./sales-store.js";
+import { connectionHealth } from "./dashboard/connection-health.js";
+import { pendingCheckouts } from "./dashboard/onlinepay.js";
+import { backupBusinessCosts, exportBusinessHostState, restoreBusinessHostState } from "./integrations/business-sales.js";
+import { privateRead } from "./private-storage.js";
+import { connectivityStatus } from "./state/connectivity.js";
+import { assertAuthority, authenticated, authority, boundDirectory, coordinator, digest, hostIdentity, hostMayDispatch, newHost, saveHost, secret, type HostIdentity } from "./host-authority.js";
+
+function identity() {
+  const host = hostIdentity();
+  if (!host) throw new Error("Enroll or pair this host first.");
+  return host;
+}
+export function enrollHost(file: string) {
+  if (hostIdentity() || fleetCopyMarker()) throw new Error("This host is already enrolled or is a restored copy.");
+  const host = newHost(file);
+  fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+  const relative = path.relative(fleetDirectory(), host.coordinator);
+  if (!relative.startsWith("..") && !path.isAbsolute(relative)) throw new Error("Place the coordinator outside the fleet.");
+  if (fs.existsSync(host.coordinator)) throw new Error("Choose a new coordinator file.");
+  const wasPaused = fleetPaused();
+  pauseFleet(true);
+  // Legacy executors may have acquired locks before enrollment. Keep the fleet
+  // paused if any are still held, and let the owner retry after they finish.
+  for (const dir of [fleetDirectory(), ...agentIds().map(agentDirectory)]) {
+    for (const name of fs.readdirSync(dir).filter(name => name.endsWith(".lock.db"))) {
+      const lock = new Database(path.join(dir, name), { fileMustExist: true, timeout: 0 });
+      try { lock.exec("BEGIN EXCLUSIVE"); } finally { lock.close(); }
+    }
+  }
+  fs.closeSync(fs.openSync(host.coordinator, "wx", 0o600));
+  const db = coordinator(host.coordinator);
+  try {
+    db.transaction(() => {
+      db.exec(`CREATE TABLE hosts(id TEXT PRIMARY KEY,secretHash TEXT NOT NULL,verifiedDigest TEXT,armedEpoch INTEGER,directory TEXT);
+        CREATE TABLE authority(singleton INTEGER PRIMARY KEY CHECK(singleton=1),owner TEXT NOT NULL,
+          epoch INTEGER NOT NULL,phase TEXT NOT NULL,target TEXT,bundleHash TEXT);
+        CREATE TABLE invitations(tokenHash TEXT PRIMARY KEY,source TEXT NOT NULL,epoch INTEGER NOT NULL,expires INTEGER NOT NULL)`);
+      fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+      db.prepare("INSERT INTO hosts(id,secretHash,armedEpoch,directory) VALUES (?,?,1,?)").run(host.id, digest(host.secret), fs.realpathSync(fleetDirectory()));
+      db.prepare("INSERT INTO authority VALUES (1,?,1,'active',NULL,NULL)").run(host.id);
+    }).exclusive();
+    saveHost(host);
+  } finally { db.close(); }
+  if (!wasPaused) pauseFleet(false);
+  return host.id;
+}
+export function inviteHost() {
+  const host = identity(), db = coordinator(host.coordinator), token = secret();
+  try {
+    db.transaction(() => {
+      const current = authority(db);
+      assertAuthority(db, host);
+      db.prepare("DELETE FROM invitations").run();
+      db.prepare("UPDATE authority SET target=NULL,bundleHash=NULL WHERE singleton=1").run();
+      db.prepare("INSERT INTO invitations VALUES (?,?,?,?)").run(digest(token), host.id, current.epoch, Date.now() + 600_000);
+    }).exclusive();
+    saveHost({ ...host, transferKey: token });
+    return Buffer.from(JSON.stringify({ coordinator: host.coordinator, token })).toString("base64url");
+  } finally { db.close(); }
+}
+export function acceptHost(invitation: string) {
+  if (hostIdentity() || fleetCopyMarker() || (fs.existsSync(fleetDirectory()) && fs.readdirSync(fleetDirectory()).length)) {
+    throw new Error("Pair an empty staging home.");
+  }
+  const { coordinator: file, token } = JSON.parse(Buffer.from(invitation, "base64url").toString()) as { coordinator: string; token: string };
+  if (!path.isAbsolute(file) || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid invitation.");
+  const host = { ...newHost(file), transferKey: token }, db = coordinator(file);
+  try {
+    db.transaction(() => {
+      const current = authority(db);
+      const invite = db.prepare<[string], { source: string; epoch: number; expires: number }>("SELECT * FROM invitations WHERE tokenHash=?").get(digest(token));
+      if (!invite || invite.expires < Date.now() || invite.source !== current.owner || invite.epoch !== current.epoch ||
+          current.phase !== "active") throw new Error("Invitation expired or no longer current.");
+      db.prepare("DELETE FROM invitations WHERE tokenHash=?").run(digest(token));
+      db.prepare("INSERT INTO hosts(id,secretHash) VALUES (?,?)").run(host.id, digest(host.secret));
+      db.prepare("UPDATE authority SET target=? WHERE singleton=1").run(host.id);
+    }).exclusive();
+    saveHost(host);
+  } finally { db.close(); }
+  return host.id;
+}
+export function hostStatus() {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    if (!authenticated(db, host)) throw new Error("Unknown execution host.");
+    const current = authority(db);
+    return { host: host.id, ...current, canDispatch: hostMayDispatch() };
+  } finally { db.close(); }
+}
+
+export function quiesceHost() {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    if (connectivityStatus().state !== "online") throw new Error("Reconcile connectivity before handover.");
+    db.transaction(() => {
+      assertAuthority(db, host);
+      if (!authority(db).target) throw new Error("Pair a target first.");
+      db.prepare("UPDATE authority SET phase='quiescing',bundleHash=NULL WHERE singleton=1").run();
+    }).exclusive();
+  } catch (error) {
+    if (error instanceof Database.SqliteError && error.code === "SQLITE_BUSY") {
+      throw new Error("Wait for active execution to finish before handover.");
+    }
+    throw error;
+  } finally { db.close(); }
+  pauseFleet(true);
+}
+
+function requireQuiesced(host: HostIdentity, db: Database.Database) {
+  const current = authority(db);
+  if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id || current.phase !== "quiescing" || !current.target) {
+    throw new Error("The source must be quiesced with a paired target.");
+  }
+  return current;
+}
+function requireReconciled() {
+  // These stores have no verified portable restore/reconnection path yet.
+  // Refuse transfer while they contain operating state.
+  if (fs.existsSync(path.join(fleetDirectory(), "agent-mail.db"))) {
+    throw new Error("Agent inbox history requires a verified migration before handover.");
+  }
+  const hasRows = (name: string, table: string) => {
+    const file = path.join(fleetDirectory(), name);
+    if (!fs.existsSync(file)) return false;
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
+        !!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get();
+    } finally { db.close(); }
+  };
+  if (hasRows("key-assignments.db", "assigned_keys") ||
+      hasRows("onlinepay-credentials.db", "merchant_connections") ||
+      hasRows("onlinepay.db", "merchant_invoices")) {
+    throw new Error("Legacy provider keys or OnlinePay require verified reconnection before handover.");
+  }
+  const costs = backupBusinessCosts(fleetDirectory());
+  if (costs.pending || costs.unreportedReadCalls || costs.unreportedCalls || costs.unmatchedReservations.length ||
+      pendingOrdinaryMail() || pendingCheckouts() ||
+      readSales(db => db.prepare("SELECT 1 FROM sales_messages WHERE state IN ('sending','unconfirmed') LIMIT 1").get())) {
+    throw new Error("Reconcile pending external effects before handover.");
+  }
+  for (const id of agentIds()) {
+    readAgentSnapshot(id, db => {
+      const jobs = new JobStore(db, false);
+      if (jobs.running() || jobs.reviews().length || usageToReview(db).length) {
+        throw new Error("Reconcile running Jobs, uncertain effects and charges before handover.");
+      }
+    });
+  }
+}
+
+// The existing backup verifier checks database integrity, assignment references,
+// finance and order ownership. These independent summaries also bind Job IDs and
+// confirmed ledger totals to the encrypted transfer.
+function evidence(root: string) {
+  const jobs: Array<[string, string, string]> = [];
+  const agents = path.join(root, "agents");
+  if (fs.existsSync(agents)) for (const id of fs.readdirSync(agents).sort()) {
+    const file = path.join(agents, id, "state.db");
+    if (!fs.existsSync(file)) continue;
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      for (const row of db.prepare<[], { id: string; state: string }>(
+        "SELECT id,state FROM agent_jobs ORDER BY id").all()) jobs.push([id, row.id, row.state]);
+    } finally { db.close(); }
+  }
+  let receipts = 0, reversals = 0;
+  const file = path.join(root, "manual-finance.db");
+  if (fs.existsSync(file)) {
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      receipts = db.prepare<[], number>("SELECT COALESCE(SUM(amountCents),0) FROM bank_receipts").pluck().get()!;
+      reversals = db.prepare<[], number>("SELECT COALESCE(SUM(amountCents),0) FROM bank_receipts JOIN bank_reversals USING(reference)").pluck().get()!;
+    } finally { db.close(); }
+  }
+  return { jobs, receipts, reversals };
+}
+
+const execute = promisify(execFile);
+const backupScript = fileURLToPath(new URL("../scripts/backup-restore.mjs", import.meta.url));
+const limit = 256 * 1024 * 1024;
+function encrypt(payload: Buffer, key: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "hex"), iv);
+  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return Buffer.concat([Buffer.from("APH1"), iv, cipher.getAuthTag(), ciphertext]);
+}
+function decrypt(bundle: Buffer, key: string) {
+  if (bundle.subarray(0, 4).toString() !== "APH1" || bundle.length < 32) throw new Error("Invalid transfer bundle.");
+  const decipher = createDecipheriv("aes-256-gcm", Buffer.from(key, "hex"), bundle.subarray(4, 16));
+  decipher.setAuthTag(bundle.subarray(16, 32));
+  return Buffer.concat([decipher.update(bundle.subarray(32)), decipher.final()]);
+}
+export async function exportHostBundle(output: string) {
+  const host = identity(), db = coordinator(host.coordinator);
+  let target: string;
+  try { target = requireQuiesced(host, db).target!; } finally { db.close(); }
+  if (!host.transferKey) throw new Error("Pair a target first.");
+  requireReconciled();
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-transfer-"));
+  try {
+    const backup = path.join(temporary, "backup");
+    await execute(process.execPath, [backupScript, "backup-fleet", fleetDirectory(), backup]);
+    const manifest = JSON.parse(fs.readFileSync(path.join(backup, "backup-manifest.json"), "utf8")) as {
+      entries: Array<{ path: string; kind: string }>;
+    };
+    const files = ["backup-manifest.json", ...manifest.entries.filter(e => e.kind !== "directory").map(e => e.path)]
+      .map(name => [name, fs.readFileSync(path.join(backup, name)).toString("base64")]);
+    const services = [...new Set(Object.values(connectionHealth()).filter(c => c.state !== "unconfigured").map(c => c.id))];
+    const directories = manifest.entries.filter(e => e.kind === "directory").map(e => e.path);
+    const payload = Buffer.from(JSON.stringify({ files, directories, evidence: evidence(backup), services, businessState: exportBusinessHostState(), performanceKey: privateRead("worker-performance.key") ?? null }));
+    if (payload.length > limit) throw new Error("Transfer exceeds the local bundle size limit.");
+    const bundle = encrypt(payload, host.transferKey);
+    const ledger = coordinator(host.coordinator);
+    try {
+      ledger.transaction(() => {
+        if (requireQuiesced(host, ledger).target !== target) throw new Error("Target changed.");
+        ledger.prepare("UPDATE authority SET bundleHash=? WHERE singleton=1").run(digest(bundle));
+        ledger.prepare("UPDATE hosts SET verifiedDigest=NULL WHERE id=?").run(target);
+      }).exclusive();
+    } finally { ledger.close(); }
+    fs.writeFileSync(output, bundle, { flag: "wx", mode: 0o600, flush: true });
+  } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+}
+
+function verifyRestoredFiles(root: string) {
+  const marker = fs.existsSync(path.join(root, "restore-rehearsal.json")) ? "restore-rehearsal.json" : "host-restore-manifest.json";
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, marker), "utf8")) as {
+    entries: Array<{ path: string; kind: string; sha256?: string }>;
+  };
+  for (const entry of manifest.entries) {
+    const file = safeEntry(root, entry.path);
+    const stat = fs.lstatSync(file);
+    if (entry.kind === "directory" ? !stat.isDirectory() : !stat.isFile() || digest(fs.readFileSync(file)) !== entry.sha256) {
+      throw new Error("Restored fleet changed after verification.");
+    }
+  }
+}
+function safeEntry(root: string, name: string) {
+  if (!name || path.isAbsolute(name) || name.split(/[\\/]/).some(part => !part || part === "." || part === "..")) {
+    throw new Error("Invalid transfer entry.");
+  }
+  return path.join(root, name);
+}
+export async function restoreHostBundle(bundleFile: string, destination: string) {
+  const host = identity();
+  if (!host.transferKey) throw new Error("Pair this host first.");
+  const bundle = fs.readFileSync(bundleFile);
+  if (bundle.length > limit + 32) throw new Error("Transfer exceeds the local bundle size limit.");
+  const db = coordinator(host.coordinator);
+  try {
+    const current = authority(db);
+    const expected = db.prepare<[], string>("SELECT bundleHash FROM authority").pluck().get();
+    if (!authenticated(db, host) || current.phase !== "quiescing" || current.target !== host.id || expected !== digest(bundle)) {
+      throw new Error("Transfer is not current for this paired target.");
+    }
+    const payload = JSON.parse(decrypt(bundle, host.transferKey).toString()) as {
+      files: Array<[string, string]>; directories: string[]; evidence: unknown; services: string[]; businessState: string | null; performanceKey: string | null;
+    };
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-restore-"));
+    try {
+      const backup = path.join(temporary, "backup");
+      fs.mkdirSync(backup, { mode: 0o700 });
+      for (const name of payload.directories) fs.mkdirSync(safeEntry(backup, name), { recursive: true, mode: 0o700 });
+      for (const [name, contents] of payload.files) {
+        const file = safeEntry(backup, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, Buffer.from(contents, "base64"), { mode: 0o600, flag: "wx" });
+      }
+      await execute(process.execPath, [backupScript, "restore-fleet", backup, path.resolve(destination)]);
+      restoreBusinessHostState(payload.businessState, destination);
+      if (payload.performanceKey !== null) {
+        const key = Buffer.from(payload.performanceKey, "base64url");
+        if (key.length !== 32 || key.toString("base64url") !== payload.performanceKey) throw new Error("Invalid performance evidence key.");
+        fs.writeFileSync(path.join(destination, "worker-performance.key"), payload.performanceKey, { flag: "wx", mode: 0o600, flush: true });
+      }
+      if (JSON.stringify(evidence(destination)) !== JSON.stringify(payload.evidence)) throw new Error("Job or ledger evidence differs.");
+      fs.writeFileSync(path.join(destination, "execution-host.json"),
+        JSON.stringify({ ...host, requiredServices: payload.services }), { flag: "wx", mode: 0o600, flush: true });
+      db.transaction(() => {
+        const latest = authority(db);
+        const hash = db.prepare<[], string>("SELECT bundleHash FROM authority").pluck().get();
+        if (latest.phase !== "quiescing" || latest.target !== host.id || hash !== digest(bundle)) throw new Error("Transfer changed.");
+        db.prepare("UPDATE hosts SET verifiedDigest=?,directory=? WHERE id=?").run(hash, fs.realpathSync(destination), host.id);
+      }).exclusive();
+    } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+  } finally { db.close(); }
+}
+
+export function transferHost() {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    return db.transaction(() => {
+      const current = requireQuiesced(host, db);
+      const verified = db.prepare("SELECT 1 FROM hosts,authority WHERE hosts.id=authority.target AND verifiedDigest=authority.bundleHash AND bundleHash IS NOT NULL").get();
+      if (!verified) throw new Error("Verify the target restore before transfer.");
+      db.prepare("UPDATE authority SET owner=target,epoch=epoch+1,phase='active',target=NULL,bundleHash=NULL WHERE singleton=1").run();
+      return { owner: current.target!, epoch: current.epoch + 1 };
+    }).exclusive();
+  } finally { db.close(); }
+}
+export function activateHost() {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    db.transaction(() => {
+      const current = authority(db);
+      if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id || current.phase !== "active") throw new Error("This host does not own execution.");
+      const armed = db.prepare<[string], number>("SELECT armedEpoch FROM hosts WHERE id=?").pluck().get(host.id);
+      if (armed === current.epoch) return;
+      if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
+          !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
+      verifyRestoredFiles(fleetDirectory());
+      const required = (host as HostIdentity & { requiredServices?: string[] }).requiredServices;
+      if (!required) throw new Error("Transfer service requirements are missing.");
+      const health = Object.values(connectionHealth());
+      if (required.some(id => !health.some(c => c.id === id && c.state === "verified"))) {
+        throw new Error("Reconnect and verify required services before activation: " + required.filter(id => !health.some(c => c.id === id && c.state === "verified")).join(", "));
+      }
+      const marker = path.join(fleetDirectory(), "restore-rehearsal.json");
+      if (fs.existsSync(marker)) fs.renameSync(marker, path.join(fleetDirectory(), "host-restore-manifest.json"));
+      db.prepare("UPDATE hosts SET armedEpoch=? WHERE id=? AND verifiedDigest IS NOT NULL").run(current.epoch, host.id);
+    }).exclusive();
+  } finally { db.close(); }
+}
+
+export function cancelHandover() {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    db.transaction(() => {
+      requireQuiesced(host, db);
+      db.prepare("UPDATE authority SET phase='active',target=NULL,bundleHash=NULL WHERE singleton=1").run();
+      db.prepare("DELETE FROM invitations").run();
+    }).exclusive();
+    // The fleet remains paused until the owner explicitly resumes it.
+  } finally { db.close(); }
+}

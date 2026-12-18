@@ -42,6 +42,7 @@ function inspect(id: string) {
 
 async function main(args: string[]): Promise<void> {
   const [command, id, value] = args;
+  if (command === "host") return hostCommand(args.slice(1));
   const inspection = !command || ["--help", "-h", "--version", "-v", "list", "inspect", "jobs", "job", "schedules", "spend", "revenue"].includes(command)
     || (command === "skills" && !value)
     || (command === "orders" && (value === "list" || value === "show"))
@@ -51,6 +52,31 @@ async function main(args: string[]): Promise<void> {
   observePath(systemNetwork.online());
   const stop = systemNetwork.watch(observePath);
   try { await run(args); } finally { stop(); }
+}
+
+async function hostCommand(args: string[]) {
+  const handover = await import("./host-handover.js");
+  const [command, file, destination] = args;
+  let result: unknown;
+  if (command === "status" && args.length === 1) result = handover.hostStatus();
+  else if (command === "enroll" && file && args.length === 2) result = handover.enrollHost(file);
+  else if (command === "invite" && args.length === 1) result = handover.inviteHost();
+  else if (command === "pair" && args.length === 1) {
+    const { readFileSync } = await import("node:fs");
+    result = handover.acceptHost(readFileSync(0, "utf8").trim());
+  }
+  else if (command === "quiesce" && args.length === 1) handover.quiesceHost();
+  else if (command === "export" && file && args.length === 2) await handover.exportHostBundle(file);
+  else if (command === "restore" && file && destination && args.length === 3) await handover.restoreHostBundle(file, destination);
+  else if (command === "transfer" && args.length === 1) result = handover.transferHost();
+  else if (command === "activate" && args.length === 1) handover.activateHost();
+  else if (command === "cancel" && args.length === 1) handover.cancelHandover();
+  else if (command === "reconnect" && args.length === 1) {
+    const { startHostReconnect } = await import("./host-reconnect.js");
+    await startHostReconnect();
+  }
+  else throw new Error("Use host status|enroll COORDINATOR|invite|pair (stdin)|quiesce|export FILE|restore FILE NEW_HOME|transfer|activate|cancel|reconnect.");
+  if (result !== undefined) console.log(typeof result === "string" ? result : JSON.stringify(result));
 }
 
 async function run(args: string[]): Promise<void> {
