@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import Database from "better-sqlite3";
 import { financeStore } from "../dist/manual-finance.js";
-import { withFleetLock } from "../dist/dispatch-lock.js";
+import { executionCapacity, withFleetLock } from "../dist/dispatch-lock.js";
 import { createDatabase } from "../dist/state/database.js";
 import { WorkingMemoryManager } from "../dist/memory/working.js";
 import { closeLoopback, listenLoopback, sendChatCompletion, toolCall } from "./verification-fixture.mjs";
@@ -159,14 +159,19 @@ try {
   const child = spawn(process.execPath, [entry, "work", "beta"], { env, stdio: "ignore" });
   try {
     await Promise.race([entered, once(child, "exit").then(() => { throw Error("Worker exited before the fixture request."); })]);
-    assert.equal(await work("alpha"), "idle");
+    const capacity = executionCapacity(home).limit;
+    assert.ok(capacity >= 1, "The host must have capacity for the fixture worker.");
+    // An idle agent cannot acquire a fleet slot while the sole slot is held.
+    assert.equal(await work("alpha"), capacity === 1 ? "busy" : "idle");
     assert.equal(await work("beta"), "busy");
     await cli("enqueue", "alpha", "Independent work during beta's request");
-    assert.equal(await work("alpha"), "succeeded");
+    assert.equal(await work("alpha"), capacity === 1 ? "busy" : "succeeded");
   } finally {
     child.kill("SIGKILL");
     await once(child, "close");
   }
+  // On a one-slot host the independent job can run once the crashed worker releases its slot.
+  if ((await jobs("alpha"))[0].state === "queued") assert.equal(await work("alpha"), "succeeded");
   assert.equal(await work("beta"), "idle");
   assert.equal((await jobs("beta"))[0].state, "needs_review");
   assert.equal(await work("beta"), "idle");
@@ -184,24 +189,36 @@ try {
   writeFileSync(alphaConfig, configuration);
   console.log("A fresh worker inherited the completed job's two calls and stopped the follow-up before inference.");
 
-  if (process.argv.includes("--fleet")) {
+  if (process.argv.includes("--fleet") || process.argv.includes("--recovery")) {
     await cli("enqueue", "alpha", "reject credentials");
     assert.equal(await work("alpha"), "queued");
     assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "paused");
     assert.equal(await work("alpha"), "idle");
     assert.equal(requests, 8);
     await cli("resume", "alpha");
+    assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "paused");
+    assert.equal(await work("alpha"), "idle");
+    await cli("resume", "alpha", "recovery");
     assert.equal(JSON.parse(await cli("inspect", "alpha")).state, "waiting");
     assert.equal(await work("alpha"), "succeeded");
     const [usage] = JSON.parse(await cli("spend", "beta")).review;
     await cli("reconcile-usage", "beta", usage.attemptId, "0", "fixture-no-charge");
+    await assert.rejects(cli("resume", "beta", "recovery"), /Resolve pending job and charge reviews/);
     await cli("review", "beta", (await jobs("beta"))[0].id, "failed");
-    await cli("resume", "beta");
+    await cli("resume", "beta", "recovery");
+    assert.equal(JSON.parse(await cli("inspect", "beta")).state, "waiting");
+    console.log("Credential and crash recovery require explicit recovery resume after resolving reviews.");
+  }
+
+  if (process.argv.includes("--fleet")) {
+    assert.ok(executionCapacity(home).limit >= 2, "Fleet concurrency verification requires at least two available execution slots.");
     const baseline = requests;
-    await Promise.all(Array.from({ length: 18 }, (_, i) =>
-      cli("init", `fleet-${i}`, "Run only the assigned fixture.")));
+    // Keep fixture setup bounded even when the fleet has many agents.
+    for (let i = 0; i < 18; i++) {
+      await cli("init", `fleet-${i}`, "Run only the assigned fixture.");
+    }
     const fleet = ["alpha", "beta", ...Array.from({ length: 18 }, (_, i) => `fleet-${i}`)];
-    await Promise.all(fleet.map(id => cli("enqueue", id, `fleet fixture ${id}`)));
+    for (const id of fleet) await cli("enqueue", id, `fleet fixture ${id}`);
     await cli("enqueue", "alpha", "fleet fixture alpha second");
     await cli("pause", "beta");
     assert.equal(JSON.parse(await cli("list")).length, 20);
