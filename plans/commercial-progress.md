@@ -154,7 +154,7 @@ Paths are relative to `src/` unless prefixed `../`. For each check name run `pnp
 | 02B Strategy | 02A, 14, 16 | Waiting. Growth recommendations exist | Approve material strategy changes | `commerce/growth-service.ts`, `growth-policy.ts`, `business-playbook.ts` | `growth-review`, `growth-policy`. Prove weekly and monthly decisions use current results once. |
 | 17B Always-on | 17A, 18, 20 | Deferred. Local supervisor depends on awake host | Choose host only if availability warrants cost | `supervisor.ts`, `dispatch-lock.ts`, `../scripts/archipelago.sh` | `jobs`, `job-execution-evidence`. Missing independent monitor and duplicate-host rollback rehearsal. |
 | 09B Cards | 09A, 10, 12, commercial need | Deferred. Linked checkout, payout allocations and adjustments exist | Confirm buyer need and merchant eligibility | `dashboard/onlinepay.ts`, `card-settlement.ts`, `payment-evidence.ts`, `sales-orders.ts` | Gate, `onlinepay`, `manual-finance`. Prove net batch settlement, fees, chargebacks and no duplicate proceeds. |
-| 07 Portal | 06, 20, 05, 09A, 12 | Deferred. No isolated customer portal identified | Confirm repeated intake burden and identity choice | `dashboard/page-routes.ts`, `orders.ts`, `sales-orders.ts` are existing boundaries | `orders`, UI. Add two-customer access, expiry, revocation and download tests. Cards optional. |
+| 07 Portal | 06, 20, 05, 09A, 12 | Local pilot verified. Owner lifted the deferral for a single-order fixture pilot only | Single-use link and code to verified buyer inbox. Live identity and delivery remain unapproved | `customer-intake.ts`, `dashboard/customer-intake-routes.ts`, `customer-records.ts` | `customer-intake`, typecheck, workspace build. Two buyers, expiry, revocation, restart, interrupted upload and reversal. Cards optional. |
 | 15 Repeat business | 05, 08, 10, 12 | Waiting for demand. Fresh paid monitoring and feedback exist | Confirm repeat scope, cadence and permission | `sales-orders.ts`, `sales-store.ts`, `growth-pilots.ts` | `business-mcp-sales`, `growth-pilots`. Verify lapse, renewal, cancellation and fresh files. Portal optional. |
 | 13 Workers | 02B, 10, 12, 17A | Waiting for capacity evidence. Allocation and lineage exist | Approve only justified recruitment. Order-only credit settled | `worker-approval.ts`, `conversations/delegation-service.ts`, `agent/background-subagents.ts`, `dispatch-lock.ts` | `growth-worker-authority`, `automatic-delegation`, `background-subagents`. Prove bounded reassignment and no double credit. |
 | 22 Opportunities | 16, 02B, first-offer evidence | Waiting. Method catalog and growth gates exist | Select at most one justified experiment | `business-playbook-catalog.ts`, `business-playbook.ts`, `growth-policy.ts` | `business-playbook`, `growth-policy`. Compare alternatives using costs, access and actual demand. |
@@ -221,6 +221,23 @@ external operation is authorized by an assessment.
 - **Checks.** Node 22: `pnpm typecheck` passed. The focused financial regression run passed 111 tests. The operating expense dashboard tests passed in Chromium and WebKit at 320 px, including light and dark theme checks. The Chromium Cloud matrix passed 520 checks. WebKit completed 520 checks with stylesheet CSP console errors across routes. `pnpm build:workspace` failed because this checkout lacks the checkout showcase dependencies `@phosphor-icons/react`, `motion`, `clsx` and `tailwind-merge`.
 - **Limits.** No independent production statement adapter is connected. Legacy manual payout records require independent reconciliation before growth can resume. No real transfer, account access or live verification occurred. The local fixture proves matching and rejection only.
 - **Next.** Integrate the independent statement provider under separate authorization and resolve the legacy records before claiming live payout clearance. Continue other eligible local units independently.
+
+### 07 · 2026-12-18
+
+- **Local pilot verified.** Added a separate loopback customer listener, scoped
+  single-use invitations, persistent sessions, validated duplicate-safe uploads,
+  review requests and verified downloads. The owner can revoke access. See
+  [the pilot guide](../docs/agents/customer-intake-pilot.md).
+- **Checks.** Node 22: `pnpm exec vitest run src/__tests__/customer-intake.test.ts
+  --maxWorkers=1 --minWorkers=1` passed 10 tests, including Chromium and WebKit
+  at narrow width in both color schemes. `pnpm typecheck` and
+  `pnpm build:workspace` passed. The disposable pilot command started and
+  removed its temporary home on interrupt.
+- **Limits.** Owner authorization covers local fixture inboxes only. No live
+  mail, public hosting, payment or customer data was used. Restore into a new
+  home requires a new pilot invitation. Live identity, retention and delivery
+  require separate decisions and evidence. Other prerequisites remain tracked
+  independently. Continue with the next separately authorized unit.
 
 ### #101 · Bank credit and reversal reconciliation · 2026-12-18
 
