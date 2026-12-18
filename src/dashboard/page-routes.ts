@@ -59,6 +59,13 @@ assets.set("/workspace-notification-centre.js", { file: "workspace-notification-
 for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
+for (const name of ["controls", "history", "lead", "message", "acceptance", "orders"]) {
+  const file = `workspace-sales-${name}.js`;
+  assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
+for (const file of ["workspace-receipts.css", "workspace-sales.css"]) {
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
+}
 for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usage.js", "profile-navigation.js", "profile-finance.js", "profile-story.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }

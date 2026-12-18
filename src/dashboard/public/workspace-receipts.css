@@ -1,0 +1,25 @@
+.ws-receipt-trend { margin-bottom: 1.25rem; }
+.ws-receipt-trend h2 { text-wrap: balance; }
+.ws-receipt-period { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--ws-muted); }
+.workspace-ui .ws-receipt-plot > .ws-money-value { color: var(--ws-ink); }
+.ws-chart-axes { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: .5rem; margin-top: .75rem; }
+.ws-receipt-plot svg { display: block; width: 100%; height: clamp(6rem, 17vw, 10rem); color: var(--ws-chart-fill); cursor: crosshair; }
+.ws-receipt-plot :is(path,polyline) { fill: none; stroke: currentColor; vector-effect: non-scaling-stroke; }
+.ws-receipt-plot .ws-chart-guide { color: var(--ws-chart-track); }
+.ws-receipt-line { stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.ws-receipt-cursor { stroke-dasharray: 3 4; }
+.ws-receipt-marker { fill: currentColor; stroke: var(--ws-chart-surface); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ws-chart-scale, .ws-chart-dates { display: flex; justify-content: space-between; gap: .5rem; color: var(--ws-muted); font-size: var(--text-label); }
+.ws-chart-scale { flex-direction: column; text-align: end; max-width: 6.5rem; padding-block: 0 1.5rem; overflow-wrap: anywhere; }
+.ws-chart-dates { padding-inline: .25rem; }
+.ws-receipt-picker { display: grid; margin-block: .75rem; gap: .125rem; }
+.workspace-ui .ws-receipt-picker input[type="range"] { width: 100%; padding: 0; border: 0; background: transparent; appearance: none; cursor: pointer; }
+.ws-receipt-picker input::-webkit-slider-runnable-track { height: .25rem; border-radius: var(--radius-tags); background: var(--ws-chart-track); }
+.ws-receipt-picker input::-webkit-slider-thumb { appearance: none; width: 1rem; height: 1rem; margin-top: -.375rem; border-radius: 50%; background: var(--ws-chart-fill); }
+.ws-receipt-picker input::-moz-range-track { height: .25rem; border-radius: var(--radius-tags); background: var(--ws-chart-track); }
+.ws-receipt-picker input::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 50%; background: var(--ws-chart-fill); }
+@media (forced-colors: active) {
+  .workspace-ui .ws-receipt-picker input[type="range"] { appearance: auto; }
+}
+.ws-receipt-value { font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
+.ws-receipt-plot summary { min-height: 44px; align-content: center; cursor: pointer; }
