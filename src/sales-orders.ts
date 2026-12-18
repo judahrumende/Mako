@@ -573,3 +573,36 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
     return saved;
   }).immediate());
 }
+
+/** Return only the correction versions whose exact report was sent to this buyer. */
+export function deliveredCorrections(key: OrderKey, recipient: string, contract: SupplierContract | undefined, currency: CatalogCurrency) {
+  return readSales(db => {
+    const rows = db.prepare<{ lead: string; order: string; recipient: string }, {
+      revision: string; agreementText: string; deadline: string; inputFingerprint: string;
+      artifact: string; beforePrices: string; afterPrices: string; body: string; subject: string; reportDigest: string;
+    }>(`SELECT h.revision,h.agreementText,h.deadline,h.inputFingerprint,h.artifact,
+      s.beforePrices,s.afterPrices,m.body,m.subject,m.reportDigest
+      FROM sales_correction_history h
+      JOIN sales_correction_sources s ON s.revision=h.revision
+      JOIN sales_messages m ON m.id=s.messageId AND m.orderId=h.orderId
+      JOIN sales_orders o ON o.orderId=h.orderId AND o.leadId=m.leadId
+      JOIN sales_leads l ON l.id=o.leadId
+      WHERE o.leadId=@lead AND h.orderId=@order AND lower(l.email)=lower(@recipient)
+        AND m.kind='correction' AND m.state='sent' AND m.sentAt IS NOT NULL
+        AND h.sourceDigest IS NOT NULL AND h.agreementText IS NOT NULL AND h.deadline IS NOT NULL
+        AND s.beforePrices=h.beforePrices AND s.afterPrices=h.afterPrices
+      ORDER BY h.createdAt,h.rowid`)
+      .all({ lead: key.leadId, order: key.orderId, recipient });
+    return rows.flatMap(row => {
+      try {
+        const { audit } = supplierReport({ orderId: key.orderId, currency, contract,
+          before: row.beforePrices, after: row.afterPrices, fingerprint: row.inputFingerprint, artifact: row.artifact });
+        if (row.body !== correctionBody(audit, row.artifact, row.revision, row.deadline, row.agreementText) ||
+            row.reportDigest !== reportDigest(key.orderId, recipient, row.subject, row.body)) return [];
+        return [{ revision: row.revision, kind: "correction" as const, formats: {
+          csv: audit.csv, printable: `Corrected comparison\n${audit.printable}`, json: row.artifact,
+        } }];
+      } catch { return []; }
+    });
+  }) ?? [];
+}

@@ -22,6 +22,38 @@ async function refresh() {
   byId("terms").textContent = view.agreement || "Original terms unavailable. Contact support.";
   byId("status").textContent = "Invoice " + view.invoiceId + " · AUD " + (view.amountCents / 100).toFixed(2) + " · " + view.state.replaceAll("_", " ");
   byId("downloads").hidden = !view.canDownload;
+  byId("report-list").replaceChildren(...view.reports.map((report, index) => {
+    const item = document.createElement("article");
+    const heading = document.createElement("h3");
+    heading.textContent = report.kind === "original" ? "Original report" : "Correction " + index;
+    item.append(heading);
+    for (const [format, label] of [["csv", "CSV"], ["printable", "Text"], ["json", "JSON"]]) {
+      const link = document.createElement("a");
+      link.href = "/api/customer-intake/download?" + new URLSearchParams({ format, revision: report.revision });
+      link.textContent = "Download " + label;
+      item.append(link);
+    }
+    const status = document.createElement("p");
+    status.textContent = report.accepted ? "Acceptance recorded." : report.current ? "Awaiting your acceptance." : "Earlier version.";
+    item.append(status);
+    if (!report.accepted && report.current) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Accept this report";
+      button.addEventListener("click", async () => {
+        if (!window.confirm("Confirm that this version meets the agreed scope?")) return;
+        const key = "accept:" + report.revision;
+        button.disabled = true;
+        try {
+          await api("/acceptance", { requestId: requestId(key), revision: report.revision });
+          pending.delete(key);
+          await refresh(); notice("Acceptance recorded.");
+        } catch (error) { notice(error.message); button.disabled = false; }
+      });
+      item.append(button);
+    }
+    return item;
+  }));
   byId("history").replaceChildren(...view.requests.map(item => {
     const li = document.createElement("li");
     li.textContent = item.kind.replaceAll("_", " ") + " · " + new Date(item.created).toLocaleString();

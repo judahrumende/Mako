@@ -6,6 +6,7 @@ import { orderOperations } from "./order-operations.js";
 import { customerRecords } from "./customer-records.js";
 import { fleetDirectory } from "./fleet-paths.js";
 import { readSales } from "./sales-store.js";
+import { deliveredCorrections } from "./sales-orders.js";
 import { compareOrderExports, validateExport } from "./skills/supplier-export.js";
 import type { CatalogCurrency, SupplierContract } from "./skills/catalog-report.js";
 
@@ -45,6 +46,11 @@ function database<T>(fn: (db: Database.Database) => T): T {
         grantId TEXT NOT NULL REFERENCES grants(id), requestId TEXT NOT NULL, side TEXT NOT NULL,
         name TEXT NOT NULL, content TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(grantId,requestId),
         UNIQUE(grantId,side)
+      );
+      CREATE TABLE IF NOT EXISTS portal_acceptances (
+        leadId TEXT NOT NULL, orderId TEXT NOT NULL, revision TEXT NOT NULL,
+        requestId TEXT NOT NULL, acceptedAt INTEGER NOT NULL,
+        PRIMARY KEY(leadId,orderId,revision), UNIQUE(leadId,orderId,requestId)
       );
       CREATE TABLE IF NOT EXISTS requests (
         grantId TEXT NOT NULL REFERENCES grants(id), requestId TEXT NOT NULL, kind TEXT NOT NULL,
@@ -127,16 +133,50 @@ function safeId(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(value)) throw new IntakeError(400, "Use a valid request ID.");
   return value;
 }
+async function deliveredReports(grant: Grant) {
+  const { order, records } = await verifiedOrder(grant);
+  if (order.state !== "delivered" || !order.deliveryEvidence) return [];
+  try {
+    await records.exportReport({ leadId: grant.leadId, orderId: grant.orderId, inputFingerprint: order.inputFingerprint }, "json");
+  } catch { return []; }
+  const original = { revision: hash(JSON.stringify([grant.orderId, order.inputFingerprint, order.deliveryEvidence])), kind: "original" };
+  const corrections = deliveredCorrections(grant, grant.email, order.contract, order.currency);
+  return [original, ...corrections.map(({ revision, kind }) => ({ revision, kind }))];
+}
+
+export async function acceptIntakeReport(token: string | undefined, input: Record<string, unknown>) {
+  const grant = sessionGrant(token);
+  const requestId = safeId(input.requestId);
+  const reports = await deliveredReports(grant);
+  if (typeof input.revision !== "string" || reports.at(-1)?.revision !== input.revision) unavailable();
+  const revision = input.revision;
+  return database(db => db.transaction(() => {
+    active(db, grant.id);
+    const previous = db.prepare<[string, string, string], { revision: string }>(
+      "SELECT revision FROM portal_acceptances WHERE leadId=? AND orderId=? AND requestId=?").get(grant.leadId, grant.orderId, requestId);
+    if (previous && previous.revision !== revision) throw new IntakeError(409, "This request already accepts a different revision.");
+    const result = db.prepare("INSERT OR IGNORE INTO portal_acceptances VALUES (?,?,?,?,?)")
+      .run(grant.leadId, grant.orderId, revision, requestId, Date.now());
+    return { accepted: true, replay: result.changes === 0 };
+  }).immediate());
+}
+
 export async function intakeView(token: string | undefined) {
   const grant = sessionGrant(token);
   const { order } = await verifiedOrder(grant);
+  const reports = await deliveredReports(grant);
   return database(db => {
     active(db, grant.id);
     const uploads = db.prepare<[string], { side: string; name: string }>("SELECT side,name FROM uploads WHERE grantId=?").all(grant.id);
-    const requests = db.prepare<[string], { kind: string; created: number }>("SELECT kind,created FROM requests WHERE grantId=? ORDER BY created").all(grant.id);
+    const requests = db.prepare<[string, string], { kind: string; created: number }>(
+      `SELECT r.kind,r.created FROM requests r JOIN grants g ON g.id=r.grantId
+       WHERE g.leadId=? AND g.orderId=? ORDER BY r.created,r.rowid`).all(grant.leadId, grant.orderId);
     return { orderId: order.orderId, scope: order.scope, amountCents: order.amountCents, state: order.state,
       currency: order.currency, contract: order.contract, agreement: order.agreement.text, quoteDigest: grant.quoteDigest, uploads, requests,
-      invoiceId: order.invoiceId, canDownload: order.state === "delivered" };
+      invoiceId: order.invoiceId, canDownload: reports.length > 0,
+      reports: reports.map(report => ({ ...report, current: report === reports.at(-1), accepted: Boolean(db.prepare(
+        "SELECT 1 FROM portal_acceptances WHERE leadId=? AND orderId=? AND revision=?"
+      ).get(grant.leadId, grant.orderId, report.revision)) })) };
   });
 }
 export async function uploadIntake(token: string | undefined, input: Record<string, unknown>) {
@@ -213,12 +253,16 @@ export async function intakeInvoice(token: string | undefined) {
   return invoice;
 }
 
-export async function intakeDownload(token: string | undefined, format: unknown) {
+export async function intakeDownload(token: string | undefined, format: unknown, revision?: string | null) {
   if (format !== "csv" && format !== "json" && format !== "printable") unavailable();
   const grant = sessionGrant(token);
   const { order, records } = await verifiedOrder(grant);
   try {
-    const result = await records.exportReport({ leadId: grant.leadId, orderId: grant.orderId,
+    const reports = await deliveredReports(grant);
+    if (!reports.length || (revision && !reports.some(report => report.revision === revision))) return unavailable();
+    const correction = revision && reports.find(report => report.revision === revision)?.kind === "correction"
+      ? deliveredCorrections(grant, grant.email, order.contract, order.currency).find(report => report.revision === revision) : undefined;
+    const result = correction ? correction.formats[format] : await records.exportReport({ leadId: grant.leadId, orderId: grant.orderId,
       inputFingerprint: order.inputFingerprint }, format);
     database(db => active(db, grant.id));
     return result;
@@ -246,6 +290,8 @@ export function reviewIntake(id: string) {
       id, leadId: grant.leadId, orderId: grant.orderId, expires: grant.expires, revoked: Boolean(grant.revoked),
       uploads: db.prepare("SELECT requestId,side,name,content,digest FROM uploads WHERE grantId=?").all(id),
       requests: db.prepare("SELECT requestId,kind,body,created FROM requests WHERE grantId=? ORDER BY created").all(id),
+      acceptances: db.prepare("SELECT revision,acceptedAt FROM portal_acceptances WHERE leadId=? AND orderId=? ORDER BY acceptedAt")
+        .all(grant.leadId, grant.orderId),
     };
   });
 }
