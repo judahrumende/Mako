@@ -14,6 +14,7 @@ import { executionCapacity, withFleetLock } from "../dist/dispatch-lock.js";
 import { createDatabase } from "../dist/state/database.js";
 import { WorkingMemoryManager } from "../dist/memory/working.js";
 import { closeLoopback, listenLoopback, sendChatCompletion, toolCall } from "./verification-fixture.mjs";
+import { waitForFleetOverlap } from "./fleet-verification-gate.mjs";
 
 const exec = promisify(execFile);
 const home = mkdtempSync(join(tmpdir(), "archipelago-verify-"));
@@ -37,6 +38,7 @@ let earlyActive = 0;
 let peakActive = 0;
 let fleetGate;
 let fleetOverlap;
+let fleetOverlapping;
 const fleetInFlight = new Set();
 let rejectedOnce = false;
 const answered = new Set();
@@ -83,7 +85,7 @@ const server = createServer(async (request, response) => {
         assert.ok(!fleetInFlight.has(fleetAgent), `Agent ${fleetAgent} ran two requests at once.`);
         fleetInFlight.add(fleetAgent);
         if (fleetInFlight.size >= 2) fleetOverlap();
-        await fleetGate;
+        if (await waitForFleetOverlap(fleetOverlapping, 1000)) await fleetGate;
         await delay(150);
         fleetInFlight.delete(fleetAgent);
       } else await delay(25);
@@ -259,10 +261,13 @@ try {
     peakActive = 0;
     let releaseFleet;
     fleetGate = new Promise(resolve => { releaseFleet = resolve; });
-    const overlapping = new Promise(resolve => { fleetOverlap = resolve; });
+    fleetOverlapping = new Promise(resolve => { fleetOverlap = resolve; });
     const fleetSupervisor = spawn(process.execPath, [entry, "supervise"], { env, stdio: ["ignore", "pipe", "inherit"] });
     const fleetFinished = once(fleetSupervisor, "close");
     const fleetOutput = createInterface({ input: fleetSupervisor.stdout });
+    const collected = collectSuccesses(fleetOutput, expected);
+    // The supervisor may emit results before the overlap check finishes.
+    void collected.catch(() => {});
     let peakWorkers = 0;
     const sample = setInterval(() => {
       const processes = execFileSync("/bin/ps", ["-ax", "-o", "ppid=", "-o", "command="], { encoding: "utf8" });
@@ -273,14 +278,14 @@ try {
       peakWorkers = Math.max(peakWorkers, children.length);
     }, 250);
     try {
-      await Promise.race([overlapping, delay(60_000, undefined, { ref: false }).then(() => {
+      await Promise.race([fleetOverlapping, delay(60_000, undefined, { ref: false }).then(() => {
         throw new Error("Independent workers did not reach the provider simultaneously.");
       })]);
       assert.equal(fleetInFlight.has("beta"), false);
       assert.equal((await jobs("beta"))[0].state, "queued");
       await cli("resume", "beta");
       releaseFleet();
-      await Promise.race([collectSuccesses(fleetOutput, expected), delay(120_000, undefined, { ref: false }).then(() => {
+      await Promise.race([collected, delay(120_000, undefined, { ref: false }).then(() => {
         throw new Error("Fleet supervisor did not finish the fixture jobs.");
       })]);
     } finally {
