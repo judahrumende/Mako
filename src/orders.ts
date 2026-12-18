@@ -100,6 +100,24 @@ function auditFor(order: SavedOrderRow, artifact: string) {
     before: order.catalogBefore, after: order.catalogAfter, fingerprint: order.catalogFingerprint, artifact });
 }
 
+/** Recompute the approved comparison before releasing or executing paid work. */
+export function requireApprovedCatalog(order: {
+  catalogArtifact: string | null; catalogFingerprint: string | null;
+  catalogBefore: string | null; catalogAfter: string | null;
+  catalogCurrency: CatalogCurrency; catalogContract: string | null;
+}) {
+  if (order.catalogArtifact === null && !order.catalogFingerprint && !order.catalogBefore &&
+      !order.catalogAfter && !order.catalogContract) return;
+  try {
+    if (!order.catalogBefore || !order.catalogAfter || !order.catalogFingerprint) throw new Error();
+    const contract = supplierContract(order.catalogContract ? JSON.parse(order.catalogContract) : undefined);
+    const comparison = compareOrderCatalog(order.catalogBefore, order.catalogAfter, order.catalogCurrency, contract);
+    if (comparison.fingerprint !== order.catalogFingerprint || comparison.artifact !== order.catalogArtifact) throw new Error();
+  } catch {
+    throw new AgreementReview("Review the approved catalog inputs and report before releasing work.");
+  }
+}
+
 function deliveryDigest(order: SavedOrderRow, audit: SupplierReport) {
   return createHash("sha256").update(JSON.stringify([order.recipient, order.catalogArtifact, audit])).digest("hex");
 }
@@ -359,6 +377,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
         requireReportAgreement(agent, order);
+        requireApprovedCatalog(order);
         try {
           if (order.catalogArtifact !== null) requireDispatch(agent, { auditCents: order.amountCents });
           else requireDispatch(agent);
@@ -367,7 +386,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           return { ...orderView(order, payment), state: "paid" as const, blocker: error.message };
         }
         const jobId = jobs.enqueue(order.invoiceId, order.prompt, order.catalogArtifact ?? undefined);
-        if (!jobId.trim()) throw new Error("The job store did not return a job ID.");
+        if (jobId !== order.invoiceId) throw new Error("The job identity does not match the report invoice.");
         db.prepare("UPDATE bank_report_orders SET jobId = ? WHERE id = ? AND jobId IS NULL").run(jobId, id);
       }
       return orderView(requireOrder(id), payment);

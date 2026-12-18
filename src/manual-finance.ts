@@ -338,6 +338,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       adjustments?: Omit<CardAdjustment, "batchReference" | "receivedAt">[] }): string => {
       const reference = cards.batchReference(text(input.batchId, "merchant settlement batch ID", 128));
       finance.confirm({ reference, agent: "chief-of-staff", statementId: input.statementId, amountCents: input.amountCents, receivedAt: input.receivedAt });
+      cards.saveBatchIdentity(reference, text(input.batchId, "merchant settlement batch ID", 128));
       for (const adjustment of input.adjustments ?? []) {
         assertPayoutStatementUnused(db, adjustment.statementId);
         assertBankDebitUnused(db, adjustment.statementId);
@@ -358,6 +359,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       cards.adjust({ ...input, refundCents, feeCents, statementId: text(input.statementId, "bank statement ID", 128).toUpperCase(),
         evidence: text(input.evidence, "actual adjustment evidence", 500), batchReference: null });
     }).immediate,
+    cardAllocations: cards.allocations,
     cardAdjustmentHistory: () => db.prepare<[], CardAdjustment>(
       "SELECT * FROM bank_card_adjustments ORDER BY receivedAt").all(),
     cardFeeHistory: () => db.prepare<[], { reference: string; feeCents: number }>(`

@@ -416,6 +416,104 @@ describe("OnlinePay checkout", () => {
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(0);
   });
 
+  it("reconciles a combined bank payout once and holds a charged-back order", async () => {
+    vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
+    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+    const fallback = globalThis.fetch;
+    const checkouts = new Map<string, Record<string, unknown>>();
+    const transactions = new Map<string, Record<string, unknown>>();
+    const chargebacks = new Set<string>();
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "au.gsc.verifone.cloud") return fallback(input, init);
+      if (url.pathname.endsWith("/v2/checkout") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        const id = randomUUID(), tx = randomUUID();
+        const item = { ...body, id, transaction_id: tx, url: `https://cst.checkout.verifone.cloud/v2/checkout/${id}/view` };
+        checkouts.set(id, item);
+        transactions.set(tx, { id: tx, entity_id: entityId, merchant_reference: body.merchant_reference,
+          currency_code: "AUD", amount: "299.00", transaction_type: "SALE", transaction_status: "APPROVED",
+          payment_summary: { captured_amount: "299.00" } });
+        return Response.json(item);
+      }
+      const checkoutMatch = url.pathname.match(/\/checkout\/([a-f0-9-]+)$/);
+      if (checkoutMatch) return Response.json(checkouts.get(checkoutMatch[1]));
+      const transactionMatch = url.pathname.match(/\/transaction\/([a-f0-9-]+)$/);
+      if (transactionMatch) return Response.json(transactions.get(transactionMatch[1]));
+      if (url.pathname.endsWith("/v2/transactions")) {
+        const reference = url.searchParams.get("merchant_reference");
+        const sale = [...transactions.values()].find(item => item.merchant_reference === reference);
+        return Response.json([sale, ...(chargebacks.has(String(reference))
+          ? [{ id: randomUUID(), parent_id: sale?.id, merchant_reference: reference,
+            transaction_type: "CHARGEBACK", transaction_status: "APPROVED" }] : [])]);
+      }
+      return fallback(input, init);
+    });
+    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review paid work.", openRouterKey: "fixture-model" });
+    withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
+    expect((await post({ action: "save-business-identity", name: "Fixture Business", abn: "51824753556",
+      contact: "fixture@example.net", gst: "not-registered", approved: true })).status).toBe(200);
+    verifyFixtureTradingIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered" });
+    expect((await post({ ...connection, mode: "live" })).status).toBe(200);
+    const api = (route: string, body: object) => fetch(`${origin}${route}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const orders = [];
+    for (const name of ["First", "Second"]) {
+      const lead = addSalesLead({ organization: name, sourceUrl: `https://example.net/${name}`, evidence: "Requested a quote.", buyerRequest: true }).lead;
+      qualifySalesLead(lead.id, `${name.toLowerCase()}@example.net`, "Buyer requested this specific offer.", { requestedAt: Date.now() }, "sales@example.net");
+      const quote = defaultSalesDraft(lead.id, "USD", "2027-01-15");
+      claimSalesMail(quote.id, "sales@example.net", true);
+      finishSalesMail(quote.id, { id: `sent-${name}`, threadId: `thread-${name}` });
+      recordSalesReply(lead.id, { id: `accepted-${name}`, from: `${name.toLowerCase()}@example.net`, text: `I accept quote ${quote.id}`, receivedAt: Date.now() },
+        { account: "sales@example.net", threadId: `thread-${name}`, mode: "all" });
+      const invoice = await api("/api/sales", { action: "invoice", id: lead.id, replyId: `accepted-${name}`, contract: fixtureContract,
+        approved: true, approvedFiles: true, beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nABC,1.00", after: "sku,unit_price\nABC,2.00" });
+      expect(invoice.status).toBe(200);
+      const order = await invoice.json();
+      const sales = await (await fetch(`${origin}/api/sales`)).json();
+      const draft = sales.leads.find((item: { id: string }) => item.id === lead.id).messages.find((message: { orderId: string }) => message.orderId === order.id);
+      expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: true })).status).toBe(200);
+      orders.push(order.id);
+    }
+    const sales = [...transactions.values()];
+    expect(sales).toHaveLength(2);
+    const rows = sales.map(sale => `${sale.merchant_reference},${sale.id},299.00,4.19`);
+    for (const id of orders) expect(await runOrders("chief-of-staff", ["show", id])).toMatchObject({ state: "awaiting_payment" });
+    const batch = { action: "settle-batch", batchId: "combined", statementId: "combined-bank", amountAud: "589.62", date: "2026-12-06",
+      csv: ["reference,transactionId,grossAud,feeAud", ...rows].join("\n"), approved: true };
+    expect((await post({ ...batch, amountAud: "598.00" })).status).toBe(400);
+    expect((await post({ ...batch, csv: [batch.csv, rows[0]].join("\n") })).status).toBe(400);
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
+    expect((await post(batch)).status).toBe(200);
+    expect((await post(batch)).status).toBe(200);
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toMatchObject([{ amountCents: 58962 }]);
+    expect(withFinance(finance => finance.cardAllocations())).toHaveLength(2);
+    for (const engine of [chromium, webkit]) {
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 320, height: 600 }, reducedMotion: "reduce" });
+        await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+        await page.goto(`${origin}/finance?tab=checkout`);
+        await page.getByLabel("Payment environment").selectOption("live");
+        const details = page.getByText("Details", { exact: true }).first();
+        await details.click();
+        for (const theme of ["dark", "light"]) {
+          await page.evaluate(value => Reflect.get(window, "archipelagoTheme").setPreference(value), theme);
+          expect(await page.getByText(/Gross.*Fee.*Net/).first().isVisible()).toBe(true);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        }
+      } finally { await browser.close(); }
+    }
+    const reference = String(sales[0].merchant_reference);
+    chargebacks.add(reference);
+    const checked = await (await post({ action: "check", reference })).json();
+    expect(checked.invoices.find((item: { reference: string }) => item.reference === reference).state).toBe("held");
+    expect((await post(batch)).status).toBe(400);
+    expect(withFinance(finance => finance.orderPayments("chief-of-staff"))).toHaveLength(1);
+    expect(withFinance(finance => finance.receipts("chief-of-staff"))).toHaveLength(1);
+  }, 60_000);
+
   it("links a live checkout to an accepted report and queues only after an exact net bank settlement", async () => {
     vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
     vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -461,8 +559,14 @@ describe("OnlinePay checkout", () => {
       csv: `reference,transactionId,grossAud,feeAud\n${reference},${transactionId},299.00,4.19`, approved: true };
     expect((await post({ ...batch, amountAud: "299.00" })).status).toBe(400);
     expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
+    expect((await post({ ...batch, csv: `reference,transactionId,grossAud,feeAud\n${reference},${transactionId},299.00,` })).status).toBe(400);
     expect((await post(batch)).status).toBe(200);
     expect((await post(batch)).status).toBe(200);
+    const settlement = await (await fetch(`${origin}/api/onlinepay`)).json();
+    expect(settlement.allocations).toEqual([expect.objectContaining({
+      merchantReference: reference, transactionId, grossCents: 29900, feeCents: 419,
+      netCents: 29481, statementId: "BANK-1", batchId: "batch-1",
+    })]);
     expect(withFinance(finance => finance.receipts("chief-of-staff"))).toMatchObject([{ amountCents: 29481, statementId: "BANK-1" }]);
     expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "queued", jobState: "succeeded" });
     const prepared = await runOrders("chief-of-staff", ["prepare-delivery", order.id]);

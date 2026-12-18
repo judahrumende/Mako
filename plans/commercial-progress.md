@@ -247,6 +247,21 @@ external operation is authorized by an assessment.
 - **Limits.** No bank account was accessed, no funds moved and no live invoice issued. Partial or excess payments require separate Owner review. Before enabling unattended use, verify the actual bank adapter, account identity, statement completeness and reversal polling.
 - **Checks.** Node 22: `pnpm typecheck` passed. The bank reconciliation, report payment gate and manual finance suites passed 12 tests. OnlinePay passed 16 tests, including its Chromium and WebKit fixture checks. The payment gate exercised 256 four-action traces. The new tests also reject an earlier debit and reuse of a reversal debit as another credit.
 
+### #102 · Optional customer card settlements · 2026-12-18
+
+- **Local implementation.** OnlinePay retains separate test and live merchant connections. Exact verified sale captures remain separate from bank proceeds. The existing settlement service matches the gross and fee of each authorised order to one actual net bank credit, with durable batch identity and replay protection. The Billing view now shows the merchant batch, bank statement and gross, fee and net for each allocation. Historical allocations without a saved batch ID show the internal batch reference.
+- **Evidence.** The disposable OnlinePay service test creates two accepted report orders, checks that capture alone cannot release work, rejects missing fees and incorrect or duplicate allocations, records one combined credit, replays it, and holds the affected order after a chargeback. The breakdown was checked at 320 px in Chromium and WebKit in both themes. The finance and report payment gate suites cover adjustment, stale evidence and reversal checks.
+- **Limits.** All merchant and bank responses were fixtures. No live card transaction, bank statement, transfer or customer communication was made. Real settlement still requires independently verified merchant and bank evidence and the existing owner approvals. A production bank adapter remains unconfigured.
+- **Checks.** Node 22 typecheck and workspace build passed after installing the checkout showcase dependencies with npm ci. The OnlinePay, manual finance and report payment gate suites passed 21 tests. The Cloud matrix completed 520 layouts per engine. Chromium reported no errors. WebKit exited with stylesheet CSP console warnings across routes, as recorded in the earlier #158 verification. The normal dashboard policy remains unchanged.
+
+
+### #103 · Release paid work once · 2026-12-18
+
+- **Local implementation.** `src/orders.ts` verifies the saved catalog inputs, fingerprint and report before release and rejects a Job identity that differs from the invoice. `src/order-operations.ts` repeats the catalog check at execution alongside current payment and agreement checks. The existing finance transaction and idempotent Job store retain the invoice identity on recovery.
+- **Verification.** Node 22: `pnpm typecheck` passed. The bank reconciliation, report payment gate, orders, order reads, manual finance and OnlinePay suites passed 43 tests. Fixtures cover duplicate service settlement, stale inputs, reversal, mismatched Job identity and lost enqueue response. The payment gate also covers 256 four-action traces. The order-read fixture now supplies a valid Chief creation time.
+- **Limits.** These are disposable local fixtures. No live settlement, inference, delivery or bank access was performed. Multiprocess crash timing and an actual bank or merchant integration still require separate verification.
+- **Next unit.** Follow the next unblocked issue in the implementation dependency graph.
+
 ### #104 · Refunds and disputes, local service verification
 
 The local finance service records policy-authorised claims against the original

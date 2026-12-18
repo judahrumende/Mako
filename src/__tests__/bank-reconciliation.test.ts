@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore } from "../orders.js";
 import { bankAccountFingerprint } from "../bank-reconciliation.js";
 import { withFinance } from "../manual-finance.js";
+import { pauseFleet as pauseFleetForTest } from "../state/fleet-state.js";
 
 let home: string;
 let db: Database.Database;
@@ -124,4 +125,42 @@ it("cannot reuse a recorded reversal debit as another invoice's credit", () => {
   expect(() => orders.settle("second", { statementId: "debit", amountCents: 1250, receivedAt: 1700000000000 })).toThrow();
   expect(orders.get("second")?.state).toBe("awaiting_payment");
   expect(withFinance(f => f.exactPayment({ reference: b.invoiceId, agent: "alpha", amountCents: 1250 }))).toBeUndefined();
+});
+
+it("blocks a paid report whose saved approved catalog inputs changed before release", () => {
+  const invoice = orders.create({ id: "catalog", optedIn: true, recipient: "fixture",
+    amountAud: "299", prompt: "Compare approved exports.",
+    catalog: { before: '{"SKU-1":100}', after: '{"SKU-1":125}', maxDirectCostAud: "10" } });
+  pauseFleetForTest(true);
+  orders.settle("catalog", { statementId: "catalog-bank", amountCents: 29900, receivedAt: 1700000000000 });
+  pauseFleetForTest(false);
+  db.prepare("UPDATE bank_report_orders SET catalogAfter=? WHERE id=?").run('{"SKU-1":999}', "catalog");
+  expect(() => orders.enqueue("catalog")).toThrow(/approved|catalog|inputs|report/i);
+  expect(orders.get("catalog")?.state).toBe("paid");
+  expect(invoice.invoiceId).toBeTruthy();
+});
+
+it("replays settlement through the order service and blocks stale inputs and reversed work at execution", async () => {
+  const { createConfiguredAgent, agentDirectory } = await import("../local-config.js");
+  const { orderOperations, reportJobExecutionBlock } = await import("../order-operations.js");
+  await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare reports.", openRouterKey: "fixture" });
+  const service = orderOperations("alpha");
+  const invoice = await service.issue({ id: "catalog", optedIn: true, recipient: "fixture",
+    amountAud: "299", prompt: "Compare approved exports.",
+    catalog: { before: '{"SKU-1":100}', after: '{"SKU-1":125}', maxDirectCostAud: "10" } });
+  const payment = { statementId: "catalog-bank", amountCents: 29900, receivedAt: 1700000000000 };
+  const results = await Promise.all([service.settle("catalog", payment), service.settle("catalog", payment)]);
+  expect(results).toMatchObject([{ state: "queued", jobId: invoice.invoiceId }, { state: "queued", jobId: invoice.invoiceId }]);
+  expect(reportJobExecutionBlock("alpha", invoice.invoiceId)).toBeUndefined();
+  const file = new Database(path.join(agentDirectory("alpha"), "bank-orders.db"));
+  try {
+    file.prepare("UPDATE bank_report_orders SET catalogAfter=? WHERE id=?").run('{"SKU-1":999}', "catalog");
+    expect(reportJobExecutionBlock("alpha", invoice.invoiceId)).toMatch(/approved catalog inputs/);
+    file.prepare("UPDATE bank_report_orders SET catalogAfter=? WHERE id=?").run('{"SKU-1":125}', "catalog");
+  } finally {
+    file.close();
+  }
+  await service.reverse("catalog", "Fixture reversal.");
+  expect(reportJobExecutionBlock("alpha", invoice.invoiceId)).toMatch(/reversed|settlement/);
+  await expect(service.settle("catalog", payment)).rejects.toThrow();
 });
