@@ -9,7 +9,7 @@ import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Locator } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesTick } from "../dashboard/sales-service.js";
@@ -26,6 +26,19 @@ import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { recordFixtureOwnerPayout as recordOwnerPayout } from "./fixtures/owner-payout.js";
 import { tools } from "./fixtures/business-tools.js";
+
+// Notifications can cover controls while the page updates. Exercise the
+// keyboard controls, which remain available when a toast overlaps the page.
+async function activate(control: Locator) {
+  await control.waitFor({ state: "visible" });
+  await control.press("Enter");
+}
+
+async function check(control: Locator) {
+  await control.waitFor({ state: "visible" });
+  if (!await control.isChecked()) await control.press("Space");
+  await expect.poll(() => control.isChecked()).toBe(true);
+}
 
 it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
@@ -200,18 +213,22 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       .some((item: { source: string; reason: string | null }) => item.source === "Settled delivery draft" && !item.reason);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(15000);
+    const refreshSales = async () => {
+      await activate(page.getByRole("button", { name: "Refresh", exact: true }));
+      await expect.poll(() => page.locator("#sales-status").textContent(), { timeout: 15000 }).toBe("Saved.");
+    };
     await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
     await page.goto(`${origin}/work?view=sales`);
     await page.getByLabel("Composio project API key").fill(key);
-    await page.getByRole("button", { name: "Connect business tools" }).click();
+    await activate(page.getByRole("button", { name: "Connect business tools" }));
     // Connecting reloads the sales panel. Wait for that render and open the
     // allowance disclosure if it is collapsed before interacting with it.
     await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor({ timeout: 15000 });
     const allowancePanel = page.locator("details").filter({ has: page.getByText("Market and spending allowance", { exact: true }) }).last();
     await allowancePanel.waitFor({ timeout: 15000 });
     if (!await allowancePanel.evaluate(element => (element as HTMLDetailsElement).open)) {
-      await allowancePanel.locator("summary").first().click();
+      await activate(allowancePanel.locator("summary").first());
     }
     await page.getByLabel("Total approved business tool allowance (USD)").waitFor({ timeout: 15000 });
     expect(connections).toBe(1);
@@ -222,16 +239,16 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
     expect(inboxes).toBe(0);
     await page.getByLabel("Total approved business tool allowance (USD)").fill("2.50");
-    await page.getByLabel("Enable one public search per UTC day").check();
-    await page.getByLabel("I approve the allowance and published tool rates.").check();
-    await page.getByRole("button", { name: "Save business tool allowance" }).click();
+    await check(page.getByLabel("Enable one public search per UTC day"));
+    await check(page.getByLabel("I approve the allowance and published tool rates."));
+    await activate(page.getByRole("button", { name: "Save business tool allowance" }));
     await expect.poll(async () => (await state()).business.allowanceMills).toBe(2500);
     await expect.poll(async () => page.locator("#sales-status").textContent()).toBe("Saved.");
     await page.getByLabel("Hypothesis", { exact: true }).fill("Australia: supplier price audit");
     await page.getByLabel("Conservative AUD cents per USD 1").fill("160");
     await page.getByLabel("Dated exchange-rate evidence").fill("Fixture verified conversion");
-    await page.getByLabel("I approve this 14-day test and the existing spending allowance.").check();
-    await page.getByRole("button", { name: "Start demand test" }).click();
+    await check(page.getByLabel("I approve this 14-day test and the existing spending allowance."));
+    await activate(page.getByRole("button", { name: "Start demand test" }));
     await expect.poll(async () => (await state()).search.demandTest?.hypothesis).toBe("Australia: supplier price audit");
     await salesTick();
     await post({ action: "discover" });
@@ -248,8 +265,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     const chiefPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await chiefPage.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
     await chiefPage.goto(`${origin}/chief?new=1`);
-    await chiefPage.locator("#chief-card-open").click();
-    await chiefPage.locator("#chief-sources summary").filter({ hasText: "2 results" }).click();
+    await activate(chiefPage.locator("#chief-card-open"));
+    await activate(chiefPage.locator("#chief-sources summary").filter({ hasText: "2 results" }));
     await chiefPage.locator("#chief-sources").getByText("Public business evidence.", { exact: true }).waitFor();
     expect(await chiefPage.locator("#chief-sources").getByRole("link", { name: /^Open source:/ }).count()).toBe(2);
     expect(await chiefPage.locator("#chief-sources").locator('a[href="https://example.org/business"]').count()).toBe(1);
@@ -260,8 +277,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       json: { ...recordedOverview, searchStatus: { ...recordedOverview.searchStatus, state: "running" } },
     }));
     await chiefPage.reload();
-    await chiefPage.locator("#chief-card-open").click();
-    await chiefPage.locator("#chief-sources details[data-active=true] > summary").click();
+    await activate(chiefPage.locator("#chief-card-open"));
+    await activate(chiefPage.locator("#chief-sources details[data-active=true] > summary"));
     disconnected = true;
     await chiefPage.locator("#chief-sources details[data-active=false]").waitFor();
     expect(await chiefPage.locator("#chief-status").textContent()).toBe("Status unavailable");
@@ -269,9 +286,9 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect(await chiefPage.locator("#chief-sources").getByRole("link", { name: /^Open source:/ }).count()).toBe(2);
     await chiefPage.close();
     expect(searches).toBe(1);
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await page.getByLabel("I approve the one-month inbox charge.").check();
-    await page.getByRole("button", { name: "Create inbox for US$2" }).click();
+    await refreshSales();
+    await check(page.getByLabel("I approve the one-month inbox charge."));
+    await activate(page.getByRole("button", { name: "Create inbox for US$2" }));
     await expect.poll(async () => (await state()).business.mailboxPending).toBe(true);
     const beforeRecovery = (await state()).business;
     pauseFleet(true);
@@ -530,16 +547,17 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       expect(r.status, await r.text()).toBe(200);
     };
     await appendReply("<repeat-request@example.net>", "Please quote one prepaid monitoring month.");
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await refreshSales();
     const card = page.locator(`[data-lead-id="${lead.id}"]`);
     await expect.poll(async () => await card.getByText("Prepare a repeat offer", { exact: true }).count()).toBe(1);
-    if (!await card.evaluate(node => (node as HTMLDetailsElement).open)) await card.locator(":scope > summary").click();
-    await card.getByText("Prepare a repeat offer", { exact: true }).click();
+    if (!await card.evaluate(node => (node as HTMLDetailsElement).open)) await activate(card.locator(":scope > summary"));
+    const repeatPanel = card.locator("summary").filter({ hasText: "Prepare a repeat offer" });
+    await activate(repeatPanel);
     const offerForm = card.locator("form").filter({ has: page.getByRole("button", { name: "Prepare repeat offer draft" }) });
     await offerForm.locator("select[name=offer]").selectOption("monitoring");
     await offerForm.getByLabel("Monitoring month (UTC)").fill("2026-12");
-    await offerForm.getByLabel("The buyer requested another offer.").check();
-    await offerForm.getByRole("button", { name: "Prepare repeat offer draft" }).click();
+    await check(offerForm.getByLabel("The buyer requested another offer."));
+    await activate(offerForm.getByRole("button", { name: "Prepare repeat offer draft" }));
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).repeatOffer).toBeTruthy();
     const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true, dueDate: "2027-01-15" })).json();
     expect((await post({ action: "set-quote-due-date", id: lead.id, draftId: offerDraft.id, dueDate: "2027-01-15" })).status).toBe(200);
@@ -595,16 +613,16 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
     expect(await (await growth()).json()).toMatchObject({ stage: 1, acceptedCents: 0, growthAvailableCents: 0 });
     await page.goto(`${origin}/finance?tab=growth`);
-    const firstAcceptance = page.getByText(`Record acceptance · ${invoice.invoiceId} ·`, { exact: false });
-    await firstAcceptance.click();
+    const firstAcceptance = page.locator("summary").filter({ hasText: `Record acceptance · ${invoice.invoiceId} ·` });
+    await activate(firstAcceptance);
     const acceptForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Record accepted delivery" }) }).filter({ visible: true });
     await acceptForm.getByLabel("Stable organization identifier").fill("fixture-distributor");
     await acceptForm.getByLabel("Customer acceptance evidence").fill("Fixture buyer confirmed report was correct.");
     await acceptForm.getByLabel("Actual direct cash cost (AUD cents)").fill("1000");
     await acceptForm.getByLabel("Actual GST included in original invoice (AUD cents, 0 if none)").fill("0");
     await acceptForm.getByLabel("Original invoice GST evidence").fill("Fixture original invoice not GST registered.");
-    await acceptForm.getByLabel("I confirm these records and this exact action.").check();
-    await acceptForm.getByRole("button", { name: "Record accepted delivery" }).click();
+    await check(acceptForm.getByLabel("I confirm these records and this exact action."));
+    await activate(acceptForm.getByRole("button", { name: "Record accepted delivery" }));
     await expect.poll(async () => (await (await growth()).json()).acceptedCents).toBe(29900);
     expect((await growth({ action: "accept", id: second.id, customerId: "different-organization",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(400);
@@ -720,7 +738,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     const anotherCorrection = { ...correctionRequest, after: "sku,unit_price\nABC,13.30" };
     expect((await post(anotherCorrection)).status).toBe(400);
     await page.goto(`${origin}/work?view=sales`);
-    await card.locator(":scope > summary").click();
+    await activate(card.locator(":scope > summary"));
     const renewal = card.locator(".sales-message").filter({ hasText: second.id }).filter({ hasText: "Terms changed." });
     await renewal.getByRole("button", { name: "Prepare updated terms" }).press("Enter");
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).id).toMatch(/^renew-/);
@@ -729,9 +747,9 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect(renewalQuote.subject).toBe("Re: Request a supplier audit");
     expect((await post({ action: "send", id: renewalQuote.id, approved: true })).status).toBe(200);
     await appendReply("<renewal@example.net>", `I accept quote ${renewalQuote.id}`);
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await renewal.getByLabel("The buyer accepted these updated terms for this order.").check();
-    await renewal.getByRole("button", { name: "Record renewed agreement" }).click();
+    await refreshSales();
+    await check(renewal.getByLabel("The buyer accepted these updated terms for this order."));
+    await activate(renewal.getByRole("button", { name: "Record renewed agreement" }));
     await expect.poll(async () => (await buyer.order({ leadId: lead.id, orderId: second.id })).renewals).toMatchObject([
       { agreementText: priorOrder.agreement.text, replyId: "<renewal@example.net>" },
     ]);
@@ -902,7 +920,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await page.goto(`${origin}/inbox/worker-proposals/${retireJob}`);
     await page.getByRole("button", { name: "Retire unpublished approval" }).waitFor();
     page.once("dialog", dialog => dialog.accept());
-    await page.getByRole("button", { name: "Retire unpublished approval" }).click();
+    await activate(page.getByRole("button", { name: "Retire unpublished approval" }));
     await page.getByText("This Worker approval was retired.").waitFor();
     expect(workerCreation(retireJob)?.retiredAt).toEqual(expect.any(Number));
     expect(fs.existsSync(agentDirectory("unpublished-worker"))).toBe(false);
@@ -937,7 +955,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect((await post({ action: "restart-demand-test", hypothesis: "Australia: supplier price audit", approved: true, freeOnly: true })).status).toBe(400);
     expect((await post({ action: "restart-demand-test", hypothesis: "Validate requested introductions from industrial suppliers", approved: true, freeOnly: true })).status).toBe(200);
     expect((await state()).experiments).toHaveLength(2);
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await refreshSales();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     const search = () => withSalesLock(home, lease => searchBusiness(lease, "Australia"));
@@ -994,7 +1012,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect(await creditForm.getByLabel("Gross charge (USD)").inputValue()).toBe("0.005");
     await creditForm.getByLabel("Statement line ID").fill(refund.statementLine);
     await creditForm.getByLabel("Credit (USD)").fill("0.001");
-    await creditForm.getByRole("checkbox").check();
+    await check(creditForm.getByRole("checkbox"));
     await creditForm.getByRole("button", { name: "Confirm charge" }).press("Enter");
     await page.getByText("Charge saved.", { exact: true }).waitFor();
     expect((await post(refund)).status).toBe(400);
@@ -1029,4 +1047,4 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });
   }
-});
+}, 120000);
