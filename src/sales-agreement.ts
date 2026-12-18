@@ -17,12 +17,27 @@ const standardAuditDetails = [
   `Turnaround: Estimated two business days after settlement and file checks. Quotes expire after ${quoteDays} days at UTC day end.`,
 ];
 
-export function offeredAgreement(terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
+export function paymentDueDate(value: unknown) {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+      !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+    throw new Error("Choose a valid payment due date.");
+  }
+  return value;
+}
+
+export function agreedDueDate(text: string | null | undefined) {
+  return paymentDueDate(/\nPayment due date: (\d{4}-\d{2}-\d{2}) \(UTC\)\./.exec(text ?? "")?.[1]);
+}
+
+export function offeredAgreement(terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion, dueDate?: string | null) {
+  const date = paymentDueDate(dueDate);
   const offer = terms.offer === "audit" ? auditOfferVersions[version] : salesOffers.monitoring;
   const service = terms.offer === "audit" ? `Supplier audit (${version})` : `Monitoring (${terms.period}, UTC)`;
   const scope = salesScope(terms.offer, currency, version);
   const text = [
     `Service: ${service}. AUD $${offer.amountAud}. ${scope}`,
+    ...(date ? [`Payment due date: ${date} (UTC).`] : []),
     ...(terms.offer === "audit" && version === "standard" ? standardAuditDetails : []),
     "Privacy: Provide only approved supplier data. We keep order, payment and correspondence records for fulfilment and review. Email and payment providers process their parts of the transaction. Ask us about retention or removal before sharing files.",
     "Corrections: Reply with the invoice reference and the discrepancy. We review the agreed scope and approved files and keep a record of corrections.",
@@ -75,6 +90,13 @@ function originalQuote(db: Database.Database, reply: Reply) {
     .get(reply.id, quote.id, evidence(quote, reply))) return quote;
 }
 
+export function orderDueDate(db: Database.Database, order: SalesAcceptance) {
+  if (order.acceptedDueDate) return paymentDueDate(order.acceptedDueDate);
+  const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?")
+    .get(order.replyId, order.leadId);
+  return reply ? agreedDueDate(originalQuote(db, reply)?.body) : null;
+}
+
 export function replyAnchoredToQuote(db: Database.Database, replyId: string, quoteId: string) {
   const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE id=?").get(replyId);
   return Boolean(reply && originalQuote(db, reply)?.id === quoteId);
@@ -82,7 +104,7 @@ export function replyAnchoredToQuote(db: Database.Database, replyId: string, quo
 
 export function agreementForReply(db: Database.Database, reply: Reply, terms: OfferTerms, currency: CatalogCurrency, version: AuditVersion) {
   const quote = originalQuote(db, reply);
-  const { text } = offeredAgreement(terms, currency, version);
+  const { text } = offeredAgreement(terms, currency, version, quote?.quoteDueDate);
   const latest = db.prepare<[string], { id: string }>(`SELECT id FROM sales_messages WHERE leadId=?
     AND kind IN ('quote','repeat') AND orderId IS NULL ORDER BY rowid DESC LIMIT 1`).get(reply.leadId);
   if (!quote || quote.orderId || latest?.id !== quote.id ||
@@ -129,7 +151,7 @@ export function pendingRenewal(db: Database.Database, order: SalesAcceptance, la
     ORDER BY rowid DESC LIMIT 1`).get(order.orderId);
   if (!latest || latest.leadId !== order.leadId || latest.id === last?.quoteId || !order.currency || !order.version ||
       !latest.quoteExpiresAt || latest.quoteExpiresAt <= Date.now()) return { previousId: latest?.id };
-  const terms = offeredAgreement(order, order.currency, order.version);
+  const terms = offeredAgreement(order, order.currency, order.version, orderDueDate(db, order));
   const date = new Date(latest.quoteExpiresAt).toISOString().slice(0, 10);
   if (terms.scope !== order.scope || terms.amountCents !== order.amountCents ||
       latest.body !== renewalBody(order.orderId, latest.id, date, terms.text)) return { previousId: latest.id };
@@ -152,7 +174,7 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
         db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
       throw new Error("Choose an existing order and approved recipient.");
     }
-    const terms = offeredAgreement(order, order.currency, order.version);
+    const terms = offeredAgreement(order, order.currency, order.version, orderDueDate(db, order));
     if (terms.scope !== order.scope || terms.amountCents !== order.amountCents) {
       throw new Error("Review the original price and scope. Renewing terms cannot change the order.");
     }
@@ -185,8 +207,13 @@ export function renewAgreement(leadId: string, orderId: string, replyId?: string
       VALUES (@orderId,@quoteId,@replyId,@agreementText,@acceptedAt)`).run({ orderId, ...renewal });
     const invoice = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE orderId=? AND kind='invoice' AND state='draft'").get(orderId);
     if (invoice) {
+      if (!order.invoiceDigest || order.invoiceDigest !== digest(invoice.body)) {
+        throw new Error("Review the original invoice draft before renewing its terms.");
+      }
       const original = invoice.body.split("\n\nTerms revision ")[0];
-      db.prepare("UPDATE sales_messages SET body=? WHERE id=?").run(`${original}\n\n${terms.text}`, invoice.id);
+      const body = `${original}\n\n${terms.text}`;
+      db.prepare("UPDATE sales_messages SET body=? WHERE id=?").run(body, invoice.id);
+      db.prepare("UPDATE sales_orders SET invoiceDigest=? WHERE orderId=?").run(digest(body), orderId);
     }
     return renewal;
   }).immediate());
@@ -225,7 +252,7 @@ export function acceptedAgreement(order: SalesAcceptance) {
   const { agreementText: text, quoteId, currency, version } = order;
   if (!text || !quoteId) return { status: "legacy", text: null, revision: null, quoteId: null } as const;
   const revision = /^Terms revision ([a-f0-9]{32})\n/.exec(text)?.[1] ?? null;
-  const current = currency && version && offeredAgreement(order, currency, version);
+  const current = currency && version && offeredAgreement(order, currency, version, agreedDueDate(text));
   const matches = current && current.text === text && current.scope === order.scope && current.amountCents === order.amountCents;
   return { status: matches ? "current" : "revised", text, quoteId, revision, currentRevision: current?.revision } as const;
 }

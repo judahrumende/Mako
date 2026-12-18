@@ -9,13 +9,14 @@ import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile 
 import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
 import { JobStore, jobResolvedByOwner, type Job } from "./state/jobs.js";
-import { audCents, readFinancePayments } from "./manual-finance.js";
+import { readBankReconciliation, type BankStatementEntry, type BankStatements } from "./bank-reconciliation.js";
+import { audCents, readFinanceDatabase, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, openReportCommitments, readOrderStore, reportEvidence, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
 
 export const ordersUsage = "orders AGENT accept ORDER | issue FILE | invoice ORDER | confirm-payment ORDER STATEMENT_ID AUD YYYY-MM-DD | " +
-  "list | show ORDER | reverse-payment ORDER REASON | prepare-delivery ORDER | record-delivery ORDER RECEIPT | retry ORDER | tick";
+  "list | show ORDER | reverse-payment ORDER REASON | reconcile-statement FILE | statement-history | prepare-delivery ORDER | record-delivery ORDER RECEIPT | retry ORDER | tick";
 
 function connector(): ReportDelivery | undefined {
   const endpoint = process.env.ARCHIPELAGO_REPORT_DELIVERY_URL;
@@ -91,6 +92,17 @@ export async function runOrders(agent: string, args: string[]): Promise<unknown>
   if (args.length > (command === "confirm-payment" ? 5 : 3)) throw new Error(`Use ${ordersUsage}.`);
   const orders = orderOperations(agent);
   if (command === "list" && !id) return orders.list();
+  if (command === "statement-history" && !id) return orders.statementHistory();
+  if (command === "reconcile-statement" && id && !value) {
+    const fd = fs.openSync(id, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > 256_000) throw new Error("Use a bank statement JSON file under 256 KiB.");
+      const entries: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+      if (!Array.isArray(entries)) throw new Error("Provide an array of bank statement entries.");
+      return await orders.reconcileStatement(entries as BankStatementEntry[]);
+    } finally { fs.closeSync(fd); }
+  }
   if (command === "issue" && id && !value) return orders.issue(readTerms(id, agentDirectory(agent)));
   if (command === "accept" && id && !value) {
     const directory = agentDirectory(agent);
@@ -268,6 +280,12 @@ export function orderOperations(agent: string) {
   };
   return {
     issue: (input: ReportOrderInput) => write(({ orders }) => orders.create(input)),
+    reconcileStatement: (entries: BankStatementEntry[]) => write(({ orders }) => orders.reconcileBankStatement(entries)),
+    reconcileVerifiedStatement: (provider: BankStatements, ids: string[]) => write(({ orders }) => orders.reconcileVerifiedBankStatement(provider, ids)),
+    statementHistory: () => {
+      loadAgent(agentDirectory(agent));
+      return readFinanceDatabase(db => readBankReconciliation(db, agent)) ?? [];
+    },
     list: async () => await read(orders => orders.list()) ?? [],
     deliveredCatalog: (input: CatalogExport) => read(orders => orders.deliveredCatalog(input)),
     async invoice(id: string) {

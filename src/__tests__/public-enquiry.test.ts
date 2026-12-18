@@ -153,7 +153,7 @@ it.each(["private", "web"])("limits a saved two-thread %s lead to the quoted con
       .run(second.id, lead.id, mailbox, second.threadId, from, second.subject, second.text, second.receivedAt);
   } finally { db.close(); }
   qualifySalesLead(lead.id, from, "Requested audit", { requestedAt: Date.now() }, mailbox);
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   expect(salesMailThread(draft.id)).toBe(second.threadId);
   claimSalesMail(draft.id, mailbox, true).beforeSend();
   finishSalesMail(draft.id, { id: "sent", threadId: second.threadId });
@@ -188,7 +188,7 @@ it("keeps a complaint on the verified mailbox when a web buyer uses two aliases 
   recordBusinessInbound(mailbox, latest);
   const [lead] = salesLeads();
   qualifySalesLead(lead.id, latest.from, "Separate fixture permission", { requestedAt: Date.now() }, mailbox);
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   const claimed = claimSalesMail(draft.id, mailbox, true);
   expect(claimed.to).toBe(latest.from);
   claimed.beforeSend();
@@ -240,7 +240,7 @@ it("reserves the web buyer's thread only in its own mailbox", async () => {
   recordBusinessInbound(mailbox, first);
   const [lead] = salesLeads();
   qualifySalesLead(lead.id, fields.email, "Fixture confirmation", { requestedAt: Date.now() }, mailbox);
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   expect(salesMailThread(draft.id)).toBe(first.threadId);
   const other = { ...enquiry("other@example.org"), id: "other" };
   recordBusinessInbound(mailbox, other);
@@ -259,7 +259,7 @@ it("blocks both routes on conflicting sent and inbound evidence but still honors
   recordBusinessInbound(mailbox, incoming);
   const [lead] = salesLeads();
   qualifySalesLead(lead.id, fields.email, "Fixture permission", { requestedAt: Date.now() }, mailbox);
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
   const pending = claimSalesMail(draft.id, mailbox, true);
   const other = "other@example.org";
   await submit({ ...fields, email: other });

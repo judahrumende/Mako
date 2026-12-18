@@ -24,6 +24,7 @@ type MessageFields = {
   paymentRoute: "bank" | "card" | null;
   cardReference: string | null; checkoutUrl: string | null;
   quoteCurrency: CatalogCurrency | null; quoteVersion: AuditVersion | null; quoteExpiresAt: number | null;
+  quoteDueDate: string | null;
 };
 type MessagePurpose =
   | { kind: "quote"; orderId: string | null; repeatOffer: null }
@@ -83,6 +84,9 @@ export type SalesAcceptance = OfferTerms & {
   orderId: string; leadId: string; replyId: string; acceptedAt: number;
   amountCents: number; scope: string; inputFingerprint: string | null; issuedAt: number | null;
   invoiceIdentity?: string | null; gstCents?: number | null;
+  invoiceTaxEvidence?: string | null;
+  invoiceDigest?: string | null;
+  acceptedDueDate?: string | null;
   quoteId: string | null; agreementText: string | null;
   contractJson?: string | null;
   sourceDigest?: string | null;
@@ -342,6 +346,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!columns.some(column => column.name === "quoteCurrency")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteCurrency TEXT CHECK(quoteCurrency IN ('USD','AUD'))");
       if (!columns.some(column => column.name === "quoteVersion")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteVersion TEXT CHECK(quoteVersion IN ('standard','small','focused'))");
       if (!columns.some(column => column.name === "quoteExpiresAt")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteExpiresAt INTEGER");
+      if (!columns.some(column => column.name === "quoteDueDate")) db.exec("ALTER TABLE sales_messages ADD COLUMN quoteDueDate TEXT");
       const outcomeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_customer_outcomes)").all();
       for (const [name, type] of [["followUpRequestedAt", "INTEGER"], ["followUpSender", "TEXT"], ["followUpRecipient", "TEXT"]]) {
         if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
@@ -359,6 +364,9 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!orderColumns.some(column => column.name === "quoteId")) db.exec("ALTER TABLE sales_orders ADD COLUMN quoteId TEXT");
       if (!orderColumns.some(column => column.name === "agreementText")) db.exec("ALTER TABLE sales_orders ADD COLUMN agreementText TEXT");
       if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
+      if (!orderColumns.some(column => column.name === "invoiceTaxEvidence")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceTaxEvidence TEXT");
+      if (!orderColumns.some(column => column.name === "invoiceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceDigest TEXT");
+      if (!orderColumns.some(column => column.name === "acceptedDueDate")) db.exec("ALTER TABLE sales_orders ADD COLUMN acceptedDueDate TEXT");
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");
       }

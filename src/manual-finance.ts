@@ -10,6 +10,7 @@ import { activePayments, exactPayment } from "./payment-evidence.js";
 import { financeReadSchema } from "./finance-read-schema.js";
 import { text } from "./finance-fields.js";
 import { tradingIdentityStore } from "./trading-identity.js";
+import { assertBankDebitUnused, bankReconciliation } from "./bank-reconciliation.js";
 import { assertPayoutStatementUnused } from "./owner-payout-evidence.js";
 
 const maxCents = 100_000_000;
@@ -327,6 +328,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       finance.confirm({ reference, agent: "chief-of-staff", statementId: input.statementId, amountCents: input.amountCents, receivedAt: input.receivedAt });
       for (const adjustment of input.adjustments ?? []) {
         assertPayoutStatementUnused(db, adjustment.statementId);
+        assertBankDebitUnused(db, adjustment.statementId);
         const refundCents = cents(adjustment.refundCents, 0), feeCents = cents(adjustment.feeCents, 0);
         if (!refundCents && !feeCents) throw new Error("Enter an actual merchant adjustment.");
         cards.adjust({ ...adjustment, refundCents, feeCents, statementId: text(adjustment.statementId, "merchant adjustment ID", 128).toUpperCase(),
@@ -337,6 +339,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     }).immediate,
     recordCardAdjustment: db.transaction((input: { reference: string; statementId: string; refundCents: number; feeCents: number; receivedAt: number; evidence: string }) => {
       assertPayoutStatementUnused(db, input.statementId);
+      assertBankDebitUnused(db, input.statementId);
       const refundCents = cents(input.refundCents, 0), feeCents = cents(input.feeCents, 0);
       if (!refundCents && !feeCents) throw new Error("Enter an actual merchant debit.");
       if (!Number.isSafeInteger(input.receivedAt) || input.receivedAt <= 0 || input.receivedAt > Date.now()) throw new Error("Enter the actual bank debit date.");
@@ -391,6 +394,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     confirm: db.transaction((input: Omit<Receipt, "confirmedAt">) => {
       if (cards.route(input.reference)) throw new Error("This invoice uses card checkout. Record its actual merchant bank settlement instead.");
       const statementId = text(input.statementId, "bank transaction identifier", 128).toUpperCase();
+      assertBankDebitUnused(db, statementId);
       assertPayoutStatementUnused(db, statementId);
       cents(input.amountCents);
       const now = Date.now();
@@ -470,6 +474,6 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       return { ...row, status, actualCents: actual };
     }).immediate,
   };
-  return finance;
+  return { ...finance, reconcileBankStatement: bankReconciliation(db, finance) };
 }
 import { checkRevenueExpansion } from "./strict-revenue.js";

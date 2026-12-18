@@ -2,6 +2,18 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### #80 · Eligible surplus, local service verification
+
+The existing growth ledger and payout calendar remain the allocation authority.
+The disposable service test covers AUD 4,000 and AUD 20,000 at month one,
+unaccepted receipts, verified minimum receipt, a settled expense, replay,
+a lower growth cap, insufficient remaining funds and reversals. At AUD 20,000
+the allocation is AUD 15,000 Owner, AUD 3,000 growth and AUD 2,000 reserve.
+The AUD 300 expense leaves AUD 2,700 growth, and lowering the cap to 10%
+leaves AUD 700. A returned payout or reversed receipt blocks further growth.
+These are fixture results. No bank transfers or live spending were performed.
+Run `pnpm exec vitest run src/__tests__/eligible-surplus.test.ts` under Node 22.
+
 ## Execution rules
 
 These rules bind every subsequent unit.
@@ -226,3 +238,11 @@ external operation is authorized by an assessment.
   home requires a new pilot invitation. Live identity, retention and delivery
   require separate decisions and evidence. Other prerequisites remain tracked
   independently. Continue with the next separately authorized unit.
+
+### #101 · Bank credit and reversal reconciliation · 2026-12-18
+
+- **Local implementation.** `src/bank-reconciliation.ts`, `src/manual-finance.ts`, `src/orders.ts` and `src/order-operations.ts` retain imported statement outcomes and source mode. `src/__tests__/bank-reconciliation.test.ts` exercises the local order command and trusted adapter boundary.
+- **Supervised import.** `orders AGENT reconcile-statement FILE` accepts a local JSON array of entries with `kind` (credit or debit), `statementId`, `reference`, `amountCents` and `receivedAt` (Unix milliseconds). A debit also needs `reversesStatementId`. Use `orders AGENT statement-history` to inspect scoped outcomes. Import only bank evidence the Owner has independently checked. Partial, excess, unmatched, duplicate and conflicting entries remain visible and do not release work. An exact matching debit invalidates the payment and blocks further delivery.
+- **Unattended boundary.** The service accepts statement identifiers from a trusted `BankStatements` adapter, which must independently read authenticated bank evidence. It checks the AUD currency and saved invoice account fingerprint. No production bank adapter is configured, so unattended settlement remains unavailable in a normal installation. A file import stays supervised on replay.
+- **Limits.** No bank account was accessed, no funds moved and no live invoice issued. Partial or excess payments require separate Owner review. Before enabling unattended use, verify the actual bank adapter, account identity, statement completeness and reversal polling.
+- **Checks.** Node 22: `pnpm typecheck` passed. The bank reconciliation, report payment gate and manual finance suites passed 12 tests. OnlinePay passed 16 tests, including its Chromium and WebKit fixture checks. The payment gate exercised 256 four-action traces. The new tests also reject an earlier debit and reuse of a reversal debit as another credit.

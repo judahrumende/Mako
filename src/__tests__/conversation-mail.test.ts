@@ -1,3 +1,4 @@
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -217,7 +218,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     expect(requests).toHaveLength(8);
     const { lead } = addSalesLead({ organization: "Fixture customer", sourceUrl: "https://example.com/customer", evidence: "Owner referral." });
     qualifySalesLead(lead.id, "customer@example.com", "Owner recorded permission.", { requestedAt: Date.now() }, "shared@example.com");
-    const salesDraft = defaultSalesDraft(lead.id);
+    const salesDraft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
     expect(() => claimSalesMail(salesDraft.id, mailbox, false)).toThrow();
     const commercial = await submit("beta", "commercial");
     await waitFinished(commercial);
@@ -230,6 +231,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
       finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
       finance.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
     });
+    verifyFixtureTradingIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered" });
     const email = "customer@example.com";
     recordSalesReply(lead.id, { id: "accept", from: email, receivedAt: Date.now(), text: `I accept quote ${salesDraft.id}` },
       { account: mailbox, threadId: "shared-thread", mode: "all" });
