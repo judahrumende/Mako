@@ -158,6 +158,11 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await page.getByRole("button", { name: "Continue to invest" }).click();
     expect(await page.getByLabel("Starting funds (AUD)").inputValue()).toBe("20.00");
     await page.getByRole("button", { name: "Save and continue" }).click();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    await page.getByRole("button", { name: "Research only", exact: true }).click();
+    await page.getByRole("button", { name: "Review terms" }).click();
+    await page.getByRole("button", { name: "Confirm mandate" }).click();
+    await page.getByText(/Effective revision 1/).waitFor();
     await page.getByRole("button", { name: "Continue with research only" }).click();
     await page.getByRole("button", { name: "Launch Archipelago" }).click();
     await page.waitForURL(`${origin}/chief?launch=1`);
@@ -217,6 +222,10 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     expect(await page.getByLabel("Message your Chief of Staff").inputValue()).toBe("Keep this authorized work draft.");
     expect(await page.locator("#chief-model-trigger").getAttribute("aria-label")).toContain("OpenAI API");
     await workMode.selectOption("text");
+    // Fallback applies to the configured default only. Clear the explicit API
+    // selection retained by the authorized-work draft before testing fallback.
+    await page.locator("#chief-model-trigger").click();
+    await page.getByRole("button", { name: "Use configured default" }).click();
     const sessionPath = path.join(home, "chatgpt-session.json");
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
     fs.writeFileSync(sessionPath, JSON.stringify({ ...session, expiresAt: 0 }));
