@@ -510,13 +510,13 @@ it("keeps last confirmed scoped activity, attempts and files visible through par
       const inspector = chat.locator(".agents-inspector");
       await inspector.getByRole("tab", { name: "Home" }).click();
       await inspector.getByText("Daily catalogue report", { exact: true }).waitFor();
-      await inspector.getByText(/Review 1 model charge/).waitFor();
+      await inspector.getByText(/Review 2 model charges/).waitFor();
       db.exec(`ALTER TABLE recurring_jobs RENAME COLUMN interval_ms TO broken_interval;
         ALTER TABLE provider_usage RENAME COLUMN status TO broken_status;`);
       await inspector.getByText("Schedule records unavailable. Showing last confirmed records.", { exact: true }).waitFor();
       await inspector.getByText("Model charge review records unavailable. Showing last confirmed records.", { exact: true }).waitFor();
       await inspector.getByText("Daily catalogue report", { exact: true }).waitFor();
-      await inspector.getByText(/Review 1 model charge/).waitFor();
+      await inspector.getByText(/Review 2 model charges/).waitFor();
     } finally { db.close(); }
   } finally {
     await browser?.close();

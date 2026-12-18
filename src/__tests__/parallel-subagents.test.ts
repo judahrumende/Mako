@@ -225,7 +225,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count", "cooldown"])("re
     expect(message().attempts).toHaveLength(scenario === "overlap" ? 4 : scenario === "tokens" ? 3 : 2);
     if (scenario === "late-count") {
       expect(dispatched).toEqual([tasks[0]]);
-      expect(message().subagents[1]).toMatchObject({ status: "blocked", attempts: [], error: "Provider usage needs operator reconciliation." });
+      expect(message().subagents[1]).toMatchObject({ status: "blocked", attempts: [], error: "Model work for this agent is paused. Match the uncertain charge to its USD statement line in Finance before continuing." });
     }
   } finally {
     tokenCounts.release(); lateCount.release(); firstResponse.release(); secondResponse.release();
