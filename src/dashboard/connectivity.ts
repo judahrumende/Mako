@@ -59,6 +59,16 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
     }
     return continueOnline(outage, review, () => network.online());
   }
+  function recheck() {
+    recovery = undefined;
+    if (!network || !active) return;
+    try { observe(network.online()); }
+    catch {
+      // An unavailable probe proves neither recovery nor a second outage.
+      recovery = setTimeout(recheck, 1500);
+      recovery.unref();
+    }
+  }
   function observe(online: boolean) {
     if (!network) return;
     try {
@@ -78,15 +88,12 @@ export function connectivityRoutes(server: Server, network?: Network): RouteHand
         try {
           if (resume(saved.outage)) return;
         } catch { /* A failed review leaves the connectivity hold in place. */ }
-        observe(network.online());
+        recheck();
       }, 1500);
       recovery.unref();
     } catch {
       if (active && !recovery) {
-        recovery = setTimeout(() => {
-          recovery = undefined;
-          if (active) observe(network.online());
-        }, 5000);
+        recovery = setTimeout(recheck, 5000);
         recovery.unref();
       }
     }

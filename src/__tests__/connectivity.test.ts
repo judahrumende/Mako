@@ -70,11 +70,13 @@ function fixture(notifications = true) {
   let connected = false;
   const alerts: Array<() => void> = [];
   const watchers = new Set<(online: boolean) => void>();
+  let unavailableProbes = 0;
   let disconnectAtReview = false;
   let observerAvailable = true;
   async function start() {
     const server = createDashboardServer({
       online() {
+        if (unavailableProbes > 0) { unavailableProbes--; throw Error("Probe unavailable"); }
         if (disconnectAtReview) {
           disconnectAtReview = false;
           connected = false;
@@ -106,7 +108,7 @@ function fixture(notifications = true) {
         headers: { Origin: origin, "Content-Type": "application/json" } }),
     };
   }
-  return { alerts, start, loseDuringReview() { disconnectAtReview = true; },
+  return { alerts, start, failProbes(count: number) { unavailableProbes = count; }, loseDuringReview() { disconnectAtReview = true; },
     observer(available: boolean) { observerAvailable = available; }, change(online: boolean) {
     connected = online;
     for (const change of watchers) change(online);
@@ -483,3 +485,11 @@ it("automatically clears only the recovered connectivity pause once without a vi
   expect((await app.status()).state).toBe("offline");
   expect(fleetPaused()).toBe(true);
 });
+
+it("keeps the connectivity hold and retries after a temporary route probe failure", async () => {
+  const network = fixture();
+  const app = await network.start();
+  network.failProbes(2);
+  network.change(true);
+  await vi.waitFor(async () => expect((await app.status()).state).toBe("online"), { timeout: 9000 });
+}, 12000);

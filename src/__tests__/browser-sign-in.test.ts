@@ -28,7 +28,7 @@ it("submits only the explicitly authorized verified account to its exact login f
     await browserForJob(scope, task, () => {}, async request => {
       if (request.method === "POST") posts.push({ url: request.url, body: request.body!.toString() });
       return { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(request.method === "POST"
-        ? "<h1>Signed in</h1><a>Sign out</a>"
+        ? `<h1>Signed in</h1><a hidden>Sign out</a><script>setTimeout(() => document.querySelector("a").hidden = false, 350)</script>`
         : request.url.endsWith("/dashboard") ? "<h1>Workspace</h1><p>fixture-password-very-private alpha@example.net</p>" : '<form method="post" action="/login"><input type="email" name="email"><input type="password" name="password"><button>Sign in</button></form>') };
     });
     await performBrowserAction(scope, task, () => {}, { action: "navigate", url: "https://example.com/" });

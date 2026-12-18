@@ -614,7 +614,9 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
           session.beforeEffect = files?.beforeEffect ?? active;
           try {
             await submit.click({ timeout: 5000 });
-            if (!session.loginGate.used || !await page.getByText(/^(?:sign[ -]?out|log[ -]?out)$/i).first().isVisible()) {
+            // Wait for the service to render its signed-in state without resubmitting.
+            await page.getByText(/^(?:sign[ -]?out|log[ -]?out)$/i).first().waitFor({ state: "visible", timeout: 5000 });
+            if (!session.loginGate.used || new URL(page.url()).origin !== origin) {
               throw new Error("Sign-in needs review.");
             }
             session.signedInOrigin = origin;
