@@ -4,7 +4,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PROFILE=archipelago-isolation
 SOCKET="$HOME/.colima/$PROFILE/docker.sock"
-IMAGE=archipelago-browser:1.58.2
+IMAGE=archipelago-browser:1.58.2-r2
 command -v colima >/dev/null || { echo "Install Colima first." >&2; exit 1; }
 command -v docker >/dev/null || { echo "Install the Docker CLI first." >&2; exit 1; }
 check_mounts() {

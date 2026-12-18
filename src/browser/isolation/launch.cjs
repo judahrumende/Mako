@@ -4,6 +4,7 @@ const fs = require("node:fs");
 (async () => {
   fs.mkdirSync("/tmp/home", { recursive: true, mode: 0o700 });
   const context = await chromium.launchPersistentContext("/profile", {
+    channel: "chromium",
     headless: true,
     chromiumSandbox: true,
     acceptDownloads: false,
@@ -23,7 +24,7 @@ const fs = require("node:fs");
   await probe.goto("chrome://sandbox");
   const report = await probe.locator("body").innerText();
   await probe.close();
-  if (!/Seccomp-BPF sandbox\s+Yes/i.test(report) || !/Namespace Sandbox\s+Yes/i.test(report)) {
+  if (!/Seccomp-BPF sandbox\s+Yes/i.test(report) || !/Layer 1 Sandbox\s+Namespace/i.test(report)) {
     await context.close();
     throw new Error("Chromium renderer sandbox is unavailable.");
   }

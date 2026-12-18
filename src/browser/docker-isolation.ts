@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { chromium, type BrowserContext } from "playwright";
 
 const run = promisify(execFile);
-const image = "archipelago-browser:1.58.2";
+const image = "archipelago-browser:1.58.2-r2";
 const directory = join(dirname(fileURLToPath(import.meta.url)), "isolation");
 const profileName = "archipelago-isolation";
 
@@ -79,7 +79,7 @@ export async function launchIsolatedBrowser(profile: string): Promise<{
     containerId = await docker(["run", "--detach", "--rm", "--pull=never", "--name", name,
       "--network=none", "--read-only", "--init", "--cap-drop=ALL",
       "--security-opt=no-new-privileges", `--security-opt=seccomp=${join(directory, "seccomp.json")}`,
-      "--user=1000:1000", "--pids-limit=256", "--memory=1g", "--cpus=2", "--shm-size=256m",
+      "--user=pwuser", "--pids-limit=256", "--memory=1g", "--cpus=2", "--shm-size=256m",
       "--tmpfs=/tmp:rw,nosuid,nodev,size=1g", "--env=HOME=/tmp/home",
       "--mount", `type=volume,source=${volume},target=/profile`, info[0].Id]);
     const inspect = JSON.parse(await docker(["inspect", containerId])) as {
@@ -142,7 +142,10 @@ export async function launchIsolatedBrowser(profile: string): Promise<{
         const value = await docker(["exec", containerId, "node", "-e",
           "if(!require('fs').existsSync('/tmp/ready'))process.exit(1);fetch('http://127.0.0.1:9222/json/version').then(r=>r.json()).then(j=>console.log(new URL(j.webSocketDebuggerUrl).pathname)).catch(()=>process.exit(1))"]);
         if (/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(value)) endpoint = value;
-      } catch {}
+      } catch {
+        const running = await docker(["inspect", "--format", "{{.State.Running}}", containerId]).catch(() => "false");
+        if (running !== "true") throw new Error("Isolated Chromium exited before its sandbox check.");
+      }
       if (!endpoint) await new Promise(resolve => setTimeout(resolve, 500));
     }
     if (!endpoint) throw new Error("Isolated Chromium failed to start with its sandbox enabled.");
