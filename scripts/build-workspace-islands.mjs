@@ -1,9 +1,12 @@
 import { build } from "esbuild";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkoutStyles, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
 
 const outdir = "src/dashboard/public";
+// The compiled dashboard resolves its product controller relative to its module.
+mkdirSync("dist/dashboard/public", { recursive: true });
+copyFileSync("src/dashboard/public/product-workflows.js", "dist/dashboard/public/product-workflows.js");
 copyFileSync("design-reference/backgrounds/halftone-clouds.png", resolve(outdir, "halftone-clouds.png"));
 const threeui = {
   name: "threeui-registered-source",

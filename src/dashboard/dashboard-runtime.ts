@@ -77,6 +77,10 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
         processExpenseRenewals();
       } catch { /* Renewal records remain available for review. */ }
       await salesTick();
+      try {
+        const { fulfilDueProducts } = await import("../commerce/product-workflow.js");
+        fulfilDueProducts();
+      } catch { /* Product records remain available for review. */ }
     }
     catch { /* Check connection status in Sales. */ }
     finally { checkingSales = false; }

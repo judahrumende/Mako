@@ -1,3 +1,4 @@
+import { productRoutes } from "./product-routes.js";
 import { customerIntakePilot } from "./customer-intake-routes.js";
 import type { IntakeDelivery } from "../customer-intake.js";
 import { agentMailRoutes } from "./agent-mail-routes.js";
@@ -48,7 +49,8 @@ export function createDashboardServer(network?: Network, intakeDelivery?: Intake
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
   const intake = customerIntakePilot(intakeDelivery);
-  const routes: RouteHandler[] = [intake.owner, agentMailRoutes, operatingExpenseRoutes, agentScreenRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const products = productRoutes();
+  const routes: RouteHandler[] = [products.owner, intake.owner, agentMailRoutes, operatingExpenseRoutes, agentScreenRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
@@ -68,6 +70,7 @@ export function createDashboardServer(network?: Network, intakeDelivery?: Intake
   server.once("error", release);
   server.once("close", sandbox.close);
   server.once("close", intake.close);
+  server.once("close", products.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
 }

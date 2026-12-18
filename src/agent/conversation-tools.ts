@@ -13,6 +13,7 @@ import { braveSearchStatus, searchBraveForResearch } from "../integrations/brave
 import { researchAllowance } from "../state/conversation-research.js";
 import { delegationTools } from "./delegation-tools.js";
 import { delegatedFileTools } from "./delegated-file-tools.js";
+import { productTool, productToolDescription, productToolFields } from "../commerce/chief-product-tools.js";
 import { growthStatusForAgent } from "../commerce/growth-service.js";
 import type { InferenceToolDefinition } from "../types.js";
 import { runSubagentConversation } from "./background-subagents.js";
@@ -110,6 +111,18 @@ function prepareConversation(options: ConversationExecutionContext, separatePare
   const delegatedFiles = delegatedFileTools(options.db, scope);
   for (const tool of delegatedFiles) registry.set(tool.definition.function.name, tool);
   if (scope.agentId === "chief-of-staff") {
+    registry.set("business_products", {
+      definition: { type: "function", function: {
+        name: "business_products", description: productToolDescription,
+        parameters: { type: "object", properties: Object.fromEntries(Object.keys(productToolFields).map(k => [k, { type: "string" }])), required: ["action"], additionalProperties: false },
+      } },
+      advertised: true,
+      run: raw => {
+        if(raw.length>30000)throw Error("Request too large.");
+        const input=JSON.parse(raw) as Record<string,unknown>;
+        return productTool(input,()=>{active();options.beforeEffect();});
+      },
+    });
     registry.set("growth_status", {
       definition: { type: "function", function: {
         name: "growth_status",
