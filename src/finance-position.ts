@@ -4,6 +4,7 @@ import { checkedFinancePostings } from "./finance-history.js";
 import { financeResults } from "./finance-results.js";
 import { growthCostSources, netToolNanos } from "./growth-cost-sources.js";
 import { convertedCents, sourceHash, providerId } from "./provider-allocations.js";
+import { payoutCalendar } from "./operating-expenses.js";
 
 const unconfigured = { currency: "AUD", status: "unconfigured", availableCents: null } as const;
 
@@ -54,6 +55,14 @@ export function financePosition() {
       depositsCents, withdrawalsCents, capitalCents: budget.seedCents,
       grossReceiptsCents, reversalsCents, feesCents: capital.cardFeesCents, receiptsCents,
       reserveCents: budget.reserveCents,
+      ownerPayout: {
+        verifiedCents: capital.verifiedPayoutCents,
+        pendingCents: capital.payoutState.pendingCents,
+        restorationCents: capital.payoutState.restorationCents,
+        legacyCents: capital.payoutState.legacyCents,
+        allocation: capital.payout,
+        calendar: payoutCalendar(capital.payoutStartedAt, now, capital.payoutState),
+      },
     };
     if (!capital.reconciled || !capital.review) {
       return { ...recorded, status: "review", availableCents: null };
