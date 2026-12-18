@@ -221,6 +221,7 @@ it("does not use a credit to erase an unexplained Worker payment difference", as
 
 it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
   "revalues a Worker credit from rate %i after unrelated Chief usage and restart", async (rate, first, corrected, net) => {
+    await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
     const { review, allocate } = await chargedOrder("worker", 1_000_000_000, 150);
     await agentOperation("worker", "reconcile", { attemptId: "charge", currency: "USD",
       statementLine: "worker-credit", costNanos: 1_000_000_000, creditNanos: 200_000_000 });
@@ -228,7 +229,6 @@ it.each([[150, 120, 140, 112], [140, 112, 100, 80]])(
       jobId: "job", agentId: "worker", actualCents, evidence: "Revised conversion" });
     review(0, rate);
     adjust(first);
-    await createConfiguredAgent({ id: agent, name: "Chief", instructions: "Review.", openRouterKey: "fixture" });
     recordCharge(agent, 1_000_000_000);
     await stopDashboard();
     await startDashboard();
