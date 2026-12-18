@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
 import { recordWorkerRemediation } from "../worker-performance.js";
-import { submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker } from "../worker-retirement.js";
+import { submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker, startWorkerRemediation } from "../worker-retirement.js";
 import { submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { conversationJobId, withConversationAgent } from "../conversations/conversation-records.js";
 import { findDelegation } from "../conversations/delegation-records.js";
@@ -172,4 +172,13 @@ it("defers a supported adverse case before a Principal exists", () => {
     submitWorkerRetentionCase(db, scope, worker, "Reassignment offered a chance to improve.", () => {}));
   expect(result).toMatchObject({ status: "deferred", reason: "no-principal" });
   expect(workerRetired(worker)).toBe(false);
+});
+
+it("records remediation through the current managing Chief's conversation", () => {
+  const id = randomUUID();
+  submitAutomaticAgentMessage(chief, { id, text: "Coach the Worker.", workMode: "files" });
+  const saved = complete(chief, id, "Recorded.", (db, scope) =>
+    startWorkerRemediation(db, scope, worker, "improvement", Date.now() + 86400000,
+      "Review the source together and repeat comparable checks.", () => {}));
+  expect(saved).toMatchObject({ action: "improvement", reviewDue: false });
 });

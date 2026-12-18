@@ -6,7 +6,7 @@ import { chiefPromotion, requireManager, withTeamLock, workerResponsibilityInLed
 import { delegationContext, readDelegationAgent } from "./conversations/delegation-records.js";
 import { JobStore } from "./state/jobs.js";
 import type { FileWorkScope } from "./state/conversation-files.js";
-import { retirementEvidence } from "./worker-performance.js";
+import { recordWorkerRemediation, retirementEvidence, type RemediationAction } from "./worker-performance.js";
 import { readFinanceDatabase } from "./manual-finance.js";
 import { pendingWorkerMail } from "./state/ordinary-mail.js";
 import { modelUsageHold } from "./state/provider-usage.js";
@@ -178,4 +178,16 @@ export function readWorkerRetentionCases(db: Database.Database, scope: FileWorkS
       events: teams.prepare("SELECT actor,status,reason,at FROM worker_retirement_events WHERE caseId=? ORDER BY id")
         .all(row.id) }));
   });
+}
+
+export function startWorkerRemediation(db: Database.Database, scope: FileWorkScope, workerId: string,
+  action: RemediationAction, reviewAfter: number, reason: string, beforeEffect: () => void) {
+  activeTurn(db, scope);
+  requireManager(db, scope.agentId, scope.jobId, workerId);
+  const startedAt = new JobStore(db, false).get(scope.jobId)?.startedAt;
+  if (startedAt == null || !Number.isSafeInteger(reviewAfter) || reviewAfter <= Date.now() ||
+      (action !== "improvement" && action !== "reassignment")) throw new Error("Choose a future review deadline and remediation action.");
+  const evidenceReference = JSON.stringify([scope.jobId, explanation(reason)]);
+  beforeEffect();
+  return recordWorkerRemediation({ managerId: scope.agentId, workerId, action, startedAt, reviewAfter, evidenceReference });
 }

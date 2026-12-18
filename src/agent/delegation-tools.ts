@@ -1,4 +1,4 @@
-import { readWorkerRetentionCases, submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker } from "../worker-retirement.js";
+import { readWorkerRetentionCases, submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker, startWorkerRemediation } from "../worker-retirement.js";
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { assessWorkerPerformance } from "../worker-performance.js";
@@ -155,6 +155,16 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     if (Object.keys(value).length !== 1) throw new Error("Choose one Worker.");
     requireManager(db, scope.agentId, scope.jobId, value.workerId);
     return JSON.stringify(assessWorkerPerformance({ managerId: scope.agentId, workerId: value.workerId }));
+  });
+  register(definition("start_worker_remediation",
+    "Record an improvement or reassignment period for this assigned Worker after reviewing comparable evidence. Explain the intervention and set a future review deadline in Unix milliseconds. Time alone cannot justify Retirement.",
+    ["workerId", "action", "reviewAfter", "reason"], { workerId: worker, action: { type: "string", enum: ["improvement", "reassignment"] },
+      reviewAfter: { type: "integer" }, reason: { type: "string" } }), raw => {
+    const value = argumentsFor(raw);
+    if (!("action" in value) || (value.action !== "improvement" && value.action !== "reassignment") ||
+        !("reviewAfter" in value) || typeof value.reviewAfter !== "number" ||
+        !("reason" in value) || typeof value.reason !== "string") throw new Error("Provide the intervention and review deadline.");
+    return JSON.stringify(startWorkerRemediation(db, scope, value.workerId, value.action, value.reviewAfter, value.reason, beforeEffect));
   });
   register(definition("submit_worker_retention_case",
     "Record the managing Chief's strongest reason to retain or reassign this Worker. The service requires repeated comparable verified findings before and after remediation. Exclude lack of work, outages and upstream failures. Without a Principal, defer any adverse case.",
