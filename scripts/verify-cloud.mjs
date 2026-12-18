@@ -19,6 +19,8 @@ const routes = {
 const sizes = [[1440,900],[390,844],[320,760],[1920,1080],[1512,982],[1280,800],[1024,768],[768,1024],[430,932],[375,812]];
 const results = [];
 const errors = [];
+const events = [];
+const cancellations = [];
 try {
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const { createConfiguredAgent } = await import("../src/local-config.ts");
@@ -26,9 +28,46 @@ try {
   const origin = await fixture.listen(createDashboardServer());
   await fixture.launchBrowser(engine);
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
-  const page = await context.newPage();
-  page.on("pageerror", e => errors.push([page.url(), e.message]));
+  function trackPage(page, name, path) {
+    const owner = { name, path, url: origin + path, tearingDown: false };
+    const route = () => ({ route: owner.name, path: owner.path, pageUrl: page.url() });
+    page.on("pageerror", error => errors.push({ kind: "pageerror", ...route(), message: error.message }));
+    page.on("console", message => {
+      if (message.type() === "error") errors.push({ kind: "console", ...route(), message: message.text() });
+    });
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/chief/overview") {
+        events.push({ kind: "overview-request", ...route(), requestUrl: request.url(), method: request.method() });
+      }
+    });
+    page.on("response", response => {
+      if (new URL(response.url()).pathname === "/api/chief/overview") {
+        const result = { kind: "overview", ...route(), requestUrl: response.url(), status: response.status() };
+        events.push(result);
+        if (result.status >= 400) errors.push(result);
+      }
+    });
+    page.on("requestfailed", request => {
+      const url = new URL(request.url());
+      const cancellation = owner.tearingDown;
+      const result = {
+        kind: cancellation ? "request-cancelled-during-teardown" : "requestfailed",
+        lifecycle: cancellation ? "teardown" : "active-route",
+        ...route(),
+        requestUrl: request.url(),
+        errorText: request.failure()?.errorText,
+      };
+      if (url.pathname === "/api/chief/overview") result.overview = true;
+      if (cancellation) cancellations.push(result);
+      else errors.push(result);
+      events.push(result);
+    });
+    return owner;
+  }
   async function capture(name, path) {
+    const page = await context.newPage();
+    const owner = trackPage(page, name, path);
+    try {
     const response = await page.goto(origin + path);
     if (!response.ok()) throw new Error(`${path}: ${response.status()}`);
     await page.evaluate(() => document.fonts.ready);
@@ -51,6 +90,10 @@ try {
       }
       }
     }
+    } finally {
+      owner.tearingDown = true;
+      await page.close();
+    }
   }
   await capture("fresh", "/");
   await capture("setup", "/agents/new");
@@ -62,6 +105,8 @@ try {
     f.confirm({ reference: "AP01", agent: "alpha", amountCents: 125099, receivedAt: Date.now(), statementId: "fixture" });
   });
   for (const [name,path] of Object.entries(routes)) await capture(name, path);
+  const page = await context.newPage();
+  const checkoutOwner = trackPage(page, "checkout", routes.checkout);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(origin + routes.checkout);
   const mutations = [];
@@ -77,7 +122,9 @@ try {
   assert.match(await wallet.locator(".printer-paper").innerText(), /8210/);
   await page.screenshot({path:join(out, "receipt.jpg")});
   assert.deepEqual(mutations, []);
-  await writeFile(join(out,"audit.json"), JSON.stringify({ results,errors },null,2));
+  checkoutOwner.tearingDown = true;
+  await page.close();
+  await writeFile(join(out,"audit.json"), JSON.stringify({ results,errors,events,cancellations },null,2));
   const failures = results.filter(x => x.overflow > 1 || !x.sky);
   console.log(out, results.length, failures.map(x=>[x.name,x.width,x.overflow,x.sky]), errors);
   if (errors.length || failures.length) process.exitCode = 1;

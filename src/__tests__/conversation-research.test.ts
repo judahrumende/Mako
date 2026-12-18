@@ -147,6 +147,7 @@ it("shares an owner-approved research allowance and shows scoped, live search ev
     expect((await read(`/api/agents/beta/context?job=${beta.job}`)).research).toEqual((await read(beta.context)).research);
     expect((await read(`/api/agents/beta/context?conversation=${alpha.chat}`)).research).toEqual([]);
     await page.goto(`${origin}/agents?bot=alpha&chat=${alpha.chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Sources" }).click();
     await page.getByText("No sources linked to this work.", { exact: true }).waitFor();
     release();

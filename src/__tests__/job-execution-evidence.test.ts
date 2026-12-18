@@ -452,6 +452,7 @@ it("keeps last confirmed scoped activity, attempts and files visible through par
       const chatCard = chat.locator(`[data-subagent-id="${childId}"]`);
       await chatCard.locator("summary").click();
       await chatCard.getByText("note.md · write_file").waitFor();
+      await chat.getByRole("button", { name: "Open agent context" }).click();
       await chat.getByRole("tab", { name: "Sources" }).click();
       const fileInput = chat.getByRole("link", { name: /note.md.*Read in recorded job/ });
       await fileInput.waitFor();
