@@ -23,13 +23,45 @@ A new registration needs the exact free registration request reviewed in the vie
 - The default browser runs in an unprivileged Docker container in the dedicated Colima VM. Each agent has a separate labeled Docker volume for its Chromium profile. The container has no host bind mounts, daemon socket or network interface beyond loopback. Its root filesystem is read-only, capabilities are dropped, and temporary storage is bounded. Chromium runs with its sandbox enabled and the launcher checks the renderer sandbox report before opening the private, token-protected loopback control relay. Browser requests go through the existing host bridge, which checks public DNS results, restricts requests to assigned sites and rejects unsupported submissions. The Docker daemon and host remain trusted. A compromised browser could affect its own volume and session. The explicit `ARCHIPELAGO_BROWSER_ISOLATION=local` mode is for fixture tests and runs under the host account without the container boundary. Docker mode fails closed if the dedicated profile, image or sandbox is unavailable.
 - A single fleet slot and up to three tabs limit resource usage. The runtime checks memory before launches and new tabs, releases idle capacity after 15 seconds and sets a ten-minute session watchdog. It does not promise uninterrupted operation on every site. Cross-origin resources, unrecognised forms and redirects may be blocked. Never retry an uncertain submission based only on a page change.
 
+## Standalone worker viewing
+
+Dashboard-managed jobs and standalone workers use the same browser runtime.
+When a worker owns the single fleet browser lock, it publishes a short-lived
+viewer address and random credential in the private `browser/active.lock`
+directory. The dashboard reads this locally and contacts the loopback listener.
+The worker checks the agent, Job and tab generation on each frame and control
+request. The dashboard's normal local-origin checks still apply. Opening a
+viewer never starts a browser or a Job.
+
+Takeover is exclusive. The dashboard renews the worker's control lease while
+the viewer is connected. If the dashboard closes or stops renewing, the
+worker revokes input and waits for explicit handback. After handback the
+agent must inspect the page before continuing. A restarted worker or a
+different Job receives a fresh viewer credential and generation. The viewer
+credential and browser profiles are excluded from fleet backups.
+
+If a standalone session shows **Browser unavailable**, check that the
+dashboard and worker use the same `ARCHIPELAGO_HOME`, that the worker is
+still running, and that local loopback connections are permitted. Check the
+worker's existing browser isolation and capacity status. The listener exists
+only while the browser is owned. Do not copy viewer credentials or remove a
+live browser lock. If the process crashed, use the existing recovery checks
+and reconcile any uncertain external action before retrying.
+
+The disposable `browser-process.test.ts` starts a separate worker fixture
+using the normal browser runtime and a separate dashboard server. It checks
+scoped frames, takeover, handback, sensitive-page suppression, lock turnover,
+and lease expiry after dashboard shutdown. Its site responses are fixtures.
+Run it serially with `pnpm exec vitest run src/__tests__/browser-process.test.ts --maxWorkers=1`
+under Node 22. It does not establish live site or target-device clearance.
+
 ## Implementation and verification map
 
 | Slices | Local behaviour and evidence | Remaining verification or limits |
 | --- | --- | --- |
 | 01–03 | Headless launch, persistent profiles, public navigation, limited search and form controls. See browser-public, browser-persistence, browser-network and browser-search tests. | Docker mode provides a container filesystem boundary. One real public demo read does not validate arbitrary sites. |
 | 04–06 | Fleet queue, scoped file operations and assignment checks. Browser runtime, priority and dispatch tests cover capacity, Team authority, child origin restrictions and replay. | File formats and supported controls are restricted. No broad third-party workflow certification. |
-| 07–09 | Conversation preview, expansion and links from Live, Chief and running Jobs. Chromium and WebKit clients viewed a real public demo. | Authenticated Grok reference was not independently available. |
+| 07–09 | Conversation preview, expansion and links from Live, Chief and running Jobs. Chromium and WebKit clients viewed a real public demo. Separate worker and dashboard processes are covered by browser-process.test.ts. | Authenticated Grok reference was not independently available. |
 | 10–12 | Exclusive takeover, handback, opt-in teaching, history and bounded captures. Agent screen tests cover revocation, saving, deletion and narrow layouts. | No continuous recording. Protected pages suppress viewing and input. |
 | 13–15 | Gateway adapter, persistent inbox claims, private credentials and Settings. Agent mail fixtures exercise routing, storage and confirmation. | Hosted setup tested with a simulated provider. A disposable macOS Keychain round trip passed. Cloudflare deployment and real mail delivery remain unverified. |
 | 16–18 | Free registration review, protected sign-in, permitted correspondence and alternative discovery. Browser and mail tests use controlled providers. | No unsolicited sending, automatic paid upgrade or challenge bypass. |
