@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { digest } from "./host-authority.js";
+import { acquireIdleBrowser, withIdleBrowser } from "./browser/capacity.js";
 import { agentVault } from "./integrations/agent-vault.js";
 
 const browser = "browser/records.db";
@@ -29,27 +30,33 @@ function inboxConnection(root: string): Connection | undefined {
 function vaultKey(root: string, config: Connection) {
   return config.scopedVault ? "gateway-token:" + digest(path.join(root, inbox) + "\0" + config.endpoint) : "gateway-token";
 }
+function inspectBrowserRecords(root: string) {
+  const dir = path.join(root, "browser");
+  if (fs.readdirSync(dir).some(name => !["records.db", "records.db-wal", "records.db-shm", "capacity.sqlite", "capacity.sqlite-journal"].includes(name)))
+    throw new Error("Browser is active or contains unsupported state.");
+  const file = regular(root, browser);
+  if (!file) throw new Error("Browser records are missing.");
+  try {
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      if ((db.pragma("quick_check", { simple: true }) as unknown) !== "ok" ||
+          ![4, 5].includes(Number(db.pragma("user_version", { simple: true }))) ||
+          db.prepare("SELECT 1 FROM grants WHERE state IN ('submitted','uncertain') LIMIT 1").get() ||
+          db.prepare("SELECT 1 FROM teaching WHERE state='recording' LIMIT 1").get() ||
+          db.prepare("SELECT 1 FROM browser_queue LIMIT 1").get()) throw new Error("Unreconciled browser activity.");
+    } finally { db.close(); }
+  } catch { throw new Error("Browser records require review before handover."); }
+}
 export function inspectPrivateState(root: string): { files: string[]; inboxIdentity: InboxIdentity | null } {
   const files: string[] = [];
   const dir = path.join(root, "browser");
   if (fs.existsSync(dir)) {
     const stat = fs.lstatSync(dir);
     if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error("Browser directory is not private.");
-    if (fs.readdirSync(dir).some(name => !["records.db", "records.db-wal", "records.db-shm"].includes(name)))
-      throw new Error("Browser is active or contains unsupported state.");
-    const file = regular(root, browser);
-    if (!file) throw new Error("Browser records are missing.");
-    try {
-      const db = new Database(file, { readonly: true, fileMustExist: true });
-      try {
-        if ((db.pragma("quick_check", { simple: true }) as unknown) !== "ok" ||
-            ![4, 5].includes(Number(db.pragma("user_version", { simple: true }))) ||
-            db.prepare("SELECT 1 FROM grants WHERE state IN ('submitted','uncertain') LIMIT 1").get() ||
-            db.prepare("SELECT 1 FROM teaching WHERE state='recording' LIMIT 1").get() ||
-            db.prepare("SELECT 1 FROM browser_queue LIMIT 1").get()) throw new Error("Unreconciled browser activity.");
-      } finally { db.close(); }
-    } catch { throw new Error("Browser records require review before handover."); }
-    files.push(browser);
+    withIdleBrowser(root, () => {
+      inspectBrowserRecords(root);
+      files.push(browser);
+    });
   }
   const file = regular(root, inbox);
   let inboxIdentity: InboxIdentity | null = null;
@@ -73,14 +80,18 @@ export function inspectPrivateState(root: string): { files: string[]; inboxIdent
   return { files, inboxIdentity };
 }
 export async function snapshotPrivateFile(root: string, name: string, destination: string) {
-  const file = regular(root, name);
-  if (!file) throw new Error("Private state disappeared.");
-  fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-  const db = new Database(file, { readonly: true, fileMustExist: true });
-  try { await db.backup(destination); } finally { db.close(); }
-  const copy = new Database(destination, { fileMustExist: true });
-  try { copy.pragma("journal_mode = DELETE"); if ((copy.pragma("quick_check", { simple: true }) as unknown) !== "ok") throw new Error("Invalid private snapshot."); }
-  finally { copy.close(); fs.chmodSync(destination, 0o600); }
+  const release = name === browser ? acquireIdleBrowser(root) : () => {};
+  try {
+    if (name === browser) inspectBrowserRecords(root);
+    const file = regular(root, name);
+    if (!file) throw new Error("Private state disappeared.");
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try { await db.backup(destination); } finally { db.close(); }
+    const copy = new Database(destination, { fileMustExist: true });
+    try { copy.pragma("journal_mode = DELETE"); if ((copy.pragma("quick_check", { simple: true }) as unknown) !== "ok") throw new Error("Invalid private snapshot."); }
+    finally { copy.close(); fs.chmodSync(destination, 0o600); }
+  } finally { release(); }
 }
 export function restorePrivateState(identity: unknown, root: string) {
   if (identity === null) return;

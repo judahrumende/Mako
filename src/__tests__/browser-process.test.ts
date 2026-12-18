@@ -103,6 +103,11 @@ it("shows and controls a separately running worker browser through the dashboard
     process.env.ARCHIPELAGO_HOME = home;
     await quiesceHost();
     await expect(exportHostBundle(path.join(auxiliary, "transfer.enc"))).rejects.toThrow(/browser/i);
+    const workerExited = once(worker, "exit");
+    worker.send("close");
+    await workerExited;
+    expect(inspectPrivateState(home).files).toContain("browser/records.db");
+    expect(() => readFileSync(path.join(home, "browser/capacity-owner.json"))).toThrow();
   } finally {
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null && child.connected) {
