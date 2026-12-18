@@ -1,6 +1,6 @@
 export type WorkforceAgent = {
   id: string;
-  state: "running" | "paused" | "queued" | "idle" | "unavailable";
+  state: "running" | "paused" | "queued" | "idle" | "unavailable" | "retired";
   fresh: boolean;
   blockers: readonly WorkforceBlocker[];
 };
@@ -31,6 +31,8 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
 }) {
   const identities = new Map(agents.map(agent => [agent.id, agent]));
   const observed = [...identities.values()];
+  const retired = observed.filter(agent => agent.state === "retired").length;
+  const current = observed.length - retired;
   const active = observed.filter(agent => agent.state === "running" && agent.fresh).length;
   const queued = observed.filter(agent => agent.state === "queued").length;
   const idle = observed.filter(agent => agent.state === "idle").length;
@@ -66,8 +68,8 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
     }
   }
   const shortfallReasons: string[] = [];
-  if (stage && stage.target > observed.length) {
-    const gap = stage.target - observed.length;
+  if (stage && stage.target > current) {
+    const gap = stage.target - current;
     shortfallReasons.push(`The day ${stage.day} target is short by ${gap.toLocaleString("en-AU")} stored identities; no per-identity recruitment blocker is recorded.`);
   } else if (!validStart) {
     shortfallReasons.push("The launch date is unavailable, so schedule shortfall cannot be assessed.");
@@ -101,10 +103,10 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
     stage: stage ? { ...stage, dueAt: dueAt(stage) } : null,
     nextStage: next ? { ...next, dueAt: dueAt(next) } : null,
     counts: {
-      stored: observed.length, active, idle, queued, suspended: suspendedAgents.length,
-      unavailable: unavailableAgents.length, retired: null,
+      stored: observed.length, current, active, idle, queued, suspended: suspendedAgents.length,
+      unavailable: unavailableAgents.length, retired,
     },
-    shortfall: stage ? Math.max(0, stage.target - observed.length) : null,
+    shortfall: stage ? Math.max(0, stage.target - current) : null,
     shortfallReasons,
     capacity: {
       observedActive: active,
@@ -112,8 +114,8 @@ export function workforceGrowth({ startedAt, checkedAt, agents }: {
       reason: "Stored identities do not establish safe live capacity.",
     },
     retirementHistory: {
-      tracked: false as const,
-      reason: "Retired workforce identities are not recorded.",
+      tracked: true as const,
+      reason: "Retired identities are retained in the Team history and excluded from current targets.",
     },
   };
 }

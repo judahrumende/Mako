@@ -357,6 +357,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents, payout, verifiedPayoutCents,
+      payoutState, payoutStartedAt: startedAt,
       outgoingPayoutCents, payoutFeeCents: payoutState.feeCents, payoutBlocked: protectedPayout && payoutBlocked,
       operatingReservedCents, operatingPaidCents, unusedSeedCents: unusedSeedCents,
       growthCommittedCents, reserveShortfallCents, operatingExpenseCents, workerPaidCents, workerReservedCents,
