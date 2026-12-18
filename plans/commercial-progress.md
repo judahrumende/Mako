@@ -21,6 +21,15 @@ currency separation. Run `pnpm exec vitest run src/__tests__/ambitious-revenue-g
 and `pnpm typecheck` under Node 22. No live buyer, payment, or spending
 activity was performed. Delivery capacity and demand remain unverified.
 
+The merged local checks passed 10 tests across the gap, eligible surplus,
+USD goals and refund suites. The workspace build passed after
+`npm ci --legacy-peer-deps --prefix design-reference/library/react/checkout`.
+Finance Goals rendered in Chromium and WebKit with explicit light and dark
+theme assertions at 390 px. The Chromium Cloud matrix passed 520 cases.
+WebKit completed 520 layout cases without overflow or sky failures and
+exited with 105 repeated CSP stylesheet console messages across routes,
+including fresh Home. Its clean-console check remains unresolved.
+
 ### #80 · Eligible surplus, local service verification
 
 The existing growth ledger and payout calendar remain the allocation authority.
