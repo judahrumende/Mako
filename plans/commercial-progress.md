@@ -265,7 +265,7 @@ Paths are relative to `src/` unless prefixed `../`. For each check name run `pnp
 | 15 Repeat business | 05, 08, 10, 12 | Waiting for demand. Fresh paid monitoring and feedback exist | Confirm repeat scope, cadence and permission | `sales-orders.ts`, `sales-store.ts`, `growth-pilots.ts` | `business-mcp-sales`, `growth-pilots`. Verify lapse, renewal, cancellation and fresh files. Portal optional. |
 | 13 Workers | 02B, 10, 12, 17A | Waiting for capacity evidence. Allocation and lineage exist | Approve only justified recruitment. Order-only credit settled | `worker-approval.ts`, `conversations/delegation-service.ts`, `agent/background-subagents.ts`, `dispatch-lock.ts` | `growth-worker-authority`, `automatic-delegation`, `background-subagents`. Prove bounded reassignment and no double credit. |
 | 22 Opportunities | 16, 02B, first-offer evidence | Waiting. Method catalog and growth gates exist | Select at most one justified experiment | `business-playbook-catalog.ts`, `business-playbook.ts`, `growth-policy.ts` | `business-playbook`, `growth-policy`. Compare alternatives using costs, access and actual demand. |
-| 23C Final assessment | 23A, 23B, 17A, 19, 02B, enabled options verified | Waiting. No live operating record established | Separate decisions on supervised selling, unattended work and expansion | This register, `../scripts/verify-cloud.mjs`, `../scripts/verify-dashboard-audit.mjs`, 23A rehearsal | Base, Gate, UI, affected suites, restore and isolation drills. Need real repeat sales, 7 reliable days and 30 profitable days. Review economics at 3 independent buyers and repeatability at 10. |
+| 23C Final assessment | 23A, 23B, 17A, 19, 02B, enabled options verified | Local assessment implemented; live evidence remains unavailable | Separate decisions on supervised selling, unattended work and expansion | This register, `../scripts/verify-cloud.mjs`, `../scripts/verify-dashboard-audit.mjs`, 23A rehearsal | Base, Gate, UI, affected suites, restore and isolation drills. Need real repeat sales, 7 reliable days and 30 profitable days. Review economics at 3 independent buyers and repeatability at 10. |
 
 ## Verification commands
 
@@ -648,3 +648,10 @@ Run `pnpm exec vitest run src/__tests__/fleet-scale-recovery.test.ts --maxWorker
 and `pnpm typecheck` under Node 22. The test logs measurements for each run.
 All funds, provider responses, identities and outage events are fixtures.
 No live inference, spending, customer contact or host activation occurred.
+
+
+### 23C · 2026-12-18
+
+- **Local assessment.** `src/commerce/commercial-assessment.ts` separates supervised selling, unattended operation and expansion. The workspace readiness service returns read-only findings. The assessment requires independent accepted sales, seven uninterrupted days, thirty days of reconciled positive Profit, three-buyer contribution and ten-buyer repeat-demand review.
+- **Verification.** `src/__tests__/commercial-assessment.test.ts` exercises successful and blocked service decisions using a disposable trusted evidence adapter. Fixtures, reversals, missing costs and Owner intervention cannot establish live success. Run `pnpm exec vitest run src/__tests__/commercial-assessment.test.ts` and `pnpm typecheck` under Node 22.
+- **Limits.** Existing finance records supply a count of recorded accepted orders but lack independently validated provenance and continuous day-level Profit and intervention evidence. The default adapter cannot certify live success. No production activation, contact, payment or deployment was performed. Collect independent evidence and connect a verified read-only adapter before reviewing live operating modes.

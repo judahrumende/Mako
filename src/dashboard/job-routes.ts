@@ -85,7 +85,11 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
     const chief = chiefConfiguration();
     const connections = connectionHealth();
     const capabilities = await commercialReadiness(chief, connections, mode);
-    return sendJson(response, 200, { mode, chief, connections, capabilities });
+    const { commercialAssessment } = await import("../commerce/commercial-assessment.js");
+    const supervisedReady = mode === "real" && [capabilities.research, capabilities.contact,
+      capabilities.invoice, capabilities.settlement, capabilities.delivery].every(stage => stage.state !== "blocked");
+    const assessment = commercialAssessment(supervisedReady);
+    return sendJson(response, 200, { mode, chief, connections, capabilities, assessment });
   }
   return false;
 }
