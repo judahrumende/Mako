@@ -19,10 +19,17 @@ let salesOffset = 0;
 // fragment before creating them so WebKit cannot scroll to it after a user
 // has already moved to another part of the page.
 const connectionFragment = ["#brave-connection", "#gmail-connection"].includes(location.hash) ? location.hash : "";
+let connectionNavigationInterrupted = false;
+let connectionLocation;
+const connectionScrollY = window.scrollY;
 if (connectionFragment) {
   const url = new URL(location.href);
   url.hash = "";
   history.replaceState(history.state, "", url);
+  connectionLocation = location.href;
+  for (const event of ["pointerdown", "keydown", "wheel", "touchstart", "popstate", "hashchange"]) {
+    window.addEventListener(event, () => { connectionNavigationInterrupted = true; }, { once: true, passive: true });
+  }
 }
 let gmailNotice = gmailReturnNotice();
 let sharedPanels;
@@ -390,7 +397,8 @@ addEventListener("pagehide", () => {
 });
 load().then(() => {
   $("sales-status").textContent = "";
-  if (connectionFragment) {
+  if (connectionFragment && !connectionNavigationInterrupted &&
+      location.href === connectionLocation && window.scrollY === connectionScrollY) {
     $(connectionFragment.slice(1))?.scrollIntoView({ block: "start", behavior: "instant" });
   }
 }).catch(error => {
