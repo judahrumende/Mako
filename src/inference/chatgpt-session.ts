@@ -7,6 +7,7 @@ import { InferenceStop, ProviderUnavailable } from "./client.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { privateRead, privateWrite } from "../private-storage.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
 import { accessRejected, connectionEvidence, type ConnectionStatus } from "../connection-evidence.js";
 export { privateRead, privateWrite } from "../private-storage.js";
 
@@ -188,6 +189,7 @@ export async function completeChatGptSignIn(query: URLSearchParams) {
     redirect_uri: attempt.redirectUri, code_verifier: attempt.verifier });
   if (typeof tokens.idToken !== "string") throw new Error("Missing ChatGPT identity.");
   const identity = await verifiedIdentity(tokens.idToken, clientId, attempt.nonce);
+  requireHostServiceIdentity("chatgpt", JSON.stringify([identity.subject, clientId]));
   const previous = session();
   if (previous && (previous.subject !== identity.subject || previous.clientId !== clientId)) {
     throw new Error("Reconnect the same ChatGPT account.");

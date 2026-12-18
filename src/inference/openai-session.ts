@@ -3,6 +3,7 @@ import { onlineFetch } from "../state/connectivity.js";
 import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { accessRejected, connectionEvidence } from "../connection-evidence.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
 
 export const OPENAI_MODEL = "gpt-6-luna";
 export { openAiLimits } from "./approved-model-spending.js";
@@ -59,6 +60,7 @@ export async function checkSavedOpenAiKey() {
 
 export async function saveOpenAiKey(candidate: string) {
   const key = candidate.trim();
+  requireHostServiceIdentity("openai", key);
   if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Enter a valid OpenAI API key.");
   const evidence = connectionEvidence("openai", key);
   let rejected = false;

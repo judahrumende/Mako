@@ -15,7 +15,10 @@ import { pendingOrdinaryMail } from "./state/ordinary-mail.js";
 import { readSales } from "./sales-store.js";
 import { connectionHealth } from "./dashboard/connection-health.js";
 import { pendingCheckouts } from "./dashboard/onlinepay.js";
-import { backupBusinessCosts, exportBusinessHostState, restoreBusinessHostState } from "./integrations/business-sales.js";
+import { backupBusinessCosts, exportBusinessHostState, restoreBusinessHostState, requireReconnectedBusinessReconciled } from "./integrations/business-sales.js";
+import { exportBusinessMcpHostIdentity, restoreBusinessMcpHostIdentity } from "./integrations/business-mcp.js";
+import { exportBraveHostSettings, restoreBraveHostSettings } from "./integrations/brave-search.js";
+import { exportHostServiceIdentities, restoreHostServiceIdentities, verifyHostServiceIdentities } from "./host-service-identities.js";
 import { privateRead } from "./private-storage.js";
 import { connectivityStatus } from "./state/connectivity.js";
 import { assertAuthority, authenticated, authority, boundDirectory, coordinator, digest, hostIdentity, hostMayDispatch, newHost, saveHost, secret, type HostIdentity } from "./host-authority.js";
@@ -223,7 +226,9 @@ export async function exportHostBundle(output: string) {
       .map(name => [name, fs.readFileSync(path.join(backup, name)).toString("base64")]);
     const services = [...new Set(Object.values(connectionHealth()).filter(c => c.state !== "unconfigured").map(c => c.id))];
     const directories = manifest.entries.filter(e => e.kind === "directory").map(e => e.path);
-    const payload = Buffer.from(JSON.stringify({ files, directories, evidence: evidence(backup), services, businessState: exportBusinessHostState(), performanceKey: privateRead("worker-performance.key") ?? null }));
+    const payload = Buffer.from(JSON.stringify({ files, directories, evidence: evidence(backup), services,
+      serviceIdentities: exportHostServiceIdentities(), businessIdentity: exportBusinessMcpHostIdentity(),
+      braveSettings: exportBraveHostSettings(), businessState: exportBusinessHostState(), performanceKey: privateRead("worker-performance.key") ?? null }));
     if (payload.length > limit) throw new Error("Transfer exceeds the local bundle size limit.");
     const bundle = encrypt(payload, host.transferKey);
     const ledger = coordinator(host.coordinator);
@@ -238,7 +243,7 @@ export async function exportHostBundle(output: string) {
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 }
 
-function verifyRestoredFiles(root: string) {
+function verifyRestoredFiles(root: string, salesDigest?: string) {
   const marker = fs.existsSync(path.join(root, "restore-rehearsal.json")) ? "restore-rehearsal.json" : "host-restore-manifest.json";
   const manifest = JSON.parse(fs.readFileSync(path.join(root, marker), "utf8")) as {
     entries: Array<{ path: string; kind: string; sha256?: string }>;
@@ -246,10 +251,42 @@ function verifyRestoredFiles(root: string) {
   for (const entry of manifest.entries) {
     const file = safeEntry(root, entry.path);
     const stat = fs.lstatSync(file);
-    if (entry.kind === "directory" ? !stat.isDirectory() : !stat.isFile() || digest(fs.readFileSync(file)) !== entry.sha256) {
+    const expected = entry.path === "sales.db" && salesDigest ? salesDigest : entry.sha256;
+    if (entry.kind === "directory" ? !stat.isDirectory() : !stat.isFile() || digest(fs.readFileSync(file)) !== expected) {
       throw new Error("Restored fleet changed after verification.");
     }
   }
+  if (salesDigest && digest(fs.readFileSync(path.join(root, "sales.db"))) !== salesDigest) {
+    throw new Error("Restored sales evidence changed after verification.");
+  }
+  if (!salesDigest && !manifest.entries.some(entry => entry.path === "sales.db") &&
+      fs.existsSync(path.join(root, "sales.db"))) throw new Error("Unexpected restored sales database.");
+}
+
+function reconnectSalesDigest(db: Database.Database, id: string) {
+  db.exec("CREATE TABLE IF NOT EXISTS reconnect_checkpoints(host TEXT PRIMARY KEY,salesDigest TEXT NOT NULL)");
+  return db.prepare<[string], string>("SELECT salesDigest FROM reconnect_checkpoints WHERE host=?").pluck().get(id);
+}
+// Business verification can record a paid search in sales.db. Check the
+// original snapshot before it runs and bind that one permitted mutation to
+// the coordinator, including when the provider fails after dispatch.
+export async function checkpointHostBusinessReconnect<T>(action: () => Promise<T>): Promise<T> {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    const current = authority(db);
+    if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
+        current.phase !== "active") throw new Error("This host does not own the verified restore.");
+    verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
+    try { return await action(); }
+    finally {
+      const file = path.join(fleetDirectory(), "sales.db");
+      if (fs.existsSync(file)) {
+        const hash = digest(fs.readFileSync(file));
+        verifyRestoredFiles(fleetDirectory(), hash);
+        db.prepare("INSERT OR REPLACE INTO reconnect_checkpoints VALUES (?,?)").run(host.id, hash);
+      }
+    }
+  } finally { db.close(); }
 }
 function safeEntry(root: string, name: string) {
   if (!name || path.isAbsolute(name) || name.split(/[\\/]/).some(part => !part || part === "." || part === "..")) {
@@ -271,6 +308,7 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
     }
     const payload = JSON.parse(decrypt(bundle, host.transferKey).toString()) as {
       files: Array<[string, string]>; directories: string[]; evidence: unknown; services: string[]; businessState: string | null; performanceKey: string | null;
+      serviceIdentities: unknown; businessIdentity: unknown; braveSettings: unknown;
     };
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-restore-"));
     try {
@@ -282,8 +320,23 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
         fs.writeFileSync(file, Buffer.from(contents, "base64"), { mode: 0o600, flag: "wx" });
       }
-      await execute(process.execPath, [backupScript, "restore-fleet", backup, path.resolve(destination)]);
+      // The authenticated, quiesced bundle is the current Sales evidence.
+      // The restore verifier requires an independent evidence file when the
+      // staging host has no current fleet.
+      const sales = path.join(backup, "sales.db");
+      const salesEvidence = path.join(temporary, "sales-evidence.db");
+      const evidenceArgs: string[] = [];
+      if (fs.existsSync(sales)) {
+        fs.copyFileSync(sales, salesEvidence, fs.constants.COPYFILE_EXCL);
+        fs.chmodSync(salesEvidence, 0o600);
+        evidenceArgs.push("--sales-evidence", salesEvidence, digest(fs.readFileSync(salesEvidence)));
+      }
+      await execute(process.execPath, [backupScript, "restore-fleet", backup, path.resolve(destination), ...evidenceArgs],
+        { env: { ...process.env, ARCHIPELAGO_HOME: path.join(temporary, "empty-staging") } });
       restoreBusinessHostState(payload.businessState, destination);
+      restoreHostServiceIdentities(payload.serviceIdentities, destination);
+      restoreBusinessMcpHostIdentity(payload.businessIdentity, destination);
+      restoreBraveHostSettings(payload.braveSettings, destination);
       if (payload.performanceKey !== null) {
         const key = Buffer.from(payload.performanceKey, "base64url");
         if (key.length !== 32 || key.toString("base64url") !== payload.performanceKey) throw new Error("Invalid performance evidence key.");
@@ -325,7 +378,9 @@ export function activateHost() {
       if (armed === current.epoch) return;
       if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
           !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
-      verifyRestoredFiles(fleetDirectory());
+      verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
+      verifyHostServiceIdentities();
+      requireReconnectedBusinessReconciled();
       const required = (host as HostIdentity & { requiredServices?: string[] }).requiredServices;
       if (!required) throw new Error("Transfer service requirements are missing.");
       const health = Object.values(connectionHealth());
@@ -336,6 +391,9 @@ export function activateHost() {
       if (fs.existsSync(marker)) fs.renameSync(marker, path.join(fleetDirectory(), "host-restore-manifest.json"));
       db.prepare("UPDATE hosts SET armedEpoch=? WHERE id=? AND verifiedDigest IS NOT NULL").run(current.epoch, host.id);
     }).exclusive();
+    for (const name of ["host-service-identities.json", "business-host-identity.json", "host-brave-settings.json"]) {
+      fs.rmSync(path.join(fleetDirectory(), name), { force: true });
+    }
   } finally { db.close(); }
 }
 

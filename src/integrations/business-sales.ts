@@ -14,6 +14,8 @@ import { businessEvidence, businessMcpCall, businessMcpConnected, connectBusines
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { fleetCopyMarker, requireExecutionHost } from "../state/fleet-state.js";
+import { reconnectAllowed } from "../host-authority.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
 
 const storage = "business-sales.json";
 const reservationLimit = 32;
@@ -201,7 +203,7 @@ function confirmCost(s: Settings, started: number, mills: number) {
 }
 
 function read(): Settings {
-  requireExecutionHost();
+  if (!reconnectAllowed()) requireExecutionHost();
   return parseSettings(privateRead(storage));
 }
 
@@ -447,7 +449,7 @@ function readBusinessCosts(directory: string, marker: string): ReturnType<typeof
 }
 
 export function businessSalesStatus(now = Date.now()) {
-  const copy = fleetCopyMarker();
+  const copy = reconnectAllowed() ? undefined : fleetCopyMarker();
   const s = copy ? parseSettings(undefined) : read();
   const { confirmedByMonth, inboxReview, ...evidence } = copy ? readBusinessCosts(fleetDirectory(), copy) : financialEvidence(s);
   const reportedCharges = reports().flatMap(({ account: _, creditMills, ...report }) => {
@@ -520,7 +522,8 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   function checkAuthority() {
     requireOnline();
     const cost = { usdNanos: mills * 1_000_000 };
-    if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
+    if (reconnectAllowed() && pending.kind === "search") requireMandate("research", "tavily", cost);
+    else if (pending.kind === "search") requireChiefDispatch("research", "tavily", cost);
     else requireChiefDispatch("agentMail", cost);
   }
   checkAuthority();
@@ -722,12 +725,32 @@ export async function connectBusinessSales(lease: SalesLease, key: string) {
   await connectBusinessMcp(key, expectedInbox ? {
     expectedInbox,
     beforeDispatch: (reference, started) => {
-      requireChiefDispatch("agentMail");
+      if (reconnectAllowed()) {
+        requireMandate("agentMail");
+        withUsdReservation(businessSalesStatus, check => check("mailbox-read"));
+      } else requireChiefDispatch("agentMail");
       reserveRead(lease, "AGENT_MAIL_LIST_POD_INBOXES", reference, started);
     },
     accountRead: billing => accountReadCharge(lease, billing),
   } : undefined);
   return businessSalesStatus();
+}
+
+// A fixed, owner-approved diagnostic uses the ordinary search reservation
+// and charge reconciliation. It cannot send mail or start business work.
+export async function reconnectBusinessSales(lease: SalesLease, key: string, approved: boolean) {
+  if (!reconnectAllowed() || !approved) throw new Error("Confirm the Business tools verification cost.");
+  requireHostServiceIdentity("business", key);
+  await connectBusinessSales(lease, key);
+  await searchBusiness(lease, "Public search connection check");
+  return businessSalesStatus();
+}
+
+export function requireReconnectedBusinessReconciled() {
+  const costs = financialEvidence(parseSettings(privateRead(storage)));
+  if (costs.pending || costs.unreportedReadCalls || costs.unreportedCalls || costs.unmatchedReservations.length) {
+    throw new Error("Reconcile Business tools charges before activation.");
+  }
 }
 
 function finishPaid(lease: SalesLease) {
@@ -1079,7 +1102,12 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing, re
 // provider connection. It never includes the Composio API key.
 export function exportBusinessHostState() {
   const raw = privateRead(storage);
-  if (raw !== undefined) parseSettings(raw);
+  if (raw !== undefined) {
+    const settings = parseSettings(raw);
+    if ((settings.enabled || settings.mailbox || settings.mailboxName) && !businessMcpConnected()) {
+      throw new Error("Reconnect the original Business tools before handover.");
+    }
+  }
   return raw ?? null;
 }
 export function restoreBusinessHostState(raw: string | null, directory: string) {
