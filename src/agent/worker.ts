@@ -20,7 +20,8 @@ import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
-import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../commerce/growth-service.js";
+import { growthWorkerActive } from "../commerce/growth-service.js";
+import { queuedGrowthReviewOutput } from "../commerce/growth-review.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
@@ -101,6 +102,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
       if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
+      const next = dispatch.kind === "queue" ? jobs.next(false) : undefined;
+      if (id === "chief-of-staff" && next?.id.startsWith("growth-review-") &&
+          (fleetPaused() || jobs.reviews().length)) return { state: "idle" as const };
       const now = Date.now();
       const supervised = dispatch.kind !== "queue";
       const claim = dispatch.kind === "queue"
@@ -142,9 +146,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       };
       try {
         active();
-        if (id === "chief-of-staff" && job.id.startsWith("sales-") && job.prompt === growthReviewPrompt &&
-            !job.effectStarted) {
-          jobs.complete(job, growthReviewOutput());
+        const growthReview = id === "chief-of-staff" && !job.effectStarted
+          ? queuedGrowthReviewOutput(job.id, job.prompt) : undefined;
+        if (growthReview !== undefined) {
+          jobs.complete(job, growthReview);
           return { state: "succeeded" as const, jobId: job.id };
         }
         const schedule = jobs.scheduleFor(job.id);
