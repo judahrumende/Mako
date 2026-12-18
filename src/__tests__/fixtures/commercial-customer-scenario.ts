@@ -90,6 +90,8 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).json();
     expect(offerDraft.body).toContain("249.00");
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
+    // A dispatched offer cannot be returned as a new draft on a repeated request.
+    expect((await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).status).toBe(400);
     await appendReply("<repeat-accept@example.net>", "We accept one prepaid December comparison for AUD 249.");
     const monitoring = { ...initialTerms, offer: "monitoring", period: "2026-12", replyId: "<repeat-accept@example.net>" };
     expect((await post(monitoring)).status).toBe(400);
