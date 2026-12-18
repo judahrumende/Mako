@@ -30,7 +30,7 @@ type Session = {
   control: BrowserView["control"]; status: BrowserView["status"]; sensitive: boolean;
   origins: Set<string>; active: () => void; transport: BrowserTransport; release: () => void;
   busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; teachingSince: number | null; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
-  protected: boolean; reloads: number; lastStep?: string; repeat: { key: string; count: number } | null; pointer: { x: number; y: number } | null;
+  protected: boolean; reloads: number; needsInspection: boolean; lastStep?: string; repeat: { key: string; count: number } | null; pointer: { x: number; y: number } | null;
 };
 let current: Session | undefined;
 const waiting = new Map<string, BrowserScope>();
@@ -273,7 +273,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     const releaseLock = release;
     const ownedProxy = proxy;
     const session: Session = { scope, context, page, generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
-      sensitive: true, origins, active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0 };
+      sensitive: true, origins, active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
     current = session;
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
@@ -332,8 +332,8 @@ export async function browserControl(scope: BrowserViewScope, action: BrowserCon
     if (action === "handback") {
       if (session.control !== "owner") throw new Error("Take control before handing it back.");
       session.sensitive = session.protected || await sensitivePage(session.page);
-      session.control = "agent"; session.status = "live";
-      record(session, "Owner handback", "Page reinspected");
+      session.control = "agent"; session.status = "live"; session.needsInspection = true;
+      record(session, "Owner handback", "Inspection required");
       idle(session);
     } else if (action === "teach-start") {
       if (session.control !== "owner" || session.teachingSince !== null) throw new Error("Take control before teaching.");
@@ -437,6 +437,8 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       }));
       if (pageHasSite(session.page) && !allowed.has(new URL(session.page.url()).origin)) throw new Error("Website is outside this assignment.");
       if (session.control !== "agent") return "Browser is waiting for explicit owner handback.";
+      if (session.needsInspection && raw.action !== "inspect") return "Inspect the page and reconcile the owner's changes before continuing.";
+      if (raw.action === "inspect") session.needsInspection = false;
       const key = JSON.stringify(raw);
       session.repeat = session.repeat?.key === key ? { key, count: session.repeat.count + 1 } : { key, count: 1 };
       if (session.repeat.count > 3) return "Repeated action stopped. Reinspect the page and choose a different step.";
