@@ -1,3 +1,4 @@
+import { activeAgentIds } from "./worker-retirement-state.js";
 import { spawn } from "node:child_process";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -253,7 +254,7 @@ export async function supervise(once: boolean): Promise<void> {
       let nextReportCheck = 0;
       let nextAlertCheck = 0;
       do {
-        const ids = agentIds();
+        const ids = activeAgentIds();
         const split = last === undefined ? 0 : ids.indexOf(last) + 1;
         const alerts = process.env.ARCHIPELAGO_ALERT_URL;
         const alertToken = process.env.ARCHIPELAGO_ALERT_TOKEN;

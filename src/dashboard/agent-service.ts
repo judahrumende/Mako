@@ -1,3 +1,4 @@
+import { activeAgentIds } from "../worker-retirement-state.js";
 import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
@@ -284,7 +285,7 @@ export async function getAgentRoster(requested: string) {
 }
 
 export async function getFleetOverview(): Promise<FleetOverview> {
-  const snapshots = await Promise.all(agentIds().map(summaryFor));
+  const snapshots = await Promise.all(activeAgentIds().map(summaryFor));
   const agents = snapshots.map(({ agent }) => agent);
   const totals = agents.reduce((value, agent) => ({
     count: value.count + 1,

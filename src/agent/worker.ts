@@ -1,3 +1,4 @@
+import { workerRetired } from "../worker-retirement-state.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
@@ -70,6 +71,7 @@ type WorkResult = {
 
 export async function work(id: string, unattended = false, dashboardRun?: DashboardRun): Promise<WorkResult> {
   requireExecutionHost();
+  if (workerRetired(id)) return { state: "idle", error: "Worker retired." };
   const dispatch: Dispatch = dashboardRun?.kind ? dashboardRun
     : dashboardRun ? { ...dashboardRun, kind: "dashboard" } : { kind: "queue" };
   const directory = agentDirectory(id);
@@ -139,9 +141,12 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           ? jobs.claimQueued(now, now + config.maxJobMs, ceiling)
           : jobs.claimDashboardJob(dispatch.requestId, dispatch.prompt, now, now + config.maxJobMs, dispatch.kind, { kind: "worker", fleetPaused: fleetPaused() });
       };
-      const claim = workerJobId && delegatedTask?.sender === "Chief of Staff" ? tryTeamClaim(() => {
-        const queued = jobs.get(workerJobId);
-        if (queued?.state === "queued" && !queued.attempts && !queued.effectStarted && !currentAssignment(workerJobId, true)) return;
+      const claim = !isChief(id, config) ? tryTeamClaim(() => {
+        if (workerRetired(id)) return;
+        if (workerJobId && delegatedTask?.sender === "Chief of Staff") {
+          const queued = jobs.get(workerJobId);
+          if (queued?.state === "queued" && !queued.attempts && !queued.effectStarted && !currentAssignment(workerJobId, true)) return;
+        }
         return claimJob();
       }) : claimJob();
       if (claim === "busy") return { state: "busy" };
@@ -165,7 +170,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       db.setAgentState("running");
       const active = () => {
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
-        if (abort.signal.aborted || jobs.pauseReason() || fleetPaused()) {
+        if (abort.signal.aborted || jobs.pauseReason() || fleetPaused() || workerRetired(id)) {
           throw new InferenceStop("limit", "Worker stopped or agent paused.");
         }
         try {

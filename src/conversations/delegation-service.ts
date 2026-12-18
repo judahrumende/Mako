@@ -1,3 +1,4 @@
+import { workerWorkStopped } from "../worker-retirement-state.js";
 import fs from "node:fs";
 import { captureQualitySource, qualityInstruction, storedQualitySource, verifyQuality } from "./delegation-quality.js";
 import path from "node:path";
@@ -95,6 +96,7 @@ function admitWorker(db: Database.Database, row: Delegation) {
       .run(reason, Date.now(), row.id);
     recordChiefActivity(db, row.originJobId, "error");
   }
+  if (workerWorkStopped(row.workerId)) return blocked("Worker is stopped for Retirement review.");
   if (!workerKnown(row.workerId) || !fs.existsSync(stateFile(agentDirectory(row.workerId)))) return blocked("Selected Worker is unavailable.");
   const existing = workerLink(row);
   if (existing) return confirmWorkerLink(db, row, existing);
@@ -140,6 +142,7 @@ type ChiefIntent =
 function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: ChiefIntent, beforeEffect: () => void) {
   const workerId = intent.kind === "revision" ? intent.parent.workerId : intent.workerId;
   requireManager(db, scope.agentId, scope.jobId, workerId);
+  if (workerWorkStopped(workerId)) throw new Error("Worker is stopped for Retirement review.");
   const id = intent.kind === "revision" ? stableDelegationId([intent.parent.id, "revision"])
     : stableDelegationId([...(scope.agentId === chief ? [] : [scope.agentId]), scope.jobId, intent.workerId, intent.task]);
   db.transaction(() => {
