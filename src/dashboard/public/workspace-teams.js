@@ -123,9 +123,9 @@ export function teamBrowser({ route, identityAvatar, agentLabel, refreshChildren
     const stage = workforce.stage
       ? `${workforce.stage.day === 0 ? "Launch day" : `Day ${workforce.stage.day}`} · target ${number(workforce.stage.target)}`
       : "Schedule unavailable";
-    const { active, idle, queued, suspended, unavailable, retired, stored } = workforce.counts;
+    const { active, idle, queued, suspended, unavailable, retired, stored, current } = workforce.counts;
     const counts = [
-      `Stored ${number(stored)}`, `Active ${number(active)}`, `Idle ${number(idle)}`, `Queued ${number(queued)}`,
+      `Current ${number(current)}`, `Stored ${number(stored)}`, `Active ${number(active)}`, `Idle ${number(idle)}`, `Queued ${number(queued)}`,
       `Suspended ${number(suspended)}`, `State unavailable ${number(unavailable)}`, `Retired ${number(retired)}`,
     ].join(" · ");
     const reasons = workforce.shortfallReasons.length
