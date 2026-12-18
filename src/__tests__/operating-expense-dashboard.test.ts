@@ -67,6 +67,8 @@ it("shows one durable funding gap on Home and records a decline without paying",
     await page.getByRole("heading", { name: "Operating funds and payouts" }).waitFor();
     await page.getByText("Expenses by service and agent").click();
     await page.getByText("declined", { exact: true }).waitFor();
+    expect(await page.getByText("Additional Owner share", { exact: true }).count()).toBe(1);
+    expect(await page.getByText(/No automatic vendor payment route/).count()).toBe(1);
     const denied = await fetch(`${origin}/api/operating-expenses`, { method: "POST",
       headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
       body: JSON.stringify({ action: "decide", id: "hosting", decision: "approved", confirm: true }) });
