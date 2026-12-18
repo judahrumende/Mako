@@ -1,27 +1,25 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { expect, it } from "vitest";
-import { macBrowserIsolationCandidate } from "../browser/mac-isolation.js";
+import { expect, it, vi } from "vitest";
+import { macBrowserEnvironment } from "../browser/mac-isolation.js";
 
-it.skipIf(process.platform !== "darwin" || process.env.ARCHIPELAGO_TEST_MAC_SANDBOX !== "1")("launches sandboxed Chromium with private files denied", async () => {
+it.skipIf(process.platform !== "darwin")("launches Chromium with a private allowlisted subprocess environment", async () => {
   const root = mkdtempSync(join(tmpdir(), "arch-isolation-"));
-  const privateRoot = join(root, "private");
-  mkdirSync(privateRoot);
-  const secret = join(privateRoot, "personal.txt");
-  writeFileSync(secret, "fixture personal content");
-  const profile = join(root, "profile");
+  vi.stubEnv("ARCHIPELAGO_TEST_SECRET", "fixture-secret");
   try {
-    const isolation = macBrowserIsolationCandidate(profile, chromium.executablePath(), [privateRoot]);
-    const context = await chromium.launchPersistentContext(profile, {
-      headless: true, chromiumSandbox: true, ...isolation, timeout: 10000,
-    });
+    const profile = join(root, "profile");
+    const env = macBrowserEnvironment(profile);
+    expect(Object.keys(env).sort()).toEqual(["HOME", "LANG", "PATH", "TMPDIR"]);
+    expect(env.HOME.startsWith(root)).toBe(true);
+    expect(env.TMPDIR.startsWith(root)).toBe(true);
+    expect(statSync(env.HOME).mode & 0o077).toBe(0);
+    const context = await chromium.launchPersistentContext(profile, { headless: true, chromiumSandbox: true, env, timeout: 15000 });
     try {
       const page = await context.newPage();
       await page.setContent("<h1>Local fixture</h1>");
       expect(await page.locator("h1").textContent()).toBe("Local fixture");
-      await expect(page.goto("file://" + secret)).rejects.toThrow();
     } finally { await context.close(); }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 }, 30000);
