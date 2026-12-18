@@ -193,6 +193,11 @@ export async function loadOnlinePay(root) {
         });
         details.append(adjust);
       }
+      const allocation = data.allocations.find(item => item.merchantReference === invoice.reference);
+      if (allocation) {
+        details.append(meta(`Merchant batch ${allocation.batchId ?? allocation.batchReference} · Bank statement ${allocation.statementId}`),
+          meta(`Gross ${aud(allocation.grossCents)} · Fee ${aud(allocation.feeCents)} · Net ${aud(allocation.netCents)}${allocation.reversed ? " · Bank credit reversed" : ""}`));
+      }
       for (const adjustment of data.adjustments.filter(item => item.reference === invoice.orderReference)) {
         details.append(el("p", "ws-meta", `${adjustment.batchReference ? "Settlement adjustment" : "Bank debit"} ${adjustment.statementId} · ${aud(adjustment.refundCents + adjustment.feeCents)}`));
       }
