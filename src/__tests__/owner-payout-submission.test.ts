@@ -6,7 +6,8 @@ import { withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { confirmOperatingMandate } from "../operating-mandate.js";
-import { operatingExpensePosition, prepareOwnerPayout, submitSimulatedOwnerPayout } from "../operating-expense-service.js";
+import { financePosition } from "../finance-position.js";
+import { operatingExpensePosition, prepareOwnerPayout, submitSimulatedOwnerPayout, reconcileOwnerPayout } from "../operating-expense-service.js";
 
 let home: string;
 afterEach(() => {
@@ -88,4 +89,73 @@ it("requires current authority and rechecks saved destination and verification f
   expect(() => submitSimulatedOwnerPayout("prepared", changed)).toThrow(/destination/);
   fs.rmSync(path.join(home, "operating-mandate.db"));
   expect(() => submitSimulatedOwnerPayout("prepared", changed)).toThrow(/mandate/);
+});
+
+it("matches independent credit to a submitted transfer and releases its hold once", () => {
+  const { bank } = setup();
+  const request = { id: "submitted", amountCents: 100_000, confirm: true };
+  prepareOwnerPayout(request, bank);
+  const statement = { statementId: "debit-1", transferId: request.id, destination: bank.verifiedDestination!,
+    currency: "AUD", kind: "debit", at: Date.now(), amountCents: request.amountCents };
+  const record = (row: typeof statement, source: "business" | "owner") =>
+    reconcileOwnerPayout({ verifiedOwnerDestination: () => bank.verifiedDestination,
+      businessStatement: () => source === "business" ? row : null,
+      ownerStatement: () => source === "owner" ? row : null }, source, row.statementId);
+  expect(() => record(statement, "business")).toThrow(/submitted/);
+  submitSimulatedOwnerPayout(request.id, bank);
+  expect(() => record({ ...statement, amountCents: 99_999 }, "business")).toThrow(/submitted/);
+  record(statement, "business");
+  expect(operatingExpensePosition()).toMatchObject({ verifiedPayoutCents: 0, pendingPayoutCents: 100_000 });
+  const credit = { ...statement, statementId: "credit-1", kind: "credit" };
+  record(credit, "owner");
+  record(credit, "owner");
+  expect(operatingExpensePosition()).toMatchObject({ verifiedPayoutCents: 100_000, pendingPayoutCents: 0 });
+  expect(() => prepareOwnerPayout({ ...request, id: "next" }, bank)).not.toThrow();
+});
+
+it("records verified transfer fees and returns once without treating them as Owner receipts", () => {
+  const { bank } = setup();
+  const id = "fee-transfer";
+  prepareOwnerPayout({ id, amountCents: 100_000, confirm: true }, bank);
+  submitSimulatedOwnerPayout(id, bank);
+  const base = { transferId: id, destination: bank.verifiedDestination!, currency: "AUD", at: Date.now() };
+  const record = (kind: string, statementId: string, amountCents: number, source: "business" | "owner") => {
+    const row = { ...base, kind, statementId, amountCents };
+    return reconcileOwnerPayout({ verifiedOwnerDestination: () => base.destination,
+      businessStatement: () => source === "business" ? row : null,
+      ownerStatement: () => source === "owner" ? row : null }, source, statementId);
+  };
+  record("debit", "debit", 100_000, "business");
+  record("credit", "credit", 100_000, "owner");
+  const beforeFee = financePosition();
+  record("fee", "fee", 250, "business");
+  record("fee", "fee", 250, "business");
+  const afterFee = financePosition();
+  expect(beforeFee.status).toBe("ready");
+  expect(afterFee.status).toBe("ready");
+  if (beforeFee.status === "ready" && afterFee.status === "ready") {
+    expect(afterFee.cashCents).toBe(beforeFee.cashCents - 250);
+    expect(afterFee.expensesCents).toBe(beforeFee.expensesCents + 250);
+  }
+  expect(operatingExpensePosition()).toMatchObject({ verifiedPayoutCents: 100_000, payoutFeeCents: 250 });
+  record("return", "return", 30_000, "owner");
+  record("return", "return", 30_000, "owner");
+  expect(operatingExpensePosition()).toMatchObject({ verifiedPayoutCents: 70_000, restorationCents: 30_000, payoutFeeCents: 250 });
+  expect(operatingExpensePosition()?.simulatedPayouts).toMatchObject([{ id, status: "partially returned" }]);
+  expect(() => record("fee", "unmatched", 100, "owner")).toThrow();
+});
+
+it("prevents case variants from creating ambiguous transfer identities", () => {
+  const { bank } = setup();
+  prepareOwnerPayout({ id: "Transfer-A", amountCents: 100_000, confirm: true }, bank);
+  expect(() => prepareOwnerPayout({ id: "transfer-a", amountCents: 100_000, confirm: true }, bank)).toThrow(/identity/);
+});
+
+it("does not prepare a new transfer using an already evidenced identity", () => {
+  const { bank } = setup();
+  const row = { statementId: "prior-debit", transferId: "already-used", destination: bank.verifiedDestination!,
+    currency: "AUD", kind: "debit", at: Date.now(), amountCents: 100_000 };
+  reconcileOwnerPayout({ verifiedOwnerDestination: () => row.destination, businessStatement: () => row,
+    ownerStatement: () => null }, "business", row.statementId);
+  expect(() => prepareOwnerPayout({ id: row.transferId, amountCents: 100_000, confirm: true }, bank)).toThrow(/identity/);
 });

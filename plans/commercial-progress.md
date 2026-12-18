@@ -301,3 +301,22 @@ and `pnpm typecheck` under Node 22. No live provider adapter, refund dispatch,
 bank transfer or customer communication was exercised. A production adapter
 must independently verify policy, provider authority and authenticated return
 or resolution evidence before these service operations can be used.
+
+### #108 · Independent Owner receipt reconciliation · 2026-12-18
+
+The local service links statement debits to matching simulated submissions,
+rejects reused or ambiguous transfer identities, and reconciles independently
+matched destination credits, partial returns, recoveries and fees once.
+A debit alone remains pending. Returns restore the shortfall and block growth;
+verified fees reduce cash and earnings. The service exposes a traceable history
+with hashed statement and transfer identities.
+
+Node 22: the payout submission and calendar, eligible surplus, operating
+expenses, finance position, manual finance and strict revenue suites passed
+(83 tests before the final identity regression). The final payout submission
+suite passed 8 tests, and typecheck and git diff --check passed. Run
+`pnpm exec vitest run src/__tests__/{owner-payout-submission,owner-payout-calendar,eligible-surplus,operating-expenses,finance-position,manual-finance,strict-revenue}.test.ts --maxWorkers=1 --minWorkers=1`.
+
+These checks use disposable fixtures. An authenticated independent statement
+adapter and live bank authority remain unverified. No live transfer or account
+access occurred.
