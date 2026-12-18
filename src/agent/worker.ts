@@ -29,6 +29,7 @@ import { growthReviewOutput, growthReviewPrompt, growthWorkerActive } from "../c
 import { ObjectivePaused, requireObjectiveReview } from "../commerce/objectives.js";
 import { JobActivity } from "../state/chief-activity.js";
 import { fileWorkScope } from "../state/conversation-files.js";
+import { closeBrowserForJob } from "../browser/agent-browser.js";
 import { runConversationTools } from "./conversation-tools.js";
 import { delegatedExecutionBlock, delegatedPaymentBlock } from "../conversations/delegation-service.js";
 import { delegatedWorkerTask } from "../conversations/delegation-records.js";
@@ -264,6 +265,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           db, inference, prompt, workspace, skillTask,
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
+          browserScope: { agentId: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
           active, beforeEffect, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
@@ -303,6 +305,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         return { state, jobId: job.id, error: description };
       } finally {
+        await closeBrowserForJob({ agentId: id, jobId: job.id });
         clearInterval(heartbeat);
         activity?.finish(() => Boolean(jobs.get(job.id)?.output));
         db.setAgentState("sleeping");

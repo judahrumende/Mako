@@ -122,6 +122,18 @@ export function openWorkspace(directory: string, maxReadBytes = MAX_BYTES) {
       fs.mkdirSync(target, { mode: 0o700 });
       return "Directory created.";
     },
+    writeBytes(name: string, content: Buffer, beforeChange: () => void): string {
+      if (content.length > 1024 * 1024) throw new Error("Workspace file exceeds the write limit.");
+      const target = locate(name, true);
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Choose a file path.");
+      const temporary = path.join(path.dirname(target), `.write-${randomUUID()}`);
+      beforeChange();
+      try {
+        fs.writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
+        fs.renameSync(temporary, target);
+      } finally { fs.rmSync(temporary, { force: true }); }
+      return `Saved ${name}`;
+    },
     write(name: string, content: string, beforeChange: () => void): string {
       if (Buffer.byteLength(content) > MAX_BYTES) throw new Error("Workspace file exceeds the write limit.");
       const target = locate(name, true);

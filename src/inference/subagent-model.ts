@@ -3,6 +3,7 @@ import type { SubagentRunner } from "../state/subagents.js";
 import type { BoundedModelOption, InferenceStop, ProviderClient, SubagentCapability } from "./client.js";
 
 export type SubagentTaskAccess = {
+  browserAccess?: "none" | "scoped";
   fileAccess: "none" | "read" | "write";
   researchAccess: "none" | "public";
   mailAccess: "none" | "draft" | "send";

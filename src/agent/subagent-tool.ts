@@ -24,7 +24,7 @@ type Options = ConversationExecutionContext & {
 const definition: InferenceToolDefinition = {
   type: "function", function: {
     name: "spawn_subagent",
-    description: `Run a temporary helper inside this authorized conversation job. For independent ordinary business tasks, issue up to ${maxParallelSubagents} consecutive spawn_subagent calls in one turn to run simultaneously. Default: wait for the actual result. Use background=true to receive only an accepted subagentId immediately and do other authorized work while helpers run. Collect every accepted background result with collect_subagent before finishing. Give each helper separate output paths and only its own task context. Request public research or ordinary Gmail only when needed for this task and already authorized for the parent. For mailAccess=send the assigned task must explicitly authorize an ordinary send to its specific recipient or thread; the durable owner task must also authorize it. Otherwise select draft or none. Omitted researchAccess and mailAccess grant no access. Results are recorded independently as each finishes. Each selects an authorized bounded paid model and shares the parent's limits. No nested helpers, peer context, arbitrary network access or commands, purchases, delegation, offensive security work or other actions.`,
+    description: `Run a temporary helper inside this authorized conversation job. For independent ordinary business tasks, issue up to ${maxParallelSubagents} consecutive spawn_subagent calls in one turn to run simultaneously. Default: wait for the actual result. Use background=true to receive only an accepted subagentId immediately and do other authorized work while helpers run. Collect every accepted background result with collect_subagent before finishing. Give each helper separate output paths and only its own task context. Request public research or ordinary Gmail only when needed for this task and already authorized for the parent. For mailAccess=send the assigned task must explicitly authorize an ordinary send to its specific recipient or thread; the durable owner task must also authorize it. Otherwise select draft or none. Set browserAccess=scoped only for a public website URL explicitly present in the parent task and helper assignment. Browser helpers may inspect and interact with ordinary controls. Omitted researchAccess, mailAccess and browserAccess grant no access. Results are recorded independently as each finishes. Each selects an authorized bounded paid model and shares the parent's limits. No nested helpers, peer context, arbitrary network access or commands, purchases, delegation, offensive security work or other actions.`,
     parameters: {
       type: "object", additionalProperties: false, required: ["title", "task", "fileAccess"],
       properties: {
@@ -33,6 +33,7 @@ const definition: InferenceToolDefinition = {
         context: { type: "string", maxLength: 6000 },
         fileAccess: { type: "string", enum: ["none", "read", "write"] },
         researchAccess: { type: "string", enum: ["none", "public"] },
+        browserAccess: { type: "string", enum: ["none", "scoped"] },
         mailAccess: { type: "string", enum: ["none", "draft", "send"] },
         background: { type: "boolean" },
       },
@@ -52,9 +53,10 @@ function parseTask(raw: string): { title: string; task: string; access: Subagent
         ("researchAccess" in value && value.researchAccess !== "none" && value.researchAccess !== "public") ||
         ("mailAccess" in value && value.mailAccess !== "none" && value.mailAccess !== "draft" && value.mailAccess !== "send") ||
         ("background" in value && typeof value.background !== "boolean") ||
-        Object.keys(value).some(key => !["title", "task", "context", "fileAccess", "researchAccess", "mailAccess", "background"].includes(key))) return null;
+        Object.keys(value).some(key => !["title", "task", "context", "fileAccess", "researchAccess", "mailAccess", "browserAccess", "background"].includes(key))) return null;
     return { title: value.title, task: value.task, access: {
       fileAccess: value.fileAccess,
+      browserAccess: "browserAccess" in value && value.browserAccess === "scoped" ? "scoped" : "none",
       researchAccess: "researchAccess" in value && value.researchAccess === "public" ? "public" : "none",
       mailAccess: "mailAccess" in value && (value.mailAccess === "draft" || value.mailAccess === "send") ? value.mailAccess : "none",
     },
@@ -65,6 +67,7 @@ function parseTask(raw: string): { title: string; task: string; access: Subagent
 
 function externalTools(registry: Options["registry"], access: SubagentTaskAccess) {
   const names = [
+    ...(access.browserAccess === "scoped" ? ["agent_browser"] : []),
     ...(access.researchAccess === "public" ? ["web_search", "web_read", "cite_source"] : []),
     ...(access.mailAccess !== "none" ? ["gmail_search", "gmail_read_thread", "gmail_prepare_draft"] : []),
     ...(access.mailAccess === "send" ? ["gmail_send"] : []),

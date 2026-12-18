@@ -1,3 +1,8 @@
+import { operatingExpenseTools } from "./operating-expense-tools.js";
+import { alternativeDiscoveryTools } from "./alternative-discovery.js";
+import { agentMailTools } from "./agent-mail-tools.js";
+import { ownerTaskEvidence } from "../conversations/delegation-records.js";
+import { conversationBrowserTool } from "../browser/browser-tools.js";
 import { buildContextMessages } from "./context.js";
 import { conversationFileExecutor, fileToolDefinitions } from "./conversation-files.js";
 import { conversationMailExecutor, mailToolDefinitions } from "./conversation-mail-tools.js";
@@ -67,6 +72,12 @@ function prepareConversation(options: ConversationExecutionContext, separatePare
   const mailConfigured = sharedMailConnection().configured;
   const researchConnected = () => researchAllowance().enabled && braveSearchStatus().configured;
   const registry = new Map<string, ConversationTool>();
+  const mailAuthority = ownerTaskEvidence(options.db, scope);
+  if (mailAuthority?.tasks.every(task => /\b(?:inbox|register|registration|sign[ -]?up|create (?:an? )?account|email|mail|send|reply)\b/i.test(task))) {
+    for (const [name, tool] of agentMailTools(scope, () => { active(); options.beforeEffect(); }, options.db)) registry.set(name, tool);
+  }
+  const browser = conversationBrowserTool(options);
+  if (browser) registry.set(browser.definition.function.name, browser);
   for (const definition of fileToolDefinitions) {
     const name = definition.function.name;
     registry.set(name, { definition, advertised: true, run: raw => files(name, raw) });
@@ -86,6 +97,10 @@ function prepareConversation(options: ConversationExecutionContext, separatePare
     inheritable: researchConnected,
     run: (raw, child) => searchBraveForResearch(scope, publicQuery(raw), () => { active(); options.beforeEffect(); }, child?.subagentId),
   });
+  for (const tool of operatingExpenseTools(options)) registry.set(tool.definition.function.name, tool);
+  for (const tool of alternativeDiscoveryTools(scope, () => { active(); options.beforeEffect(); })) {
+    registry.set(tool.definition.function.name, tool);
+  }
   const delegation = delegationTools(options.db, scope, () => { active(); options.beforeEffect(); });
   for (const [name, tool] of delegation) registry.set(name, tool);
   const delegatedFiles = delegatedFileTools(options.db, scope);

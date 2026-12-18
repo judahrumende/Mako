@@ -1,3 +1,5 @@
+import { browserDefinition } from "../browser/browser-tools.js";
+import { performBrowserAction } from "../browser/agent-browser.js";
 import { randomUUID } from "node:crypto";
 import { draftMessages } from "./draft-context.js";
 import { buildContextMessages, formatMemoryBlock, truncateToolResult } from "./context.js";
@@ -35,6 +37,7 @@ interface RunOptions {
   role?: { fleet: string; assignment: Role };
   catalogReport?: boolean;
   purchaseContext?: { agent: string; jobId: string };
+  browserScope?: { agentId: string; jobId: string };
   saveProgress: (progress: Progress) => void;
   activity?: (kind: ActivityKind) => void;
 }
@@ -226,6 +229,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
       run: args => skills.view(text(args, "name", 64), text(args, "file", 125)),
     });
   }
+  const browserEnabled = !focusedCatalog && options.browserScope && /https?:\/\//i.test(options.prompt);
   const definitions: InferenceToolDefinition[] = [...tools].map(([name, tool]) => ({
     type: "function",
     function: {
@@ -236,6 +240,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
       },
     },
   }));
+  if (browserEnabled) definitions.push(browserDefinition);
   const messages = options.checkpoint?.messages ?? initialMessages();
   function initialMessages() {
     const goals = (focusedCatalog ? [] : getActiveGoals(db.raw).slice(0, 20)).map(goal => ({
@@ -284,10 +289,16 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
       const result: ToolCallResult = { id, name: call.name, arguments: {}, result: "", durationMs: 0 };
       try {
         const tool = tools.get(call.name);
-        if (!tool) throw new Error("This tool is unavailable.");
         result.arguments = argumentsFor(call.arguments);
-        options.activity?.(toolActivity(call.name));
-        result.result = truncateToolResult(tool.run(result.arguments), call.name === "skill_view" ? 30_000 : toolResultLimit);
+        if (call.name === "agent_browser" && browserEnabled && options.browserScope) {
+          result.result = truncateToolResult(await performBrowserAction(options.browserScope, options.prompt, active,
+            result.arguments as Parameters<typeof performBrowserAction>[3],
+            { db: db.raw, conversationId: "", workspace: options.workspace, readOnlyFiles: [], writtenFiles, beforeEffect }), 5000);
+        } else {
+          if (!tool) throw new Error("This tool is unavailable.");
+          options.activity?.(toolActivity(call.name));
+          result.result = truncateToolResult(tool.run(result.arguments), call.name === "skill_view" ? 30_000 : toolResultLimit);
+        }
       } catch {
         result.error = "Tool call failed. Check the arguments and workspace path.";
       }
