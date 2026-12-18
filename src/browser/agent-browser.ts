@@ -6,12 +6,13 @@ import os from "node:os";
 import { randomInt, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { requireMandate } from "../operating-mandate.js";
-import { beginAgentRegistration, fillAgentCredential, useAgentConfirmation } from "../agent/agent-credentials.js";
+import { beginAgentRegistration, fillAgentCredential, useAgentConfirmation, useVerifiedAgentAccount } from "../agent/agent-credentials.js";
 import { openWorkspace } from "../agent/workspace.js";
 import { createHash } from "node:crypto";
 import { beginFileOperation, finishFileOperation, currentFileWrite } from "../state/conversation-files.js";
 import type Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
+import { macBrowserEnvironment } from "./mac-isolation.js";
 import { publicBrowserUrl, publicTransport, type BrowserTransport } from "./network.js";
 import { openBrowserRecords, requestBrowserRegistration, browserRegistrationRequests, type BrowserScope, type BrowserGrant } from "./records.js";
 import { savedBrowserGuide } from "./screen-history.js";
@@ -28,7 +29,9 @@ export type BrowserInput = { type: "click"; x: number; y: number } | { type: "sc
   { type: "key"; key: string } | { type: "text"; text: string };
 type Session = {
   scope: BrowserScope; context: BrowserContext; page: Page; generation: number;
-  tabs: { id: string; page: Page }[]; tabLimit: number; watchTab?: (page: Page) => void;
+  tabs: { id: string; page: Page }[]; tabLimit: number;
+  requestOrigins: Set<string>; safeGetUrl: string | null; loginGate: { url: string; digest: string; used: boolean } | null;
+  signedInOrigin: string | null; readableSignedInPage: boolean; redactions: string[]; watchTab?: (page: Page) => void;
   control: BrowserView["control"]; status: BrowserView["status"]; sensitive: boolean;
   origins: Set<string>; active: () => void; transport: BrowserTransport; release: () => void;
   busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; teachingSince: number | null; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
@@ -171,6 +174,12 @@ async function routeRequest(session: Session, route: Route) {
     if (request.frame().page() !== session.page) throw new Error("Inactive tab.");
     const method = request.method().toUpperCase();
     const navigation = request.isNavigationRequest();
+    if (!session.requestOrigins.has(url.origin)) throw new Error("Outside the current assignment.");
+    if (url.search && url.href !== session.safeGetUrl) {
+      const staticAsset = !navigation && /\.(?:css|js|png|jpe?g|svg|woff2?)$/i.test(url.pathname) &&
+        [...url.searchParams.keys()].every(key => ["v", "ver", "version", "cache"].includes(key));
+      if (!staticAsset) throw new Error("Query navigation requires a read-only search.");
+    }
     if (/(?:^|\/)(?:pay|payment|checkout|purchase|billing|transfer|send|mail|orders?|subscribe|delete|unsubscribe)(?:\/|$)/i.test(url.pathname)) {
       throw new Error("This action requires its existing approval workflow.");
     }
@@ -180,15 +189,23 @@ async function routeRequest(session: Session, route: Route) {
     }
     session.active();
     if (!["GET", "HEAD"].includes(method)) {
-      if (!session.grant || method !== "POST") throw new Error("Submission requires owner approval.");
-      if (!session.beforeEffect) throw new Error("Submission requires an active job.");
-      session.beforeEffect();
-      const db = openBrowserRecords();
-      try {
-        const claimed = db.prepare(`UPDATE grants SET state='submitted' WHERE id=? AND agentId=? AND jobId=?
-          AND url=? AND method=? AND state='approved'`).run(session.grant, session.scope.agentId, session.scope.jobId, url.href, method);
-        if (claimed.changes !== 1) throw new Error("Submission is unapproved or already attempted.");
-      } finally { db.close(); }
+      if (method !== "POST" || !session.beforeEffect) throw new Error("Submission requires an active approval.");
+      const login = session.loginGate;
+      if (login && !login.used && login.url === url.href &&
+          /^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers()["content-type"] ?? "") &&
+          createHash("sha256").update(request.postDataBuffer() ?? Buffer.alloc(0)).digest("hex") === login.digest) {
+        login.used = true;
+        session.beforeEffect();
+      } else {
+        if (!session.grant) throw new Error("Submission requires owner approval.");
+        session.beforeEffect();
+        const db = openBrowserRecords();
+        try {
+          const claimed = db.prepare(`UPDATE grants SET state='submitted' WHERE id=? AND agentId=? AND jobId=?
+            AND url=? AND method=? AND state='approved'`).run(session.grant, session.scope.agentId, session.scope.jobId, url.href, method);
+          if (claimed.changes !== 1) throw new Error("Submission is unapproved or already attempted.");
+        } finally { db.close(); }
+      }
     }
     const response = await session.transport({ url: url.href, method, headers: await request.allHeaders(),
       ...(request.postDataBuffer() ? { body: request.postDataBuffer()! } : {}) });
@@ -215,7 +232,7 @@ function idle(session: Session) {
 
 // The caller supplies the current job's trusted task and the existing execution guard.
 export async function browserForJob(scope: BrowserScope, task: string, active: () => void,
-  transport: BrowserTransport = publicTransport, options: { tabLimit?: 1 | 2 | 3 } = {}): Promise<Session> {
+  transport: BrowserTransport = publicTransport, options: { tabLimit?: 1 | 2 | 3; requestTask?: string } = {}): Promise<Session> {
   active();
   if (current && current.scope.agentId === scope.agentId && current.scope.jobId === scope.jobId) {
     if (current.timer) clearTimeout(current.timer);
@@ -226,6 +243,15 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     try { origins.add(publicBrowserUrl(match[0].replace(/[),.;]+$/, "")).origin); } catch {}
   }
   if (!origins.size) throw new Error("The task needs an explicit public website URL.");
+  const requestOrigins = options.requestTask === undefined ? origins : new Set(
+    (options.requestTask.match(/https?:\/\/[^\s<>"']+/g) ?? []).flatMap(value => {
+      try {
+        const origin = publicBrowserUrl(value.replace(/[),.;]+$/, "")).origin;
+        return origins.has(origin) ? [origin] : [];
+      } catch { return []; }
+    })
+  );
+  if (!requestOrigins.size) throw new Error("The assignment has no approved website.");
   const profile = path.join(agentDirectory(scope.agentId), "browser-profile");
   // The queue is durable and shared by server processes. The oldest eligible
   // request gets the single fleet slot; the execution guard bounds the wait.
@@ -269,7 +295,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     if (!fs.lstatSync(path.dirname(profile)).isDirectory() || !fs.lstatSync(profile).isDirectory()) throw new Error("Invalid browser profile.");
     proxy = await denyProxy();
     const context = await chromium.launchPersistentContext(profile, {
-      headless: true, chromiumSandbox: true, acceptDownloads: false, serviceWorkers: "block",
+      env: macBrowserEnvironment(profile), headless: true, chromiumSandbox: true, acceptDownloads: false, serviceWorkers: "block",
       proxy: { server: proxy.address, bypass: "<-loopback>" },
       viewport: { width: 960, height: 720 },
       args: ["--disable-background-networking", "--disable-component-update", "--disable-sync",
@@ -282,7 +308,8 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     const releaseLock = release;
     const ownedProxy = proxy;
     const session: Session = { scope, context, page, tabs: [{ id: randomUUID(), page }], tabLimit: Math.max(1, Math.min(3, options.tabLimit ?? 3)), generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
-      sensitive: true, origins, active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
+      sensitive: true, origins, requestOrigins, safeGetUrl: null, loginGate: null,
+      signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
     current = session;
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
@@ -292,7 +319,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
       tab.on("framenavigated", frame => {
         if (tab === session.page && frame === tab.mainFrame()) {
           session.generation = randomInt(1, 2 ** 48); session.sensitive = true;
-          session.pointer = null; session.lastStep = undefined;
+          session.pointer = null; session.lastStep = undefined; session.readableSignedInPage = false;
         }
       });
       tab.on("crash", () => {
@@ -313,7 +340,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
       ).get(scope.agentId, scope.jobId);
       const outstanding = db.prepare("SELECT 1 FROM grants WHERE agentId=? AND jobId=? AND state IN ('submitted','uncertain') LIMIT 1")
         .get(scope.agentId, scope.jobId);
-      if (checkpoint?.url && !outstanding && origins.has(publicBrowserUrl(checkpoint.url).origin)) {
+      if (checkpoint?.url && !outstanding && requestOrigins.has(publicBrowserUrl(checkpoint.url).origin)) {
         await page.goto(checkpoint.url, { waitUntil: "domcontentloaded", timeout: 15000 });
         session.sensitive = await sensitivePage(page);
       }
@@ -417,8 +444,21 @@ export async function browserInput(scope: BrowserViewScope, input: BrowserInput)
   });
 }
 
-type BrowserAction = { action: "navigate" | "inspect" | "click" | "fill" | "scroll" | "submit" | "verify" | "upload" | "download" | "credential" | "confirm" | "request-registration" | "registration-status" | "reload" | "dismiss-overlay" | "tab-new" | "tab-switch" | "tab-close"; url?: string;
+type BrowserAction = { action: "navigate" | "inspect" | "click" | "fill" | "scroll" | "submit" | "verify" | "upload" | "download" | "credential" | "confirm" | "request-registration" | "registration-status" | "reload" | "dismiss-overlay" | "tab-new" | "tab-switch" | "tab-close" | "search" | "sign-in"; url?: string;
   index?: number; text?: string; grantId?: string; path?: string; field?: "email" | "password" };
+
+const browserActions = new Set(["navigate","inspect","click","fill","scroll","submit","verify","upload","download",
+  "credential","confirm","request-registration","registration-status","reload","dismiss-overlay","tab-new","tab-switch","tab-close","search","sign-in"]);
+
+export function isBrowserAction(value: unknown): value is BrowserAction {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const action = value as Record<string, unknown>;
+  return typeof action.action === "string" && browserActions.has(action.action) &&
+    Object.keys(action).every(key => ["action","url","index","text","grantId","path","field"].includes(key)) &&
+    (action.index === undefined || Number.isInteger(action.index)) &&
+    ["url","text","grantId","path"].every(key => action[key] === undefined || typeof action[key] === "string" && action[key].length <= 2000) &&
+    (action.field === undefined || action.field === "email" || action.field === "password");
+}
 
 const safeLabels = new Set(["close", "dismiss", "cancel", "next", "back", "continue", "search", "register", "sign up", "submit", "save", "open"]);
 function safeControlLabel(role: string, label: string): string {
@@ -444,7 +484,8 @@ async function controls(page: Page) {
 export async function performBrowserAction(scope: BrowserScope, task: string, active: () => void, raw: BrowserAction,
   files?: { db: Database.Database; conversationId?: string; workspace: string; readOnlyFiles: readonly string[]; writtenFiles?: Set<string>; beforeEffect?: () => void },
   parentTask?: string): Promise<string> {
-  const session = await browserForJob(scope, parentTask ?? task, active);
+  if (!isBrowserAction(raw)) return "Unsupported browser action.";
+  const session = await browserForJob(scope, parentTask ?? task, active, publicTransport, { requestTask: task });
   while (current === session && session.control !== "agent") {
     active();
     await new Promise(resolve => setTimeout(resolve, 250));
@@ -456,6 +497,7 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
       const allowed = new Set((task.match(/https?:\/\/[^\s<>"']+/g) ?? []).flatMap(value => {
         try { return [publicBrowserUrl(value.replace(/[),.;]+$/, "")).origin]; } catch { return []; }
       }));
+      session.requestOrigins = allowed;
       if (pageHasSite(session.page) && !allowed.has(new URL(session.page.url()).origin)) throw new Error("Website is outside this assignment.");
       if (session.control !== "agent") return "Browser is waiting for explicit owner handback.";
       if (session.needsInspection && raw.action !== "inspect") return "Inspect the page and reconcile the owner's changes before continuing.";
@@ -482,6 +524,7 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
           let destination: URL | undefined;
           if (raw.url) {
             destination = publicBrowserUrl(raw.url);
+            if (destination.search) throw new Error("Use the read-only search action for query navigation.");
             if (!session.origins.has(destination.origin) || !allowed.has(destination.origin)) throw new Error("Site is outside the approved task.");
           }
           const next = await session.context.newPage();
@@ -506,10 +549,80 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
             await tab.page.close();
           }
         }
+      } else if (raw.action === "search") {
+        if (!raw.text?.trim() || raw.text.length > 200 || /[\x00-\x1f\x7f]/.test(raw.text)) throw new Error("Invalid search.");
+        const form = await target().evaluate(element => {
+          const input = element as HTMLInputElement;
+          const form = input.form;
+          return form && (input.type === "search" || input.getAttribute("role") === "searchbox") ?
+            { url: form.action, method: form.method, name: input.name } : null;
+        });
+        if (!form || form.method.toUpperCase() !== "GET" || !/^(?:q|query|search)$/i.test(form.name)) throw new Error("Choose a read-only search field.");
+        const url = publicBrowserUrl(form.url);
+        if (url.origin !== new URL(page.url()).origin || !allowed.has(url.origin) ||
+          !/(?:^|\/)(?:search|results?)(?:\/|$)/i.test(url.pathname) || url.search) throw new Error("Search form is outside the approved site.");
+        url.searchParams.set(form.name, raw.text.trim());
+        session.safeGetUrl = url.href;
+        try { await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 15000 }); }
+        finally { session.safeGetUrl = null; }
+      } else if (raw.action === "sign-in") {
+        if (!/\b(?:sign[ -]?in|log[ -]?in)\b/i.test(task) ||
+          /\b(?:do not|don't|never|without|purchase|payment|pay|invoice|sales|mail|order|subscription|credit card)\b/i.test(task)) {
+          throw new Error("The task does not authorize sign-in.");
+        }
+        requireMandate("agentMail");
+        const origin = publicBrowserUrl(page.url()).origin;
+        if (!origin.startsWith("https://") || !allowed.has(origin)) throw new Error("Sign-in requires the exact approved HTTPS service.");
+        const form = await target().evaluate(element => {
+          const button = element as HTMLButtonElement;
+          const form = button.form;
+          if (!form || button.type !== "submit" || button.name ||
+            ["formaction","formmethod","formenctype","formtarget"].some(attribute => button.hasAttribute(attribute)) ||
+            (form.target && form.target !== "_self") || form.method.toUpperCase() !== "POST" ||
+            form.enctype !== "application/x-www-form-urlencoded") return null;
+          const inputs = Array.from(form.querySelectorAll("input"));
+          const passwords = inputs.filter(input => input.type === "password" && input.name && !input.disabled);
+          const emails = inputs.filter(input => (input.type === "email" || input.autocomplete === "username") && input.name && !input.disabled);
+          if (passwords.length !== 1 || emails.length !== 1 || passwords[0]!.name === emails[0]!.name ||
+            inputs.some(input => input.name && !input.disabled && ![passwords[0], emails[0]].includes(input) &&
+              !(input.type === "hidden" && /^(?:_?csrf(?:_token)?|authenticity_token|__RequestVerificationToken)$/i.test(input.name)))) return null;
+          return { url: form.action, email: emails[0]!.name, password: passwords[0]!.name };
+        });
+        if (!form) throw new Error("The sign-in form is unsupported.");
+        const endpoint = publicBrowserUrl(form.url);
+        if (endpoint.origin !== origin || endpoint.search ||
+          !/(?:^|\/)(?:login|log-in|signin|sign-in|session|sessions|authenticate)(?:\/|$)/i.test(endpoint.pathname)) {
+          throw new Error("The sign-in endpoint is unsupported.");
+        }
+        session.protected = true; session.sensitive = true;
+        await useVerifiedAgentAccount(scope.agentId, origin, scope.jobId, async (email, password) => {
+          session.redactions = [email, password, encodeURIComponent(email), encodeURIComponent(password)];
+          session.readableSignedInPage = false;
+          const submit = target();
+          const parent = submit.locator("xpath=ancestor::form[1]");
+          const fields = await parent.locator("input").evaluateAll((elements, names) =>
+            names.map(name => elements.findIndex(element => (element as HTMLInputElement).name === name)), [form.email, form.password]);
+          if (fields.some(index => index < 0)) throw new Error("The sign-in form changed.");
+          await parent.locator("input").nth(fields[0]!).fill(email);
+          await parent.locator("input").nth(fields[1]!).fill(password);
+          const body = await parent.evaluate(element => new URLSearchParams(new FormData(element as HTMLFormElement) as unknown as Record<string,string>).toString());
+          session.loginGate = { url: endpoint.href, digest: createHash("sha256").update(body).digest("hex"), used: false };
+          session.beforeEffect = files?.beforeEffect ?? active;
+          try {
+            await submit.click({ timeout: 5000 });
+            if (!session.loginGate.used || !await page.getByText(/^(?:sign[ -]?out|log[ -]?out)$/i).first().isVisible()) {
+              throw new Error("Sign-in needs review.");
+            }
+            session.signedInOrigin = origin;
+          } finally { session.loginGate = null; session.beforeEffect = null; }
+        });
       } else if (raw.action === "navigate") {
         const url = publicBrowserUrl(raw.url ?? "");
+        if (url.search) throw new Error("Use the read-only search action for query navigation.");
         if (!session.origins.has(url.origin) || !allowed.has(url.origin)) throw new Error("Site is outside the approved task.");
         await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        session.readableSignedInPage = session.signedInOrigin === url.origin &&
+          !await sensitivePage(page) && new URL(page.url()).origin === url.origin;
         session.reloads = 0;
       } else if (raw.action === "click") {
         const isSubmit = await target().evaluate(e => {
@@ -631,17 +744,18 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
             await useAgentConfirmation(scope.agentId, origin, async value => {
               const url = publicBrowserUrl(value);
               if (url.origin !== origin) throw new Error("Confirmation origin changed.");
+              session.safeGetUrl = url.href;
               const response = await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 20000 });
               if (!response?.ok() || !await page.getByText(/(?:email|account) (?:has been |is |successfully )?(?:verified|confirmed|activated)|(?:verified|confirmed|activated) successfully/i).first().isVisible()) {
                 throw new Error("Confirmation needs review.");
               }
             });
-          } finally { session.beforeEffect = null; }
+          } finally { session.beforeEffect = null; session.safeGetUrl = null; }
         }
       } else if (raw.action === "download") {
         if (!files || !raw.url || !raw.path || files.readOnlyFiles.includes(raw.path.toLowerCase())) throw new Error("A scoped output path is required.");
         const url = publicBrowserUrl(raw.url);
-        if (!allowed.has(url.origin) || /(?:^|\/)(?:pay|payment|checkout|purchase|billing|transfer|send|mail|orders?|subscribe|delete|unsubscribe)(?:\/|$)/i.test(url.pathname)) {
+        if (url.search || !allowed.has(url.origin) || /(?:^|\/)(?:pay|payment|checkout|purchase|billing|transfer|send|mail|orders?|subscribe|delete|unsubscribe)(?:\/|$)/i.test(url.pathname)) {
           throw new Error("Download is outside the approved site.");
         }
         const cookies = await session.context.cookies(url.href);
@@ -667,14 +781,24 @@ export async function performBrowserAction(scope: BrowserScope, task: string, ac
           throw error;
         }
       } else if (raw.action !== "inspect") throw new Error("Unsupported browser action.");
-      session.sensitive = session.protected || await sensitivePage(page);
+      const sensitiveForm = await sensitivePage(page);
+      session.sensitive = session.protected || sensitiveForm;
+      if (session.signedInOrigin && pageHasSite(page)) {
+        const currentUrl = new URL(page.url());
+        session.readableSignedInPage = currentUrl.origin === session.signedInOrigin && !sensitiveForm &&
+          (!currentUrl.search || raw.action === "search");
+      }
       session.status = "live";
       if (raw.action !== "click") session.lastStep = raw.action;
       record(session, raw.action, "Completed");
       checkpointBrowser(session, raw.action);
-      if (["inspect","navigate","click","submit","tab-new","tab-switch","tab-close"].includes(raw.action)) {
+      if (["inspect","navigate","click","submit","search","tab-new","tab-switch","tab-close"].includes(raw.action)) {
         if (!pageHasSite(page)) return JSON.stringify({ site: null, controls: [], tabs: session.tabs.map((tab, index) => ({ index, active: tab.page === page })) });
-        const text = session.sensitive ? "Sensitive form. Page text withheld." : (await page.locator("body").innerText({ timeout: 3000 })).slice(0, 5000);
+        const readable = session.readableSignedInPage && session.signedInOrigin === new URL(page.url()).origin &&
+          !await sensitivePage(page);
+        let text = session.sensitive && !readable ? "Sensitive form. Page text withheld." :
+          (await page.locator("body").innerText({ timeout: 3000 })).slice(0, 5000);
+        for (const secret of session.redactions) if (secret) text = text.split(secret).join("[redacted]");
         const site = new URL(page.url()).origin;
         const guide = savedBrowserGuide(scope.agentId, site);
         const tabs = session.tabs.flatMap((tab, index) => {

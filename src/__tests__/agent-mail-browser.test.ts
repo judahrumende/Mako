@@ -36,7 +36,7 @@ it("fills protected registration fields and confirms only the scoped mailbox wit
   const task = "Register a free account at https://example.com/";
   const transport = async (request: { url: string }) => ({
     status: 200, headers: { "content-type": "text/html" }, body: Buffer.from(request.url.includes("/confirm")
-      ? "<h1>Confirmed</h1>"
+      ? "<h1>Email confirmed</h1>"
       : '<form method="post" action="/register"><input type="email" name="email"><input type="password" name="password"><button>Register</button></form>'),
   });
   try {

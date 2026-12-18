@@ -1,3 +1,4 @@
+import { sanitizeBrowserCalls } from "../browser/browser-tools.js";
 import type { ConversationExecutionContext, ConversationTool } from "./conversation-tools.js";
 import { shareExecutionSlot } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -148,7 +149,7 @@ class SubagentLifecycle {
         this.assertActive();
         return inference.chat(messages, { tools });
       });
-      const calls = response.toolCalls ?? [];
+      const calls = sanitizeBrowserCalls(response.toolCalls ?? []);
       if (calls.length || this.hasUncollected) clearDraft();
       this.assertActive();
       activity("respond");

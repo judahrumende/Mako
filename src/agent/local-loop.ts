@@ -1,4 +1,4 @@
-import { browserDefinition } from "../browser/browser-tools.js";
+import { browserDefinition, sanitizeBrowserCalls } from "../browser/browser-tools.js";
 import { performBrowserAction } from "../browser/agent-browser.js";
 import { randomUUID } from "node:crypto";
 import { draftMessages } from "./draft-context.js";
@@ -280,7 +280,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
     if (response.finishReason === "length" || response.finishReason === "content_filter") {
       throw new InferenceStop("limit", "The model could not finish this turn.");
     }
-    const calls = response.toolCalls ?? [];
+    const calls = sanitizeBrowserCalls(response.toolCalls ?? []);
     const results: ToolCallResult[] = [];
     messages.push({ ...response.message, tool_calls: calls.length ? calls : undefined });
     for (const { id, function: call } of calls) {

@@ -98,3 +98,24 @@ it("sends only an authorized scoped draft and checks the original identity on re
   expect(sends).toBe(1);
   mail.close();
 });
+
+it("uses only the confirmed account for the exact agent and service, with bounded sign-in attempts", async () => {
+  const f = fixture(); const mail = new AgentMail(f.options);
+  await mail.connect("https://mail.example.com", "fixture-token");
+  const inbox = await mail.ensureInbox("alpha");
+  await mail.beginRegistration("alpha", "https://service.example.com");
+  const use = async () => {};
+  await expect(mail.withVerifiedAccount("alpha", "https://service.example.com", "job-0", use)).rejects.toThrow();
+  f.setMessages([{ id: "good", to: inbox.email, from: "noreply@service.example.com",
+    subject: "Confirm your email", text: "https://service.example.com/confirm?token=good" }]);
+  await mail.useConfirmation("alpha", "https://service.example.com", use);
+  await expect(mail.withVerifiedAccount("beta", "https://service.example.com", "job-0", use)).rejects.toThrow();
+  await expect(mail.withVerifiedAccount("alpha", "https://other.example.com", "job-0", use)).rejects.toThrow();
+  for (let i = 1; i <= 3; i++) {
+    await mail.withVerifiedAccount("alpha", "https://service.example.com", "job-" + i, async (email, password) => {
+      expect(email).toBe(inbox.email); expect(password.length).toBeGreaterThan(20);
+    });
+  }
+  await expect(mail.withVerifiedAccount("alpha", "https://service.example.com", "job-4", use)).rejects.toThrow();
+  mail.close();
+});

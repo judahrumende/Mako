@@ -78,6 +78,8 @@ export class AgentMail {
       CREATE TABLE IF NOT EXISTS agent_inboxes (agent TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, email TEXT, cursor TEXT);
       CREATE TABLE IF NOT EXISTS registrations (agent TEXT NOT NULL, origin TEXT NOT NULL, email TEXT NOT NULL,
         expires INTEGER NOT NULL, state TEXT NOT NULL, sends INTEGER NOT NULL, PRIMARY KEY(agent,origin));
+      CREATE TABLE IF NOT EXISTS account_login_attempts (agent TEXT NOT NULL, origin TEXT NOT NULL,
+        job TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(agent,origin,job));
       CREATE TABLE IF NOT EXISTS agent_drafts (id TEXT PRIMARY KEY, agent TEXT NOT NULL, conversation TEXT NOT NULL,
         job TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
         fingerprint TEXT NOT NULL, UNIQUE(agent,fingerprint));
@@ -188,6 +190,24 @@ export class AgentMail {
       .run(agent, origin, Date.now());
     if (claim.changes !== 1) throw new Error("Confirmation resend limit reached or account needs review.");
   }
+  async withVerifiedAccount(agent: string, rawOrigin: string, job: string,
+    use: (email: string, password: string) => Promise<void>): Promise<void> {
+    this.assertAgent(agent);
+    const origin = serviceOrigin(rawOrigin);
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(job)) throw new Error("Invalid sign-in job.");
+    const registration = this.registration(agent, origin);
+    const password = this.vault.get(this.secretKey(agent, origin));
+    if (!registration || registration.state !== "confirmed" || !password) throw new Error("No verified account for this service.");
+    this.db.transaction(() => {
+      const count = this.db.prepare<[string,string,number], { n: number }>(
+        "SELECT count(*) AS n FROM account_login_attempts WHERE agent=? AND origin=? AND at>?"
+      ).get(agent, origin, Date.now() - 86400_000)!.n;
+      if (count >= 3) throw new Error("Sign-in limit reached. Review the account.");
+      this.db.prepare("INSERT INTO account_login_attempts VALUES (?,?,?,?)").run(agent, origin, job, Date.now());
+    }).immediate();
+    await use(registration.email, password);
+  }
+
   async fill(agent: string, rawOrigin: string, field: "email" | "password", fill: (value: string) => Promise<void>) {
     this.assertAgent(agent);
     const origin = serviceOrigin(rawOrigin);

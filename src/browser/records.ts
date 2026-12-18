@@ -59,7 +59,7 @@ export function openBrowserRecords(): Database.Database {
 // Call only after the owner has approved this exact registration endpoint for this Job.
 export function approveBrowserRegistration(scope: BrowserScope, endpoint: string, expectedReceipt?: string): string {
   const url = publicBrowserUrl(endpoint);
-  if (url.search || /(?:pay|purchase|checkout|billing|transfer|send|mail|order|subscribe)/i.test(url.pathname)) {
+  if (url.search || /(?:pay|purchase|checkout|billing|transfer|send|mail|order|subscribe|login|log-in|signin|sign-in|session|authenticate|logout)/i.test(url.pathname)) {
     throw new Error("This endpoint requires its existing approval workflow.");
   }
   const db = openBrowserRecords();
@@ -75,7 +75,7 @@ export function approveBrowserRegistration(scope: BrowserScope, endpoint: string
 
 export function requestBrowserRegistration(scope: BrowserScope, endpoint: string, receipt: string): string {
   const url = publicBrowserUrl(endpoint);
-  if (url.search || /(?:pay|purchase|checkout|billing|transfer|send|mail|order|subscribe)/i.test(url.pathname) ||
+  if (url.search || /(?:pay|purchase|checkout|billing|transfer|send|mail|order|subscribe|login|log-in|signin|sign-in|session|authenticate|logout)/i.test(url.pathname) ||
     receipt.length < 5 || receipt.length > 120 || /[\r\n]/.test(receipt)) throw new Error("Unsupported registration request.");
   const db = openBrowserRecords();
   try {
