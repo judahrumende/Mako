@@ -1,3 +1,5 @@
+import { salesActions } from "../sales-actions.js";
+import { suppressed } from "../sales-permission.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
@@ -412,13 +414,23 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       paidCustomers: new Set(attribution.filter(link => link.experimentId === test.id &&
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
+    const outcomes = salesOutcomes();
+    const cardCheckoutEnabled = process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1";
     return {
-      leads, summary: salesSummary(), retention: repeatBusinessSummary(orders), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
+      leads: leads.map(lead => {
+        const account = lead.messages.find(message => message.account)?.account ?? lead.enquiry?.account;
+        const connected = account ? [mailbox.connected ? mailbox.email : null, gmail.connected ? gmail.email : null].includes(account) : mailbox.connected;
+        const isSuppressed = Boolean(lead.email && readSales(db => suppressed(db, lead.email!)));
+        return { ...lead, available: salesActions(lead, {
+          orders: new Map(orders.map(order => [order.id, order])), outcomes,
+          connected, suppressed: isSuppressed, cardCheckoutEnabled, demandEnabled: Boolean(experiments[0] && !experiments[0].blocker),
+        }) };
+      }), summary: salesSummary(), retention: repeatBusinessSummary(orders), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, experimentComparison: salesExperimentComparison, auditOfferVersions,
       customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
-      outcomes: salesOutcomes(), opportunities: salesOpportunities(),
-      cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",
+      outcomes, opportunities: salesOpportunities(),
+      cardCheckoutEnabled,
       businessIdentityConfigured: Boolean(withFinance(finance => finance.invoiceTaxEvidence())),
       orders: withFinance(finance => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);

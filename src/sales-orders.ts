@@ -1,3 +1,4 @@
+import { mayAcceptReply } from "./sales-policy.js";
 import type Database from "better-sqlite3";
 import { agreedDueDate, agreementForReply, paymentDueDate, requireCurrentAgreement } from "./sales-agreement.js";
 import type { ReportOrder } from "./orders.js";
@@ -35,8 +36,7 @@ export function approvedSalesOrder(input: {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE leadId=? AND id=?").get(id, replyId);
-    if (!["qualified", "invoiced"].includes(lead.stage) || !lead.email || !lead.consentAt || !reply ||
-        db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+    if (!mayAcceptReply(lead, Boolean(lead.email && db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email))) || !reply) {
       throw new Error("Choose a real reply from this approved customer before creating an order.");
     }
     const history = orderHistory(db, id);

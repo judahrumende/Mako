@@ -91,7 +91,7 @@ const themeColor = '<meta name="theme-color" content="#030303"><link rel="preloa
 const cloud = ["cloud", "cloud-fleet", "cloud-work", "cloud-setup", "cloud-chat"]
   .map(name => `<link rel="stylesheet" href="/${name}.css">`).join("");
 const skip = '<a class="skip-link" href="#main-content">Skip to content</a>';
-const sharedAssets = '<link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/workspace-run-activity.css"><link rel="stylesheet" href="/workspace-agent-cards.css"><link rel="stylesheet" href="/workspace-controls.css"><link rel="stylesheet" href="/workspace-notices.css"><script type="module" src="/workspace-shell.js"></script>';
+const sharedAssets = '<link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/workspace-receipts.css"><link rel="stylesheet" href="/workspace-sales.css"><link rel="stylesheet" href="/workspace-run-activity.css"><link rel="stylesheet" href="/workspace-agent-cards.css"><link rel="stylesheet" href="/workspace-controls.css"><link rel="stylesheet" href="/workspace-notices.css"><script type="module" src="/workspace-shell.js"></script>';
 
 export function workspacePage(section: WorkspaceSection, file: string, module: string, guided = false): string {
   const agentWorkspace = section === "Agents" && module === "workspace-pages.js";
