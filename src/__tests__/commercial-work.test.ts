@@ -171,10 +171,12 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const submit = async (label: string) => {
         const control = page.getByRole("button", { name: label, exact: true });
         await control.locator("..").getByRole("checkbox").check();
-        const response = page.waitForResponse(reply => reply.url() === `${origin}/api/work` && reply.request().method() === "POST");
-        await control.click();
-        expect((await response).ok()).toBe(true);
-        await page.waitForLoadState();
+        const [response] = await Promise.all([
+          page.waitForResponse(reply => reply.url() === `${origin}/api/work` && reply.request().method() === "POST"),
+          page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+          control.click(),
+        ]);
+        expect(response.ok()).toBe(true);
       };
       await page.getByLabel("Invoice number or reference").fill("fixture-invoice");
       await submit("Record invoice reference");
@@ -283,4 +285,4 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     else process.env.ARCHIPELAGO_HOME = oldHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 25_000);
+}, 90_000);

@@ -337,6 +337,16 @@ describe("business playbook approval and successor lessons", () => {
       await page.goto(`${origin}/inbox?group=proposals`);
       const item = page.getByRole("link", { name: `Suggested agent: ${pending}`, exact: false });
       await item.getByText("Needs review").waitFor();
+      // Wait for the notification refresh before dismissing the persistent notices
+      // that can cover the Inbox rows on a narrow screen.
+      await page.getByRole("button", { name: /Notifications, \d+ unread/ }).waitFor();
+      const frontToast = page.locator('[data-sonner-toast][data-front="true"]');
+      while (await frontToast.count()) {
+        const toast = await frontToast.elementHandle();
+        if (!toast) throw new Error("Missing front notification.");
+        await frontToast.getByRole("button", { name: "Close toast" }).click();
+        await toast.waitForElementState("hidden");
+      }
       await item.click();
       await page.getByText("This older approval is missing the exact setup and can’t be resumed.", { exact: false }).waitFor();
       const retireButton = page.getByRole("button", { name: "Retire unpublished approval" });
