@@ -34,3 +34,31 @@ Agents under one OS user share that user's permissions. Per-agent directories se
 The local dashboard uses a shared server-rendered shell in `src/dashboard/workspace-shell.ts`. It serves page-specific HTML, CSS and ES modules from `src/dashboard/public`. Existing agent actions and Work flows share the shell with Home, Agents, Jobs, Inbox and Finance. `src/dashboard/server.ts` composes the domain HTTP route groups; `src/dashboard/page-routes.ts` owns the page and asset allowlist.
 
 `src/jobs/workspace-reads.ts` owns bounded fleet job reads and direct job lookup. `src/jobs/job-execution-evidence.ts` supplies the same execution evidence to conversation history and job details. The dashboard serves only on loopback and uses the existing origin checks for writes. Execution and domain services do not import dashboard modules.
+
+### Conversation and work evidence
+
+The following dependency map identifies the owners of the shared decisions.
+Role-specific dashboard modules retain their own presentation and controls.
+
+```mermaid
+flowchart TD
+  Chief[Chief and Worker views] --> Recovery[workspace-conversation.js]
+  Recovery --> Admission[conversation-admission.ts]
+  Admission --> Records[conversation-records.ts and work-sessions.ts]
+  Delegation[delegation-service.ts] --> Lineage[delegation-records.ts]
+  Chief --> Observation[executionPresentation in workspace-run-activity.js]
+  Jobs[Job views] --> Observation
+  History[Conversation history] --> Evidence[job-execution-evidence.ts]
+  Reads[workspace-reads.ts] --> Evidence
+  Evidence --> Storage[Scoped agent and connector records]
+  Worker[Authorized parent conversation] --> Helpers[SubagentLifecycle in background-subagents.ts]
+  Helpers --> Tool[subagent-tool.ts]
+```
+
+Conversation recovery owns request identity, draft restoration, and history
+reconciliation. The server admission and Delegation records remain authoritative
+for accepted work and lineage. Execution evidence is read with the acting agent
+and work scope, retaining independent availability for each record type.
+The browser interprets those observations for display. A display state grants
+no execution authority. Temporary Subagent collection and drainage stay with
+the parent lifecycle, subject to its existing limits and accounting.
