@@ -94,6 +94,7 @@ async function render(){
       el("details","",el("summary","","Review authorised input"),el("pre","product-input",q.input)));
     const stage=q.reversed?"Receipt reversed":q.acceptance?"Outcome recorded":q.hasOutput?"File ready":q.paid?"Bank receipt confirmed":q.reference?"Awaiting bank receipt":q.accepted?"Buyer accepted":q.quoteApproved?"Awaiting buyer acceptance":q.quote?"Quote drafted":"New enquiry";
     item.append(status(stage,q.reversed?"attention":q.acceptance||q.hasOutput?"success":"waiting"));
+    if(q.reversed&&q.reversalReason)item.append(meta(q.reversalReason));
     if(!q.reversed){
       if(!q.accepted&&!q.quoteApproved){
         const [due,date]=required("Payment due date (UTC)",{type:"date",value:q.quote?JSON.parse(q.quote).dueDate:""});

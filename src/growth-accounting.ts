@@ -436,8 +436,18 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       if (total + record.amountCents > limit) throw new Error("Allocations exceed the reconciled cost total.");
       db.prepare("INSERT INTO growth_cost_allocations VALUES (@sourceId,@target,@category,@amountCents,@evidence)").run(record);
     },
-    accept(record: GrowthAcceptance & { gstCents: number }, now = Date.now()) {
-      const payment = activePayments(db, now, { reference: record.reference })[0];
+    accept(record: GrowthAcceptance & { gstCents: number }, now = Date.now(), historicalProduct = false) {
+      // Recovery may replay a product acceptance committed before a later bank
+      // reversal. Require the original receipt and its reversal chronology.
+      const historical = historicalProduct && record.kind==="product"
+        ? db.prepare<[string,number,number,number],{amountCents:number;rail:"bank"}>(`
+            SELECT r.amountCents,'bank' AS rail FROM bank_receipts r
+            JOIN bank_reversals v USING(reference)
+            WHERE r.reference=? AND r.agent='chief-of-staff' AND r.receivedAt<=?
+              AND r.confirmedAt<=? AND v.reversedAt>=?`)
+          .get(record.reference,record.acceptedAt,record.acceptedAt,record.acceptedAt)
+        : undefined;
+      const payment = activePayments(db, now, { reference: record.reference })[0] ?? historical;
       if (!payment || !Number.isSafeInteger(record.gstCents) || record.gstCents < 0 || record.gstCents > payment.amountCents) {
         throw new Error("Accept only an active paid delivery with confirmed GST treatment.");
       }

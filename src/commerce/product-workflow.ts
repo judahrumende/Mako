@@ -9,7 +9,7 @@ import { paymentDueDate } from "../sales-agreement.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { bankPayment } from "../order-operations.js";
 import { products, productServices } from "./products/index.js";
-import { fulfilService, verifyService } from "./service-catalog.js";
+import { currentServiceGeneratorVersion, supportsServiceGenerator, fulfilService, verifyService } from "./service-catalog.js";
 import { renderBusinessPlan, type PlanSettings } from "./business-templates.js";
 
 const hash = (s:string) => createHash("sha256").update(s).digest("hex");
@@ -84,8 +84,14 @@ function offer(row:Copy) {
   insist(s,"Unknown downloadable product.");
   const pinned=JSON.parse(row.plan).productTerms;
   insist(pinned && pinned.id===s.id && pinned.scope===s.scope && pinned.inputGuide===s.inputGuide &&
-    pinned.priceCents===s.priceCents,"Product terms changed. Prepare a new copy for review.");
+    pinned.priceCents===s.priceCents && supportsServiceGenerator(generatorVersion(row)),
+    "Product terms or generator changed. Prepare a new copy for review.");
   return s;
+}
+function generatorVersion(row:Copy):number {
+  // Copies written before versioning used the original version 1 generator.
+  const version=JSON.parse(row.plan).productTerms?.generatorVersion;
+  return version===undefined ? 1 : version;
 }
 function authority() {
   insist(activeMandate(),"Confirm the operating mandate first.");
@@ -99,11 +105,17 @@ export function saveProductCopy(settings:PlanSettings) {
   authority();
   const base=renderBusinessPlan(settings);
   const service=productServices.find(s=>s.id===settings.template);
-  const plan={...base,...(service?{productTerms:{id:service.id,scope:service.scope,inputGuide:service.inputGuide,priceCents:service.priceCents}}:{})};
+  const plan={...base,...(service?{productTerms:{id:service.id,scope:service.scope,inputGuide:service.inputGuide,priceCents:service.priceCents,generatorVersion:currentServiceGeneratorVersion}}:{})};
   const brand=plan.brand.normalize("NFKC").toLowerCase().replace(/\s+/g," ");
   return dbUse(db=>db.transaction(()=>{
     const prior=db.prepare<[string],Copy>("SELECT * FROM copies WHERE brand=?").get(brand);
-    if(prior) { insist(prior.plan===JSON.stringify(plan),"Choose a unique brand. Saved plans are immutable."); return {...prior,plan:JSON.parse(prior.plan)}; }
+    if(prior) {
+      const saved=JSON.parse(prior.plan), comparable=JSON.parse(prior.plan);
+      if(comparable.productTerms && comparable.productTerms.generatorVersion===undefined)
+        comparable.productTerms.generatorVersion=1;
+      insist(JSON.stringify(comparable)===JSON.stringify(plan),"Choose a unique brand. Saved plans are immutable.");
+      return {...prior,plan:saved};
+    }
     const id=randomUUID();
     db.prepare("INSERT INTO copies(id,template,brand,plan) VALUES(?,?,?,?)")
       .run(id,settings.template,brand,JSON.stringify(plan));
@@ -112,6 +124,7 @@ export function saveProductCopy(settings:PlanSettings) {
   }).immediate());
 }
 export function productWorkspace() {
+  reconcileProductFinance();
   return dbUse(db=>({
     catalogue:productServices,
     copies:db.prepare<[],Copy>("SELECT * FROM copies ORDER BY rowid").all().map(r=>({...r,plan:JSON.parse(r.plan)})),
@@ -122,7 +135,8 @@ export function productWorkspace() {
 export function approveProductCopy(id:string,approved:boolean) {
   insist(typeof approved==="boolean","Confirm the business and price.");
   return dbUse(db=>db.transaction(()=>{
-    const row=copy(db,id); offer(row);
+    const row=copy(db,id);
+    if(approved) offer(row);
     db.prepare("UPDATE copies SET approved=? WHERE id=?").run(Number(approved),id);
     event(db,id,approved?"publication-approved":"publication-withdrawn");
     return {id,approved};
@@ -131,9 +145,11 @@ export function approveProductCopy(id:string,approved:boolean) {
 export function publicProducts(id?:string) {
   return dbUse(db=>{
     const rows=db.prepare<[],Copy>("SELECT * FROM copies WHERE approved=1 ORDER BY rowid").all();
-    return rows.filter(r=>!id||r.id===id).map(r=>{
-      const s=offer(r), plan=JSON.parse(r.plan);
-      return {id:r.id,brand:plan.brand,name:s.name,scope:s.scope,inputGuide:s.inputGuide,priceCents:s.priceCents};
+    return rows.filter(r=>!id||r.id===id).flatMap(r=>{
+      try {
+        const s=offer(r), plan=JSON.parse(r.plan);
+        return [{id:r.id,brand:plan.brand,name:s.name,scope:s.scope,inputGuide:s.inputGuide,priceCents:s.priceCents}];
+      } catch { return []; } // A stale copy cannot publish or hide other listings.
     });
   });
 }
@@ -145,8 +161,8 @@ export function submitProductEnquiry(input:Record<string,unknown>) {
   insist(typeof input.input==="string","Provide the requested input.");
   return dbUse(db=>db.transaction(()=>{
     const row=copy(db,String(input.copyId)); available(row);
-    const s=offer(row), output=fulfilService(s.id,input.input as string);
-    insist(verifyService(s.id,input.input as string,output),"The input could not be verified.");
+    const s=offer(row), version=generatorVersion(row), output=fulfilService(s.id,input.input as string,version);
+    insist(verifyService(s.id,input.input as string,output,version),"The input could not be verified.");
     const id=randomUUID(), token=secret();
     db.prepare("INSERT INTO enquiries(id,copyId,tokenHash,buyer,email,input,created) VALUES(?,?,?,?,?,?,?)")
       .run(id,row.id,hash(token),buyer,email,input.input,Date.now());
@@ -207,9 +223,13 @@ function buyerRow(db:Database.Database,token:unknown) {
   return row;
 }
 export function buyerProductView(token:unknown) {
+  reconcileProductFinance();
   return dbUse(db=>{
-    const r=buyerRow(db,token);
-    return {quote:r.quoteApproved&&r.quote?JSON.parse(r.quote):null,hash:r.quoteApproved?r.quoteHash:null,accepted:!!r.accepted,
+    insist(typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token),"Record unavailable.");
+    const r=db.prepare<[string],Enquiry>("SELECT * FROM enquiries WHERE tokenHash=?").get(hash(token));
+    insist(r,"Record unavailable.");
+    if(r.reversed)return {reversed:true,ready:false,accepted:!!r.accepted,quote:null,hash:null,invoice:null,downloaded:!!r.downloaded};
+    return {reversed:false,quote:r.quoteApproved&&r.quote?JSON.parse(r.quote):null,hash:r.quoteApproved?r.quoteHash:null,accepted:!!r.accepted,
       invoice:r.invoice,ready:!!r.output,downloaded:!!r.downloaded};
   });
 }
@@ -287,8 +307,8 @@ export function fulfilProduct(reference:string) {
     insist(r.accepted && r.quote && JSON.parse(r.quote).inputHash===hash(r.input) &&
       JSON.parse(r.quote).scope===s.scope,"The approved input or scope changed.");
     if(r.output) { insist(hash(r.output)===r.outputHash,"Output changed."); return {ready:true}; }
-    const output=fulfilService(s.id,r.input);
-    insist(verifyService(s.id,r.input,output),"Output failed verification.");
+    const version=generatorVersion(c), output=fulfilService(s.id,r.input,version);
+    insist(verifyService(s.id,r.input,output,version),"Output failed verification.");
     const json=JSON.stringify(output);
     db.prepare("UPDATE enquiries SET output=?,outputHash=? WHERE id=?").run(json,hash(json),r.id);
     event(db,r.id,"output-verified");return {ready:true};
@@ -303,8 +323,8 @@ export function downloadProduct(token:unknown) {
     db.prepare("UPDATE enquiries SET downloaded=COALESCE(downloaded,?) WHERE id=?").run(Date.now(),r.id);
     event(db,r.id,"buyer-downloaded");
     const artifact=JSON.parse(r.output) as ReturnType<typeof fulfilService>;
-    const s=offer(copy(db,r.copyId));
-    insist(verifyService(s.id,r.input,artifact),"Record unavailable.");
+    const c=copy(db,r.copyId), s=offer(c);
+    insist(verifyService(s.id,r.input,artifact,generatorVersion(c)),"Record unavailable.");
     return artifact;
   });
 }
@@ -339,6 +359,23 @@ function productAcceptance(r:{reference:string|null;email:string;acceptance:stri
 // evidence from the immutable product record before further effects or dispatch.
 export function reconcileProductFinance() {
   if(!fs.existsSync(join(fleetDirectory(),"product-workflows.db"))) return;
+  // A bank statement may reverse a receipt independently of the product workflow.
+  // Mirror the ledger before exposing status or replaying product-owned effects.
+  let reversalCursor=0;
+  for(;;){
+    const refs=dbUse(db=>db.prepare<[number],{cursor:number;reference:string}>(
+      "SELECT rowid AS cursor,reference FROM enquiries WHERE rowid>? AND reference IS NOT NULL ORDER BY rowid LIMIT 200"
+    ).all(reversalCursor));
+    if(!refs.length)break;
+    const reversals=readFinanceDatabase(fd=>fd.prepare<string[],{reference:string;reason:string}>(
+      `SELECT reference,reason FROM bank_reversals WHERE reference IN (${refs.map(()=>"?").join(",")})`
+    ).all(...refs.map(r=>r.reference)))??[];
+    if(reversals.length)dbUse(db=>db.transaction(()=>{
+      const update=db.prepare("UPDATE enquiries SET reversed=1,reversalReason=? WHERE reference=? AND (reversed=0 OR reversalReason IS NOT ?)");
+      for(const r of reversals)update.run(r.reason,r.reference,r.reason);
+    }).immediate());
+    reversalCursor=refs[refs.length-1].cursor;
+  }
   type Evidence=Pick<Enquiry,"reference"|"email"|"acceptance"|"outcomeAt"|"downloaded"|"issued"|"cost"|"costEvidence"|"gstCents"|"reversed"|"reversalReason"> & {cursor:number};
   let cursor=0;
   for(;;){
@@ -356,8 +393,8 @@ export function reconcileProductFinance() {
         insist(r.costEvidence,"Incomplete product acceptance evidence.");
         growthAccounting(fd).accept(productAcceptance({...r,outcomeAt:r.outcomeAt??r.downloaded??r.issued}));
       } else if(r.acceptance && reversed){
-        insist(fd.prepare("SELECT 1 FROM growth_acceptances WHERE reference=?").get(reference),
-          "Reversed product acceptance requires finance review.");
+        insist(r.costEvidence,"Incomplete product acceptance evidence.");
+        growthAccounting(fd).accept(productAcceptance({...r,outcomeAt:r.outcomeAt??r.downloaded??r.issued}),Date.now(),true);
       }
       if(r.reversed && !reversed){
         insist(r.reversalReason,"Product reversal requires its original reason.");

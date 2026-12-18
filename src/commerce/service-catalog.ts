@@ -55,6 +55,12 @@ export const services: readonly Service[] = [
 export const allServices:readonly Service[]=[...services,...productServices];
 
 type Delivery = { filename: string; content: string; mime: string };
+// Published copies retain this version. Changes to output or validation require
+// a new version and a separate implementation, or retirement of the old one.
+export const currentServiceGeneratorVersion = 1;
+export function supportsServiceGenerator(version:unknown):version is number {
+  return version===1;
+}
 function requireValid(value: unknown, message = "Input does not match the service specification."): asserts value {
   if (!value) throw Error(message);
 }
@@ -223,7 +229,8 @@ function sourceText(input:string) {
     "Provide non-empty UTF-8 text up to 64 KiB without control characters.");
   return input.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n");
 }
-export function fulfilService(serviceId:string,input:string):Delivery {
+export function fulfilService(serviceId:string,input:string,version=currentServiceGeneratorVersion):Delivery {
+  requireValid(supportsServiceGenerator(version),"This generator version is unavailable.");
   const handler=handlers.get(serviceId)??products.get(serviceId)?.build;
   requireValid(handler,"Unsupported service.");
   const delivery=handler(sourceText(input));
@@ -238,9 +245,9 @@ export function validateServiceInput(serviceId:string,input:string):void {
 
 // Verify format-specific invariants as well as comparing every output byte.
 // Never use user-submitted metadata to select a filename or content type.
-export function verifyService(serviceId:string,input:string,output:Delivery):boolean {
+export function verifyService(serviceId:string,input:string,output:Delivery,version=currentServiceGeneratorVersion):boolean {
   try{
-    const expected=fulfilService(serviceId,input);
+    const expected=fulfilService(serviceId,input,version);
     const {filename,mime,content}=output;
     if(filename!==expected.filename || mime!==expected.mime || content!==expected.content)return false;
     const source=sourceText(input);
