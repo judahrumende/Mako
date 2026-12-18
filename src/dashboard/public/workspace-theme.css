@@ -82,6 +82,7 @@
   --success: var(--ac-success);
   --success-fill: color-mix(in srgb, var(--success) 12%, var(--surface));
   --info: var(--ac-waiting);
+  --activity-blue: oklch(from var(--ac-avatar-blue) .7 .16 255);
   --info-fill: color-mix(in srgb, var(--info) 12%, var(--surface));
   --added-fill: var(--success-fill);
   --removed-fill: var(--danger-fill);
@@ -252,3 +253,9 @@
 :root.ac-scope { -webkit-font-smoothing: antialiased; letter-spacing: var(--ac-heading-track); }
 .ac-scope #agent-dialog { --access-ink: var(--ac-ink); --access-action: var(--ac-send); --access-on-action: var(--ac-ink); font-family: var(--ac-font); }
 .ac-scope :is(.trend-scale, .revenue-axis, .workspace-path) { font-family: var(--ac-mono); }
+
+.product-workflows { max-width: 70rem; margin: 2rem auto; padding: 1rem; }
+.product-workflows section { padding: 1rem; margin-block: 1rem; border: 1px solid currentColor; border-radius: 1rem; }
+.product-workflows label { display: block; margin-block: .5rem; }
+.product-workflows button, .product-workflows input, .product-workflows select { font: inherit; margin: .25rem; padding: .4rem .7rem; max-width: 100%; }
+.product-workflows pre { white-space: pre-wrap; overflow-wrap: anywhere; }

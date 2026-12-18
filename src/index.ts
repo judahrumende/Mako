@@ -2,28 +2,37 @@
 import { createRequire } from "node:module";
 import { agentDirectory, fleetDirectory, initializeAgent, loadAgent, setUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
-import { OPENROUTER_MODEL, readUsage, reconcileUsage, usageToReview } from "./inference/openrouter.js";
+import { OPENROUTER_MODEL } from "./inference/openrouter.js";
+import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
+import { agentIds } from "./fleet-paths.js";
+import { withHostAuthority } from "./host-authority.js";
+import { observePath } from "./state/connectivity.js";
+import { systemNetwork } from "./network-path.js";
+import { fleetPaused, pauseFleet, requireExecutionHost } from "./state/fleet-state.js";
+import { approvedModelSpending } from "./inference/approved-model-spending.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
 
 function inspect(id: string) {
   const directory = agentDirectory(id);
-  const { name, dailyLimitNanos, lifetimeLimitNanos, monthlyLimitNanos, businessAssignment } = loadAgent(directory);
+  const config = loadAgent(directory);
+  const { name, dailyLimitNanos, lifetimeLimitNanos } = config;
+  const monetary = approvedModelSpending(config).monetary;
   const db = createDatabase(stateFile(directory));
   try {
-    const jobs = new JobStore(db.raw);
-    const paused = jobs.pauseReason();
+    const jobs = new JobStore(db.raw, false);
+    const paused = [fleetPaused() && "Fleet paused", jobs.pauseReason()].filter(Boolean).join(" · ") || undefined;
     const running = jobs.running();
     const next = jobs.next();
     return {
       id, name, state: running ? "running" : paused ? "paused" : "waiting", paused,
       runningJob: running?.id, nextJob: next?.id, dueAt: next ? new Date(next.dueAt).toISOString() : null,
       spend: readUsage(db.raw), today: readUsage(db.raw, new Date().toISOString().slice(0, 10)),
-      ...(monthlyLimitNanos === undefined ? { dailyLimitNanos, lifetimeLimitNanos } : {
-        monthlyLimitNanos,
+      ...(monetary?.provider !== "openai" ? { dailyLimitNanos, lifetimeLimitNanos } : {
+        monthlyLimitNanos: monetary.budget.monthlyLimitNanos,
         month: readUsage(db.raw, `${new Date().toISOString().slice(0, 7)}-01`),
-        ...(businessAssignment ? { approvedPlanLimitNanos: businessAssignment.workerCapUsdCents * 10_000_000 } : {}),
+        ...(monetary.budget.approvedPlanLimitNanos === undefined ? {} : { approvedPlanLimitNanos: monetary.budget.approvedPlanLimitNanos }),
       }),
       needsReview: db.raw.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE state = 'needs_review'").pluck().get(),
     };
@@ -33,6 +42,70 @@ function inspect(id: string) {
 }
 
 async function main(args: string[]): Promise<void> {
+  const [command, id, value] = args;
+  if (command === "host") return hostCommand(args.slice(1));
+  const inspection = !command || ["--help", "-h", "--version", "-v", "list", "inspect", "jobs", "job", "schedules", "spend", "revenue"].includes(command)
+    || (command === "skills" && !value)
+    || (command === "orders" && (value === "list" || value === "show"))
+    || (command === "pilot" && (["list", "show", "compare", "due"].includes(id) || (id === "prepare" && args.length === 3)));
+  if (inspection) { requireExecutionHost({ inspection }); return run(args); }
+  return withHostAuthority(async () => {
+    requireExecutionHost();
+    if (process.env.ARCHIPELAGO_FIXTURE_URL || !["work", "supervise", "orders"].includes(command)) return run(args);
+    observePath(systemNetwork.online());
+    const stop = systemNetwork.watch(observePath);
+    try { await run(args); } finally { stop(); }
+  });
+}
+
+async function hostCommand(args: string[]) {
+  const handover = await import("./host-handover.js");
+  const [command, file, destination] = args;
+  if (command === "prepare-network" && file && destination && args.length === 3) {
+    const { prepareNetworkCoordinator } = await import("./host-network.js");
+    await prepareNetworkCoordinator(file, destination); return;
+  }
+  if (command === "publish" && file && args.length === 2) {
+    const { publishCoordinator } = await import("./host-network.js");
+    await publishCoordinator(file); return;
+  }
+  if (command === "serve" && file && args.length === 6) {
+    const { serveCoordinator } = await import("./host-network.js");
+    const port = Number(args[5]);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid port.");
+    serveCoordinator(file, args[2], args[3], args[4], port); return;
+  }
+  if (command === "leases" && file && args.length === 2) {
+    const { listNetworkLeases } = await import("./host-network.js");
+    console.log(JSON.stringify(listNetworkLeases(file))); return;
+  }
+  if (command === "clear-lease" && file && destination && args[3] === "--host-fenced" && args.length === 4) {
+    const { clearNetworkLease } = await import("./host-network.js");
+    console.log(clearNetworkLease(file, destination)); return;
+  }
+  let result: unknown;
+  if (command === "status" && args.length === 1) result = await handover.hostStatus();
+  else if (command === "enroll" && file && args.length === 2) result = handover.enrollHost(file);
+  else if (command === "invite" && args.length === 1) result = await handover.inviteHost();
+  else if (command === "pair" && args.length === 1) {
+    const { readFileSync } = await import("node:fs");
+    result = await handover.acceptHost(readFileSync(0, "utf8").trim());
+  }
+  else if (command === "quiesce" && args.length === 1) await handover.quiesceHost();
+  else if (command === "export" && file && args.length === 2) await handover.exportHostBundle(file);
+  else if (command === "restore" && file && destination && args.length === 3) await handover.restoreHostBundle(file, destination);
+  else if (command === "transfer" && args.length === 1) result = await handover.transferHost();
+  else if (command === "activate" && args.length === 1) await handover.activateHost();
+  else if (command === "cancel" && args.length === 1) await handover.cancelHandover();
+  else if (command === "reconnect" && args.length === 1) {
+    const { startHostReconnect } = await import("./host-reconnect.js");
+    await startHostReconnect();
+  }
+  else throw new Error("Use host status|enroll COORDINATOR|invite|pair (stdin)|quiesce|export FILE|restore FILE NEW_HOME|transfer|activate|cancel|reconnect.");
+  if (result !== undefined) console.log(typeof result === "string" ? result : JSON.stringify(result));
+}
+
+async function run(args: string[]): Promise<void> {
   const [command, id, value, source, file] = args;
   if (command === "pilot") {
     const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
@@ -74,7 +147,6 @@ async function main(args: string[]): Promise<void> {
   }
   if (command === "fleet-pause" || command === "fleet-resume") {
     if (id) throw new Error("Use fleet-pause or fleet-resume without arguments.");
-    const { pauseFleet } = await import("./supervisor.js");
     pauseFleet(command === "fleet-pause");
     return;
   }
@@ -106,7 +178,6 @@ async function main(args: string[]): Promise<void> {
     return supervise(id === "--once");
   }
   if (command === "list" && !id) {
-    const { agentIds } = await import("./supervisor.js");
     console.log(JSON.stringify(agentIds().map(agent => {
       try { return inspect(agent); } catch { return { id: agent, state: "unavailable" }; }
     }), null, 2));
@@ -123,13 +194,12 @@ async function main(args: string[]): Promise<void> {
     loadAgent(directory);
     const db = createDatabase(stateFile(directory));
     try {
-      const jobs = new JobStore(db.raw);
+      const jobs = new JobStore(db.raw, false);
       switch (command) {
         case "jobs": console.log(JSON.stringify(jobs.recent(), null, 2)); break;
         case "job": {
           const job = jobs.get(value ?? "");
           if (!job) throw new Error("Job not found.");
-          const { jobAttempts } = await import("./inference/openrouter.js");
           console.log(JSON.stringify({ ...job, attempts: jobAttempts(db.raw, job.id) }, null, 2));
           break;
         }
@@ -143,7 +213,7 @@ async function main(args: string[]): Promise<void> {
         case "schedules": console.log(JSON.stringify(jobs.schedules(), null, 2)); break;
         case "skills": {
           const { LearnedSkills } = await import("./agent/learned-skills.js");
-          const skills = new LearnedSkills(db.raw);
+          const skills = new LearnedSkills(db.raw, false);
           if (!value) console.log(JSON.stringify(skills.list(), null, 2));
           else if (source === "off" || (source && /^[1-9]\d*$/.test(source))) {
             skills.select(value, source === "off" ? null : Number(source));
@@ -157,16 +227,16 @@ async function main(args: string[]): Promise<void> {
           console.log(jobs.enqueue(value, file ? Date.parse(file) : undefined));
           break;
         case "message": console.log(jobs.message(id, value ?? "")); break;
-        case "pause": jobs.pause("Paused by operator."); break;
-        case "resume": jobs.resume(); break;
+        case "pause":
+        case "resume": jobs.changePause(id, command, value); break;
         case "spend": console.log(JSON.stringify({ ...readUsage(db.raw), review: usageToReview(db.raw) }, null, 2)); break;
         case "review":
           if (!value || (source !== "succeeded" && source !== "failed")) throw new Error("Use review ID JOB succeeded|failed.");
           jobs.review(value, source);
           break;
         case "reconcile-usage":
-          if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS.");
-          reconcileUsage(db.raw, value, Number(source));
+          if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS STATEMENT_LINE.");
+          reconcileUsage(db.raw, value, Number(source), 0, file);
           break;
       }
     } finally {
@@ -199,10 +269,10 @@ async function main(args: string[]): Promise<void> {
   archipelago list
   archipelago inspect ID
   archipelago spend ID
-  archipelago pause ID
-  archipelago resume ID
+  archipelago pause ID [agent|business]
+  archipelago resume ID [agent|business|recovery]
   archipelago review ID JOB succeeded|failed
-  archipelago reconcile-usage ID ATTEMPT COST_NANOS
+  archipelago reconcile-usage ID ATTEMPT COST_NANOS STATEMENT_LINE
   archipelago work ID
   archipelago supervise [--once]
   archipelago revenue [--agent ID] --help

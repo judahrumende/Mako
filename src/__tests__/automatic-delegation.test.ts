@@ -7,8 +7,10 @@ import { chromium } from "playwright";
 import Database from "better-sqlite3";
 import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { issueDashboardOrder, runOrders } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -21,7 +23,7 @@ async function close(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
 }
 
-it("delegates real routine work, links both chats and returns an actual Worker result after restart", async () => {
+it.each(["restart", "revocation"])("delegates real routine work and tracks the Worker after %s", async scenario => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "delegation-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -39,8 +41,11 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     const call = (workerId: string) => ({
       id: randomUUID(), type: "function", function: { name: "delegate_work", arguments: JSON.stringify({ workerId, task }) },
     });
-    const calls = firstChief ? [call("alpha"), call("alpha"), call("beta")] : [];
+    const calls = firstChief ? [call("alpha"), call("alpha"), call("beta"), call("gamma")] : [];
     if (worker) await hold;
+    if (worker && scenario === "revocation" && !raw.includes('"role":"tool"')) {
+      calls.push({ id: randomUUID(), type: "function", function: { name: "list_files", arguments: '{"path":"."}' } });
+    }
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({
       id: `delegation-fixture-${requests.length}`, model: "z-ai/glm-5.3-flash-20260826",
@@ -58,6 +63,12 @@ it("delegates real routine work, links both chats and returns an actual Worker r
       await createConfiguredAgent({ id, name: id === "alpha" ? "Alpha" : id, instructions: instruction, openRouterKey: "fixture" });
       if (id !== "beta") setUnattended(agentDirectory(id), { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
     }
+    privateWrite("chatgpt-session.json", JSON.stringify({
+      clientId: "fixture", subject: "fixture", email: "fixture@example.com", accessToken: "fixture-plan",
+      refreshToken: "fixture", idToken: "fixture", expiresAt: Date.now() + 3_600_000, checkedAt: Date.now(),
+      refreshedAt: Date.now(), model: "gpt-6.2-sol", scopes: ["chatgpt.tokens.use.direct"],
+    }));
+    await createConfiguredAgent({ id: "gamma", name: "Gamma", instructions: "Gamma private role", provider: "openai" });
     let origin = await listen(server);
     const read = async (route: string) => {
       const response = await fetch(origin + route);
@@ -82,10 +93,13 @@ it("delegates real routine work, links both chats and returns an actual Worker r
       expect(conversation.messages[0].state).toBe("succeeded");
     }, { timeout: 4000 });
     const delegation = (await read(chiefPath)).messages[0].delegations;
-    expect(delegation).toHaveLength(2);
+    expect(delegation).toHaveLength(3);
     expect(delegation).toEqual(expect.arrayContaining([
       expect.objectContaining({ workerId: "alpha", task, state: "running", workerConversationId: expect.any(String) }),
-      expect.objectContaining({ workerId: "beta", task, state: "blocked", error: expect.any(String) }),
+      expect.objectContaining({ workerId: "beta", task, state: "blocked", error: "Worker has no approved monetary request limit.",
+        recovery: { label: "Open agent settings", href: "/agents/beta?tab=settings" } }),
+      expect.objectContaining({ workerId: "gamma", task, state: "blocked", error: "Connect the capped OpenAI API backup in Settings.",
+        workerConversationId: null, recovery: { label: "Open connection settings", href: "/settings#connections" } }),
     ]));
     const assigned = delegation.find((row: { workerId: string }) => row.workerId === "alpha");
     const workerPath = `/api/agents/alpha/conversations/${assigned.workerConversationId}`;
@@ -99,6 +113,17 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     expect(JSON.parse(workerRequest).messages.at(-1).content).toContain(task);
     expect(workerRequest).not.toContain("Beta private role");
     expect(workerRequest).not.toContain('"name":"delegate_work"');
+    if (scenario === "revocation") {
+      confirmOperatingMandate({ policyVersion: operatingMandate().policyVersion, expectedRevision: 0, confirm: true,
+        terms: { research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
+          openAi: true, tavily: true, agentMail: true, inboundOnly: true,
+          monthlyAudCents: 5000, monthlyUsdCents: 1000, reserveAudCents: 0, growthPercent: 30 } });
+      release();
+      await expect.poll(async () => (await read(workerPath)).messages[0].error, { timeout: 5000 })
+        .toMatch(/mandate revision 1.*Manage exclusive Teams/);
+      expect(requests.filter(raw => raw.includes("You are Alpha."))).toHaveLength(1);
+      return;
+    }
     await page.getByRole("link", { name: "View Alpha conversation" }).click();
     await page.getByText(/^Chief of Staff ·/).first().waitFor();
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();
@@ -286,15 +311,25 @@ it("blocks unapproved work and returns genuine failures; older scoped Worker cha
       expect(snapshot.messages).toMatchObject([
         expect.objectContaining({ delegations: expect.arrayContaining([
           expect.objectContaining({ workerId: "alpha", state: "failed", error: expect.any(String) }),
-          expect.objectContaining({ workerId: "beta", state: "blocked", error: expect.stringContaining("paused") }),
-          expect.objectContaining({ workerId: "gamma", state: "blocked", error: expect.stringContaining("budget exhausted") }),
-          expect.objectContaining({ workerId: "delta", state: "blocked", error: expect.stringContaining("payment") }),
+          expect.objectContaining({ workerId: "beta", state: "blocked", error: expect.stringContaining("paused"),
+            recovery: { label: "Open agent settings", href: "/agents/beta?tab=settings" } }),
+          expect.objectContaining({ workerId: "gamma", state: "blocked", error: expect.stringContaining("budget exhausted"),
+            recovery: { label: "Review spending", href: "/agents/gamma?tab=money" } }),
+          expect.objectContaining({ workerId: "delta", state: "blocked", error: expect.stringContaining("payment"),
+            recovery: { label: "Review work", href: "/work" } }),
         ]) }),
         expect.objectContaining({ state: "succeeded", output: "The assignment failed; do not claim completion." }),
       ]);
     }, { timeout: 13000 });
     const chiefTools = requests.find(raw => raw.includes("You are Chief of Staff.") && raw.includes('"role":"tool"'))!;
     expect(chiefTools).toContain("Historic checklist result.");
+    const historicRead = JSON.parse(chiefTools).messages.find((message: { role: string; content: string }) =>
+      message.role === "tool" && message.content.includes("Historic checklist result."));
+    expect(JSON.parse(historicRead.content)).toMatchObject({ messages: [{
+      state: "succeeded", jobExists: true, jobId: expect.stringMatching(/^worker-chat-/),
+      ownerResolved: false, hasCommittedOutput: true, output: "Historic checklist result.", execution: "inactive",
+      startedAt: expect.any(Number), finishedAt: expect.any(Number), attempts: [{ provider: "openrouter", status: "actual" }],
+    }] });
     expect(chiefTools).toContain("Conversation not found.");
     expect(requests.some(raw => raw.includes("You are beta."))).toBe(false);
     expect(requests.some(raw => raw.includes("You are delta."))).toBe(false);

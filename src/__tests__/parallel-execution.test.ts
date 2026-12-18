@@ -11,6 +11,9 @@ import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { work } from "../agent/worker.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 async function listen(server: ReturnType<typeof createServer>) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -170,6 +173,14 @@ it("automatically dispatches independent opted-in workers with separate paid res
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
       body: JSON.stringify({}),
     })).status).toBe(200);
+    const setBusiness = (action: "pause" | "resume") => actualFetch(`${origin}/api/agents/alpha/${action}`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "business" }),
+    });
+    expect((await setBusiness("pause")).status).toBe(200);
+    expect(await (await actualFetch(`${origin}/api/agents/alpha`)).json()).toMatchObject({
+      state: "running", pauses: { agent: true, business: true },
+    });
     release();
     await vi.waitFor(async () => {
       const alpha = await (await actualFetch(`${origin}/api/agents/alpha`)).json();
@@ -180,21 +191,27 @@ it("automatically dispatches independent opted-in workers with separate paid res
       ]));
       expect(beta.jobs).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: "initial-review", state: "succeeded" }),
-        expect.objectContaining({ prompt: "Another task.", state: "succeeded" }),
+        expect.objectContaining({ prompt: "Another task.", state: "queued", attempts: [], startedAt: null, error: null }),
       ]));
     }, { timeout: 6000 });
+    expect((await setBusiness("resume")).status).toBe(200);
+    expect((await actualFetch(`${origin}/api/agents/alpha/resume`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+    })).status).toBe(200);
+    expect(await (await actualFetch(`${origin}/api/agents/alpha`)).json()).toMatchObject({
+      state: "paused", reviews: [{ id: "initial-review", state: "needs_review" }],
+      pauses: { agent: false, business: false },
+    });
     expect(entered).toBe(2);
-    expect(fallbackCalls).toBe(1);
-    for (const [index, directory] of directories.entries()) {
+    expect(fallbackCalls).toBe(0);
+    for (const directory of directories) {
       const db = createDatabase(stateFile(directory));
       try {
         expect(db.raw.prepare("SELECT job_id, status, cost_nanos FROM provider_usage WHERE provider='openai'").all()).toEqual([
           { job_id: "initial-review", status: "actual", cost_nanos: 7500 },
         ]);
         const fallback = db.raw.prepare("SELECT fallback_reason, cost_nanos FROM provider_usage WHERE provider='chatgpt'").all();
-        expect(fallback).toEqual(index === 0 ? [] : [
-          { fallback_reason: "OpenAI API monthly spending limit reached.", cost_nanos: null },
-        ]);
+        expect(fallback).toEqual([]);
       } finally { db.close(); }
     }
   } finally {

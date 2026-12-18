@@ -1,19 +1,21 @@
-import { aud, badge, button, el, get, link, localTime, primary, quiet } from "./workspace-ui.js";
+import { aud, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { action, card, disclosure, field as inputField, grow, meta, metric, row, status } from "./workspace-library.js";
 
 const endpoint = "/api/onlinepay";
 const labels = {
-  creating: ["Link pending", "warn"],
+  creating: ["Link pending", "waiting"],
   awaiting: ["Unpaid", "neutral"],
   captured: ["Paid by card", "success"],
-  review: ["Needs review", "warn"],
-  held: ["On hold", "warn"],
-  failed: ["Link unavailable", "error"],
+  review: ["Needs review", "attention"],
+  held: ["On hold", "attention"],
+  failed: ["Link unavailable", "failed"],
 };
 
 function field(label, name, properties = {}) {
-  const input = el("input");
+  const wrapper = inputField(label, properties);
+  const input = wrapper.querySelector("input");
   Object.assign(input, { name, required: true, autocomplete: "off", ...properties });
-  return el("label", "", label, input);
+  return wrapper;
 }
 
 function external(label, href, className = "ws-link") {
@@ -46,20 +48,30 @@ export async function loadOnlinePay(root) {
     field("3D Secure contract ID", "threeDsId", idFields),
     el("p", "ws-meta", "Use your Westpac merchant credentials."),
     el("button", primary, "Check and save connection"));
-  const gst = el("select", "", new Option("Not GST-registered", "not-registered"), new Option("GST-registered · taxable service", "registered-taxable"));
+  const checks = el("div", "ws-stack-small");
+  const upload = field("Signed trading evidence", "evidence", { type: "file", accept: ".json", required: false });
+  const preview = el("div", "ws-stack-small");
+  preview.setAttribute("aria-live", "polite");
+  const evidencePanel = el("div", "ws-stack-small", el("h3", "", "Check trading details"),
+    meta("Choose a signed register or adviser file from a trusted source. If you don’t have one, confirm your details manually below."),
+    upload, preview);
+  let formRevision = data.tradingIdentity.revision;
+  const gst = el("select", "", new Option("Select GST treatment", ""), new Option("Not GST-registered", "not-registered"), new Option("GST-registered · taxable service", "registered-taxable"));
   gst.name = "gst";
-  gst.value = data.businessIdentity?.gst ?? "not-registered";
+  gst.required = true;
+  gst.value = data.businessIdentity?.gst ?? "";
   const identityForm = el("form", "ws-form ws-stack-small",
-    el("h3", "", "Invoice identity"),
+    el("h3", "", "Invoice identity"), checks,
     field("Legal business name", "name", { value: data.businessIdentity?.name ?? "", maxLength: 120 }),
-    field("ABN", "abn", { value: data.businessIdentity?.abn ?? "", maxLength: 15 }),
+    field("Trading name (if different)", "tradingName", { value: data.businessIdentity?.tradingName ?? "", maxLength: 120, required: false }),
+    field("ABN", "abn", { value: data.businessIdentity?.abn ?? "", maxLength: 15, required: false,
+      hint: "If unsure whether an ABN applies, leave it blank. Invoices will stay on hold." }),
     field("Business contact details", "contact", { value: data.businessIdentity?.contact ?? "", maxLength: 240 }),
     el("label", "", "GST treatment", gst),
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
       "I confirm the business identity and invoice tax treatment."),
     el("button", primary, "Save invoice identity"));
-  const connectionDetails = el("details", "ws-panel ws-stack-small",
-    el("summary", "", "Payment settings"),
+  const connectionDetails = disclosure("Payment settings",
     el("div", "ws-stack-small",
       el("div", "ws-section-head", el("h3", "", "Westpac OnlinePay"), connectionStatus),
       el("p", "ws-meta", "Card payments and bank deposits are tracked separately."),
@@ -67,7 +79,7 @@ export async function loadOnlinePay(root) {
       el("div", "ws-actions",
         external("Test dashboard", "https://test.verifone.cloud/"),
         external("Find API credentials", "https://merchants.westpac.com.au/onlinepay/docs/introduction-to-the-westpac-onlinepay-api")),
-      connect), identityForm);
+      connect), evidencePanel, identityForm);
   const invoices = el("div", "ws-stack-small");
   const approve = el("input");
   approve.type = "checkbox";
@@ -78,7 +90,7 @@ export async function loadOnlinePay(root) {
     field("Amount (AUD)", "amountAud", { inputMode: "decimal", pattern: "[0-9]{1,7}(\\.[0-9]{1,2})?", value: "1.00" }),
     el("p", "ws-meta", "Card · Apple Pay · Google Pay, where available."),
     approval, el("button", primary, "Create invoice"));
-  const issuePanel = el("details", "ws-panel ws-stack-small", el("summary", "", "New invoice"), issueForm);
+  const issuePanel = disclosure("New invoice", issueForm);
   const settlementCsv = el("textarea");
   settlementCsv.name = "csv";
   settlementCsv.required = true;
@@ -89,35 +101,36 @@ export async function loadOnlinePay(root) {
   adjustmentCsv.rows = 3;
   adjustmentCsv.placeholder = "reference,adjustmentId,refundAud,feeAud";
   const settleForm = el("form", "ws-form ws-stack-small",
-    el("p", "ws-meta", "Record one actual net bank deposit and its captured order-linked transactions."),
+    el("p", "ws-meta", "Match one net bank deposit to its captured order transactions."),
     field("Merchant batch identifier", "batchId", { maxLength: 128 }),
     field("Bank statement identifier", "statementId", { maxLength: 128 }),
     field("Actual bank deposit (AUD)", "amountAud", { inputMode: "decimal" }),
     field("Bank deposit date", "date", { type: "date" }),
     el("label", "", "Settlement rows (CSV)", settlementCsv),
-    el("details", "ws-stack-small", el("summary", "", "Refunds netted into this deposit"),
+    disclosure("Refunds netted into this deposit",
       el("label", "", "Previously settled order adjustments (CSV)", adjustmentCsv),
       field("Merchant statement evidence", "adjustmentEvidence", { required: false, maxLength: 500 })),
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
       "I verified these transactions and the actual bank deposit."),
     el("button", primary, "Confirm settlement"));
-  const settlement = el("details", "ws-panel ws-stack-small", el("summary", "", "Confirm bank settlement"), settleForm);
-  const emptyAction = button("Connect Westpac", () => {
+  const settlement = disclosure("Confirm bank settlement", settleForm);
+  const emptyAction = action("Connect Westpac", () => {
     connectionDetails.open = true;
     connectionDetails.querySelector("summary").focus();
-  }, primary);
+  }, "primary");
   const modeNote = el("p", "ws-meta");
-  const records = el("section", "ws-stack-small ws-billing-records",
-    el("div", "ws-section-head", el("h2", "", "Billing"), modeSelect),
+  const records = card(
+    row(grow(el("h2", "", "Billing")), modeSelect),
     modeNote,
-    el("p", "ws-meta", "A captured card payment is not a confirmed bank deposit."),
+    meta("Card capture does not confirm a bank deposit."),
     invoices, emptyAction);
+  records.classList.add("ws-billing-records");
   const scene = el("div", "ws-stack-small");
   scene.id = "onlinepay-walkthrough";
-  const example = el("details", "ws-stack-small",
-    el("summary", "", "Checkout preview"),
-    el("p", "ws-meta", "Example only. No payment."),
+  const example = disclosure("Checkout preview",
+    meta("Example only. No payment."),
     scene);
+  for (const panel of [issuePanel, settlement, connectionDetails, example]) panel.classList.add("cloud-glass");
   example.id = "checkout-example";
   example.addEventListener("toggle", async () => {
     if (!example.open || scene.dataset.loaded) return;
@@ -145,11 +158,11 @@ export async function loadOnlinePay(root) {
     const open = new Set([...invoices.querySelectorAll("details[open]")].map(item => item.dataset.reference));
     invoices.replaceChildren(...(rows.length ? rows.map(invoice => {
       const [label, tone] = invoice.orderReference && invoice.state === "captured"
-        ? invoice.settled ? ["Bank settled", "success"] : ["Card paid · awaiting settlement", "warn"]
+        ? invoice.settled ? ["Bank settled", "success"] : ["Card paid · awaiting settlement", "waiting"]
         : labels[invoice.state] ?? labels.review;
       const payable = invoice.state === "awaiting" && invoice.url;
-      const actions = el("div", "ws-actions",
-        payable ? button("Copy link", async () => {
+      const actions = row(
+        payable ? action("Copy link", async () => {
           try {
             await navigator.clipboard.writeText(invoice.url);
             notice.textContent = "Payment link copied.";
@@ -157,11 +170,11 @@ export async function loadOnlinePay(root) {
             notice.textContent = "Open the payment link to copy its address.";
           }
         }) : null,
-        !["held", "failed"].includes(invoice.state) ? button("Check payment", () => void act({ action: "check", reference: invoice.reference }, "Payment updated.")) : null);
-      const details = el("details", "ws-stack-small", el("summary", "", "Details"),
-        el("p", "ws-meta", invoice.message),
-        el("p", "ws-meta", `${invoice.reference} · Checked ${localTime(invoice.checkedAt)}`),
-        invoice.orderReference ? el("p", "ws-meta", `Order ${invoice.orderReference} · Transaction ${invoice.transactionId ?? "Pending"}`) : null,
+        !["held", "failed"].includes(invoice.state) ? action("Check payment", () => void act({ action: "check", reference: invoice.reference }, "Payment updated.")) : null);
+      const details = disclosure("Details",
+        meta(invoice.message),
+        meta(`${invoice.reference} · Checked ${localTime(invoice.checkedAt)}`),
+        invoice.orderReference ? meta(`Order ${invoice.orderReference} · Transaction ${invoice.transactionId ?? "Pending"}`) : null,
         actions);
       if (invoice.mode === "live" && invoice.orderReference && ["held", "review", "captured"].includes(invoice.state) && data.liveEnabled) {
         const adjust = el("form", "ws-form ws-stack-small",
@@ -180,6 +193,11 @@ export async function loadOnlinePay(root) {
         });
         details.append(adjust);
       }
+      const allocation = data.allocations.find(item => item.merchantReference === invoice.reference);
+      if (allocation) {
+        details.append(meta(`Merchant batch ${allocation.batchId ?? allocation.batchReference} · Bank statement ${allocation.statementId}`),
+          meta(`Gross ${aud(allocation.grossCents)} · Fee ${aud(allocation.feeCents)} · Net ${aud(allocation.netCents)}${allocation.reversed ? " · Bank credit reversed" : ""}`));
+      }
       for (const adjustment of data.adjustments.filter(item => item.reference === invoice.orderReference)) {
         details.append(el("p", "ws-meta", `${adjustment.batchReference ? "Settlement adjustment" : "Bank debit"} ${adjustment.statementId} · ${aud(adjustment.refundCents + adjustment.feeCents)}`));
       }
@@ -188,17 +206,40 @@ export async function loadOnlinePay(root) {
       const pay = payable ? external("Pay", invoice.url, primary) : null;
       pay?.setAttribute("aria-label", `Pay ${invoice.description}, ${aud(invoice.amountCents)}`);
       return el("article", "ws-billing-row ws-stack-small",
-        el("div", "ws-section-head", el("h3", "", invoice.description), badge(label, tone)),
-        el("div", "ws-section-head ws-invoice-payment",
-          el("strong", "ws-billing-amount", aud(invoice.amountCents)),
-          pay),
+        row(grow(el("h3", "", invoice.description)), status(label, tone)),
+        row(grow(metric(aud(invoice.amountCents), mode === "test" ? "Test invoice" : "Live invoice")), pay),
         details);
     }) : [el("p", "ws-empty", "No invoices yet.")]));
   }
 
+  function renderIdentityChecks() {
+    const { owner, confirmedAt, external, professional, unresolved, invoiceBlocked, revision } = data.tradingIdentity;
+    if (formRevision !== revision) {
+      checks.replaceChildren(meta("The saved trading identity changed. Reload Billing to see the latest details and checks."));
+      return;
+    }
+    const confirmation = {
+      missing: "Owner confirmation pending",
+      undated: "Owner confirmation undated",
+      confirmed: "Owner confirmed",
+      stale: "Owner confirmation expired",
+    };
+    const evidence = (label, record) => meta(record
+      ? `${label} · ${record.expired ? `expired (${record.status})` : record.status} · ${localTime(record.checkedAt)} · ${record.reference} · ${record.expired ? "Expired" : "Expires"} ${localTime(record.expiresAt)}`
+      : `${label} pending`);
+    checks.replaceChildren(
+      meta(confirmation[owner] + (confirmedAt ? ` · ${localTime(confirmedAt)}` : "")),
+      evidence("External verification", external),
+      evidence("Professional review", professional),
+      ...(invoiceBlocked ? [meta("Supplier invoices are on hold.")] : []),
+      ...unresolved.map(reason => meta(reason)),
+      meta("Recheck after 180 days or when details change. These records do not grant legal approval."));
+  }
+
   function renderConnection() {
+    renderIdentityChecks();
     const connected = data.connections.some(item => item.mode === mode);
-    connectionStatus.replaceChildren(badge(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
+    connectionStatus.replaceChildren(status(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
     emptyAction.hidden = connected || (mode === "live" && !data.liveEnabled);
     modeNote.textContent = mode === "test" ? "Test mode · No real charges." : !data.liveEnabled ? "Live mode · Invoicing is off." : "Live mode · Real card charges.";
     modeNote.dataset.mode = mode;
@@ -249,10 +290,54 @@ export async function loadOnlinePay(root) {
     }
     connect.elements.apiKey.value = "";
   });
+  upload.addEventListener("change", async event => {
+    preview.replaceChildren();
+    const input = event.target;
+    const [file] = input.files;
+    if (!file) return;
+    try {
+      if (file.size > 16384) throw new Error("Choose a signed JSON file up to 16 KB.");
+      const evidence = JSON.parse(await file.text());
+      const expectedRevision = formRevision;
+      const result = await get(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "preview-trading-evidence", evidence, expectedRevision }),
+      });
+      if (file !== input.files[0]) return;
+      if (!result.preview) {
+        preview.replaceChildren(meta("This evidence is already recorded."));
+        return;
+      }
+      const { identity, kind, reference, checkedAt, status, active, gstRegistered } = result.preview;
+      const label = kind === "adviser" ? "Record professional review" :
+        expectedRevision === null ? "Confirm identity and register check" : "Record register check";
+      preview.replaceChildren(
+        meta([identity.name, identity.tradingName, `ABN ${identity.abn}`, identity.contact,
+          identity.gst === "registered-taxable" ? "GST-registered · taxable service" : "Not GST-registered"].filter(Boolean).join(" · ")),
+        meta(`${kind === "register" ? "Register" : "Adviser"} · ${reference} · ${localTime(checkedAt)} · ${status}`),
+        ...(kind === "register" ? [meta(`${active ? "Active" : "Inactive"} ABN · ${gstRegistered ? "Registered for GST" : "Not registered for GST"}`)] : []),
+        action(label, async () => {
+          if (!await act({ action: "import-trading-evidence", evidence, expectedRevision, approved: true }, "Trading evidence recorded.")) return;
+          if (expectedRevision === null) {
+            for (const [name, value] of Object.entries(identity)) identityForm.elements.namedItem(name).value = value ?? "";
+            identityForm.elements.approved.checked = false;
+            formRevision = data.tradingIdentity.revision;
+            renderIdentityChecks();
+          }
+          input.value = "";
+          preview.replaceChildren();
+        }));
+    } catch (error) {
+      if (file === input.files[0]) preview.replaceChildren(meta(error instanceof SyntaxError ? "Choose a signed JSON file." : error.message));
+    }
+  });
   identityForm.addEventListener("submit", async event => {
     event.preventDefault();
     const fields = new FormData(identityForm);
-    if (await act({ action: "save-business-identity", ...Object.fromEntries(fields), approved: fields.has("approved") }, "Invoice identity saved.")) {
+    if (await act({ action: "save-business-identity", ...Object.fromEntries(fields), expectedRevision: formRevision,
+      abnUnresolved: !fields.get("abn").trim(), approved: fields.has("approved") }, "Invoice identity saved.")) {
+      formRevision = data.tradingIdentity.revision;
+      renderIdentityChecks();
       identityForm.elements.approved.checked = false;
     }
   });
@@ -287,13 +372,18 @@ export async function loadOnlinePay(root) {
   addEventListener("pagehide", () => { connect.elements.apiKey.value = ""; });
   renderConnection();
   const refresh = setInterval(async () => {
-    const focused = document.activeElement;
-    if (document.hidden || busy || [connect, issueForm, settleForm, invoices].some(item => item.contains(focused))) return;
+    if (document.hidden || busy) return;
+    const previous = data;
     try {
       const latest = await get(endpoint);
-      if (!busy && JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices)) {
+      if (busy || previous !== data || document.hidden) return;
+      if (JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices) &&
+          ![connect, issueForm, settleForm, invoices].some(item => item.contains(document.activeElement))) {
         data = latest;
         renderConnection();
+      } else if (JSON.stringify(latest.tradingIdentity) !== JSON.stringify(data.tradingIdentity)) {
+        data = { ...data, tradingIdentity: latest.tradingIdentity, businessIdentity: latest.businessIdentity };
+        renderIdentityChecks();
       }
     } catch {
       notice.textContent = "Couldn’t refresh payment status. Check again when the dashboard is available.";

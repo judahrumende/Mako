@@ -1,4 +1,6 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
+import { downloadJob, reportFormats } from "./job-export.js";
+import { action as button, disclosure, field as inputField, label, row as inline, status as badge } from "./workspace-library.js";
 
 const $ = selector => document.querySelector(selector);
 const agent = agentIdFromLocation();
@@ -16,19 +18,23 @@ function element(tag, text) {
 }
 
 function formField(label, name, attributes = {}) {
-  const field = element("label", label);
-  const input = element("input");
+  if (attributes.type === "checkbox") {
+    const checkbox = element("label", label);
+    checkbox.append(Object.assign(element("input"), { name, required: true, ...attributes }));
+    return checkbox;
+  }
+  const field = inputField(label, attributes);
+  const input = field.querySelector("input");
   Object.assign(input, { name, required: true, ...attributes });
-  field.append(input);
   return field;
 }
 
 function control(label, action, primary = false) {
-  const button = element("button", label);
-  button.type = action ? "button" : "submit";
-  button.className = primary ? "button button-primary" : "button button-quiet";
-  if (action) button.addEventListener("click", action);
-  return button;
+  if (action) return button(label, action, primary ? "primary" : "quiet");
+  const submit = element("button", label);
+  submit.type = "submit";
+  submit.className = primary ? "button button-primary" : "button button-quiet";
+  return submit;
 }
 
 async function request(payload) {
@@ -91,7 +97,8 @@ function purchaseRow(row, budget) {
   const article = element("article");
   const labels = { pending: "Needs approval", approved: "Reserved", paid: "Paid", declined: "Closed" };
   const ratio = row.expectedRevenueCents / row.amountCents;
-  article.append(element("h4", row.merchant), element("p", `${money(row.actualCents ?? row.amountCents)} · ${labels[row.status]}`),
+  const tones = { pending: "attention", approved: "waiting", paid: "success", declined: "neutral" };
+  article.append(element("h4", row.merchant), inline(label(money(row.actualCents ?? row.amountCents)), badge(labels[row.status], tones[row.status])),
     element("p", row.reason), element("p", `Agent estimate: ${money(row.expectedRevenueCents)} in new receipts (${ratio.toFixed(2)}× cost).`));
   if (row.status === "paid" && row.actualCents !== row.amountCents) {
     article.append(element("p", `Approved estimate: ${money(row.amountCents)}. The budget uses the actual payment.`));
@@ -100,7 +107,8 @@ function purchaseRow(row, budget) {
   actions.className = "payment-actions";
   article.append(actions);
   if (row.status === "pending") {
-    const blocked = row.amountCents > budget.availableCents ? "This costs more than the available budget."
+    const blocked = budget.revenueCents === null ? "Payment records are incomplete. Available funds could not be checked."
+      : row.amountCents > budget.availableCents ? "This costs more than the available budget."
       : row.expectedRevenueCents * 100 < row.amountCents * budget.minimumReturnPercent ? "Estimated return is below your minimum." : "";
     if (blocked) article.append(element("p", blocked));
     const approve = control("Approve and reserve", event =>
@@ -128,10 +136,8 @@ function purchaseRow(row, budget) {
 }
 
 function invoiceRow(invoice) {
-  const details = element("details");
   const labels = { awaiting_payment: "Awaiting payment", reversed: "Payment reversed", paid: "Paid · Work not queued", queued: "Paid · Work queued",
     delivering: "Paid · Delivery started", delivered: "Delivered" };
-  details.append(element("summary", `${invoice.recipient} · ${money(invoice.amountCents)} · ${labels[invoice.state]}`));
   const { bank, invoiceId } = invoice;
   const copy = invoice.invoiceText ?? [
     `Invoice ${invoiceId}`, `To: ${invoice.recipient}`, "Work: Agreed report services", `Amount due: ${money(invoice.amountCents)}`,
@@ -139,7 +145,8 @@ function invoiceRow(invoice) {
       [`Bank: Westpac`, `Account name: ${bank.name}`, `BSB: ${bank.bsb}`, `Account number: ${bank.accountNumber}`, `Payment reference: ${invoiceId}`]),
   ].join("\n");
   const preview = element("pre", copy);
-  details.append(preview, control("Copy invoice", async () => {
+  const details = disclosure(`${invoice.recipient} · ${money(invoice.amountCents)} · ${labels[invoice.state]}`,
+    preview, control("Copy invoice", async () => {
     try {
       await navigator.clipboard.writeText(copy);
       status.textContent = "Invoice copied. Send it to your customer.";
@@ -147,6 +154,7 @@ function invoiceRow(invoice) {
       status.textContent = "Select and copy the invoice text.";
     }
   }));
+  if (new URLSearchParams(location.search).get("invoice") === invoiceId) details.open = true;
   if (invoice.state === "awaiting_payment" && !invoice.cardReference) {
     const form = element("form");
     const checkbox = formField("I matched the deposit and reference in Westpac", "confirmed", { type: "checkbox" });
@@ -164,12 +172,29 @@ function invoiceRow(invoice) {
       const trigger = event.currentTarget;
       trigger.disabled = true;
       try {
-        const { recipient, artifact } = await request({ action: "prepare-delivery", id: invoice.id });
+        const prepare = () => request({ action: "prepare-delivery", id: invoice.id });
+        const { recipient, artifact, audit } = await prepare();
         const form = element("form");
         form.append(formField("Sent message ID or delivery reference", "receipt", { maxLength: 512 }),
           control("Record delivery", null, true));
         onForm(form, "record-delivery", "Delivery recorded.", values => ({ ...values, id: invoice.id }));
-        delivery.replaceChildren(element("p", `Review the report and send it to ${recipient}.`), element("pre", artifact), form);
+        delivery.replaceChildren(element("p", `Review the report and send it to ${recipient}.`), element("pre", audit?.printable ?? artifact));
+        if (audit) {
+          delivery.append(element("p", "Send all three files. Import the CSV’s SKU column as text to keep leading zeros."));
+          for (const { label, format, extension, type } of reportFormats) {
+            delivery.append(control(label, async () => {
+              try {
+                const current = await prepare();
+                const content = format === "json" ? current.artifact : current.audit?.[format];
+                if (!content || current.recipient !== recipient || current.artifact !== artifact || current.audit?.printable !== audit.printable) {
+                  throw new Error("The report changed. Refresh and review the invoice.");
+                }
+                downloadJob(content, `${invoice.id}.${extension}`, type);
+              } catch (error) { status.textContent = error.message; }
+            }));
+          }
+        }
+        delivery.append(form);
         form.elements.receipt.focus();
       } catch (error) {
         status.textContent = error.message;
@@ -182,17 +207,14 @@ function invoiceRow(invoice) {
       "Report work is queued.", event.currentTarget), true));
   }
   if (invoice.state !== "awaiting_payment" && invoice.state !== "reversed" && !invoice.cardReference) {
-    const correction = element("details");
-    correction.append(element("summary", "Reverse a deposit"));
     const form = element("form");
     const checkbox = formField("Remove this deposit from recorded revenue", "confirmed", { type: "checkbox" });
     checkbox.className = "payment-check";
-    form.append(element("p", "Use this after a full refund in Westpac or a mistaken confirmation. This action does not move money or undo work."),
+    form.append(element("p", "Only for full Westpac refunds or mistaken confirmations. Reversing a record won’t move money or undo work."),
       formField("Reason for reversal", "reason", { maxLength: 500 }), checkbox, control("Reverse recorded deposit", null));
     onForm(form, "reverse", "Deposit reversed. Available budget updated.", values =>
       ({ ...values, id: invoice.id, confirmed: values.confirmed === "on" }));
-    correction.append(form);
-    details.append(correction);
+    details.append(disclosure("Reverse a deposit", form));
   }
   return details;
 }
@@ -208,15 +230,23 @@ async function load() {
   budgetForm.reserve.value = (budget.reserveCents / 100).toFixed(2);
   budgetForm.reinvestPercent.value = budget.reinvestPercent;
   budgetForm.minimumReturnPercent.value = budget.minimumReturnPercent;
-  $("#purchase-budget").textContent = `${money(budget.availableCents)} available fleet-wide. ` +
-    (budget.reserveShortfallCents ? `Cash is ${money(budget.reserveShortfallCents)} below the reserve.`
-      : `${money(budget.reserveCents)} protected.`);
+  $("#purchase-budget").textContent = budget.revenueCents === null
+    ? "Available funds could not be checked because payment records are incomplete."
+    : `${money(budget.availableCents)} available fleet-wide. ` +
+      (budget.reserveShortfallCents ? `Cash is ${money(budget.reserveShortfallCents)} below the reserve.`
+        : `${money(budget.reserveCents)} protected.`);
   const ranked = [...purchases].sort((a, b) => {
     const priority = { approved: 0, pending: 1, paid: 2, declined: 2 };
     return priority[a.status] - priority[b.status] ||
       (a.status === "pending" && b.status === "pending" ? b.expectedRevenueCents / b.amountCents - a.expectedRevenueCents / a.amountCents : 0);
   });
   $("#purchase-rows").replaceChildren(...(ranked.length ? ranked.map(row => purchaseRow(row, budget)) : [element("p", "No purchase requests yet.")]));
+  const purchase = new URLSearchParams(location.search).get("purchase");
+  const selected = $("#purchase-rows").children[ranked.findIndex(row => row.id === purchase)];
+  if (selected) {
+    selected.tabIndex = -1;
+    selected.focus();
+  }
   $("#invoice-rows").replaceChildren(...(orders.length ? orders.map(invoiceRow) : [element("p", "No invoices yet.")]));
   if (status.textContent === "Loading payment records…") status.textContent = "";
 }

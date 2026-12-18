@@ -1,11 +1,14 @@
 import fs from "node:fs";
+import { connectivity, onlineFetch, requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
+import { requireChiefDispatch, requireMandate } from "../operating-mandate.js";
 import { audCents, withFinance } from "../manual-finance.js";
+import { salesInvoiceDraft } from "../sales-orders.js";
 import { withFleetLock } from "../dispatch-lock.js";
-import { bankPayment, runOrders } from "../order-operations.js";
+import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
 import type { CardAllocation, CardAdjustment } from "../card-settlement.js";
 
@@ -99,7 +102,7 @@ class OnlinePayHttpError extends Error {
 }
 
 async function request(credentials: Credentials, endpoint: string, body?: object): Promise<unknown> {
-  const response = await fetch(endpoints[credentials.mode] + endpoint, {
+  const response = await onlineFetch(endpoints[credentials.mode] + endpoint, {
     method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Basic ${Buffer.from(`${credentials.userId}:${credentials.apiKey}`).toString("base64")}`,
@@ -139,6 +142,15 @@ function invoiceFor(db: Database.Database, reference: string) {
   return row;
 }
 
+export function pendingCheckouts() {
+  const file = path.join(fleetDirectory(), "onlinepay.db");
+  if (!fs.existsSync(file)) return 0;
+  const db = new Database(privateFile("onlinepay.db"), { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare<[], number>("SELECT count(*) FROM merchant_invoices WHERE state='creating'").pluck().get();
+  } finally { db.close(); }
+}
+
 export function linkedCheckoutStatus(reference: string) {
   if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return null;
   const db = privateDatabase();
@@ -153,8 +165,9 @@ function overview(db: Database.Database) {
     ? new Set(withFinance(finance => finance.orderPayments("chief-of-staff")).map(row => row.reference)) : new Set<string>();
   return {
     liveEnabled: liveEnabled(),
-    businessIdentity: withFinance(finance => finance.businessIdentity()) ?? null,
+    ...withFinance(finance => finance.tradingIdentity()),
     adjustments: withFinance(finance => finance.cardAdjustmentHistory()),
+    allocations: withFinance(finance => finance.cardAllocations()),
     connections: db.prepare<[], Pick<Credentials, "mode" | "entityId">>("SELECT mode, entityId FROM credentials.merchant_connections").all(),
     invoices: invoices.map(invoice => ({ ...invoice, settled: Boolean(invoice.orderReference && settled.has(invoice.orderReference)) })),
   };
@@ -199,6 +212,7 @@ function mark(db: Database.Database, invoice: Invoice, state: Invoice["state"], 
 }
 
 async function reconcile(db: Database.Database, invoice: Invoice) {
+  requireOnline();
   if (invoice.state === "held" || invoice.state === "failed") return;
   try {
     const credentials = connection(db, invoice.mode);
@@ -284,6 +298,7 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
 
 type LinkedOrder = Pick<ReportOrder, "id" | "invoiceId" | "amountCents">;
 async function createInvoice(db: Database.Database, fields: Record<string, unknown>, mode: Mode, order?: LinkedOrder) {
+  requireOnline();
   if (mode === "live" && (!liveEnabled() || fields.approved !== true)) throw new Error("Live invoices require explicit owner approval.");
   const credentials = connection(db, mode);
   if (!credentials) throw new Error("Connect OnlinePay first.");
@@ -294,6 +309,9 @@ async function createInvoice(db: Database.Database, fields: Record<string, unkno
   const unresolved = db.prepare("SELECT 1 FROM merchant_invoices WHERE mode = ? AND checkoutId IS NULL AND state <> 'failed' AND reference <> ? LIMIT 1")
     .get(mode, reference);
   if (unresolved) throw new Error("Check the unconfirmed checkout before creating another invoice.");
+  if (!db.prepare("SELECT 1 FROM merchant_invoices WHERE reference = ?").get(reference)) {
+    requireChiefDispatch();
+  }
   if (order) withFinance(finance => finance.bindCardRoute({ reference: order.invoiceId, agent: "chief-of-staff", merchantReference: reference, amountCents }));
   const inserted = db.prepare(`INSERT INTO merchant_invoices (reference, mode, entityId, contractId, threeDsId, description, amountCents, state, checkedAt, message,orderReference,orderId,createdAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'creating', ?, 'Creating payment link…',?,?,?) ON CONFLICT(reference) DO NOTHING`)
@@ -346,14 +364,15 @@ async function createInvoice(db: Database.Database, fields: Record<string, unkno
   }
 }
 
-export async function createLinkedCheckout(order: LinkedOrder, approved: unknown) {
+export async function createLinkedCheckout(order: LinkedOrder, draftId: string, approved: unknown) {
   if (approved !== true || !liveEnabled()) {
     throw new Error("Approve live card checkout for an unpaid verified report order.");
   }
-  if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity in Billing settings first.");
   const db = privateDatabase();
   try {
     const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+      requireMandate({ auditCents: order.amountCents });
+      if (salesInvoiceDraft(draftId).orderId !== order.id) throw new Error("Review the matching invoice in Sales.");
       const prior = withFinance(finance => finance.cardRoute(order.invoiceId));
       if (prior) {
         const failed = db.prepare<[string], Invoice>("SELECT * FROM merchant_invoices WHERE reference=? AND state='failed' AND checkoutId IS NULL").get(prior.merchantReference);
@@ -419,7 +438,7 @@ async function settleBatch(db: Database.Database, fields: Record<string, unknown
   }
   withFinance(finance => finance.settleCardBatch({ batchId, ...payment, rows, adjustments }));
   for (const invoice of adjustedInvoices) mark(db, invoice, "held", "Actual adjustment included in a later bank settlement.");
-  for (const id of orderIds) await runOrders("chief-of-staff", ["retry", id]);
+  for (const id of orderIds) await orderOperations("chief-of-staff").retry(id);
 }
 
 function recordAdjustment(db: Database.Database, fields: Record<string, unknown>) {
@@ -444,6 +463,10 @@ export async function onlinePay(payload?: unknown) {
       const fields = record(payload);
       if (fields.action === "connect") await connect(db, fields, modeOf(fields.mode));
       else if (fields.action === "save-business-identity") withFinance(finance => finance.saveBusinessIdentity(fields));
+      else if (fields.action === "preview-trading-evidence" || fields.action === "import-trading-evidence") {
+        const preview = withFinance(finance => finance.importTradingEvidence(fields));
+        return { ...overview(db), preview };
+      }
       else if (fields.action === "create") await createInvoice(db, fields, modeOf(fields.mode));
       else if (fields.action === "settle-batch") await settleBatch(db, fields);
       else if (fields.action === "record-adjustment") recordAdjustment(db, fields);
@@ -460,6 +483,7 @@ export async function onlinePay(payload?: unknown) {
 }
 
 export async function checkOnlinePayInvoices() {
+  if (connectivity()) return;
   if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return;
   const db = privateDatabase();
   try {

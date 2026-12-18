@@ -1,10 +1,3 @@
-/**
- * Memory System Types
- *
- * Re-exports memory types from types.ts and adds internal types
- * used by the memory subsystem.
- */
-
 export type {
   WorkingMemoryType,
   WorkingMemoryEntry,
@@ -18,11 +11,12 @@ export type {
   SessionSummaryEntry,
   MemoryRetrievalResult,
   MemoryBudget,
-} from "../types.js";
+} from "./model.js";
 
-export { DEFAULT_MEMORY_BUDGET } from "../types.js";
+export { DEFAULT_MEMORY_BUDGET } from "./model.js";
 
-import type { TurnClassification, ToolCallResult } from "../types.js";
+import type { TurnClassification } from "./model.js";
+import type { ToolCallResult } from "../types.js";
 
 // ─── Internal Types ─────────────────────────────────────────────
 

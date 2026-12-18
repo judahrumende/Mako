@@ -1,20 +1,33 @@
 import fs from "node:fs";
+import { requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { withFleetLock, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, fleetDirectory, loadAgent, readProviderCredential, stateFile, type ProviderId } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { createOpenRouter, InferenceStop, OPENROUTER_MODEL } from "./openrouter.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "./openrouter.js";
+import { InferenceStop } from "./client.js";
 import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { chatGptStatus } from "./chatgpt-session.js";
 import { openAiStatus } from "./openai-session.js";
+import { approvedModelSpending } from "./approved-model-spending.js";
+import { requireDispatch } from "../operating-mandate.js";
 
 export function configuredCredential(directory: string, provider: ProviderId) {
   if (provider !== "openrouter") throw new Error("ChatGPT uses account sign-in.");
   const config = loadAgent(directory);
-  if (!config.providerChain.includes(provider)) throw new Error("Provider is not configured for this agent.");
+  if (config.providerMode !== provider) throw new Error("Provider is not configured for this agent.");
   return { config, keySource: openRouterKeySource(config) };
+}
+
+export function managedRouterKeyStatus(directory: string): "present" | "missing" | "unavailable" {
+  try {
+    readProviderCredential(directory, "openrouter");
+    return "present";
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT" ? "missing" : "unavailable";
+  }
 }
 
 export function credentialStatus(directory: string, provider: ProviderId) {
@@ -23,12 +36,7 @@ export function credentialStatus(directory: string, provider: ProviderId) {
   const { keySource } = configuredCredential(directory, provider);
   if (keySource.kind === "environment") return { source: "external" as const, configured: Boolean(keySource.value) };
   if (keySource.kind === "external-file") return { source: "external" as const, configured: true };
-  try {
-    readProviderCredential(directory, provider);
-    return { source: "managed" as const, configured: true };
-  } catch {
-    return { source: "managed" as const, configured: false };
-  }
+  return { source: "managed" as const, configured: managedRouterKeyStatus(directory) === "present" };
 }
 
 export function keyForTest(directory: string, provider: ProviderId, candidate: string): string {
@@ -45,8 +53,7 @@ function credentialFingerprint(key: string): string {
 }
 
 export function connectionCheckedAt(db: Database.Database, directory: string, config: ReturnType<typeof loadAgent>): number | null {
-  if (config.providerChain[0] === "chatgpt") return chatGptStatus().checkedAt;
-  if (config.providerChain[0] === "openai") return openAiStatus().checkedAt;
+  if (approvedModelSpending(config).preferred === "chatgpt") return chatGptStatus().checkedAt;
   const record = db.prepare<[string], string>("SELECT value FROM kv WHERE key = ?").pluck().get(connectionCheckKey);
   const match = record && /^(\d{13}):([a-f0-9]{64})$/.exec(record);
   if (!match) return null;
@@ -77,6 +84,7 @@ export function recordConnectionCheck(directory: string, provider: ProviderId, c
 }
 
 export async function checkCredential(key: string, transport = fetch) {
+  requireOnline();
   if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Invalid OpenRouter key.");
   const response = await transport("https://openrouter.ai/api/v1/key", {
     headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000), redirect: "error",
@@ -170,7 +178,8 @@ export async function probeModel(id: string, provider: ProviderId, key: string) 
     const db = createDatabase(stateFile(directory));
     try {
       checkKeyAssignment(id, key, false);
-      const inference = createOpenRouter({ db: db.raw, ...config, apiKey: key, verifyCap: true });
+      requireDispatch(id);
+      const inference = createOpenRouter({ db: db.raw, ...config, apiKey: key, verifyCap: true, beforeDispatch: () => requireDispatch(id) });
       const response = await inference.chat([{ role: "user", content: "Reply OK." }],
         { purpose: "credential_probe", maxTokens: 32 });
       return { model: response.model, usage: response.usage };

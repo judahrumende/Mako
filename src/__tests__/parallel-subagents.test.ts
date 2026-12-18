@@ -3,9 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
-import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 const tool = (name: string, args: object) => ({
   id: randomUUID(), type: "function", function: { name, arguments: JSON.stringify(args) },
@@ -141,7 +146,7 @@ it.each(["overlap", "unknown", "rejected", "daily", "lifetime", "turns"])(
   }, 15000,
 );
 
-it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna requests after concurrent token counts (%s)", async scenario => {
+it.each(["overlap", "monthly", "turns", "tokens", "late-count", "cooldown"])("reserves Luna requests after concurrent token counts (%s)", async scenario => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "parallel-luna-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -156,7 +161,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna 
     if (String(input) === "https://api.openai.com/v1/responses/input_tokens") {
       if (child) {
         counted++;
-        await (scenario === "late-count" && child === tasks[1] ? lateCount.promise : tokenCounts.promise);
+        await (["late-count", "cooldown"].includes(scenario) && child === tasks[1] ? lateCount.promise : tokenCounts.promise);
       }
       return Response.json({ input_tokens: 40 });
     }
@@ -165,6 +170,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna 
       dispatched.push(child);
       await (child === tasks[0] ? firstResponse.promise : secondResponse.promise);
       if (scenario === "late-count") return new Response(null, { status: 500 });
+      if (scenario === "cooldown") return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
     }
     const initial = !child && !payload.input.some((message: { type?: string }) => message.type === "function_call_output");
     const output = initial ? tasks.slice(0, 2).map(task => ({
@@ -183,7 +189,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna 
       providerChain: ["openai", "chatgpt"], ...(scenario === "turns" ? { maxTurns: 2 } : {}),
       ...(scenario === "tokens" ? { maxJobTokens: 2150 } : {}),
     }));
-    setUnattended(directory, { monthlyLimitNanos: scenario === "monthly" ? 1_100_000 : 4_000_000,
+    setUnattended(directory, { monthlyLimitNanos: (scenario === "monthly" ? 2 : 4) * 1_029_000,
       maxRequestNanos: 1_029_000 });
     const chat = randomUUID();
     updateAgentConversation("alpha", { id: chat });
@@ -195,7 +201,7 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna 
     await vi.waitFor(() => {
       expect(dispatched).toHaveLength(scenario === "overlap" ? 2 : 1);
       expect(message().subagents.filter(child => child.status === "running")).toHaveLength(
-        scenario === "overlap" || scenario === "late-count" ? 2 : 1);
+        ["overlap", "late-count", "cooldown"].includes(scenario) ? 2 : 1);
     }, { timeout: 4000 });
     const db = new Database(stateFile(directory), { readonly: true });
     try {
@@ -203,18 +209,23 @@ it.each(["overlap", "monthly", "turns", "tokens", "late-count"])("reserves Luna 
         .toBe(scenario === "overlap" ? 2_058_000 : 1_029_000);
     } finally { db.close(); }
     firstResponse.release();
-    if (scenario === "late-count") {
+    if (scenario === "late-count" || scenario === "cooldown") {
       await vi.waitFor(() => expect(message().subagents[0]?.status).toBe("blocked"), { timeout: 4000 });
       expect(message().state).toBe("running");
       lateCount.release();
     }
     secondResponse.release();
     await run;
+    if (scenario === "cooldown") {
+      expect(dispatched).toEqual([tasks[0]]);
+      expect(message().subagents[1]).toMatchObject({ status: "blocked", attempts: [], error: expect.stringMatching(/rate limit/) });
+      return;
+    }
     expect(message().state).toBe(scenario === "monthly" || scenario === "late-count" ? "needs_review" : scenario === "turns" ? "failed" : "succeeded");
     expect(message().attempts).toHaveLength(scenario === "overlap" ? 4 : scenario === "tokens" ? 3 : 2);
     if (scenario === "late-count") {
       expect(dispatched).toEqual([tasks[0]]);
-      expect(message().subagents[1]).toMatchObject({ status: "blocked", attempts: [], error: "Provider usage needs operator reconciliation." });
+      expect(message().subagents[1]).toMatchObject({ status: "blocked", attempts: [], error: "Model work for this agent is paused. Match the uncertain charge to its USD statement line in Finance before continuing." });
     }
   } finally {
     tokenCounts.release(); lateCount.release(); firstResponse.release(); secondResponse.release();

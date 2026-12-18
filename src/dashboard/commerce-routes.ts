@@ -1,0 +1,241 @@
+import { liveFeed } from "./live-feed.js";
+import { confirmOperatingMandate, MandateError, operatingMandate } from "../operating-mandate.js";
+import { salesService, salesDecisions } from "./sales-service.js";
+import { businessWatchlist } from "../tracked-funds.js";
+import { financePosition } from "../finance-position.js";
+import { portfolioHistory } from "./portfolio-history.js";
+import { agentIds, isAgentId } from "../fleet-paths.js";
+import { growthService } from "../commerce/growth-service.js";
+import { chiefWork, commercialObjectives, ObjectiveError, updateObjective } from "../commerce/objectives.js";
+import { compareSupplierExports } from "../skills/supplier-export.js";
+import type { checkoutSandbox } from "./checkout-sandbox.js";
+import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
+
+export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/chief-work" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      return sendJson(response, 200, { choice: agentIds().includes("chief-of-staff") ? chiefWork() : null });
+    } catch {
+      return sendJson(response, 503, { error: "Could not read the Chief’s work." });
+    }
+  }
+  if (pathname === "/api/commercial-objectives" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      if (request.method === "POST") updateObjective(await readJsonBody(request));
+      return sendJson(response, 200, commercialObjectives());
+    } catch (error) {
+      if (error instanceof ObjectiveError) return sendJson(response, 400, { error: error.message });
+      return sendJson(response, 503, { error: "Could not verify the Chief's objectives. Reload before retrying." });
+    }
+  }
+  if (pathname === "/api/operating-mandate" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      return sendJson(response, 200, request.method === "GET" ? operatingMandate()
+        : confirmOperatingMandate(await readJsonBody(request)));
+    } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
+      return sendJson(response, 503, { error: "Could not verify the mandate. Reload before trying again." });
+    }
+  }
+  if (pathname === "/api/live/feed" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try { return sendJson(response, 200, liveFeed(searchParams.get("agent"))); }
+    catch { return sendJson(response, 503, { error: "Activity feed unavailable." }); }
+  }
+  if (pathname === "/api/growth" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Open Finance on this computer." });
+    try {
+      return sendJson(response, 200, growthService(request.method === "POST" ? await readJsonBody(request, 1_100_000) : undefined));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Choose|Enter|Confirm|Use|This|The|Two|Explicit|Pilot|Old file|New file)/.test(message)
+        ? message : "Could not complete the growth action. Review the saved records." });
+    }
+  }
+  if (pathname === "/api/sales/attention" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    try { return sendJson(response, 200, salesDecisions()); }
+    catch { return sendJson(response, 503, { error: "Could not check sales decisions." }); }
+  }
+  if (pathname === "/api/sales" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Open Sales on this computer." });
+    try {
+      return sendJson(response, 200, await salesService(request.method === "POST"
+        ? await readJsonBody(request, 1_100_000) : undefined, `http://${request.headers.host}`, searchParams));
+    } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Enter|Use|Choose|Confirm|Check|Lead|This|Keep|Review|Wait|Approve|Connect|The|Message|A sales|Could not|Open|Invalid|Old file|New file|Gmail)/.test(message)
+        ? message : "Could not complete the sales action. Check its saved state before retrying." });
+    }
+  }
+  if (pathname === "/api/onlinepay" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) {
+      return sendJson(response, 403, { error: "Open the dashboard on this computer to manage OnlinePay." });
+    }
+    try {
+      const { onlinePay } = await import("./onlinepay.js");
+      return sendJson(response, 200, await onlinePay(request.method === "POST" ? await readJsonBody(request) : undefined));
+    } catch (error) {
+      if (error instanceof MandateError) return sendJson(response, error.status, { error: error.message });
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Enter|Choose|Connect|Keep|Live|OnlinePay|This invoice|Check the unconfirmed)/.test(message)
+        ? message : "Could not complete the OnlinePay action. Check the current state before retrying." });
+    }
+  }
+  if (pathname === "/api/sandbox-checkout" && request.method === "POST") {
+    if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Open practice checkout on this computer." });
+    try {
+      return sendJson(response, 200, sandbox.run(await readJsonBody(request, 1_100_000)));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Choose|Open|This|Too many|Old file|New file|The audit|The order|Restart)/.test(message)
+        ? message : "Practice checkout did not finish. Check the files or restart the sample." });
+    }
+  }
+  if (pathname === "/api/usd-revenue-goals" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) {
+      return sendJson(response, 403, { error: "Open the local dashboard to manage USD goals." });
+    }
+    try {
+      const { startUsdRevenueGoals, usdRevenueGoals } = await import("../strict-revenue.js");
+      if (request.method === "POST") {
+        const input = await readJsonBody(request);
+        if (!input || typeof input !== "object" || !("confirmStart" in input) || input.confirmStart !== true) {
+          return sendJson(response, 400, { error: "Confirm the launch before starting the locked deadlines." });
+        }
+        startUsdRevenueGoals();
+      }
+      return sendJson(response, 200, usdRevenueGoals());
+    } catch {
+      return sendJson(response, 503, { error: "USD goal records could not be checked. Reload before continuing." });
+    }
+  }
+  if (pathname === "/api/work/sample" && request.method === "GET") {
+    return sendJson(response, 200, compareSupplierExports(
+      "sku,unit_price\nABC-1,10.00\nRETIRED,4.00",
+      "sku,unit_price\nABC-1,12.50\nNEW,9.00",
+    ));
+  }
+  if (pathname === "/api/work" && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) {
+      return sendJson(response, 403, { error: "Open Work on this computer to manage orders." });
+    }
+    try {
+      const { commercialWork } = await import("./commercial-work.js");
+      return sendJson(response, 200, commercialWork(request.method === "POST" ? await readJsonBody(request, 1_100_000) : undefined));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Provide|Choose|Send|Use|Invalid|Old file|New file|Confirm|Record|Report|This|The|Payment|Only|Refund|Reversals|Duplicate|Link|A repeat|A milestone|Delivery|Audit|Setup|Unknown|Commercial pilot order|Entry|Prepare|Open)/.test(message)
+        ? message : "The work action did not finish. Open the order to check its status before retrying." });
+    }
+  }
+  const payments = /^\/api\/payments(?:\/([a-z][a-z0-9-]{0,31}))?$/.exec(pathname);
+  if (payments && (request.method === "GET" || request.method === "POST")) {
+    if (!localReadOrMutation(request)) {
+      return sendJson(response, 403, { error: "Open the dashboard on this computer to manage payments." });
+    }
+    try {
+      const { manualPayments } = await import("./manual-payments.js");
+      const result = await manualPayments(payments[1] ?? null, request.method === "POST" ? await readJsonBody(request) : undefined);
+      return sendJson(response, 200, result ?? { saved: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      return sendJson(response, 400, { error: /^(Enter|Fill|Check|Choose|That|This|The|Supply|Unknown report|Report order)/.test(message)
+        ? message : "Could not complete the payment action. Check the current state before retrying." });
+    }
+  }
+  if ((pathname === "/api/tracked-funds" || pathname === "/api/live/watchlist") && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    const now = Date.now();
+    const from = Number(searchParams.get("from") ?? now - 86_400_000);
+    const agentId = searchParams.get("agent");
+    if (!Number.isSafeInteger(from) || from < 0 || from > now ||
+        (agentId !== null && (!isAgentId(agentId) || agentId === "chief-of-staff"))) {
+      return sendJson(response, 400, { error: "Choose a valid period and Business." });
+    }
+    try {
+      if (agentId !== null && !agentIds().includes(agentId)) return sendJson(response, 404, { error: "Business unavailable." });
+      if (pathname === "/api/live/watchlist") return sendJson(response, 200, businessWatchlist({ from, now }));
+      return sendJson(response, 200, portfolioHistory({ from, now, agentId }));
+    } catch { return sendJson(response, 503, { error: "Financial history unavailable." }); }
+  }
+  if (pathname === "/api/finance-position" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    try { return sendJson(response, 200, financePosition()); }
+    catch { return sendJson(response, 503, { error: "Financial position unavailable." }); }
+  }
+  if (pathname === "/api/finance-receipts-trend" && request.method === "GET") {
+    const days = searchParams.get("days");
+    if (days !== "7" && days !== "30") return sendJson(response, 400, { error: "Choose 7 or 30 days." });
+    const dayMs = 86_400_000;
+    const end = Math.floor(Date.now() / dayMs) + 1;
+    const start = end - Number(days);
+    try {
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const rows = readFinanceRecords(finance => finance.receiptTrend(start, end)) ?? [];
+      const byDay = new Map(rows.map(row => [row.day, row.cents]));
+      const points = Array.from({ length: Number(days) }, (_, index) => {
+        const day = start + index;
+        return { date: day * dayMs, cents: byDay.get(day) ?? 0 };
+      });
+      return sendJson(response, 200, { points });
+    } catch {
+      return sendJson(response, 503, { error: "Couldn’t load confirmed receipts." });
+    }
+  }
+  if (pathname === "/api/finance-calendar" && request.method === "GET") {
+    const start = Number(searchParams.get("start"));
+    const end = Number(searchParams.get("end"));
+    if (start <= 0 || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        end <= start || end >= 8_640_000_000_000_000 || end - start > 35 * 86_400_000) {
+      return sendJson(response, 400, { error: "Choose a valid calendar month." });
+    }
+    try {
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const rows = readFinanceRecords(finance => finance.calendar(start, end)) ?? [];
+      return sendJson(response, 200, { records: rows.slice(0, 300), more: rows.length > 300 });
+    } catch {
+      return sendJson(response, 503, { error: "Couldn’t check finance calendar records." });
+    }
+  }
+  if (pathname === "/api/purchase-notifications" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const pending = readFinanceRecords(finance => finance.purchases().filter(request => request.status === "pending")
+        .map(({ id, agent, merchant, amountCents, createdAt, reason }) => ({ id, agent, merchant, amountCents, createdAt, reason, currency: "AUD",
+          href: `/agents?agent=${encodeURIComponent(agent)}#money` }))) ?? [];
+      return sendJson(response, 200, { pending });
+    } catch {
+      return sendJson(response, 503, { error: "Purchase notifications are unavailable." });
+    }
+  }
+  if (pathname === "/api/revenue-goals" && (request.method === "GET" || request.method === "POST")) {
+    if (request.method === "POST" && !sameLocalOrigin(request)) {
+      return sendJson(response, 403, { error: "Request origin was rejected." });
+    }
+    try {
+      const { getRevenueGoals, saveRevenueTargets } = await import("./revenue-goals.js");
+      if (request.method === "POST") {
+        const value = await readJsonBody(request);
+        try {
+          saveRevenueTargets(value);
+        } catch (error) {
+          if (error instanceof Error && /^(Enter |Each target )/.test(error.message)) {
+            return sendJson(response, 400, { error: error.message });
+          }
+          throw error;
+        }
+        return sendJson(response, 200, { saved: true });
+      }
+      return sendJson(response, 200, getRevenueGoals());
+    } catch {
+      return sendJson(response, 503, { error: "Revenue goals are unavailable. Try again." });
+    }
+  }
+  return false;
+}

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { replyAnchoredToQuote } from "./sales-agreement.js";
 
 export const demandChannels = ["introductions", "partners", "buyer-requests", "inbound"] as const;
 export type DemandChannel = typeof demandChannels[number];
@@ -7,7 +8,7 @@ export type AuditVersion = typeof auditVersions[number];
 type Experiment = {
   id: number; hypothesis: string; market: string; channel: DemandChannel;
   startedAt: number; closedAt: number | null; closeReason: string | null; timeLimitMinutes: number;
-  businessCeilingMills: number;
+  businessCeilingMills: number; businessMode: "free" | "paid" | null;
   offerVersion: AuditVersion;
   lossLimitCents: number; usdRateCents: number | null; fxEvidence: string | null;
 };
@@ -23,7 +24,7 @@ export function demandStore(db: Database.Database) {
       id INTEGER PRIMARY KEY, hypothesis TEXT NOT NULL, market TEXT NOT NULL,
       channel TEXT NOT NULL, startedAt INTEGER NOT NULL, closedAt INTEGER,
       closeReason TEXT, timeLimitMinutes INTEGER NOT NULL, businessCeilingMills INTEGER NOT NULL DEFAULT 0,
-      offerVersion TEXT NOT NULL DEFAULT 'standard'
+      offerVersion TEXT NOT NULL DEFAULT 'standard', businessMode TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS demand_one_active ON demand_experiments((1)) WHERE closedAt IS NULL;
     CREATE TABLE IF NOT EXISTS demand_observations (
@@ -59,6 +60,9 @@ export function demandStore(db: Database.Database) {
     db.exec("ALTER TABLE demand_experiments ADD COLUMN offerVersion TEXT NOT NULL DEFAULT 'standard'");
   }
   const experimentColumns = db.prepare<[], { name: string }>("PRAGMA table_info(demand_experiments)").all();
+  if (!experimentColumns.some(column => column.name === "businessMode")) {
+    db.exec("ALTER TABLE demand_experiments ADD COLUMN businessMode TEXT");
+  }
   for (const [name, definition] of [
     ["lossLimitCents", "INTEGER NOT NULL DEFAULT 0"], ["usdRateCents", "INTEGER"], ["fxEvidence", "TEXT"],
   ]) {
@@ -77,6 +81,10 @@ export function demandStore(db: Database.Database) {
     VALUES (0,?,'Unknown','introductions',?,?,?,360)`)
     .run(legacy.hypothesis, legacy.startedAt, Date.now(), "Legacy test: quote attribution unavailable. Approve a new test.");
 
+  return demandOperations(db);
+}
+
+export function demandReads(db: Database.Database) {
   const organization = (leadId: string) => db.prepare<[string], { organizationId: string }>(
     "SELECT organizationId FROM demand_organizations WHERE leadId=?").get(leadId)?.organizationId ?? leadId;
   const summary = (test: Experiment, now: number) => {
@@ -90,6 +98,48 @@ export function demandStore(db: Database.Database) {
       LEFT JOIN sales_orders o ON o.orderId=l.orderId WHERE q.experimentId=?`).get(now, now, test.id);
     const observations = db.prepare<[number], Observation>(
       "SELECT * FROM demand_observations WHERE experimentId=? ORDER BY recordedAt DESC, rowid DESC LIMIT 100").all(test.id);
+    const observationCounts = Object.fromEntries(db.prepare<[number], { kind: Observation["kind"]; count: number }>(
+      "SELECT kind, COUNT(*) AS count FROM demand_observations WHERE experimentId=? GROUP BY kind").all(test.id)
+      .map(row => [row.kind, row.count]));
+    const funnel = db.prepare<[number, number, number, number, number], {
+      discoveredOrganizations: number; permissionedOrganizations: number; respondedOrganizations: number;
+    }>(`
+      WITH cohort AS (
+        SELECT DISTINCT d.leadId, COALESCE(a.organizationId,d.leadId) AS organizationId
+        FROM demand_observations d
+        LEFT JOIN demand_organizations a ON a.leadId=d.leadId
+        WHERE d.experimentId=? AND d.leadId IS NOT NULL
+      )
+      SELECT
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN demand_observations d ON d.leadId=c.leadId
+          WHERE d.experimentId=? AND d.kind IN ('research','buyer-request')) AS discoveredOrganizations,
+        (SELECT COUNT(DISTINCT c.organizationId) FROM cohort c JOIN sales_messages m ON m.leadId=c.leadId
+          JOIN demand_quotes q ON q.messageId=m.id AND q.experimentId=?
+          JOIN sales_response_permissions p ON p.messageId=m.id
+          WHERE m.state='sent' AND m.kind='quote' AND m.orderId IS NULL AND p.purpose='quote'
+            AND m.sentAt BETWEEN ? AND ? AND p.requestedAt<=m.sentAt AND p.expiresAt>m.sentAt)
+          AS permissionedOrganizations,
+        0 AS respondedOrganizations
+    `).get(test.id, test.id, test.id, test.startedAt, now);
+    const anchoredReplies = db.prepare<[number, number, number, number], { organizationId: string; replyId: string; quoteId: string }>(`
+      WITH cohort AS (
+        SELECT DISTINCT d.leadId, COALESCE(a.organizationId,d.leadId) AS organizationId
+        FROM demand_observations d LEFT JOIN demand_organizations a ON a.leadId=d.leadId
+        WHERE d.experimentId=? AND d.leadId IS NOT NULL
+      )
+      SELECT DISTINCT c.organizationId,r.id AS replyId,q.messageId AS quoteId FROM cohort c
+      JOIN sales_replies r ON r.leadId=c.leadId
+      JOIN sales_reply_quotes l ON l.replyId=r.id
+      JOIN demand_quotes q ON q.messageId=l.quoteId AND q.experimentId=?
+      JOIN sales_messages m ON m.id=q.messageId AND m.leadId=r.leadId
+      JOIN sales_response_permissions p ON p.messageId=m.id
+      WHERE m.kind='quote' AND m.orderId IS NULL AND m.state='sent' AND p.purpose='quote'
+        AND lower(p.recipient)=lower(r."from") AND p.sender=m.account AND m.sentAt<=r.receivedAt
+        AND r.receivedAt BETWEEN ? AND ?
+    `).all(test.id, test.id, test.startedAt, now);
+    const respondedOrganizations = new Set(anchoredReplies
+      .filter(reply => replyAnchoredToQuote(db, reply.replyId, reply.quoteId))
+      .map(reply => reply.organizationId)).size;
     const conversations = db.prepare<[number], { count: number }>(`
       SELECT COUNT(DISTINCT COALESCE(a.organizationId,o.leadId)) AS count FROM demand_observations o
       LEFT JOIN demand_organizations a ON a.leadId=o.leadId WHERE o.experimentId=? AND o.kind='conversation'`).get(test.id)?.count ?? 0;
@@ -99,12 +149,41 @@ export function demandStore(db: Database.Database) {
     const blocker = test.closeReason ?? (offers >= 10 && accepted === 0 ? "Ten qualified offers received no acceptance."
       : now >= test.startedAt + 14 * 86_400_000 ? "The 14-day discovery test ended."
       : minutes >= test.timeLimitMinutes ? "The approved acquisition time limit was reached." : null);
-    return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes, observations, blocker, conversations };
+    return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes,
+      observations, observationCounts, funnel: { ...funnel, respondedOrganizations }, blocker, conversations };
   };
   const current = (now = Date.now()) => {
     const test = db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 1").get();
     return test ? summary(test, now) : null;
   };
+  function organizationSuppressed(leadId: string) {
+    return Boolean(db.prepare<[string]>(`SELECT 1 FROM sales_leads l
+      LEFT JOIN demand_organizations a ON a.leadId=l.id
+      LEFT JOIN sales_inbound i ON i.leadId=l.id
+      JOIN sales_suppressed s ON s.email=l.email OR s.email=i."from"
+      WHERE COALESCE(a.organizationId,l.id)=? LIMIT 1`).get(organization(leadId)));
+  }
+  function hasConversation(experimentId: number, leadId: string) {
+    return Boolean(db.prepare("SELECT 1 FROM demand_observations WHERE experimentId=? AND leadId=? AND kind='conversation'").get(experimentId, leadId));
+  }
+  function reviewAllowed(leadId: string | null) {
+    return leadId === null || Boolean(db.prepare("SELECT 1 FROM sales_leads WHERE id=? AND stage!='declined'").get(leadId)) &&
+      !organizationSuppressed(leadId);
+  }
+  function reviewEvidence(jobId: string, experimentId: number, observationId: string) {
+    const link = db.prepare<[string, number], { leadId: string | null }>(
+      "SELECT leadId FROM demand_job_links WHERE jobId=? AND experimentId=?").get(jobId, experimentId);
+    if (!link || !reviewAllowed(link.leadId)) return;
+    if (observationId === "acceptance" && link.leadId === null) return { kind: "acceptance", evidence: "", source: null };
+    return db.prepare<[string, number, string | null], Pick<Observation, "kind" | "evidence"> & { source: string | null }>(
+      "SELECT kind,evidence,COALESCE(leadId,sourceUrl) AS source FROM demand_observations WHERE id=? AND experimentId=? AND leadId IS ?")
+      .get(observationId, experimentId, link.leadId);
+  }
+  return { current, organization, organizationSuppressed, summary, hasConversation, reviewAllowed, reviewEvidence };
+}
+
+function demandOperations(db: Database.Database) {
+  const { current, organization, organizationSuppressed, summary, hasConversation } = demandReads(db);
   function requireActive() {
     const test = current();
     if (!test || test.blocker) throw new Error(test?.blocker ?? "Approve a demand test before starting acquisition.");
@@ -122,6 +201,7 @@ export function demandStore(db: Database.Database) {
     history: () => db.prepare<[], Experiment>("SELECT * FROM demand_experiments ORDER BY id DESC LIMIT 20").all()
       .map(test => summary(test, Date.now())),
     start(input: { hypothesis: string; market: string; channel: DemandChannel; timeLimitMinutes: number; businessCeilingMills: number;
+      businessMode: "free" | "paid";
       offerVersion: AuditVersion; lossLimitCents: number; usdRateCents: number | null; fxEvidence: string | null }) {
       const prior = current();
       if (prior && (!prior.blocker || prior.hypothesis === input.hypothesis && prior.channel === input.channel && prior.market === input.market &&
@@ -131,10 +211,10 @@ export function demandStore(db: Database.Database) {
       if (prior && prior.closedAt === null) db.prepare("UPDATE demand_experiments SET closedAt=?,closeReason=? WHERE id=?")
         .run(Date.now(), prior.blocker, prior.id);
       db.prepare(`INSERT INTO demand_experiments
-        (hypothesis,market,channel,startedAt,timeLimitMinutes,businessCeilingMills,offerVersion,lossLimitCents,usdRateCents,fxEvidence)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        (hypothesis,market,channel,startedAt,timeLimitMinutes,businessCeilingMills,businessMode,offerVersion,lossLimitCents,usdRateCents,fxEvidence)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(input.hypothesis, input.market, input.channel, Date.now(), input.timeLimitMinutes, input.businessCeilingMills,
-          input.offerVersion, input.lossLimitCents, input.usdRateCents, input.fxEvidence);
+          input.businessMode, input.offerVersion, input.lossLimitCents, input.usdRateCents, input.fxEvidence);
       return current();
     },
     close(reason: string) {
@@ -171,29 +251,33 @@ export function demandStore(db: Database.Database) {
         .run(leadId, organizationId, evidence);
       if (prior !== leadId) db.prepare("INSERT OR IGNORE INTO demand_organizations VALUES (?,?,?)").run(prior, organizationId, evidence);
     },
-    organizationSuppressed(leadId: string) {
-      return Boolean(db.prepare<[string]>(`SELECT 1 FROM sales_leads l
-        LEFT JOIN demand_organizations a ON a.leadId=l.id JOIN sales_suppressed s ON s.email=l.email
-        WHERE COALESCE(a.organizationId,l.id)=? LIMIT 1`).get(organization(leadId)));
-    },
+    organizationSuppressed,
     quote(messageId: string, leadId: string, amountCents: number, scope: string, expiresAt: number) {
       const test = requireActive();
-      if (!db.prepare("SELECT 1 FROM demand_observations WHERE experimentId=? AND leadId=? AND kind='conversation'").get(test.id, leadId)) {
+      if (!hasConversation(test.id, leadId)) {
         throw new Error("Record the buyer's recent problem and purchase context before counting a qualified quote.");
       }
       const identity = organization(leadId);
       db.prepare("INSERT OR IGNORE INTO demand_quotes (messageId,experimentId,organizationId,amountCents,scope,expiresAt) VALUES (?,?,?,?,?,?)")
         .run(messageId, test.id, identity, amountCents, scope, expiresAt);
     },
-    linkOrder(orderId: string, leadId: string, receivedAt: number, amountCents: number, scope: string) {
-      const quote = db.prepare<[string, number], { messageId: string; amountCents: number; scope: string; expiresAt: number | null }>(`
-        SELECT q.messageId,q.amountCents,q.scope,q.expiresAt FROM demand_quotes q JOIN sales_messages m ON m.id=q.messageId
+    linkOrder(orderId: string, leadId: string, receivedAt: number, terms: {
+      quoteId: string; amountCents: number; scope: string; currency: "AUD" | "USD"; version: AuditVersion;
+    }) {
+      const quote = db.prepare<[string, number, string], {
+        messageId: string; amountCents: number; scope: string; expiresAt: number | null;
+        quoteCurrency: string | null; quoteVersion: string | null;
+      }>(`
+        SELECT q.messageId,q.amountCents,q.scope,q.expiresAt,m.quoteCurrency,m.quoteVersion
+        FROM demand_quotes q JOIN sales_messages m ON m.id=q.messageId
         WHERE m.leadId=? AND m.state='sent' AND m.sentAt<=?
-        AND NOT EXISTS(SELECT 1 FROM demand_order_links l WHERE l.messageId=q.messageId)
-        ORDER BY m.sentAt DESC LIMIT 1`).get(leadId, receivedAt);
+        AND q.messageId=?`).get(leadId, receivedAt, terms.quoteId);
       if (!quote) return false;
       if (quote.expiresAt !== null && receivedAt > quote.expiresAt) throw new Error("The quote expired before the buyer's reply. Approve a fresh offer.");
-      if (quote.amountCents !== amountCents || quote.scope !== scope) throw new Error("The accepted invoice must match the attributed quote.");
+      const matches = quote.quoteCurrency !== null && quote.quoteVersion !== null
+        ? quote.quoteCurrency === terms.currency && quote.quoteVersion === terms.version
+        : quote.scope === terms.scope;
+      if (quote.amountCents !== terms.amountCents || !matches) throw new Error("The accepted invoice must match the attributed quote.");
       db.prepare("INSERT INTO demand_order_links VALUES (?,?)").run(orderId, quote.messageId);
       return true;
     },

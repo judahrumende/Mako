@@ -1,8 +1,6 @@
 import type Database from "better-sqlite3";
-import { fileWorkActivity, fileWorkScope } from "./conversation-files.js";
-import { delegatedFileReadActivity } from "./delegated-file-reads.js";
-import { researchEvidence, sourceEvidence } from "./conversation-research.js";
-import { mailEvidence } from "./conversation-mail.js";
+import type { researchEvidence, sourceEvidence } from "./conversation-research.js";
+import type { mailEvidence } from "./conversation-mail.js";
 
 export interface PublicActivity {
   label: string;
@@ -11,14 +9,20 @@ export interface PublicActivity {
   status?: string;
   detail?: string;
   boundary?: "start" | "finish";
+  subagentId?: string | null;
 }
 
 const labels = {
+  browser: { label: "Using the isolated browser", kind: "tool" },
+  browserQueue: { label: "Checking browser capacity", kind: "tool" },
   prepare: { label: "Preparing response" },
   writing: { label: "Writing response", kind: "writing" },
   respond: { label: "Response received", kind: "result" },
+  collectHelpers: { label: "Collecting helper results", kind: "tool" },
   finances: { label: "Checking business finances", kind: "tool" },
+  companyRecall: { label: "Checking Team history", kind: "tool" },
   sales: { label: "Reviewing sales records", kind: "tool" },
+  auditPreview: { label: "Previewing the supplier audit", kind: "tool" },
   files: { label: "Checking workspace files", kind: "file" },
   draft: { label: "Preparing a draft", kind: "writing" },
   review: { label: "Preparing a review request", kind: "approval" },
@@ -55,7 +59,14 @@ export function recordChiefActivity(db: Database.Database, jobId: string, kind: 
 
 export function toolActivity(name: string): ActivityKind {
   switch (name) {
+    case "agent_browser": return "browser";
+    case "browser_queue":
+    case "prioritise_browser_job": return "browserQueue";
+    case "request_operating_expense":
+    case "operating_expense_status":
     case "growth_status": return "finances";
+    case "preview_supplier_audit": return "auditPreview";
+    case "sales_opportunities":
     case "sales_list": return "sales";
     case "list_files":
     case "read_file": return "files";
@@ -82,21 +93,88 @@ export function saveResponseDraft(db: Database.Database, jobId: string, content:
     ON CONFLICT(job_id) DO UPDATE SET content=excluded.content`).run(jobId, content);
 }
 
+export class JobActivity {
+  private available = true;
+  private draft = "";
+  private lastDraftAt = 0;
+  private draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly db: Database.Database, private readonly jobId: string) {
+    try { this.available = hasTable(db, "chief_activity") && hasTable(db, "chief_response_draft"); }
+    catch { this.available = false; }
+  }
+
+  readonly record = (kind: ActivityKind) => recordChiefActivity(this.db, this.jobId, kind);
+
+  readonly recordBestEffort = (kind: ActivityKind) => {
+    if (!this.available) return;
+    try { this.record(kind); } catch { this.available = false; }
+  };
+
+  private flushDraft() {
+    this.draftTimer = undefined;
+    this.lastDraftAt = Date.now();
+    try { saveResponseDraft(this.db, this.jobId, this.draft); } catch { /* Display telemetry only. */ }
+  }
+
+  textStream(enabled: boolean): ((delta: string) => void) | undefined {
+    if (!enabled || !this.available) return undefined;
+    return delta => {
+      const firstText = !this.draft.trim();
+      this.draft = (this.draft + delta).slice(0, 24_000);
+      if (!this.draft.trim()) return;
+      const now = Date.now();
+      if (this.lastDraftAt && now - this.lastDraftAt < 120) {
+        if (!this.draftTimer) {
+          this.draftTimer = setTimeout(() => this.flushDraft(), 120 - (now - this.lastDraftAt));
+          this.draftTimer.unref();
+        }
+        return;
+      }
+      clearTimeout(this.draftTimer);
+      this.flushDraft();
+      if (firstText) this.recordBestEffort("writing");
+    };
+  }
+
+  readonly clearDraft = () => {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
+    if (!this.draft) return;
+    this.draft = "";
+    this.lastDraftAt = 0;
+    try { saveResponseDraft(this.db, this.jobId, ""); } catch { /* Display telemetry only. */ }
+  };
+
+  finish(hasOutput: () => boolean) {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
+    if (!this.draft.trim()) return;
+    try {
+      if (hasOutput()) this.db.prepare("DELETE FROM chief_response_draft WHERE job_id=?").run(this.jobId);
+      else saveResponseDraft(this.db, this.jobId, this.draft);
+    } catch { /* Display telemetry only. */ }
+  }
+}
+
 export function responseDraft(db: Database.Database, jobId: string) {
   return hasTable(db, "chief_response_draft")
     ? db.prepare<[string], { content: string }>("SELECT content FROM chief_response_draft WHERE job_id=?").get(jobId)?.content
     : undefined;
 }
 
-export function chiefActivity(db: Database.Database, jobId: string): PublicActivity[] {
-  const events = hasTable(db, "chief_activity") ? db.prepare<[string], { kind: ActivityKind; at: number }>(
+export function recordedJobOperations(db: Database.Database, jobId: string): PublicActivity[] {
+  const events = db.prepare<[string], { kind: ActivityKind; at: number }>(
     "SELECT kind,at FROM chief_activity WHERE job_id=? ORDER BY sequence DESC LIMIT 60",
-  ).all(jobId).reverse() : [];
-  const operations = events.flatMap(event => Object.hasOwn(labels, event.kind) ? [{ ...labels[event.kind], at: event.at }] : []);
-  const transitions = hasTable(db, "job_transitions") ? db.prepare<[string], { kind: string; state: string; at: number }>(
+  ).all(jobId).reverse();
+  return events.flatMap(event => Object.hasOwn(labels, event.kind) ? [{ ...labels[event.kind], at: event.at }] : []);
+}
+
+export function recordedJobTransitions(db: Database.Database, jobId: string): PublicActivity[] {
+  const transitions = db.prepare<[string], { kind: string; state: string; at: number }>(
     "SELECT kind,state,at FROM job_transitions WHERE job_id=? ORDER BY sequence DESC LIMIT 60",
-  ).all(jobId).reverse() : [];
-  const lifecycle: PublicActivity[] = transitions.map(event => ({
+  ).all(jobId).reverse();
+  return transitions.map(event => ({
     label: event.kind === "claim" ? "Claim acquired"
       : event.kind === "reviewResolved" ? "Review resolved by owner"
       : event.kind === "recovery" ? `Previous claim recovered · ${event.state === "queued" ? "retry scheduled" : event.state === "needs_review" ? "review required" : "failed"}`
@@ -106,32 +184,20 @@ export function chiefActivity(db: Database.Database, jobId: string): PublicActiv
       : event.state === "failed" ? "Job failed"
       : event.kind === "pause" ? "Job paused"
       : "Retry scheduled",
-    kind: event.state === "needs_review" ? "approval" : event.state === "failed" ? "warning"
+    kind: event.kind === "reviewResolved" || event.state === "needs_review" ? "approval" : event.state === "failed" ? "warning"
       : event.state === "succeeded" ? "result" : undefined,
     boundary: event.kind === "claim" ? "start"
       : event.state === "succeeded" || event.state === "failed" ? "finish" : undefined,
     at: event.at,
   }));
-  const history: PublicActivity[] = [...lifecycle.filter(event => event.boundary === "start"), ...operations,
-    ...lifecycle.filter(event => event.boundary !== "start")].sort((a, b) => a.at - b.at).slice(-60);
-  const files = [...fileWorkActivity(db, jobId), ...delegatedFileReadActivity(db, jobId)];
-  const { activity: connectors } = connectorWorkActivity(db, jobId);
-  if (!files.length && !connectors.length) return history;
-  return [...history.filter(event => event.boundary !== "finish"), ...files, ...connectors,
-    ...history.filter(event => event.boundary === "finish")].sort((a, b) => a.at - b.at);
 }
 
-type ConnectorActivity = PublicActivity & { subagentId: string | null };
-
-export function connectorWorkActivity(db: Database.Database, jobId: string) {
-  const scope = fileWorkScope(db, jobId);
-  const unavailable: string[] = [];
-  if (!scope) return { activity: [], unavailable };
-  function read<T>(name: string, action: () => T[]): T[] {
-    try { return action(); }
-    catch { unavailable.push(name); return []; }
-  }
-  const research: ConnectorActivity[] = read("Research searches", () => researchEvidence(scope.agentId, [jobId])).map(search => ({
+export function connectorWorkActivity(evidence: {
+  research: ReturnType<typeof researchEvidence>;
+  mail: ReturnType<typeof mailEvidence>;
+  sources: ReturnType<typeof sourceEvidence>;
+}): PublicActivity[] {
+  const research: PublicActivity[] = evidence.research.map(search => ({
     label: "Searched public web",
     subagentId: search.subagentId,
     at: search.at,
@@ -139,7 +205,7 @@ export function connectorWorkActivity(db: Database.Database, jobId: string) {
     status: { succeeded: "Completed", failed: "Failed", reserved: "Outcome unconfirmed", blocked: "Blocked" }[search.status],
     detail: [search.query, search.detail].filter(Boolean).join(" · "),
   }));
-  const mail: ConnectorActivity[] = read("Gmail operations", () => mailEvidence(db, scope.agentId, [jobId])).map(operation => ({
+  const mail: PublicActivity[] = evidence.mail.map(operation => ({
     label: operation.label, at: operation.at,
     subagentId: operation.subagentId,
     kind: operation.status === "failed" || operation.status === "blocked" ? "warning" : "tool",
@@ -147,13 +213,10 @@ export function connectorWorkActivity(db: Database.Database, jobId: string) {
     detail: [operation.query, operation.threadId ? `Thread ${operation.threadId}` : null,
       operation.draft?.subject, operation.detail].filter(Boolean).join(" · "),
   }));
-  const pageActivity: ConnectorActivity[] = read("Source records", () => {
-    const pages = sourceEvidence(scope.agentId, [jobId]);
-    return [
-      ...pages.sources.flatMap(source => source.attempts.map(attempt => ({ attempt, title: source.title }))),
-      ...pages.unassociated.map(attempt => ({ attempt, title: "Unassociated source" })),
-    ];
-  }).map(({ attempt, title }) => ({
+  const pageActivity: PublicActivity[] = [
+    ...evidence.sources.sources.flatMap(source => source.attempts.map(attempt => ({ attempt, title: source.title }))),
+    ...evidence.sources.unassociated.map(attempt => ({ attempt, title: "Unassociated source" })),
+  ].map(({ attempt, title }) => ({
     label: attempt.operation === "cite" ? "Reference source" : "Access public page",
     subagentId: attempt.subagentId,
     at: attempt.at,
@@ -161,5 +224,5 @@ export function connectorWorkActivity(db: Database.Database, jobId: string) {
     status: { pending: "Outcome unconfirmed", read: "Verified read", cited: "Explicit reference", blocked: "Blocked", failed: "Failed" }[attempt.status],
     detail: `${title} · ${attempt.detail}`,
   }));
-  return { activity: [...research, ...mail, ...pageActivity], unavailable };
+  return [...research, ...mail, ...pageActivity];
 }

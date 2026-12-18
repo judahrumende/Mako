@@ -1,0 +1,14 @@
+:root.ac-scope { font-size: 100%; }
+.checkout-preview {
+  margin: 0;
+  background: var(--ac-canvas);
+  color: var(--ac-ink);
+  font: var(--ac-ui)/var(--ac-ui-line) var(--ac-font);
+}
+.checkout-preview main {
+  width: min(620px, 100% - 2 * clamp(16px, 4vw, 48px));
+  margin: auto;
+  padding-block: var(--ac-space-4);
+}
+.checkout-preview a { align-self: start; }
+.checkout-preview h1 { margin: 0; font-size: 1.25rem; font-weight: 550; }

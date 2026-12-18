@@ -30,57 +30,59 @@ Colors for the visible shell, typography, chips and key marks come from flat pix
 
 ## Tokens — Colors
 
+The 12 December activity card supersedes the earlier pixel samples above for colour and elevation. Use the [current card reference](../../library/activity-card.png) and [series mapping](../../../DESIGN.md) for dashboard work.
+
 Each role is a CSS custom property in `tokens.css`. Tailwind aliases refer to the same values. Use `bg-ac-canvas`, `text-ac-body`, `border-ac-line`, and similar role-based utilities.
 
 | Role | Value | Custom property | Use |
 |---|---|---|---|
-| Canvas | `#151515` | `--ac-canvas` | Conversation and reading area |
-| Sidebar | `#2a2a2a` | `--ac-sidebar` | Left navigation, agent tree, and projects |
-| Inspector | `#171717` | `--ac-inspector` | Right task and source pane, footer |
-| Composer | `#1e1e1e` | `--ac-surface` | Message field and source preview well |
-| Search | `#353535` | `--ac-raised` | Raised search control |
-| Hover | `#333333` | `--ac-hover` | Neutral feedback for rows and buttons |
-| Selected bot | `#403f3f` | `--ac-selected` | Selected bot row interior |
-| Selected outline | `#6e6d6d` | `--ac-control` | Selected bot outline and floating pane edge |
-| Owner message | `#252525` | `--ac-owner` | Right-aligned user reply |
-| Hairline | `#272727` | `--ac-line` | Main column rules and tab dividers |
-| Left divider | `#393939` | `--ac-nav-line` | Navigation and Projects rules |
-| Window backdrop | `#0a0a0a` | `--ac-window` | Backdrop surrounding workspace |
-| Composer and bubble edge | `#313131` | `--ac-edge` | Soft shape outline |
-| Chip | `#212121` | `--ac-chip` | Inline source and task pill |
-| Chip on owner reply | `#303030` | `--ac-chip-owner` | Referenced task inside a user reply |
-| Code background | `#222222` | `--ac-code` | Inline code well |
+| Canvas | `#0d0f13` | `--ac-canvas` | Conversation and reading area |
+| Sidebar | `#16191e` | `--ac-sidebar` | Left navigation, agent tree, and projects |
+| Inspector | `#191c21` | `--ac-inspector` | Right task and source pane, footer |
+| Composer | `#232528` | `--ac-surface` | Message field and source preview well |
+| Search | `#32353b` | `--ac-raised` | Raised search control |
+| Hover | `#30343b` | `--ac-hover` | Neutral feedback for rows and buttons |
+| Selected bot | `#394352` | `--ac-selected` | Selected bot row interior |
+| Selected outline | `#6c7583` | `--ac-control` | Selected bot outline and floating pane edge |
+| Owner message | `#292d34` | `--ac-owner` | Right-aligned user reply |
+| Hairline | `#33373d` | `--ac-line` | Main column rules and tab dividers |
+| Left divider | `#2a2f36` | `--ac-nav-line` | Navigation and Projects rules |
+| Window backdrop | `#090b0e` | `--ac-window` | Backdrop surrounding workspace |
+| Composer and bubble edge | `#383c43` | `--ac-edge` | Soft shape outline |
+| Chip | `#2b2f36` | `--ac-chip` | Inline source and task pill |
+| Chip on owner reply | `#373b44` | `--ac-chip-owner` | Referenced task inside a user reply |
+| Code background | `#191c21` | `--ac-code` | Inline code well |
 | Code and reply ink | `#dadada` | `--ac-code-ink` | Inline code, user reply, and strong emphasis |
-| Selected tab | `#232323` | `--ac-tab` | Active work tab background |
-| Inactive tab strip | `#171717` | `--ac-tab-idle` | Open work tab strip and footer |
+| Selected tab | `#232528` | `--ac-tab` | Active work tab background |
+| Inactive tab strip | `#181b20` | `--ac-tab-idle` | Open work tab strip and footer |
 | Primary ink | `#f0f0f0` | `--ac-ink` | Active tabs, titles and key values |
-| Transcript text | `#c0c0c0` | `--ac-body` | Assistant prose and entity link text |
+| Transcript text | `#c8cbd1` | `--ac-body` | Assistant prose and entity link text |
 | Secondary | `#acacac` | `--ac-muted` | Metadata, icons, time and inactive control text |
-| Quiet | `#929292` | `--ac-quiet` | Activity verbs, group labels and placeholder |
+| Quiet | `#9ca3af` | `--ac-quiet` | Activity verbs, group labels and placeholder |
 | Active accent | `#f0f0f0` | `--ac-accent` | White active tab line and optional high-emphasis action |
 | Active accent hover | `#dadada` | `--ac-accent-hover` | Alternate bright foreground |
 | On bright action | `#171717` | `--ac-on-accent` | Dark label on a filled bright action if needed |
-| Focus | `#f0f0f0` | `--ac-focus` | Keyboard outline for dark controls |
-| Composer action | `#393939` | `--ac-send` | Neutral circular send or add-note control |
-| Composer action hover | `#484848` | `--ac-send-hover` | Hover feedback on the arrow control |
+| Focus | `#6298ff` | `--ac-focus` | Keyboard outline for dark controls |
+| Composer action | `#343940` | `--ac-send` | Neutral circular send or add-note control |
+| Composer action hover | `#424953` | `--ac-send-hover` | Hover feedback on the arrow control |
 | Composer action ink | `#acacac` | `--ac-send-ink` | Arrow glyph |
-| Working | `#e2b53e` | `--ac-working` | Live open ring |
-| Attention | `#e87b35` | `--ac-attention` | Solid owner-attention mark |
-| Success | `#a0ecb1` | `--ac-success` | Completed check |
-| Waiting | `#a38cf3` | `--ac-waiting` | Static waiting clock |
-| Failed | `#ff5f57` | `--ac-failed` | Confirmed failed state |
+| Working | `#f6cb73` | `--ac-working` | Live open ring |
+| Attention | `#ff9863` | `--ac-attention` | Solid owner-attention mark |
+| Success | `#88deb0` | `--ac-success` | Completed check |
+| Waiting | `#ac91fa` | `--ac-waiting` | Static waiting clock |
+| Failed | `#ff838c` | `--ac-failed` | Confirmed failed state |
 | Neutral status | `#acacac` | `--ac-neutral` | Planned, queued and cancelled marks |
-| Source | `#acacac` | `--ac-source` | Muted origin icon |
-| Change | `#a38cf3` | `--ac-change` | Violet pull request or change icon |
-| Usage meter | `#979696` | `--ac-meter` | Usage segment |
-| Usage meter track | `#2e2e2e` | `--ac-meter-track` | Remaining usage track |
+| Source | `#54cbe1` | `--ac-source` | Cyan origin icon |
+| Change | `#ac91fa` | `--ac-change` | Violet pull request or change icon |
+| Usage meter | `#54cbe1` | `--ac-meter` | Usage segment |
+| Usage meter track | `#363b43` | `--ac-meter-track` | Remaining usage track |
 | Claude Code mark | `#d97757` | `--ac-claude` | Orange provider mark from the public reference |
-| Avatar backplate | `#2a2a2a` | `--ac-avatar-badge` | Dark underlay for the small working ring |
+| Avatar backplate | `#22262c` | `--ac-avatar-badge` | Dark underlay for the small working ring |
 | Avatar ink | `#20324f` | `--ac-avatar-ink` | Deep blue on illustrated avatar roles |
 | Window close | `#ff5f57` | `--ac-window-close` | Red desktop window cue |
 | Window minimize | `#ffbd2e` | `--ac-window-minimize` | Amber desktop window cue |
 | Window zoom | `#28c840` | `--ac-window-zoom` | Green desktop window cue |
-| Bot avatar fills | `#b0dff0` / `#bbdbf2` / `#b6dff3` / `#abe0f3` | `--ac-avatar-green` / `-blue` / `-peach` / `-violet` | Stable cool backplates for the original bot illustrations |
+| Bot avatar fills | `#b0dff0` / `#bbdbf2` / `#b6dff3` / `#b0dff0` | `--ac-avatar-green` / `-blue` / `-peach` / `-violet` | Stable cool backplates for the original bot illustrations |
 
 ### Surfaces and elevation
 
@@ -88,7 +90,7 @@ Each role is a CSS custom property in `tokens.css`. Tailwind aliases refer to th
 |---|---|---|
 | 0 | Canvas | Default background. Assistant text sits directly here. |
 | 1 | Sidebars | Separate fills and a 1 px rule. The navigation column is visibly lighter than the center. |
-| 2 | Composer, owner bubble, source row, selection | A single layer of fill and edge, with radius based on role. |
+| 2 | Cards and composer | Charcoal surface, 14 px corners and soft drop shadow. Keep rows flat inside. |
 | 3 | Menus, command search and modal drawers | `--ac-float` = `0 16px 48px rgb(0 0 0 / 52%)`, with `--ac-scrim` for modal surfaces. |
 
 The white underline carries active selection in the work tabs. The circular composer action is neutral gray. Use color on the small run and provider marks, such as amber for active work, orange for Claude Code or attention, mint for completion, and violet for a linked change.
@@ -118,7 +120,7 @@ Labels are sentence case. Keep the same 0.01 em tracking across the body and wor
 | Avatar | 36 px list and inspector | `--ac-avatar`, `--ac-avatar-lg` |
 | Standard row | 30 px standard | `--ac-row` |
 | Coarse pointer target | 44 px minimum | `--ac-touch` |
-| Radius | 8 px control / 8 px pane card / 14 px composer / 999 px chip | `--ac-r-control`, `--ac-r-panel`, `--ac-r-composer`, `--ac-r-pill` |
+| Radius | 8 px control / 14 px pane card / 14 px composer / 999 px chip | `--ac-r-control`, `--ac-r-panel`, `--ac-r-composer`, `--ac-r-pill` |
 | Hairline and focus | 1 px / 2 px | `--ac-hairline`, `--ac-focus-width` |
 | Hover / disclosure / drawer | 120 ms interaction, up to 180 ms entry for optional panel motion | `--ac-fast`, `--ac-panel-enter`, `--ac-ease` |
 | Working ring | 900 ms linear rotation | `--ac-spin` |
@@ -357,7 +359,7 @@ The preview provides working keyboard and pointer behavior. To use the sample wi
 2. **Complex work.** “Render each recorded tool or worker action as a compact event row. Preserve the event ID and button focus while updating the state. Add a disclosure labeled with the final duration. Show an amber open ring only for active execution.”
 3. **Sources.** “Create a short inline chip with a full source row in the Sources tab. Display title, provider/domain and whether the source was used, read, discovered or blocked. Keep the current draft and scroll position when opening details.”
 4. **Task inspector.** “Add grouped Needs you, In progress, Planned, Closed and Automations. Align record ID and time on every task row. Use separate glyphs for working, waiting, queued, failed and completed. Above the groups, keep the active agent visible.”
-5. **Composer.** “Use a 14 px neutral composer with the sampled #1e1e1e fill. Keep the circular arrow control #393939 with #acacac ink. Expose only supported actions. Retain the draft during send errors and pair any failure with the real retry or recovery route.”
+5. **Composer.** “Use a 14 px neutral composer with the shared #232528 fill. Keep the circular arrow control #343940 with #acacac ink. Expose only supported actions. Retain the draft during send errors and pair any failure with the real retry or recovery route.”
 
 ## Project fit and verification scope
 

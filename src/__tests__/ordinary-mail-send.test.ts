@@ -8,6 +8,9 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { addSalesLead, qualifySalesLead, defaultSalesDraft, salesLead } from "../sales.js";
 import { issueDashboardOrder } from "../order-operations.js";
 import { withFinance } from "../manual-finance.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 type Call = [name: string, args: object];
 type Draft = { to: string; subject: string; body: string; threadId?: string };
@@ -66,6 +69,10 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
       const scenario = review ? (reviewTask ? reviewScenarios.get(reviewTask) : {}) : scenarios.get(text);
       if (!scenario) throw new Error(`No model fixture for ${text}`);
       expect(data.tools.map((item: { function: { name: string } }) => item.function.name)).toContain("gmail_send");
+      const names = data.tools.map((item: { function: { name: string } }) => item.function.name);
+      for (const name of ["read_worker_retention_cases", "start_worker_remediation", "submit_worker_retention_case", "retire_reviewed_worker"]) {
+        expect(names).not.toContain(name);
+      }
       expect(String(init?.body)).not.toContain(secret);
       const seen = results.get(text) ?? [];
       const last = data.messages.at(-1);
@@ -150,7 +157,9 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
   try {
     for (const id of ["alpha", "beta", "gamma", "chief-of-staff"]) {
       const directory = await createConfiguredAgent({ id, name: id, instructions: `${id} private work`, openRouterKey: "fixture" });
-      setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+      // The Chief's tool schemas and second turn exceed 1M nanos in conservative
+      // input reservation alone. Leave room for output in this offline fixture.
+      setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_500_000 });
     }
     withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" }));
     const initialFinance = withFinance(finance => finance.budget());
@@ -296,7 +305,7 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
       afterDraft() {
         const { lead } = addSalesLead({ organization: "Fixture prospect", sourceUrl: "https://example.net/prospect", evidence: "Owner referral." });
         salesLeadId = lead.id;
-        qualifySalesLead(lead.id, "contact@example.net", "Owner recorded permission.");
+        qualifySalesLead(lead.id, "contact@example.net", "Owner recorded permission.", { requestedAt: Date.now() }, "sales@example.org");
         defaultSalesDraft(lead.id);
       },
     });

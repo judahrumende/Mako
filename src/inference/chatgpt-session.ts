@@ -1,10 +1,15 @@
 import fs from "node:fs";
+import { connectivity, onlineFetch, requireOnline } from "../state/connectivity.js";
 import path from "node:path";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { fleetDirectory } from "../fleet-paths.js";
-import { InferenceStop } from "./openrouter.js";
+import { InferenceStop, ProviderUnavailable } from "./client.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { setTimeout as delay } from "node:timers/promises";
+import { privateRead, privateWrite } from "../private-storage.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
+import { accessRejected, connectionEvidence, type ConnectionStatus } from "../connection-evidence.js";
+export { privateRead, privateWrite } from "../private-storage.js";
 
 const issuer = "https://auth.openai.com";
 const resource = "https://api.openai.com/v1";
@@ -26,38 +31,6 @@ interface Session {
   refreshedAt: number;
 }
 
-export function privateRead(name: string): string | undefined {
-  const file = path.join(fleetDirectory(), name);
-  let fd: number;
-  try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || info.size > 64_000) {
-      throw new Error("ChatGPT connection storage is not private.");
-    }
-    return fs.readFileSync(fd, "utf8");
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-export function privateWrite(name: string, value: string) {
-  const directory = fleetDirectory();
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporary = path.join(directory, `.chatgpt-${randomUUID()}`);
-  try {
-    fs.writeFileSync(temporary, value, { mode: 0o600, flag: "wx", flush: true });
-    fs.renameSync(temporary, path.join(directory, name));
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-
 function session(): Session | undefined {
   const value = privateRead("chatgpt-session.json");
   if (!value) return undefined;
@@ -74,6 +47,19 @@ function session(): Session | undefined {
     throw new Error("Invalid ChatGPT model catalog.");
   }
   return saved;
+}
+
+export function textEvidence(saved: Session) {
+  return connectionEvidence("chatgpt", saved.subject, saved.clientId, saved.email, saved.accessToken, saved.refreshToken);
+}
+
+export function textHealth(): ConnectionStatus | undefined {
+  const saved = session();
+  if (!saved) return;
+  const expired = saved.expiresAt <= Date.now() || saved.refreshedAt + 30 * 86_400_000 <= Date.now();
+  const result = textEvidence(saved).status(expired);
+  if (!expired && saved.models?.length === 0) return { ...result, state: "unavailable" };
+  return result;
 }
 
 export function chatGptStatus() {
@@ -113,6 +99,7 @@ interface Authorization {
 let pending: Authorization | undefined;
 
 export function beginChatGptSignIn(origin: string, returnPath: string) {
+  requireOnline();
   const previous = session();
   const local = new URL(origin);
   const redirectUri = `http://127.0.0.1:${local.port}/auth/callback`;
@@ -129,12 +116,30 @@ export function beginChatGptSignIn(origin: string, returnPath: string) {
   return `${issuer}/api/accounts/authorize?${params}`;
 }
 
+export function firstChatGptSignInUrl(origin: string, returnPath: "/agents/new/chief-of-staff" | "/settings#connections",
+  requested = process.env.ARCHIPELAGO_OPEN_BROWSER === "1"): string | undefined {
+  if (!requested || process.env.ARCHIPELAGO_FIXTURE_URL || chatGptStatus().connected || connectivity()) return undefined;
+  try {
+    fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(fleetDirectory(), "chatgpt-first-sign-in-attempt"), "attempted\n",
+      { flag: "wx", mode: 0o600, flush: true });
+    return beginChatGptSignIn(origin, returnPath);
+  } catch {
+    return undefined;
+  }
+}
+
 async function exchange(params: Record<string, string>) {
-  const response = await fetch(tokenEndpoint, {
+  const response = await onlineFetch(tokenEndpoint, {
     method: "POST", redirect: "error", body: new URLSearchParams({ ...params, resource }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new InferenceStop("auth", "ChatGPT authorization failed. Reconnect your account.");
+  if (!response.ok) {
+    if (params.grant_type === "refresh_token" && [400, 401, 403].includes(response.status)) {
+      throw new ProviderUnavailable("auth", "ChatGPT authorization was rejected. Reconnect your account.");
+    }
+    throw new InferenceStop("auth", "ChatGPT authorization failed. Reconnect your account.");
+  }
   const data = await response.json();
   if (typeof data.access_token !== "string" || !data.access_token || typeof data.refresh_token !== "string" || !data.refresh_token ||
       typeof data.token_type !== "string" || data.token_type.toLowerCase() !== "bearer" ||
@@ -154,12 +159,12 @@ async function verifiedIdentity(token: string, clientId: string, nonce: string) 
   const metadata = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
   const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   if (metadata.alg !== "RS256" || typeof metadata.kid !== "string") throw new Error("Invalid ChatGPT signature.");
-  const discovery = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const discovery = await onlineFetch(`${issuer}/.well-known/openid-configuration`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!discovery.ok) throw new Error("Could not verify ChatGPT identity.");
   const { jwks_uri } = await discovery.json();
   const keysUrl = new URL(jwks_uri);
   if (keysUrl.origin !== issuer) throw new Error("Invalid ChatGPT verification endpoint.");
-  const response = await fetch(keysUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const response = await onlineFetch(keysUrl, { redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error("Could not verify ChatGPT identity.");
   const { keys } = await response.json();
   const key = keys.find((entry: { kid: string; kty: string }) => entry.kid === metadata.kid && entry.kty === "RSA");
@@ -184,6 +189,7 @@ export async function completeChatGptSignIn(query: URLSearchParams) {
     redirect_uri: attempt.redirectUri, code_verifier: attempt.verifier });
   if (typeof tokens.idToken !== "string") throw new Error("Missing ChatGPT identity.");
   const identity = await verifiedIdentity(tokens.idToken, clientId, attempt.nonce);
+  requireHostServiceIdentity("chatgpt", JSON.stringify([identity.subject, clientId]));
   const previous = session();
   if (previous && (previous.subject !== identity.subject || previous.clientId !== clientId)) {
     throw new Error("Reconnect the same ChatGPT account.");
@@ -191,15 +197,23 @@ export async function completeChatGptSignIn(query: URLSearchParams) {
   const models = await eligibleModels(tokens.accessToken);
   const model = models.includes("gpt-6.2-sol") ? "gpt-6.2-sol" : models[0];
   if (!model) throw new Error("No eligible ChatGPT text model was found.");
-  privateWrite("chatgpt-session.json", JSON.stringify({ ...tokens, ...identity, clientId, model, models, checkedAt: Date.now() } satisfies Session));
+  const saved = { ...tokens, ...identity, clientId, model, models, checkedAt: Date.now() } satisfies Session;
+  privateWrite("chatgpt-session.json", JSON.stringify(saved));
+  textEvidence(saved).record("verified");
   return attempt.returnUrl;
 }
 
+class CatalogFailure extends InferenceStop {
+  constructor(readonly status: number) {
+    super("auth", "Could not retrieve ChatGPT models. Reconnect your account.");
+  }
+}
+
 async function eligibleModels(accessToken: string): Promise<string[]> {
-  const response = await fetch(`${resource}/models`, {
+  const response = await onlineFetch(`${resource}/models`, {
     headers: { Authorization: `Bearer ${accessToken}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) throw new InferenceStop("auth", "Could not retrieve ChatGPT models. Reconnect your account.");
+  if (!response.ok) throw new CatalogFailure(response.status);
   const catalog = await response.json();
   const models: string[] = Array.isArray(catalog.models) ? catalog.models.flatMap((item: { visibility?: string; slug?: string } | null) =>
     item?.visibility === "list" && typeof item.slug === "string" && /^gpt-[0-9][\w.-]*$/.test(item.slug) ? [item.slug] : []) : [];
@@ -208,10 +222,14 @@ async function eligibleModels(accessToken: string): Promise<string[]> {
 
 async function authorizedSession(): Promise<Session> {
   const saved = session();
-  if (!saved) throw new InferenceStop("auth", "Connect your ChatGPT account first.");
+  if (!saved) throw new ProviderUnavailable("auth", "Connect your ChatGPT account first.");
   let current = saved;
   if (saved.expiresAt <= Date.now() + 60_000) {
-    const tokens = await exchange({ grant_type: "refresh_token", client_id: saved.clientId, refresh_token: saved.refreshToken });
+    const tokens = await exchange({ grant_type: "refresh_token", client_id: saved.clientId, refresh_token: saved.refreshToken })
+      .catch(error => {
+        textEvidence(saved).record(error instanceof ProviderUnavailable ? "rejected" : "unavailable");
+        throw error;
+      });
     current = { ...saved, ...tokens, idToken: saved.idToken };
     privateWrite("chatgpt-session.json", JSON.stringify(current));
   }
@@ -229,7 +247,7 @@ export async function chatGptAccess(requestedModel?: string, signal?: AbortSigna
         if (!refreshed.models?.includes(requestedModel)) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
         return { ...refreshed, model: requestedModel };
       }
-      if (current.models?.length === 0) throw new InferenceStop("auth", "No eligible ChatGPT model is available. Reconnect your account.");
+      if (current.models?.length === 0) throw new ProviderUnavailable("auth", "No eligible ChatGPT model is available. Reconnect your account.");
       return current;
     });
     if (result) return result;
@@ -239,10 +257,15 @@ export async function chatGptAccess(requestedModel?: string, signal?: AbortSigna
 }
 
 async function refreshModels(current: Session): Promise<Session> {
-  const models = await eligibleModels(current.accessToken);
+  const evidence = textEvidence(current);
+  const models = await eligibleModels(current.accessToken).catch(error => {
+    evidence.record(error instanceof CatalogFailure && accessRejected(error.status) ? "rejected" : "unavailable");
+    throw error;
+  });
   const model = models.includes(current.model) ? current.model : models[0] ?? current.model;
   const refreshed = { ...current, models, model, checkedAt: Date.now() };
   privateWrite("chatgpt-session.json", JSON.stringify(refreshed));
+  evidence.record(models.length ? "verified" : "unavailable");
   return refreshed;
 }
 

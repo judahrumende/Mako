@@ -1,7 +1,6 @@
-import Database from "better-sqlite3";
+import { testDatabase } from "../test-database.js";
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MIGRATION_V10 } from "../../state/schema.js";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   KnowledgeStore,
   type KnowledgeCategory,
@@ -9,14 +8,6 @@ import {
 
 let db: BetterSqlite3.Database;
 let store: KnowledgeStore;
-
-function createTestDb(): BetterSqlite3.Database {
-  const testDb = new Database(":memory:");
-  testDb.pragma("journal_mode = WAL");
-  testDb.pragma("foreign_keys = ON");
-  testDb.exec(MIGRATION_V10);
-  return testDb;
-}
 
 function addKnowledge(params?: {
   category?: KnowledgeCategory;
@@ -41,12 +32,8 @@ function addKnowledge(params?: {
 }
 
 beforeEach(() => {
-  db = createTestDb();
+  db = testDatabase().raw;
   store = new KnowledgeStore(db);
-});
-
-afterEach(() => {
-  db.close();
 });
 
 describe("KnowledgeStore", () => {

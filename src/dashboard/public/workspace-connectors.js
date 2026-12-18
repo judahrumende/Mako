@@ -1,4 +1,5 @@
-import { badge, button, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { button, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { action, card, field, label, status } from "./workspace-library.js";
 
 export const braveConnectionPath = "/work?view=sales#brave-connection";
 export const gmailConnectionPath = "/work?view=sales#gmail-connection";
@@ -7,11 +8,11 @@ export const braveStatusLabel = state => ({
 })[state] ?? "Unavailable";
 
 export function braveConnectionDetails(connection, stale = false) {
-  const label = stale ? "Status unavailable" : braveStatusLabel(connection.state);
+  const state = stale ? "Status unavailable" : braveStatusLabel(connection.state);
   const daily = connection.salesDiscovery;
   const research = connection.ordinaryResearch;
   return [
-    el("div", "ws-section-head", el("strong", "", "Brave Search"), badge(label, stale ? "warn" : connection.state === "connected" ? "success" : "warn")),
+    el("div", "ws-section-head", label("Brave Search"), status(state, stale ? "neutral" : connection.state === "connected" ? "success" : "attention")),
     el("p", "ws-meta", connection.detail + (connection.checkedAt ? ` Last ${connection.operation}: ${localTime(connection.checkedAt)}.` : "")),
     el("p", "ws-meta", "Fleet-wide public web search connection."),
     el("p", "ws-meta", `Ordinary research: ${research.enabled ? "Enabled" : "Not enabled"}. ${research.available} of ${research.dailyLimit} local research requests available today (UTC); ${research.reservedToday} reserved.`),
@@ -25,21 +26,20 @@ export function braveConnectionDetails(connection, stale = false) {
 export function braveConnectionPanel(initial, onUpdate = () => {}) {
   let connection = initial;
   const details = el("div", "ws-stack-small", ...braveConnectionDetails(connection));
-  const input = el("input");
-  input.type = "password"; input.maxLength = 512; input.autocomplete = "off"; input.spellcheck = false;
-  input.dataset.connectorSecret = "";
+  const keyField = secretField("Brave Search API key");
+  const input = keyField.querySelector("input");
   const approved = el("input");
   approved.type = "checkbox";
   const enabled = el("input");
   enabled.type = "checkbox"; enabled.checked = connection.ordinaryResearch.enabled;
-  const dailyLimit = el("input");
-  dailyLimit.type = "number"; dailyLimit.min = "1"; dailyLimit.max = "50"; dailyLimit.step = "1";
-  dailyLimit.value = String(connection.ordinaryResearch.dailyLimit);
+  const limitField = field("Daily research request limit", { type: "number", value: connection.ordinaryResearch.dailyLimit });
+  const dailyLimit = limitField.querySelector("input");
+  dailyLimit.min = "1"; dailyLimit.max = "50"; dailyLimit.step = "1";
   let researchDirty = false;
   enabled.addEventListener("change", () => { researchDirty = true; });
   dailyLimit.addEventListener("input", () => { researchDirty = true; });
   const researchStatus = el("p", "ws-meta"); researchStatus.setAttribute("role", "status");
-  const saveResearch = button("Save research allowance", async () => {
+  const saveResearch = action("Save research allowance", async () => {
     if (!dailyLimit.checkValidity() || !dailyLimit.value) { dailyLimit.reportValidity(); return; }
     saveResearch.disabled = enabled.disabled = dailyLimit.disabled = true;
     try {
@@ -51,7 +51,7 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
       onUpdate(connection);
     } catch (error) { researchStatus.textContent = error.message; }
     finally { saveResearch.disabled = enabled.disabled = dailyLimit.disabled = false; }
-  }, "ac-button");
+  });
   const status = el("p", "ws-meta"); status.setAttribute("role", "status");
   const check = button(connection.configured ? "Reconnect Brave Search" : "Check and save Brave Search", async () => {
     if (!input.value.trim() && !connection.configured) { status.textContent = "Enter a Brave Search API key."; input.focus(); return; }
@@ -91,16 +91,16 @@ export function braveConnectionPanel(initial, onUpdate = () => {}) {
   });
   const provider = link("Create or manage a Brave Search API key", "https://brave.com/search/api/");
   provider.target = "_blank"; provider.rel = "noopener noreferrer";
-  const panel = el("div", "ws-panel ws-stack-small", details,
+  const panel = card(details,
     el("p", "", provider),
-    el("label", "ws-stack-small", "Brave Search API key", input),
+    keyField,
     el("p", "ws-meta", "If a key is already saved, leave the field empty to check it again. The key is saved privately and shared across the fleet."),
     el("label", "payment-check", approved, "I approve one connection-check request, which may be billed by Brave."),
     check, status,
-    el("div", "ws-stack-small", el("strong", "", "Ordinary research allowance"),
+    el("div", "ws-stack-small", label("Ordinary research allowance"),
       el("p", "ws-meta", "Enable billable public research for authorized conversation work. Each request, including an unconfirmed or failed one, reserves a daily slot. This local limit is separate from sales discovery and Brave billing."),
       el("label", "payment-check", enabled, "Enable ordinary research for the fleet"),
-      el("label", "ws-stack-small", "Daily research request limit", dailyLimit),
+      limitField,
       saveResearch, researchStatus));
   return Object.assign(panel, { updateConnection });
 }
@@ -112,9 +112,9 @@ export const gmailStatusLabel = state => ({
 
 export function gmailConnectionDetails(connection, stale = false) {
   return [
-    el("div", "ws-section-head", el("strong", "", "Gmail"),
-      badge(stale ? "Status unavailable" : gmailStatusLabel(connection.state),
-        !stale && connection.state === "connected" ? "success" : "warn")),
+    el("div", "ws-section-head", label("Gmail"),
+      status(stale ? "Status unavailable" : gmailStatusLabel(connection.state),
+        stale ? "neutral" : connection.state === "connected" ? "success" : "attention")),
     ...(connection.email ? [el("p", "", connection.email)] : []),
     el("p", "ws-meta", connection.detail + (connection.checkedAt ? ` Last check: ${localTime(connection.checkedAt)}.` : "")),
     el("p", "ws-meta", connection.grantedScopes.length
@@ -137,16 +137,22 @@ export function gmailReturnNotice() {
   return message;
 }
 
+function secretField(name) {
+  const wrapper = field(name, { type: "password" });
+  const input = wrapper.querySelector("input");
+  input.maxLength = 512; input.autocomplete = "off"; input.spellcheck = false;
+  input.dataset.connectorSecret = "";
+  return wrapper;
+}
+
 export function gmailConnectionPanel(initial, { destination, notice = "", onUpdate = () => {}, onAuthorize = () => {} }) {
   let connection = initial;
   let pending = false;
   const details = el("div", "ws-stack-small", ...gmailConnectionDetails(connection));
-  const clientId = el("input");
-  const clientSecret = el("input");
-  for (const input of [clientId, clientSecret]) {
-    input.type = "password"; input.maxLength = 512; input.autocomplete = "off"; input.spellcheck = false;
-    input.dataset.connectorSecret = "";
-  }
+  const idField = secretField("Google OAuth client ID");
+  const secret = secretField("Google OAuth client secret");
+  const clientId = idField.querySelector("input");
+  const clientSecret = secret.querySelector("input");
   const status = el("p", "ws-meta", notice);
   status.setAttribute("role", "status");
   const connectLabel = () => connection.configured ? "Reconnect Gmail" : "Connect Gmail";
@@ -172,7 +178,7 @@ export function gmailConnectionPanel(initial, { destination, notice = "", onUpda
       setPending(false);
     }
   }, primary);
-  const check = button("Check Gmail access", async () => {
+  const check = action("Check Gmail access", async () => {
     setPending(true);
     status.textContent = "Checking Gmail access…";
     try {
@@ -210,12 +216,11 @@ export function gmailConnectionPanel(initial, { destination, notice = "", onUpda
   }
   const provider = link("Create a Google desktop OAuth client", "https://console.cloud.google.com/apis/credentials");
   provider.target = "_blank"; provider.rel = "noopener noreferrer";
-  const panel = el("div", "ws-panel ws-stack-small", details,
+  const panel = card(details,
     el("p", "", provider),
     el("p", "ws-meta", "Enable the Gmail API in your Google Cloud project, create a Desktop app OAuth client, and add your account as a test user if required."),
     el("p", "ws-meta", "Google will ask for permission to search, read and send mail. Authorizing the connection does not send any email."),
-    el("label", "ws-stack-small", "Google OAuth client ID", clientId),
-    el("label", "ws-stack-small", "Google OAuth client secret", clientSecret),
+    idField, secret,
     el("p", "ws-meta", "Use a dedicated business mailbox. Reconnect the same mailbox; leave both fields empty to reuse your saved client. Credentials stay private on this computer."),
     connect, check, status);
   return Object.assign(panel, { updateConnection });

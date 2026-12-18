@@ -12,7 +12,7 @@
     const theme = preference === "system" ? (system.matches ? "dark" : "light") : preference;
     document.documentElement.classList.add("ac-scope");
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#151515" : "#fafafa");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#030303");
     document.dispatchEvent(new Event("workspace:theme"));
   }
 
@@ -20,9 +20,10 @@
     get preference() { return preference; },
     setPreference(next) {
       if (!choices.includes(next)) return;
+      try { localStorage.setItem(key, next); } catch { return false; }
       preference = next;
-      try { localStorage.setItem(key, next); } catch {}
       apply();
+      return true;
     },
   };
   system.addEventListener("change", () => { if (preference === "system") apply(); });

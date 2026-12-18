@@ -1,5 +1,7 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { jobPath, proposalPath } from "./workspace-ui.js";
+import { action, meta, stack } from "./workspace-library.js";
+import { jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
+import { executionPresentation } from "./workspace-run-activity.js";
 import { copyJob, downloadJob, renderJobDraft, workerProposal } from "./job-export.js";
 import { fixNotice, readDashboardAction, setupNotice } from "./fix-guide.js";
 
@@ -12,7 +14,6 @@ const billingLinks = {
   openai: "https://platform.openai.com/usage",
   chatgpt: "https://chatgpt.com/settings/usage",
 };
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const id = agentIdFromLocation();
 const api = `/api/agents/${encodeURIComponent(id ?? "")}`;
 let workspacePath = ".";
@@ -178,9 +179,9 @@ function renderProviders(agent) {
     const item = element("li", undefined, "agent-setting");
     const identity = element("div");
     identity.append(element("h3", providerLabels[provider] ?? provider),
-      element("p", provider === "chatgpt" ? "Uses your shared ChatGPT plan allowance" : provider === "openai" ? "GPT-6 Luna · primary" : "GLM 5.3 Flash"));
+      element("p", provider === "chatgpt" ? "Preferred for text replies · Shared ChatGPT plan" : provider === "openai" ? "GPT-6 Luna · capped backup for bounded work" : "GLM 5.3 Flash"));
     if (provider === "openai" && Number.isFinite(agent.monthlyLimitNanos)) {
-      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC)`));
+      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC) · US$${(agent.maxRequestNanos / 1_000_000_000).toFixed(4)} per request`));
       if (Number.isFinite(agent.approvedPlanLimitNanos)) {
         identity.append(element("p", `Approved business-plan ceiling: US$${(agent.approvedPlanLimitNanos / 1_000_000_000).toFixed(2)}`));
       }
@@ -202,7 +203,7 @@ function renderProviders(agent) {
     tokens.textContent = `${number.format(provider.inputTokens + provider.outputTokens)} tokens`;
     const cost = document.createElement("span");
     cost.className = "finance-muted";
-    cost.textContent = provider.costNanos === null ? "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
+    cost.textContent = provider.costNanos === null ? provider.provider === "chatgpt" ? "Plan usage · cash charge unconfirmed" : "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
     row.append(label, tokens, cost);
     return row;
   }));
@@ -229,88 +230,90 @@ function attemptDetails(attempts) {
   return details;
 }
 
+function jobEntry(job, agent) {
+  const item = document.createElement("li");
+  item.className = "job-entry";
+  const heading = document.createElement("div");
+  heading.className = "job-entry-heading";
+  const title = document.createElement("strong");
+  title.textContent = job.prompt;
+  item.dataset.jobKey = `${agent.id}/${job.id}`;
+  const state = jobStatus(job);
+  const open = element("a", "Open job", "ws-link");
+  open.href = jobPath(agent.id, job.id);
+  heading.append(title, state, open);
+  const meta = document.createElement("p");
+  meta.className = "finance-muted";
+  meta.textContent = jobTime(job);
+  item.append(heading, meta);
+  if (job.error) item.append(fixNotice({ error: job.error, agent }));
+  if (executionPresentation(job).result.kind === "committed") {
+    const details = element("details");
+    const draft = element("div", undefined, "workspace-preview job-draft");
+    draft.tabIndex = 0;
+    draft.setAttribute("aria-label", "Draft text");
+    renderJobDraft(draft, job.output);
+    details.append(element("summary", "View result"), draft);
+    const actions = element("div", undefined, "agent-action");
+    const copyStatus = element("span", "", "finance-muted");
+    copyStatus.setAttribute("role", "status");
+    actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
+      button("Download Markdown", () => downloadJob(job.output)), copyStatus);
+    if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
+      const review = element("a", "Review worker setup", "button button-quiet");
+      review.href = proposalPath(job.id);
+      actions.prepend(review);
+    }
+    details.append(actions);
+    item.append(details);
+  }
+  if (job.id.startsWith("dashboard-") && job.state === "failed") {
+    const link = element("a", "Set up a new run", "agent-text-link");
+    link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
+    item.append(link);
+  }
+  if (job.attempts.length) item.append(attemptDetails(job.attempts));
+  return item;
+}
+
+const jobEntrySignatures = new WeakMap();
 function renderJobs(jobs, agent) {
+  const list = $("#job-list");
   $("#no-jobs").hidden = jobs.length > 0;
-  $("#job-list").hidden = jobs.length === 0;
-  $("#job-list").replaceChildren(...jobs.map(job => {
-    const item = document.createElement("li");
-    item.className = "job-entry";
-    const heading = document.createElement("div");
-    heading.className = "job-entry-heading";
-    const title = document.createElement("strong");
-    title.textContent = job.prompt;
-    const state = document.createElement("span");
-    state.className = "job-state";
-    state.dataset.state = job.state;
-    state.textContent = job.state.replaceAll("_", " ");
-    const open = element("a", "Open job", "ws-link");
-    open.href = jobPath(agent.id, job.id);
-    heading.append(title, state, open);
-    const meta = document.createElement("p");
-    meta.className = "finance-muted";
-    meta.textContent = dateTime.format(new Date(job.dueAt));
-    item.append(heading, meta);
-    if (job.error) item.append(fixNotice({ error: job.error, agent }));
-    if (job.output) {
-      const details = element("details");
-      const draft = element("div", undefined, "workspace-preview job-draft");
-      draft.tabIndex = 0;
-      draft.setAttribute("aria-label", "Draft text");
-      renderJobDraft(draft, job.output);
-      details.append(element("summary", "View result"), draft);
-      const actions = element("div", undefined, "agent-action");
-      const copyStatus = element("span", "", "finance-muted");
-      copyStatus.setAttribute("role", "status");
-      actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
-        button("Download Markdown", () => downloadJob(job.output)), copyStatus);
-      if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
-        const review = element("a", "Review worker setup", "button button-quiet");
-        review.href = proposalPath(job.id);
-        actions.prepend(review);
+  list.hidden = jobs.length === 0;
+  const existing = new Map([...list.children].map(item => [item.dataset.jobKey, item]));
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  let focusTarget = focused;
+  for (const [index, job] of jobs.entries()) {
+    const key = `${agent.id}/${job.id}`;
+    const { checkedAt, ...record } = job;
+    const signature = JSON.stringify([record, jobStatus(job).textContent, jobTime(job), agent.providerChain, agent.credentials]);
+    let item = existing.get(key);
+    existing.delete(key);
+    if (!item) item = jobEntry(job, agent);
+    else if (jobEntrySignatures.get(item) !== signature) {
+      const expanded = new Set([...item.querySelectorAll("details[open]")].map(detail => detail.className));
+      const next = jobEntry(job, agent);
+      if (focused && item.contains(focused)) {
+        focusTarget = [...next.querySelectorAll("a, button, summary, [tabindex]")].find(control =>
+          control.tagName === focused.tagName && control.textContent === focused.textContent && control.href === focused.href)
+          ?? next.querySelector(".job-entry-heading a");
       }
-      details.append(actions);
-      item.append(details);
+      item.replaceChildren(...next.childNodes);
+      for (const detail of item.querySelectorAll("details")) detail.open = expanded.has(detail.className);
     }
-    if (job.id.startsWith("dashboard-") && job.state === "failed") {
-      const link = element("a", "Set up a new run", "agent-text-link");
-      link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
-      item.append(link);
-    }
-    if (job.attempts.length) item.append(attemptDetails(job.attempts));
-    return item;
-  }));
+    jobEntrySignatures.set(item, signature);
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+  }
+  for (const item of existing.values()) item.remove();
+  if (focusTarget?.isConnected && document.activeElement !== focusTarget) focusTarget.focus({ preventScroll: true });
 }
 
 function providerSettings({ provider, source, configured }) {
-  if (provider === "openai") {
-    return button(configured ? "Replace OpenAI API key" : "Connect OpenAI API", () => openQuickInput({
-      title: "Connect OpenAI API",
-      hint: "The shared workspace key is checked for GPT-6 Luna access. Your agent's monthly budget remains in effect.",
-      label: "OpenAI API key", submit: "Check and save", type: "password", required: true,
-      action: async input => {
-        const response = await fetch("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: input.value }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        input.value = "";
-        quickDialog.close();
-        await loadAgent();
-        return "";
-      },
-    }));
-  }
-  if (provider === "chatgpt") {
-    return button(configured ? "Reconnect ChatGPT" : "Continue with ChatGPT", async () => {
-      try {
-        const response = await fetch("/api/chatgpt/sign-in", { method: "POST",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ returnPath: `/agents/${id}` }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        location.assign(result.url);
-      } catch {
-        $("#review-status").textContent = "Couldn’t start ChatGPT sign-in. Please try again.";
-      }
-    });
+  if (provider === "openai" || provider === "chatgpt") {
+    const action = element("a", configured ? "Manage connection" : `Connect ${providerLabels[provider]}`, "agent-text-link");
+    action.href = "/settings#connections";
+    return action;
   }
   const keyAction = (action, title) => {
     const saving = action === "replace-key";
@@ -365,15 +368,59 @@ async function changeAgent(action, payload) {
   }
 }
 
+const pauseStatus = meta("");
+pauseStatus.setAttribute("role", "status");
+const pauseFeedback = meta("");
+pauseFeedback.setAttribute("role", "alert");
+const agentPause = $("#agent-pause");
+const businessPause = action("", () => changePause("business"));
+const recovery = action("Resume after review", () => changePause("recovery"));
+const controls = element("div", undefined, "ws-actions");
+controls.append(agentPause, businessPause, recovery);
+$(".agent-page-heading").append(stack(pauseStatus,
+  meta("Pausing stops new commitments. Work already underway may finish or incur charges."), controls, pauseFeedback));
+let pauses;
+let savingPause = false;
+
+function renderPauses(agent) {
+  pauses = agent.pauses;
+  const reasons = [pauses.fleet && "fleet", pauses.agent && "agent", pauses.business && "Business", pauses.recovery].filter(Boolean);
+  pauseStatus.textContent = reasons.length ? `Paused: ${reasons.join(", ")}` : "No active pauses";
+  agentPause.textContent = pauses.agent ? "Resume jobs" : "Pause future jobs";
+  businessPause.hidden = agent.id === "chief-of-staff";
+  businessPause.textContent = pauses.business ? "Resume Business" : "Pause Business";
+  recovery.hidden = !pauses.recovery || agent.reviews.length > 0 || agent.unresolvedUsage;
+  controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", String(savingPause)));
+}
+
+agentPause.onclick = () => {
+  if (!savingPause && (pauses.agent || confirm("Pause future jobs? A job already working may finish and incur a charge."))) {
+    void changePause("agent");
+  }
+};
+
+async function changePause(scope) {
+  if (!pauses || savingPause) return;
+  const target = !pauses[scope];
+  savingPause = true;
+  pauseFeedback.textContent = "";
+  controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", "true"));
+  try {
+    await operation(target ? "pause" : "resume", { scope });
+    if (!await loadAgent() || Boolean(pauses[scope]) !== target) throw new Error();
+    if (scope === "recovery") agentPause.focus({ preventScroll: true });
+  } catch {
+    pauseFeedback.textContent = "Pause change unconfirmed. Reload to check the saved state.";
+  } finally {
+    savingPause = false;
+    controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-disabled", "false"));
+  }
+}
+
 function renderReviews(agent) {
   const list = $("#review-items");
   list.replaceChildren();
-  $("#agent-pause").textContent = agent.state === "paused" ? "Resume jobs" : "Pause future jobs";
-  $("#agent-pause").onclick = () => {
-    if (agent.state === "paused" || confirm("Pause future jobs? A job already working may finish and incur a charge.")) {
-      void changeAgent(agent.state === "paused" ? "resume" : "pause", {});
-    }
-  };
+  renderPauses(agent);
   for (const job of agent.reviews) {
     const row = element("div");
     row.append(element("strong", job.prompt));
@@ -392,30 +439,7 @@ function renderReviews(agent) {
   for (const usage of agent.usageReviews) {
     const row = element("div", undefined, "agent-action");
     const provider = providerLabels[usage.provider] ?? usage.provider;
-    row.append(element("strong", provider), button("Check charge", () => openQuickInput({
-      title: "Check charge",
-      hint: usage.provider === "chatgpt"
-        ? "Check ChatGPT usage settings. Enter 0 only if this request used your included allowance without extra credit charges."
-        : `Check the actual charge in ${provider}, then enter it in US dollars. Enter 0 only if the provider confirms there was no charge.`,
-      label: "Confirmed charge (USD)",
-      submit: "Save confirmed charge",
-      type: "text",
-      inputMode: "decimal",
-      maxLength: 15,
-      required: true,
-      action: async input => {
-        const value = input.value.trim();
-        if (!/^\d{1,4}(?:\.\d{1,9})?$/u.test(value)) throw new Error("Enter a USD amount with up to 9 decimal places.");
-        const [whole, fraction = ""] = value.split(".");
-        const costNanos = Number(whole) * 1_000_000_000 + Number(fraction.padEnd(9, "0"));
-        await operation("reconcile", { attemptId: usage.attemptId, costNanos });
-        quickDialog.close();
-        $("#review-status").textContent = "Charge saved";
-        await loadAgent();
-        $("#agent-pause").focus({ preventScroll: true });
-        return "";
-      },
-    })));
+    row.append(element("strong", provider), button("Check charge", () => location.assign(`/finance?charge=${encodeURIComponent(usage.attemptId)}#provider-expenses`)));
     list.append(row);
   }
   if (!list.childNodes.length) list.append(element("p", "No reviews pending", "agent-empty"));
@@ -476,7 +500,6 @@ async function loadAgent(checking = false) {
     $("#usage-warning").hidden = agent.usageReviews.length === 0;
     $("#usage-warning").href = `/agents?agent=${encodeURIComponent(agent.id)}&tab=jobs#reviews`;
     renderProviders(agent);
-    $("#agent-run-link").href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
     renderJobs(agent.jobs, agent);
     renderReviews(agent);
     renderSkills(agent.skills);

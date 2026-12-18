@@ -1,7 +1,7 @@
 import { commercialPilot } from "../commercial-pilot.js";
 import { openPilotLedger } from "../commercial-pilot-storage.js";
 import { parsePilotEvent, parsePilotQuote, pilotApprovalRef, pilotOrderId } from "../commercial-pilot-input.js";
-import { compareSupplierExports } from "../skills/supplier-export.js";
+import { comparePilotFiles } from "../skills/supplier-export.js";
 
 const draftFields = ["buyer", "source", "mappingId", "scope", "price", "budget", "rail", "nextUpdateOn"];
 
@@ -10,21 +10,10 @@ function object(value: unknown): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value));
 }
 
-export function compareWorkFiles(before: unknown, after: unknown) {
-  if (typeof before !== "string" || typeof after !== "string") throw new Error("Choose an old and a new CSV.");
-  for (const [name, text] of Object.entries({ "Old file": before, "New file": after })) {
-    const rowCount = text.trimEnd().split(/\r?\n/).length - 1;
-    if (Buffer.byteLength(text) > 256 * 1024 || rowCount < 1 || rowCount > 1000) {
-      throw new Error(`${name} must have 1 to 1,000 item rows and use no more than 256 KB.`);
-    }
-  }
-  return compareSupplierExports(before, after);
-}
-
 export function commercialWork(payload?: unknown) {
   const action = payload === undefined ? undefined : object(payload);
   if (action?.kind === "check-files") {
-    compareWorkFiles(action.before, action.after);
+    comparePilotFiles(action);
     return { valid: true };
   }
   const db = openPilotLedger();
@@ -79,7 +68,7 @@ export function commercialWork(payload?: unknown) {
       }
       if (quote.kind === "implementation") return work.open(quote, null, revision);
       if (action.approvedFiles !== true) throw new Error("Confirm the files use the same supplier, USD currency, and unit.");
-      return work.open(quote, compareWorkFiles(action.before, action.after), revision);
+      return work.open(quote, comparePilotFiles(action), revision);
     }
     const id = pilotOrderId(action.id);
     const state = work.show(id);
@@ -100,11 +89,11 @@ export function commercialWork(payload?: unknown) {
       }
       if (action.kind === "revise") {
         if (action.approvedFiles !== true) throw new Error("Confirm that the corrected files match the agreed units.");
-        return work.revise(id, pilotApprovalRef(action.approvalRef), () => compareWorkFiles(action.before, action.after));
+        return work.revise(id, pilotApprovalRef(action.approvalRef), () => comparePilotFiles(action));
       }
       if (action.before === undefined && action.after === undefined) return work.prepare(id);
       if (action.approvedFiles !== true) throw new Error("Confirm the handoff files use the agreed supplier and units.");
-      return work.prepare(id, () => compareWorkFiles(action.before, action.after));
+      return work.prepare(id, () => comparePilotFiles(action));
     }
     throw new Error("Choose a work action.");
   } finally {

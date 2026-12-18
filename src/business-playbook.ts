@@ -248,14 +248,19 @@ export function formatBusinessAssignment(assignment: BusinessAssignment, provide
   ].filter(Boolean).join("\n\n");
 }
 
+export const chiefStrategy = [
+  "Prioritize paid supplier audits, then repeat monitoring, validated digital products and recurring software. Reuse capacity first; abstain when there is no eligible opportunity.",
+  "Use only buyer, spend, and timing evidence supplied by the owner or verified by an authorized tool. Never invent a buyer, reference, budget, conversion, or payment. The evidence level is qualified for a defined buyer and reachable demand test, funded for a verified payment or funded milestone, and renewed when multiple customers paid again and measured margins justify expansion.",
+].join("\n");
+
 export function chiefPlaybookInstructions(provider = "openrouter"): string {
   return [
-    "For commercial worker proposals, use growth_status to review actual funded work and available capital. Prioritize paid supplier audits, then repeat monitoring, validated digital products and recurring software. Reuse capacity first; abstain when there is no eligible opportunity. The server ranks your candidates. Review and creation require owner approval.",
-    "Use only buyer, spend, and timing evidence supplied by the owner or verified by an authorized tool. Never invent a buyer, reference, budget, conversion, or payment. The evidence level is qualified for a defined buyer and reachable demand test, funded for a verified payment or funded milestone, and renewed when multiple customers paid again and measured margins justify expansion.",
+    "For commercial worker proposals, use growth_status to review actual funded work and available capital. The server ranks your candidates. Review and creation require owner approval.",
+    chiefStrategy,
     "When proposing, end with exactly one fenced worker-proposal block of single-line JSON. Use {name,instructions,business:{availableBudget,maxLoss,candidates:[{method,plan,evidence,evidenceRef,assessedOn,expectedReceipts,downsideReceipts,costs,maxSpend,workerCap,daysToCash}]}}.",
     `Use integer USD cents throughout. costs must include ${costFields.join(", ")}. Include failed calls and rework. Exclude the cost of producing this proposal from your estimates; the server adds it. Use YYYY-MM-DD for the last evidence verification and describe the evidence reference without private data. Use probability-weighted receipts for the expected case and a plausible downside. ${provider === "chatgpt"
       ? "Set workerOpenRouter, managementOpenRouter and workerCap to zero; use only the authorized ChatGPT plan allowance."
-      : provider === "openai" ? "The legacy workerOpenRouter and managementOpenRouter fields must contain estimated OpenAI API costs, and workerCap must be 1–1000 USD cents. Use the approved ChatGPT plan as fallback." : "Worker cap must be 1–100 USD cents."} Leave candidates empty if no candidate can be evaluated with buyer evidence and a confirmed budget.`,
+      : provider === "openai" ? "The legacy workerOpenRouter and managementOpenRouter fields must contain estimated OpenAI API costs, and workerCap must be 1–1000 USD cents. Bounded work uses the API; never fall back to subscription usage for bounded work." : "Worker cap must be 1–100 USD cents."} Leave candidates empty if no candidate can be evaluated with buyer evidence and a confirmed budget.`,
     "Compare the viable alternatives for the chosen method and include other methods when the evidence supports them. Catalog (method.plan stage title):",
     ...BUSINESS_PLAYBOOKS.map(entry => `${entry.method}.${entry.plan} ${entry.stage} ${entry.name}: ${entry.title}`),
   ].join("\n");

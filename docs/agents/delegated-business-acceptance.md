@@ -35,3 +35,12 @@ The integrated test exercises the positive path. The existing focused tests cove
 | Disconnected and empty-fleet states, five sidebar tabs, filters, responsive layouts, keyboard focus, draft preservation and reduced motion | `src/__tests__/brave-connectors-dashboard.test.ts`, `src/__tests__/conversation-recovery-ui.test.ts`, `scripts/verify-dashboard-audit.mjs`, `scripts/verify-sidebar-context.mjs`, `scripts/verify-worker-conversations.mjs`, `scripts/verify-file-explorer.mjs`, `scripts/verify-subagents.mjs`, `scripts/verify-parallel-subagents.mjs` |
 
 Each script uses the project's supported Node.js runtime. The browser scripts document their own fixture setup. The integrated case requires the parallel Subagents and delegated output provenance changes.
+
+Run the automatic Subagent collection scenario in both browsers:
+
+```sh
+SUBAGENT_COLLECTION=automatic node --import tsx scripts/verify-parallel-subagents.mjs
+PLAYWRIGHT_ENGINE=webkit SUBAGENT_COLLECTION=automatic node --import tsx scripts/verify-parallel-subagents.mjs
+```
+
+The parent attempts to finish while both helpers are running. Verify that the dashboard shows collection in progress, retains each helper's result across reload, and commits only the synthesized response. The fixture checks that the parent receives each helper result once and that no additional helper is spawned.

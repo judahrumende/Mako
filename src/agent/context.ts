@@ -15,12 +15,11 @@ import type {
   MemoryRetrievalResult,
 } from "../types.js";
 import { DEFAULT_TOKEN_BUDGET } from "../types.js";
-import { createTokenCounter } from "../memory/context-manager.js";
+import { estimateTokens } from "../memory/token-counter.js";
+export { estimateTokens } from "../memory/token-counter.js";
 
 const MAX_CONTEXT_TURNS = 20;
 const SUMMARY_THRESHOLD = 15;
-
-let tokenCounter: ReturnType<typeof createTokenCounter> | null = null;
 
 /** Maximum size for individual tool results in characters */
 export const MAX_TOOL_RESULT_SIZE = 10_000;
@@ -28,28 +27,6 @@ export const MAX_TOOL_RESULT_SIZE = 10_000;
 // Re-export for external use
 export type { TokenBudget };
 export { DEFAULT_TOKEN_BUDGET };
-
-/**
- * Estimate token count from text length.
- * Conservative estimate: ~4 characters per token for English text.
- */
-export function estimateTokens(text: string): number {
-  const content = text ?? "";
-  const legacyEstimate = Math.ceil(content.length / 4);
-  try {
-    if (!tokenCounter) {
-      tokenCounter = createTokenCounter();
-    }
-    const tokens = tokenCounter.countTokens(content);
-    if (Number.isFinite(tokens) && tokens > 0) {
-      // Keep a conservative floor to avoid under-budgeting context.
-      return Math.max(tokens, legacyEstimate);
-    }
-  } catch {
-    // Fallback to conservative character heuristic if token counter is unavailable.
-  }
-  return legacyEstimate;
-}
 
 /**
  * Truncate a tool result to fit within the size limit.

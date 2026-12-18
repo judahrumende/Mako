@@ -5,6 +5,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs, type ReportDelivery } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { pauseFleet } from "../state/fleet-state.js";
+import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 
 const terms = {
   id: "report-001", optedIn: true, recipient: "fixture-customer", amountAud: "12.50",
@@ -67,6 +69,20 @@ it("pins invoice terms and payment instructions and requires payment before queu
   expect(jobRows.size).toBe(0);
 });
 
+it("retains settlement during a pause without issuing or dispatching new work", () => {
+  const invoice = orders.create(terms);
+  pauseFleet(true);
+  expect(orders.create(terms)).toEqual(invoice);
+  expect(() => orders.create({ ...terms, id: "another" })).toThrow(/fleet paused/i);
+  expect(orders.settle(terms.id, payment)).toMatchObject({ state: "paid", blocker: expect.stringMatching(/fleet paused/i) });
+  reopen();
+  expect(orders.enqueue(terms.id).state).toBe("paid");
+  expect(jobRows.size).toBe(0);
+  pauseFleet(false);
+  expect(orders.enqueue(terms.id).state).toBe("queued");
+  expect(jobRows.size).toBe(1);
+});
+
 it("survives a lost enqueue reply and rejects a duplicate bank receipt across agents", () => {
   orders.create(terms);
   lostEnqueueReply = true;
@@ -85,6 +101,38 @@ it("survives a lost enqueue reply and rejects a duplicate bank receipt across ag
     betaDb.close();
   }
   expect(withFinance(finance => finance.budget()).revenueCents).toBe(1250);
+});
+
+it("retains settlement but stops newly prohibited audit work and delivery after restart", async () => {
+  const revise = (supplierAudits: boolean) => {
+    const { policyVersion, current } = operatingMandate();
+    confirmOperatingMandate({ policyVersion, confirm: true, expectedRevision: current?.revision ?? 0,
+      terms: { research: false, supplierAudits, manageTeams: false, customerReplies: true,
+        openAi: false, tavily: false, agentMail: false, inboundOnly: false,
+        monthlyAudCents: 1000, monthlyUsdCents: 0, reserveAudCents: 0, growthPercent: 0 } });
+  };
+  const invoice = orders.create({ ...terms, amountAud: "299.00", catalog });
+  revise(false);
+  expect(orders.settle(terms.id, { ...payment, amountCents: invoice.amountCents }))
+    .toMatchObject({ state: "paid", blocker: expect.stringMatching(/mandate revision 1/) });
+  expect(orders.get(terms.id)?.state).toBe("paid");
+  expect(jobRows.size).toBe(0);
+  revise(true);
+  orders.enqueue(terms.id);
+  revise(false);
+  reopen();
+  const received: string[] = [];
+  const connector: ReportDelivery = { mode: "idempotent", id: "fixture", async deliver(input) {
+    received.push(input.recipient);
+    return { receipt: "fixture-receipt" };
+  } };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow(/mandate revision 3.*supplier audits/);
+  expect(received).toEqual([]);
+  revise(true);
+  await orders.deliver(terms.id, connector);
+  revise(false);
+  expect((await orders.deliver(terms.id, connector)).state).toBe("delivered");
+  expect(received).toEqual(["fixture-customer"]);
 });
 
 it("blocks delivery without a successful valid artifact and recovers a lost receipt without sending again", async () => {
@@ -129,6 +177,9 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   expect(() => orders.prepareManualDelivery(terms.id)).toThrow("original connector");
   await expect(orders.deliver(terms.id, { ...connector, id: "another-account" })).rejects.toThrow("original connector");
   job.state = { state: "succeeded", output: "Different text after delivery preparation" };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow("current successful report");
+  expect(attempts).toHaveLength(1);
+  job.state = { state: "succeeded", output: catalogArtifact };
   const duplicates = await Promise.all([orders.deliver(terms.id, connector), orders.deliver(terms.id, connector)]);
   expect(duplicates).toEqual([orders.get(terms.id), orders.get(terms.id)]);
   expect(duplicates[0]).toMatchObject({
@@ -136,6 +187,11 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   });
   expect([...delivered.values()]).toEqual([{
     idempotencyKey: expect.any(String), recipient: terms.recipient, artifact: catalogArtifact,
+    audit: {
+      summary: expect.stringContaining("1 changed, 0 added, 0 removed, 0 unchanged"),
+      printable: expect.stringContaining("SKU-1 | Changed | 1.00 | 1.25"),
+      csv: expect.stringContaining("SKU-1,1.00,1.25,Changed"),
+    },
   }]);
   reopen();
   const attemptsBeforeReplay = attempts.length;
@@ -175,4 +231,36 @@ it("lets operators reconcile a legacy report already reserved by a connector wit
   expect(orders.recordManualDelivery(terms.id, "existing-receipt")).toMatchObject({
     state: "delivered", connectorId: "old-connector", deliveryReceipt: "existing-receipt",
   });
+});
+
+it("rejects a job adapter that returns an identity other than the invoice identity", () => {
+  orders = createOrderStore(db, "alpha", { enqueue: () => "different-job", get: () => undefined });
+  orders.create(terms);
+  expect(() => orders.settle(terms.id, payment)).toThrow(/job.*identity/i);
+  expect(orders.get(terms.id)?.state).toBe("paid");
+  reopen();
+  expect(orders.enqueue(terms.id)).toMatchObject({ state: "queued", jobId: orders.get(terms.id)?.invoiceId });
+});
+
+it("blocks a prepared report when the current successful job revision changes before release", () => {
+  orders.create({ ...terms, catalog });
+  const queued = orders.settle(terms.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected a queued job");
+  const job = jobRows.get(queued.jobId)!;
+  expect(orders.prepareManualDelivery(terms.id).artifact).toBe(catalogArtifact);
+  job.state = { state: "succeeded", output: "Changed report" };
+  expect(() => orders.prepareManualDelivery(terms.id)).toThrow(/report|output/i);
+  expect(() => orders.recordManualDelivery(terms.id, "fixture")).toThrow(/report|output/i);
+  job.state = { state: "succeeded", output: catalogArtifact };
+  expect(orders.recordManualDelivery(terms.id, "fixture").state).toBe("delivered");
+});
+
+it("does not release a catalog report marked successful by an owner resolution", () => {
+  orders.create({ ...terms, catalog });
+  const queued = orders.settle(terms.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected a queued job");
+  const job = jobRows.get(queued.jobId)!;
+  job.state = { state: "succeeded", output: catalogArtifact, resolution: "owner", error: null };
+  expect(() => orders.prepareManualDelivery(terms.id)).toThrow(/successful report/i);
+  expect(orders.get(terms.id)?.state).toBe("queued");
 });

@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
+import { createBrowserFixture, sendChatCompletion, toolCall as tool } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(process.cwd(), ".scratch", "conversation-files-browser-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "conversation-files-browser-", allowPaid: undefined });
 let releaseUpdate, releaseAnswer;
 const update = new Promise(resolve => { releaseUpdate = resolve; });
 const answer = new Promise(resolve => { releaseAnswer = resolve; });
-const tool = (name, args) => ({
-  id: crypto.randomUUID(), type: "function", function: { name, arguments: JSON.stringify(args) },
-});
 let turns = 0;
 const fixture = createServer(async (request, response) => {
   let body = "";
@@ -43,21 +34,14 @@ const fixture = createServer(async (request, response) => {
   ] : turn === 4 ? [
     tool("write_file", { path: "chief-note.txt", content: "Chief workspace output" }),
   ] : [];
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify({
+  sendChatCompletion(response, {
     id: `browser-file-${turn}`, model: "z-ai/glm-5.3-flash-20260826",
     usage: { prompt_tokens: 200, completion_tokens: 50, cost: 0.0000014 },
-    choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
-      message: calls.length ? { tool_calls: calls } : { content: "Files saved. A filename alone, imaginary.md, is not an artifact." } }],
-  }));
+    message: calls.length ? { tool_calls: calls } : { content: "Files saved. A filename alone, imaginary.md, is not an artifact." },
+  });
 });
-const listen = async server => {
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let server, browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
+  await browserFixture.startProvider(fixture);
   const { createConfiguredAgent } = await import("../src/local-config.ts");
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const alpha = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Prepare notes.", openRouterKey: "fixture-key" });
@@ -65,12 +49,10 @@ try {
   const chief = await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Prepare notes.", openRouterKey: "chief-fixture-key" });
   await writeFile(join(alpha, "workspace", "legacy.txt"), "Unassociated note");
   await writeFile(join(beta, "workspace", "private.txt"), "Beta note");
-  server = createDashboardServer();
-  const origin = await listen(server);
+  const origin = await browserFixture.listen(createDashboardServer());
   const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
-  browser = await engine.launch(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, acceptDownloads: true, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser(engine, engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, acceptDownloads: true, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -80,6 +62,7 @@ try {
   await page.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
   await page.getByRole("button", { name: "Send message" }).click();
   const inspector = page.locator(".agents-inspector");
+  await page.getByRole("button", { name: "Open agent context" }).click();
   const row = name => inspector.getByRole("treeitem", { name, exact: true });
   await inspector.getByRole("tab", { name: "Files" }).click();
   await row("reports").waitFor();
@@ -142,9 +125,5 @@ try {
 } finally {
   releaseUpdate();
   releaseAnswer();
-  await browser?.close();
-  for (const instance of [server, fixture].filter(Boolean)) {
-    await new Promise(resolve => { instance.close(resolve); instance.closeAllConnections(); });
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

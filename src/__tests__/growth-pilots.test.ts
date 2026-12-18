@@ -41,6 +41,7 @@ function payment(statementId: string, amountCents = 3900) {
 
 function compare(requestId: string, price = 2, customerId = "m1") {
   return { requestId, customerId, scope: "supplier-a", inputsAuthorized: true, inputEvidence: "Buyer approved both current exports",
+    beforeName: "old.csv", afterName: "new.csv",
     before: "sku,unit_price\nA,1.00\n", after: `sku,unit_price\nA,${price}.00\n` };
 }
 
@@ -110,6 +111,32 @@ it("keeps a cancelled paid preorder reserved until the owner confirms the actual
   expect(() => pilots.settle(order.id, payment("new-transaction"))).toThrow();
 });
 
+it("does not authorize a direct-bank pilot using card allocation evidence", () => {
+  const pilot = pilots.issue(monitoring("card-only"), ready);
+  finance.bindCardRoute({ reference: pilot.reference, agent: "chief-of-staff", merchantReference: "merchant-card",
+    amountCents: pilot.amountCents });
+  finance.settleCardBatch({ batchId: "card-batch", statementId: "card-deposit", amountCents: pilot.amountCents - 100,
+    receivedAt: Date.now(), rows: [{ reference: pilot.reference, merchantReference: "merchant-card", transactionId: "card-tx",
+      grossCents: pilot.amountCents, feeCents: 100, verifiedAt: Date.now() }] });
+  expect(finance.exactPayment({ agent: "chief-of-staff", reference: pilot.reference, amountCents: pilot.amountCents }))
+    .toMatchObject({ rail: "card" });
+  expect(pilots.byReference(pilot.reference)).toMatchObject({ activePaid: false });
+  expect(() => pilots.useMonitoring(pilot.id, compare("card-comparison", 2, pilot.customerId))).toThrow("active exact payment");
+});
+
+it("keeps legacy comparisons counted without accepting a replacement source under either request ID", () => {
+  pilots.issue(monitoring("m1"), ready);
+  pilots.settle("m1", payment("m1-paid", 24900));
+  pilots.useMonitoring("m1", compare("original"));
+  db.exec("ALTER TABLE growth_pilot_usage_requests DROP COLUMN sourceDigest");
+  const restored = createGrowthPilotStore(db, finance);
+  for (const request of ["original", "another"]) {
+    expect(() => restored.useMonitoring("m1", { ...compare(request), before: "sku,unit_price\nA,1" })).toThrow(/review/i);
+  }
+  expect(restored.find("m1")).toMatchObject({ usageCount: 1, activePaid: true });
+  expect(restored.useMonitoring("m1", compare("next", 3))).toMatchObject({ duplicate: false, order: { usageCount: 2 } });
+});
+
 it("meters only successful authorized current-month comparisons and isolates buyers", () => {
   pilots.issue(monitoring("m1"), ready);
   pilots.issue(monitoring("m2"), ready);
@@ -120,11 +147,15 @@ it("meters only successful authorized current-month comparisons and isolates buy
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), scope: "supplier-b" })).toThrow();
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), inputsAuthorized: false })).toThrow();
   expect(() => pilots.useMonitoring("m1", { ...compare("r1"), after: "invalid" })).toThrow();
+  expect(() => pilots.useMonitoring("m1", { ...compare("r1"), beforeName: undefined, afterName: undefined })).toThrow(/Old file.*name/);
+  expect(() => pilots.useMonitoring("m1", { ...compare("r1"), beforeName: "../old.csv", afterName: "new.csv" })).toThrow(/Old file.*name/);
   expect(pilots.list().find(row => row.id === "m1")?.usageCount).toBe(0);
   const first = pilots.useMonitoring("m1", compare("r1"));
   expect(first.result.changes).toEqual([{ sku: "A", beforeCents: 100, afterCents: 200 }]);
   expect(first.order.usageCount).toBe(1);
   expect(pilots.useMonitoring("m1", compare("r1"))).toMatchObject({ duplicate: true, result: first.result, order: { usageCount: 1 } });
+  expect(() => pilots.useMonitoring("m1", { ...compare("r1"), before: "sku,unit_price\nA,1" })).toThrow(/different inputs/);
+  expect(() => pilots.useMonitoring("m1", { ...compare("new-id"), beforeName: "replacement.csv" })).toThrow(/different inputs/);
   expect(() => pilots.useMonitoring("m1", compare("r1", 3))).toThrow();
   expect(pilots.useMonitoring("m1", compare("new-id"))).toMatchObject({ duplicate: true, result: first.result, order: { usageCount: 1 } });
   expect(() => pilots.useMonitoring("m1", compare("new-id", 3))).toThrow();

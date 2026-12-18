@@ -1,73 +1,84 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-agents-fleet-"));
 const evidence = await mkdtemp(join(tmpdir(), "archipelago-agents-proof-"));
 console.log(`Evidence: ${evidence}`);
-process.env.ARCHIPELAGO_HOME = fleet;
-process.env.ARCHIPELAGO_ALLOW_PAID = "1";
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-const listeners = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
-  listeners.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let browser;
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-agents-fleet-", allowPaid: "1", openRouterKeyProbe: true });
 let page;
 let calls = 0;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (req, res) => {
+  await browserFixture.startProvider(createServer(async (req, res) => {
     for await (const chunk of req) void chunk;
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(res, {
       id: `workspace-visual-fixture-${++calls}`, model: "z-ai/glm-5.3-flash", usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." } }],
-    }));
+      message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     assert.ok(response.ok, `${path} ${response.status}: ${await response.clone().text()}`);
     return response.json();
   };
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
+  await browserFixture.launchBrowser(chromium, { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const capture = async name => { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: join(evidence, `${name}.png`) }); };
+  const readCanvasRoles = () => page.evaluate(() => {
+    const roleFill = role => {
+      const probe = document.createElement("span");
+      probe.style.cssText = `position:fixed;visibility:hidden;background:var(${role})`;
+      document.documentElement.append(probe);
+      const fill = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return fill;
+    };
+    return {
+      theme: document.documentElement.dataset.theme,
+      canvas: roleFill("--ac-canvas"),
+      alias: roleFill("--canvas"),
+    };
+  });
   await page.goto(origin + "/agents");
   await page.locator("main").getByText("You don’t have any agents yet.", { exact: true }).waitFor();
   assert.equal(await page.locator("main").getByRole("link", { name: "Set up an agent" }).getAttribute("href"), "/agents/new");
   await capture("agents-empty");
   const agents = [["chief-of-staff", "Coral"], ["supplier-scout", "Supplier Scout"], ["review-buddy", "Review buddy"], ["ledger", "Ledger"], ["daily-brief", "Daily brief"], ["docs-helper", "Docs helper"]];
   for (const [id, name] of agents) await post("/api/agents", { id, name, instructions: "Use plain language.", openRouterKey: `${id}-fixture` });
+  await page.goto(origin + "/agents?bot=supplier-scout&view=overview");
+  const workforce = page.locator(".agents-observation-workforce");
+  await workforce.getByRole("heading", { name: "Workforce milestone" }).waitFor();
+  const workforceText = await workforce.innerText();
+  assert.match(workforceText, /Launch day · target 1/);
+  assert.match(workforceText, /Stored 6 · Active 0 · Idle 6 · Queued 0 · Suspended 0 · State unavailable 0 · Retired Unavailable/);
+  assert.match(workforceText, /No schedule shortfall recorded/);
+  assert.match(workforceText, /Live capacity unverified/);
+  assert.match(workforceText, /Retired workforce identities are not recorded/);
   const avatar = await readFile(resolve("design-reference/archipelago-design-system/assets/coral.png"));
   await post("/api/chief/profile", { name: "Coral", avatar: `data:image/png;base64,${avatar.toString("base64")}`, description: "Chief of Staff", preference: "" });
-  await page.goto(origin + "/agents");
+  await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");
   await page.locator("#chief-message").waitFor();
   await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history").getByText(/I reviewed the owner’s requested comparison/).waitFor({ timeout: 20000 });
-  await page.locator("#chief-message").fill("Keep the surcharge separate until I've checked it.");
+  await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.\nKeep the surcharge separate until I've checked it.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history .chief-answer").nth(1).getByText(/Keep/).waitFor({ timeout: 20000 });
   await page.locator("#chief-message").fill("Unsaved follow-up");
   const receipt = page.locator("#chief-history .ws-run-disclosure").last();
   await receipt.locator("summary").click();
   await receipt.getByText(/glm-5.3-flash/).waitFor();
+  await page.setViewportSize({ width: 1199, height: 789 });
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Sources" }).click();
   await page.getByText("No sources linked to this work.", { exact: true }).waitFor();
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
@@ -79,6 +90,7 @@ try {
   await page.getByRole("dialog", { name: "Chief of Staff profile" }).waitFor();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-profile-open");
+  await page.keyboard.press("Escape");
   const manageChats = page.getByRole("button", { name: "Manage chats" });
   await manageChats.click();
   await page.getByRole("button", { name: "Archived", exact: true }).click();
@@ -86,27 +98,162 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.id === "chief-conversations-open");
   const needs = page.locator('.agents-group[data-agents-key="Needs you"]');
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await needs.locator("summary").click();
   await page.getByRole("tab", { name: "Connectors", exact: true }).click();
   await page.locator(".agents-context-body").getByRole("link", { name: /Business tools.*Not configured/ }).waitFor();
   await page.getByRole("tab", { name: "Home", exact: true }).click();
   assert.equal(await needs.evaluate(node => node.open), false);
   await needs.locator("summary").click();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1268, height: 789 });
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page.getByRole("button", { name: "Open agent context" }).click();
+  const readCloudRoles = () => page.evaluate(() => {
+    const roleFill = (selector, role) => {
+      const owner = document.querySelector(selector);
+      const probe = document.createElement("span");
+      probe.style.cssText = `position:fixed;visibility:hidden;background:var(${role})`;
+      owner.append(probe);
+      const fill = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return fill;
+    };
+    const fill = node => getComputedStyle(node).backgroundColor;
+    const selectedAgentRows = [...document.querySelectorAll('.agents-bot-row[aria-current="true"]')];
+    const selectedAgent = selectedAgentRows[0];
+    const selectedAgentStyle = selectedAgent && getComputedStyle(selectedAgent);
+    const selectedAgentBounds = selectedAgent?.getBoundingClientRect();
+    const unselectedAgentRows = [...document.querySelectorAll(".agents-bot-row:not([aria-current])")];
+    return {
+      canvasRole: roleFill(".agents-center", "--ac-canvas"),
+      canvasFill: fill(document.querySelector(".agents-center")),
+      panelRole: roleFill(".agents-inspector", "--cloud-panel"),
+      inspectorFill: fill(document.querySelector(".agents-inspector")),
+      inkRole: roleFill(".agents-inspector", "--ac-ink"),
+      inspectorInk: getComputedStyle(document.querySelector(".agents-inspector")).color,
+      series4: roleFill(":root", "--ac-series-4"),
+      workingRole: roleFill(".agents-inspector", "--ac-working"),
+      attentionRole: roleFill(".agents-inspector", "--ac-attention"),
+      selectedAgentCount: selectedAgentRows.length,
+      selectedAgentVisible: Boolean(selectedAgent && selectedAgentStyle.display !== "none" && selectedAgentStyle.visibility !== "hidden" && selectedAgentStyle.opacity !== "0" && selectedAgentBounds.width > 0 && selectedAgentBounds.height > 0),
+      selectedAgentFill: selectedAgentStyle?.backgroundColor ?? null,
+      unselectedAgentFills: unselectedAgentRows.map(fill),
+      composerFill: fill(document.querySelector("#chief-composer .mp-composer")),
+      sendFill: fill(document.querySelector("#chief-send")),
+      activeTabAccentRole: roleFill('.agents-work-tab[aria-selected="true"]', "--ac-accent"),
+      activeTabAccent: getComputedStyle(document.querySelector('.agents-work-tab[aria-selected="true"]'), "::after").backgroundColor,
+    };
+  });
+  const assertSelectedAgentIsDistinct = (roles, theme) => {
+    const alpha = Number(roles.selectedAgentFill?.match(/rgba?\([^/]+[,/]\s*([\d.]+)\s*\)$/)?.[1] ?? 1);
+    assert.equal(roles.selectedAgentCount, 1, `${theme} has one selected Agent row`);
+    assert.equal(roles.selectedAgentVisible, true, `${theme} selected Agent row is visible`);
+    assert.ok(alpha > 0, `${theme} selected Agent row has a nontransparent fill`);
+    assert.ok(roles.unselectedAgentFills.length > 0, `${theme} has an unselected Agent row for comparison`);
+    assert.ok(roles.unselectedAgentFills.every(fill => fill !== roles.selectedAgentFill), `${theme} selected Agent row fill differs from every unselected row`);
+  };
   const geometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const bounds = selector => {
+      const node = document.querySelector(selector);
+      const box = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return {
+        left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+        width: box.width, height: box.height,
+        visible: style.display !== "none" && style.visibility !== "hidden" && box.width > 0 && box.height > 0,
+      };
+    };
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
     const w = selector => Math.round(rect(selector).width);
     const h = selector => Math.round(rect(selector).height);
     const tokens = getComputedStyle(document.documentElement);
-    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
+    const tokenPx = value => {
+      const amount = parseFloat(value);
+      if (value.endsWith("rem")) return amount * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if (value.endsWith("vw")) return amount * innerWidth / 100;
+      return amount;
+    };
+    const clamp = (min, preferred, max) => Math.min(max, Math.max(min, preferred));
+    const navMin = tokenPx(tokens.getPropertyValue("--ac-nav-min").trim());
+    const navMax = tokenPx(tokens.getPropertyValue("--ac-nav-max").trim());
+    const navShare = tokenPx(tokens.getPropertyValue("--ac-nav-share").trim());
+    const contextMin = tokenPx(tokens.getPropertyValue("--ac-context-min").trim());
+    const contextMax = tokenPx(tokens.getPropertyValue("--ac-context-max").trim());
+    const contextShare = tokenPx(tokens.getPropertyValue("--ac-context-share").trim());
+    const layoutColumns = getComputedStyle(document.querySelector(".agents-layout")).gridTemplateColumns.split(/\s+/).map(parseFloat);
+    return {
+      left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"),
+      tabs: h(".agents-work-header"), footer: h(".agents-statusbar"),
+      navBounds: bounds("#ws-sidebar"), centerBounds: bounds(".agents-center"),
+      inspectorBounds: bounds(".agents-inspector"), composerBounds: bounds("#chief-composer .mp-composer"),
+      navExpanded: document.querySelector("#ws-expand").getAttribute("aria-expanded") === "true",
+      contextExpanded: document.querySelector(".agents-context-trigger").getAttribute("aria-expanded") === "true",
+      layoutColumns, expectedNav: clamp(navMin, navShare, navMax), expectedContext: clamp(contextMin, contextShare, contextMax),
+      contextMin, contextMax, viewport: { width: innerWidth, height: innerHeight },
+      overflow: { horizontal: document.documentElement.scrollWidth > innerWidth + 1, vertical: document.documentElement.scrollHeight > innerHeight + 1 },
+      canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"),
+      composer: color("#chief-composer .mp-composer"), send: color("#chief-send"),
+      font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist'),
+    };
   });
   console.log("Geometry", geometry);
-  assert.deepEqual([geometry.left, geometry.center, geometry.inspector, geometry.tabs, geometry.footer], [272, 610, 386, 36, 24]);
-  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], ["rgb(21, 21, 21)", "rgb(42, 42, 42)", "rgb(23, 23, 23)", "rgb(30, 30, 30)", "rgb(57, 57, 57)"]);
-  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(64, 63, 63)", "#e2b53e", "#e87b35"]);
+  assert.equal(geometry.navExpanded, true, "the navigation panel is open through its real control");
+  assert.equal(geometry.contextExpanded, true, "the context panel is open through its real control");
+  assert.ok(geometry.navBounds.visible && geometry.inspectorBounds.visible, "both opened panels are visible");
+  assert.ok(Math.abs(geometry.left - geometry.expectedNav) <= 1, "expanded navigation follows the documented width tokens");
+  assert.ok(Math.abs(geometry.layoutColumns[1] - geometry.expectedContext) <= 1, "the inspector track follows the documented width tokens");
+  assert.ok(geometry.inspector >= geometry.contextMin - 1 && geometry.inspector <= geometry.contextMax + 1, "the visible inspector stays within its documented width range");
+  assert.ok(geometry.navBounds.right <= geometry.centerBounds.left + 1, "navigation does not overlap the conversation");
+  assert.ok(geometry.centerBounds.right <= geometry.inspectorBounds.left + 1, "conversation does not overlap the inspector");
+  assert.ok(geometry.inspectorBounds.right <= geometry.viewport.width + 1, "inspector stays inside the viewport");
+  assert.ok(geometry.composerBounds.visible && geometry.composerBounds.bottom <= geometry.viewport.height + 1, "composer is visible inside the viewport");
+  assert.deepEqual(geometry.overflow, { horizontal: false, vertical: false }, "the opened desktop layout does not overflow the viewport");
+  const cloudRoles = await readCloudRoles();
+  assert.equal(cloudRoles.canvasFill, cloudRoles.canvasRole, "Agents canvas uses the shared Cloud canvas role");
+  assert.equal(cloudRoles.inspectorFill, cloudRoles.panelRole, "Agents inspector uses the shared Cloud panel role");
+  assert.equal(cloudRoles.inspectorInk, cloudRoles.inkRole, "Agents inspector text uses the shared Cloud ink role");
+  assert.equal(cloudRoles.workingRole, cloudRoles.series4, "working status on a Cloud surface uses the shared Files color role");
+  assert.equal(cloudRoles.attentionRole, cloudRoles.series4, "attention status on a Cloud surface uses the shared Files color role");
+  assertSelectedAgentIsDistinct(cloudRoles, "dark");
+  const selectedFill = await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate(node => {
+    const previousValue = node.style.getPropertyValue("background-color");
+    const previousPriority = node.style.getPropertyPriority("background-color");
+    node.style.setProperty("background-color", "transparent", "important");
+    return { previousValue, previousPriority };
+  });
+  try {
+    const canaryRoles = await readCloudRoles();
+    assert.throws(() => assertSelectedAgentIsDistinct(canaryRoles, "dark canary"), /nontransparent fill/);
+  } finally {
+    await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate((node, previous) => {
+      if (previous.previousValue) node.style.setProperty("background-color", previous.previousValue, previous.previousPriority);
+      else node.style.removeProperty("background-color");
+    }, selectedFill);
+  }
+  assert.equal(cloudRoles.activeTabAccent, cloudRoles.activeTabAccentRole, "active work tab uses the shared Cloud accent role");
+  const reference = await context.newPage();
+  const cloudReference = pathToFileURL(resolve("design-reference/cloud-library/index.html")).href;
+  const referenceRoot = pathToFileURL(resolve("design-reference")).href;
+  await reference.route(`${referenceRoot}/**`, route => route.continue());
+  await reference.goto(cloudReference);
+  await reference.locator(".composer .send").waitFor();
+  const fills = await reference.locator(".composer").evaluate(node =>
+    [node, node.querySelector(".send")].map(control => getComputedStyle(control).backgroundColor));
+  await reference.close();
+  const surface = await page.evaluate(() => {
+    const card = document.createElement("section");
+    card.className = "ar-card";
+    document.body.append(card);
+    const color = getComputedStyle(card).backgroundColor;
+    card.remove();
+    return color;
+  });
+  assert.equal(surface, cloudRoles.panelRole, "workspace cards use the shared Cloud panel role");
+  assert.deepEqual([geometry.composer, geometry.send], fills, "composer and send match the approved Cloud reference");
   assert.ok(geometry.font.includes("Geist") && geometry.geistLoaded);
-  assert.equal(await page.locator('.agents-work-tab[aria-selected="true"]').evaluate(node => getComputedStyle(node, "::after").backgroundColor), "rgb(240, 240, 240)");
-  assert.equal(await page.locator(".agents-statusbar .ac-runner-icon").first().evaluate(node => node.getBoundingClientRect().width), 14);
+  assert.match(await page.locator(".agents-statusbar").textContent(), /Local workspace/);
   await capture("agents-receipt-1268");
   await receipt.locator("summary").click();
   await capture("agents-1268");
@@ -123,12 +270,15 @@ try {
   assert.equal(await glm.getAttribute("aria-checked"), "true");
   assert.equal(await glm.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press("Escape");
-  assert.equal(await picker.evaluate(node => node === document.activeElement), true);
+  await page.waitForFunction(() => {
+    const trigger = document.getElementById("chief-model-trigger");
+    return trigger === document.activeElement;
+  }, undefined, { timeout: 2000 });
   assert.equal(await page.locator("#chief-message").inputValue(), "Unsaved follow-up");
   for (const width of [1440, 1000, 390, 320]) {
     await page.setViewportSize({ width, height: 789 });
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth + 1);
-    if (width === 1000) assert.equal(await page.locator("#ws-rail").evaluate(node => node.getBoundingClientRect().width), 64);
+    if (width === 1000) assert.equal(await page.locator("#ws-rail").evaluate(node => node.getBoundingClientRect().width), 68);
     await capture(`agents-${width}`);
     await picker.click();
     const bounds = await modelDialog.boundingBox();
@@ -216,15 +366,15 @@ try {
   assert.equal(await live.evaluate((node, original) => node === original, liveNode), true);
   await capture("agents-stale-visual-fixture");
   await page.unroute("**/api/chief/overview");
-  await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
-  await page.goto(origin + "/agents?bot=supplier-scout");
+  const launched = await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
+  await page.goto(origin + `/agents?bot=supplier-scout&run=${encodeURIComponent(launched.id)}`);
   await page.locator(".agents-job-answer").getByText(/I reviewed/).waitFor();
   await capture("agents-worker-run");
-  await page.getByRole("textbox", { name: "Draft a job for Supplier Scout" }).fill("Review the next quote before dispatch.");
-  await page.getByRole("button", { name: "Review job draft" }).click();
+  assert.equal(await page.locator("main textarea").count(), 0);
+  await page.goto(origin + "/jobs/new?agent=supplier-scout");
   const task = page.getByLabel("What should the agent do?");
   await task.waitFor();
-  assert.equal(await task.inputValue(), "Review the next quote before dispatch.");
+  await task.fill("Review the next quote before dispatch.");
   await page.getByRole("button", { name: "Review job" }).click();
   assert.equal(await page.locator("#run-preview").textContent(), "Review the next quote before dispatch.");
   assert.equal(await page.getByRole("button", { name: "Start job" }).isVisible(), true);
@@ -233,16 +383,43 @@ try {
   for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/work", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/work?view=sample", "/classic"]) {
     await page.goto(origin + route);
     await page.evaluate(() => document.fonts.ready);
-    const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));
-    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#151515"], route);
-    assert.match(theme.font, /Geist/, route);
+    const theme = await readCanvasRoles();
+    assert.equal(theme.theme, "dark", route);
+    assert.equal(theme.alias, theme.canvas, `${route} shared canvas alias follows the Cloud canvas role`);
+    assert.match(await page.evaluate(() => getComputedStyle(document.body).fontFamily), /Geist/, route);
     console.log("Theme verified", route);
   }
   await page.goto(origin + "/settings");
   await page.getByRole("radio", { name: "Light", exact: true }).check();
-  await page.goto(origin + "/agents");
+  await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");
   await page.locator(".agents-inspector").waitFor();
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim()), "#fafafa");
+  const lightTheme = await readCanvasRoles();
+  assert.equal(lightTheme.theme, "light");
+  assert.equal(lightTheme.alias, lightTheme.canvas, "light shared canvas alias follows the Cloud canvas role");
+  const lightCloudRoles = await readCloudRoles();
+  assert.equal(lightCloudRoles.canvasFill, lightCloudRoles.canvasRole, "light Agents canvas uses the shared Cloud canvas role");
+  assert.equal(lightCloudRoles.inspectorFill, lightCloudRoles.panelRole, "light Agents inspector uses the shared Cloud panel role");
+  assert.equal(lightCloudRoles.inspectorInk, lightCloudRoles.inkRole, "light Agents inspector text uses the shared Cloud ink role");
+  assert.equal(lightCloudRoles.workingRole, lightCloudRoles.series4, "light working status uses the shared Files color role");
+  assert.equal(lightCloudRoles.attentionRole, lightCloudRoles.series4, "light attention status uses the shared Files color role");
+  assertSelectedAgentIsDistinct(lightCloudRoles, "light");
+  const lightSelectedFill = await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate(node => {
+    const previousValue = node.style.getPropertyValue("background-color");
+    const previousPriority = node.style.getPropertyPriority("background-color");
+    node.style.setProperty("background-color", "transparent", "important");
+    return { previousValue, previousPriority };
+  });
+  try {
+    const lightCanaryRoles = await readCloudRoles();
+    assert.throws(() => assertSelectedAgentIsDistinct(lightCanaryRoles, "light canary"), /nontransparent fill/);
+  } finally {
+    await page.locator('#ws-agent-tree .agents-bot-row[aria-current="true"]').evaluate((node, previous) => {
+      if (previous.previousValue) node.style.setProperty("background-color", previous.previousValue, previous.previousPriority);
+      else node.style.removeProperty("background-color");
+    }, lightSelectedFill);
+  }
+  assert.equal(lightCloudRoles.activeTabAccent, lightCloudRoles.activeTabAccentRole, "light active work tab uses the shared Cloud accent role");
+  assert.deepEqual([lightCloudRoles.composerFill, lightCloudRoles.sendFill], fills, "light composer and send match the approved Cloud reference");
   await capture("agents-light");
   await page.goto(origin + "/settings");
   await page.getByRole("radio", { name: "System", exact: true }).check();
@@ -257,7 +434,5 @@ try {
   console.error(await page?.locator("main").innerText());
   throw error;
 } finally {
-  await browser?.close();
-  await Promise.all(listeners.map(server => new Promise(resolve => server.close(resolve))));
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

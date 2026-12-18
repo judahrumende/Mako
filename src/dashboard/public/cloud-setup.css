@@ -1,0 +1,204 @@
+body.workspace-ui.ws-guided:has(#setup-title) {
+  scroll-padding-block: 16px;
+}
+
+.ws-guided #main-content:has(#setup-title) {
+  min-height: var(--cloud-height);
+  padding: 0;
+}
+
+.ws-guided .ws-guide-header:has(#setup-title) {
+  padding: 12px 27px;
+  color: #101819;
+}
+
+.ws-guided #setup-title { text-align: center; }
+@media (min-width: 48em) {
+  .ws-guided .ws-guide-header:has(#setup-title) {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+  }
+  .ws-guided .ws-guide-header #setup-back-link { justify-self: end; }
+}
+
+.ws-guided .ws-guide-header :is(#setup-title, .ws-brand) {
+  color: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -.03em;
+}
+
+.ws-guided #setup-back-link {
+  background: #090a0b;
+  color: white;
+  border: none;
+  border-radius: 20px;
+  font-size: 13px;
+}
+
+.ws-guided #setup-back-link:hover { background: #232629; }
+
+.ws-guided #setup-loading {
+  flex: none;
+  color: #101819;
+  text-align: center;
+}
+
+.workspace-ui #setup-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  align-content: start;
+  gap: 14px;
+  width: min(700px, calc(100% - 28px));
+  margin: 8px auto 24px;
+}
+
+#setup-layout .cloud-plan {
+  width: 100%;
+  padding: 12px;
+}
+
+#setup-stages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 20px;
+  margin: 0;
+}
+
+#setup-stages li {
+  gap: 7px;
+  border: none;
+  padding: 0;
+  color: inherit;
+}
+
+#setup-stages li[aria-current] { color: white; font-weight: 500; }
+#setup-layout .setup-page > h2 { text-align: center; }
+#setup-layout #owner-provider-refresh { justify-self: center; }
+#owner-api-status:empty, #owner-chat-status:empty { display: none; }
+#owner-setup-form [data-owner-page="connect"] { gap: 12px; }
+#owner-api-editor > .ws-stack-small { padding-top: 0; }
+
+#setup-layout .ws-guide-form {
+  --ws-success-ink: var(--cloud-mint);
+  --ws-error-ink: #ffb5bb;
+  --surface: #222527;
+  gap: 16px;
+  color: white;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.workspace-ui #setup-layout .ws-guide-form :is(.ws-guide-content, .ws-guide-controls) {
+  width: 100%;
+  max-width: none;
+  padding: 21px;
+}
+
+#setup-layout .ws-guide-content :is(h2, h3, label, strong, summary, a) { color: white; }
+#setup-layout .ws-guide-content h2 { font-size: 24px; letter-spacing: -.04em; font-weight: 600; }
+#setup-layout .ws-guide-content h3 { font-size: 16px; }
+#setup-layout .ws-guide-content a { text-decoration: underline; text-underline-offset: 3px; }
+#setup-layout .ws-guide-content .ws-section-head { margin: 0; }
+#setup-layout .ws-guide-content :is(.ws-meta, .ar-meta, small) { color: var(--ws-muted); font-size: 12px; }
+#setup-layout :is(.ws-stack-small, .setup-page, .ws-review-row) > * { min-width: 0; }
+#setup-layout .ws-stack-small { gap: 10px; }
+
+#setup-layout .ws-guide-form :is(.ws-investment-preview, .ws-choice-list label, .business-plan-review) {
+  background: var(--cloud-inset);
+  border: none;
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+#setup-layout .ws-guide-form details.ws-panel { padding-block: 6px; }
+#setup-layout .ws-guide-form details.ws-panel[open] { padding-bottom: 16px; }
+#setup-layout .ws-guide-form .ws-choice-list label:has(:checked) { background: #12150f80; }
+#setup-layout .ws-guide-form :is(fieldset, select, button, .ar-status) { min-width: 0; max-width: 100%; }
+#setup-layout .ws-guide-form :is(.ar-status, .ws-status) {
+  border: none;
+  background: #191b1e;
+  border-radius: 10px;
+  padding: 4px 9px;
+  white-space: normal;
+}
+
+#setup-layout .ws-guide-form :is(input:not([type=checkbox],[type=radio],[type=range]), textarea, select) {
+  padding: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+#setup-layout .ws-guide-form .ws-form-error:not([hidden]) {
+  margin-top: 16px;
+  padding: 14px;
+  background: #222527;
+  color: #ffb5bb;
+  border-radius: 14px;
+}
+
+#setup-layout .ws-guide-form :is(.button, .ar-action) {
+  min-height: 44px;
+  white-space: normal;
+}
+
+#setup-layout :is(#create-status, #owner-setup-status):not(:empty) {
+  margin: 14px 0 0;
+  background: #222527;
+  border-radius: 20px;
+  padding: 10px 16px;
+  width: fit-content;
+}
+
+#setup-layout #owner-discard { margin-top: 16px; }
+@media (min-width: 760px) and (min-height: 640px) {
+  .ws-guided:not(.ws-guided-keyboard) #main-content:has(#owner-setup-form) {
+    block-size: var(--cloud-height);
+  }
+  .workspace-ui #setup-layout:has(#owner-setup-form) {
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #owner-setup-form { min-height: 0; }
+  #setup-layout #owner-setup-form .owner-setup-content {
+    overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
+    scrollbar-width: thin;
+    scroll-padding-block: 21px;
+  }
+}
+#setup-layout .ws-guide-footer {
+  position: static;
+  padding: 0 0 env(safe-area-inset-bottom);
+  background: none;
+  border: none;
+}
+
+.workspace-ui #setup-layout .ws-guide-form .ws-guide-controls {
+  padding: 12px 15px;
+  grid-template-columns: 1fr minmax(100px, 1fr) 1fr;
+}
+
+#setup-layout .ws-guide-controls .ws-guide-progress progress { background: #12150f40; }
+#setup-layout .ws-guide-progress progress::-webkit-progress-bar { background: #12150f40; }
+#setup-layout .ws-guide-progress progress::-webkit-progress-value { background: var(--cloud-mint); }
+#setup-layout .ws-guide-progress progress::-moz-progress-bar { background: var(--cloud-mint); }
+
+@media (max-width: 42rem) {
+  #setup-stages { gap: 10px; }
+  #setup-stages li { flex-direction: column; font-size: .75rem; }
+  #setup-stages.owner-setup-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .ws-guided .ws-guide-header:has(#setup-title) { padding: 12px 14px; }
+  .workspace-ui #setup-layout .ws-guide-form .ws-guide-content { padding: 15px; font-size: 14px; }
+  .workspace-ui #setup-layout .ws-guide-form .ws-guide-controls {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px;
+  }
+  #setup-layout .ws-guide-form :is(input, select, textarea) { font-size: 16px; }
+  #setup-layout #agent-form .setup-page .ws-review-row { grid-template-columns: minmax(0, 1fr); }
+  #setup-layout #agent-form .setup-page .ws-review-row .button { justify-self: start; }
+}

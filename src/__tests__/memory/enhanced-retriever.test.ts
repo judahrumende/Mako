@@ -1,28 +1,12 @@
-import Database from "better-sqlite3";
+import { testDatabase } from "../test-database.js";
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MIGRATION_V5, MIGRATION_V10 } from "../../state/schema.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { KnowledgeStore, type KnowledgeCategory } from "../../memory/knowledge-store.js";
 import type { ContextUtilization } from "../../memory/context-manager.js";
 
 let db: BetterSqlite3.Database;
 let store: KnowledgeStore;
 let mod: typeof import("../../memory/enhanced-retriever.js");
-
-function createTestDb(): BetterSqlite3.Database {
-  const testDb = new Database(":memory:");
-  testDb.pragma("journal_mode = WAL");
-  testDb.pragma("foreign_keys = ON");
-  testDb.exec(MIGRATION_V5);
-  testDb.exec(MIGRATION_V10);
-  testDb.exec(`
-    CREATE TABLE IF NOT EXISTS turns (
-      id TEXT PRIMARY KEY,
-      thinking TEXT NOT NULL
-    )
-  `);
-  return testDb;
-}
 
 function utilization(percent: number): ContextUtilization {
   return {
@@ -68,12 +52,8 @@ beforeEach(async () => {
   vi.resetModules();
   mod = await import("../../memory/enhanced-retriever.js");
 
-  db = createTestDb();
+  db = testDatabase().raw;
   store = new KnowledgeStore(db);
-});
-
-afterEach(() => {
-  db.close();
 });
 
 describe("calculateMemoryBudget", () => {
@@ -345,8 +325,10 @@ describe("EnhancedRetriever", () => {
       tokenCount: 20,
     });
 
-    db.prepare("INSERT INTO turns (id, thinking) VALUES (?, ?)").run(
+    db.prepare("INSERT INTO turns (id, timestamp, state, thinking) VALUES (?, ?, ?, ?)").run(
       "turn-42",
+      new Date().toISOString(),
+      "running",
       "Used incident-runbook during troubleshooting.",
     );
 

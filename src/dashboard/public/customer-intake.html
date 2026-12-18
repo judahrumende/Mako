@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Customer intake · Archipelago</title>
+  <link rel="stylesheet" href="/customer-intake.css">
+  <script src="/customer-intake.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><p class="eyebrow">Archipelago · Customer intake</p><h1>Supplier audit</h1></header>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <form id="login" hidden>
+      <h2>Open your intake</h2>
+      <p>Enter the code from your verified buyer inbox.</p>
+      <label for="code">Access code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required>
+      <button>Open intake</button>
+    </form>
+    <section id="intake" hidden>
+      <section><h2>Order details</h2><p id="scope"></p><details><summary>Agreed terms</summary><pre id="terms"></pre></details><p id="status"></p><button type="button" id="invoice">View invoice instructions</button><pre id="invoice-details" hidden></pre></section>
+      <section><h2>Approved exports</h2><p>Upload the two agreed UTF-8 CSV files, up to 256 KB each.</p>
+        <form id="upload">
+          <label for="side">Export</label><select id="side"><option value="before">Old prices</option><option value="after">New prices</option></select>
+          <label for="file">CSV file</label><input id="file" type="file" accept=".csv,text/csv" required>
+          <button>Upload file</button>
+        </form><p id="validation" role="status"></p>
+      </section>
+      <section id="downloads" hidden><h2>Delivered reports</h2>
+        <p>Review each delivered version before recording acceptance.</p>
+        <div id="report-list"></div>
+      </section>
+      <section><h2>Requests and history</h2><p>Repeat requests ask for a new quote. They create no order or debit.</p>
+        <form id="request"><label for="kind">Request type</label>
+          <select id="kind"><option value="quote_acknowledgement">Acknowledge quote</option><option value="correction">Correction</option><option value="support">Support</option><option value="repeat_order">Repeat order</option><option value="privacy">Privacy</option></select>
+          <label for="body">Details</label><textarea id="body" maxlength="2000"></textarea>
+          <button>Submit request</button>
+        </form><ul id="history"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

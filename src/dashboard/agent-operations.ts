@@ -1,3 +1,4 @@
+import { providerCommitments } from "../state/provider-commitments.js";
 import Database from "better-sqlite3";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -7,8 +8,8 @@ import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { checkCredential, keyForTest, probeModel, recordConnectionCheck, replaceCredential } from "../inference/credentials.js";
-import { reconcileUsage } from "../inference/openrouter.js";
-import { readCurrentWorkOutput } from "./delegated-files.js";
+import { reconcileUsage } from "../state/provider-usage.js";
+import { readCurrentWorkOutput } from "../conversations/delegated-files.js";
 
 function agentWorkspace(id: string) {
   const directory = agentDirectory(id);
@@ -52,8 +53,8 @@ export function officeSaveStatus(agentId: string, action: string, target: string
     }
     const saved = db.prepare("SELECT cost_nanos FROM usage_reconciliations WHERE attempt_id = ?").pluck().get(target);
     if (saved !== undefined) return saved === Number(expected) ? "saved" : "unknown";
-    return db.prepare(`SELECT 1 FROM provider_usage WHERE attempt_id = ?
-      AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))`).get(target)
+    return db.prepare(`SELECT 1 FROM (${providerCommitments}) WHERE attempt_id = ?
+      AND (held OR amount IS NULL)`).get(target)
       ? "pending" : "unknown";
   } finally {
     db.close();
@@ -83,18 +84,20 @@ export async function agentOperation(id: string, action: string, payload: unknow
 
   const db = createDatabase(stateFile(directory));
   try {
-    const jobs = new JobStore(db.raw);
-    if (action === "pause") jobs.pause("Paused by operator.");
-    else if (action === "resume") {
-      if (jobs.reviews().length) throw new Error("Resolve pending job reviews before resuming.");
-      jobs.resume();
+    const jobs = new JobStore(db.raw, false);
+    if (action === "pause" || action === "resume") {
+      jobs.changePause(id, action, data.scope);
     } else if (action === "review" && typeof data.jobId === "string" && (data.state === "succeeded" || data.state === "failed")) {
       jobs.review(data.jobId, data.state);
     } else if (action === "reconcile" && typeof data.attemptId === "string" && typeof data.costNanos === "number") {
-      reconcileUsage(db.raw, data.attemptId, data.costNanos);
+      if (data.currency !== undefined && data.currency !== "USD" ||
+          data.creditNanos !== undefined && typeof data.creditNanos !== "number") {
+        throw new Error("Confirm model charges and credits in USD nanos.");
+      }
+      reconcileUsage(db.raw, data.attemptId, data.costNanos, data.creditNanos, data.statementLine);
     } else if (action === "skill" && typeof data.task === "string" && (data.version === null ||
         typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version > 0)) {
-      new LearnedSkills(db.raw).select(data.task, data.version);
+      new LearnedSkills(db.raw, false).select(data.task, data.version);
     } else {
       throw new Error("Invalid agent action.");
     }

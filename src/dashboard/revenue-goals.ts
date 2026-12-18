@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
-import { agentIds } from "../supervisor.js";
-import { withFinance } from "../manual-finance.js";
+import { agentIds } from "../fleet-paths.js";
+import { agentSummaryIndex } from "../state/agent-summary.js";
+import { availableHistory, type FinanceHistory } from "../finance-history.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
+import { ambitiousRevenueGap } from "../ambitious-revenue-gap.js";
 
 const [week, month, halfYear, year] = milestones;
 const defaults: RevenueTargets = {
@@ -52,47 +54,83 @@ export function saveRevenueTargets(input: unknown): void {
   }
 }
 
-function readSettings(firstAgentAt: number | null) {
-  if (firstAgentAt === null && !fs.existsSync(path.join(fleetDirectory(), "revenue-goals.db"))) {
-    return { startedAt: null, targets: defaults };
+function readSettings(firstAgentAt: number | null, readOnly: boolean) {
+  const file = path.join(fleetDirectory(), "revenue-goals.db");
+  if ((readOnly || firstAgentAt === null) && !fs.existsSync(file)) {
+    return { startedAt: firstAgentAt, targets: defaults };
   }
-  const db = openSettings();
+  if (readOnly && !fs.lstatSync(file).isFile()) throw new Error("Invalid revenue settings file.");
+  const db = readOnly ? new Database(file, { readonly: true, fileMustExist: true, timeout: 100 }) : openSettings();
   try {
-    if (firstAgentAt !== null) {
+    if (!readOnly && firstAgentAt !== null) {
       db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('startedAt', ?)").run(String(firstAgentAt));
     }
     const read = db.prepare<[string], { value: string }>("SELECT value FROM settings WHERE key = ?");
     const start = read.get("startedAt");
     const targets = read.get("targetsAud");
-    return { startedAt: start ? Number(start.value) : null, targets: targets ? parseTargets(JSON.parse(targets.value)) : defaults };
+    return { startedAt: start ? Number(start.value) : firstAgentAt, targets: targets ? parseTargets(JSON.parse(targets.value)) : defaults };
   } finally {
     db.close();
   }
 }
 
-export function getRevenueGoals(now = Date.now()) {
+const creationDates = agentSummaryIndex(id => ({
+  value: loadAgent(agentDirectory(id)).createdAt, expiresAt: Infinity,
+}), "profile");
+
+export function getRevenueMilestones(now = Date.now(), { readOnly = false, ledger = availableHistory(now) }: {
+  readOnly?: boolean; ledger?: FinanceHistory | null;
+} = {}) {
   let firstAgentAt: number | null = null;
-  let historyComplete = true;
-  const agents = agentIds().map(id => {
-    const directory = agentDirectory(id);
+  let historyComplete = ledger !== null && (ledger.snapshot?.paymentEvidenceAvailable ?? true);
+  const sales = new Map<string, { agent: string; settledAt: number; amountCents: bigint }>();
+  try {
+    for (const event of ledger?.ordered ?? []) {
+      if (event.type !== "payment" && event.type !== "reversal") continue;
+      if (!event.reference || !event.agentId) continue;
+      const sale = sales.get(event.reference) ?? { agent: event.agentId, settledAt: 0, amountCents: 0n };
+      if (event.type === "payment") sale.settledAt = event.receivedAt ?? event.at;
+      sale.amountCents += BigInt(event.amountCents);
+      sales.set(event.reference, sale);
+    }
+  } catch {
+    historyComplete = false;
+  }
+  const ids = agentIds();
+  const creationDate = creationDates(ids, now);
+  const agents = ids.map(id => {
     const collected: { settledAt: number; amountCents: bigint }[] = [];
     try {
-      const config = loadAgent(directory);
-      const createdAt = config.createdAt ?? Math.floor(fs.statSync(directory).birthtimeMs);
+      const createdAt = creationDate(id) ?? Math.floor(fs.statSync(agentDirectory(id)).birthtimeMs);
       if (createdAt > 0 && createdAt <= now) firstAgentAt = Math.min(firstAgentAt ?? createdAt, createdAt);
       else historyComplete = false;
-      for (const invoice of withFinance(finance => finance.receipts(id))) {
-        if (invoice.receivedAt > now) continue;
-        collected.push({ settledAt: Math.max(createdAt, invoice.receivedAt), amountCents: BigInt(invoice.amountCents) });
+      for (const sale of sales.values()) {
+        if (sale.agent !== id || sale.settledAt > now || sale.amountCents <= 0n) continue;
+        collected.push({ settledAt: Math.max(createdAt, sale.settledAt), amountCents: sale.amountCents });
       }
     } catch {
       historyComplete = false;
     }
     return { id, collected };
   });
-  const { startedAt, targets } = readSettings(firstAgentAt);
+  const { startedAt, targets } = readSettings(firstAgentAt, readOnly);
+  const receipts = agents.flatMap(agent => agent.collected)
+    .filter(receipt => startedAt !== null && receipt.settledAt >= startedAt)
+    .sort((a, b) => a.settledAt - b.settledAt);
   return {
     startedAt, targets, historyComplete,
-    milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }),
+    milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }).map(row => {
+      if (row.status !== "met") return { ...row, achievedAt: null };
+      let remaining = BigInt(row.targetAud) * 100n;
+      for (const receipt of receipts) {
+        remaining -= receipt.amountCents;
+        if (remaining <= 0n) return { ...row, achievedAt: receipt.settledAt };
+      }
+      return { ...row, achievedAt: null };
+    }),
   };
+}
+
+export function getRevenueGoals(now = Date.now(), options: Parameters<typeof getRevenueMilestones>[1] = {}) {
+  return { ...getRevenueMilestones(now, options), ambition: ambitiousRevenueGap(now) };
 }

@@ -1,0 +1,30 @@
+<link rel="stylesheet" href="/workspace-live.css">
+<div class="ws-heading"><h1>Live</h1><span id="live-scope"></span></div>
+<div id="live-setup"></div>
+<div id="live-layout">
+  <div id="portfolio" class="cloud-glass"></div>
+  <section id="working" class="cloud-glass" aria-labelledby="working-title">
+    <h2 id="working-title">Working now</h2>
+    <div id="working-agents"></div>
+    <p id="working-status" role="status">Checking activity…</p>
+    <div id="working-time"></div>
+  </section>
+  <section id="watchlist" class="cloud-glass" aria-labelledby="watchlist-title">
+    <h2 id="watchlist-title">Business watchlist</h2>
+    <div id="watchlist-rows"></div>
+    <p id="watchlist-status" role="status">Checking businesses…</p>
+  </section>
+  <section id="feed" class="cloud-glass" aria-labelledby="feed-title">
+    <div class="ar-row">
+      <h2 class="ar-grow" id="feed-title">Activity feed</h2>
+      <div id="feed-filters"></div>
+    </div>
+    <div id="live-continue" hidden>
+      <h3>Continue and review</h3>
+      <div id="live-continue-rows"></div>
+      <p id="live-continue-more" role="status"></p>
+    </div>
+    <p id="feed-status" role="status">Checking activity…</p>
+    <ol id="feed-events"></ol>
+  </section>
+</div>

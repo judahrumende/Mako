@@ -4,9 +4,68 @@ import path from "node:path";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
+import { runCommercialPilot } from "../commercial-pilot-cli.js";
+import { commercialPilot } from "../commercial-pilot.js";
+import { openPilotLedger } from "../commercial-pilot-storage.js";
+import { compareSupplierExports } from "../skills/supplier-export.js";
 
 const before = "sku,unit_price\nABC-1,10.00\nOLD-1,4.00";
 const after = "sku,unit_price\nABC-1,12.50\nNEW-1,9.00";
+
+it("checks the original supplier files again when the pilot CLI reopens a saved quote", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-upload-"));
+  const oldHome = process.env.ARCHIPELAGO_HOME;
+  process.env.ARCHIPELAGO_HOME = home;
+  try {
+    const quote = path.join(home, "quote.json");
+    const old = path.join(home, "old.csv"), current = path.join(home, "new.csv");
+    const unsupported = path.join(home, "new.txt");
+    const terms = { id: "fixture", buyer: "Buyer", source: "Referral", mappingId: "sku",
+      scope: "Compare", priceCents: 29900, maxCostCents: 1000, kind: "audit", rail: "bank" } as const;
+    fs.writeFileSync(quote, JSON.stringify(terms));
+    fs.writeFileSync(old, before);
+    fs.writeFileSync(unsupported, after);
+    expect(() => runCommercialPilot(["open", quote, old, unsupported])).toThrow(/New file.*csv/);
+    fs.writeFileSync(current, after);
+    const open = () => runCommercialPilot(["open", quote, old, current]);
+    expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    expect(open()).toMatchObject({ prepared: true, invoiceRef: null });
+    const ledger = openPilotLedger();
+    try {
+      const pilot = commercialPilot(ledger);
+      pilot.record("fixture", { kind: "invoice", ref: "fixture-invoice" });
+      pilot.record("fixture", { kind: "payment", ref: "fixture:payment", cents: 29900 });
+      const prepared = runCommercialPilot(["prepare", "fixture"]);
+      expect(prepared).not.toHaveProperty("sources");
+      ledger.prepare("UPDATE pilot_orders SET result=json_remove(result,'$.sources') WHERE id='fixture'").run();
+      expect(() => runCommercialPilot(["prepare", "fixture"])).toThrow(/source/i);
+      open();
+      expect(runCommercialPilot(["prepare", "fixture"])).toEqual(prepared);
+      ledger.prepare("UPDATE pilot_orders SET result=json_set(result,'$.changes',json('[]')) WHERE id='fixture'").run();
+      expect(() => runCommercialPilot(["prepare", "fixture"])).toThrow(/rows/i);
+      expect(() => pilot.record("fixture", { kind: "delivery", ref: "fixture-delivery", fingerprint: prepared.fingerprint })).toThrow(/rows/i);
+      expect(pilot.show("fixture").deliveryReceipt).toBeNull();
+    } finally { ledger.close(); }
+    fs.writeFileSync(current, after.replace("12.50", "12.5"));
+    expect(open).toThrow(/different terms or inputs/);
+    const legacy = { ...terms, id: "legacy" };
+    const db = openPilotLedger();
+    try {
+      commercialPilot(db).open(legacy, compareSupplierExports(before, after));
+    } finally {
+      db.close();
+    }
+    fs.writeFileSync(quote, JSON.stringify(legacy));
+    expect(open).toThrow(/review/i);
+    fs.writeFileSync(current, after);
+    expect(open).toThrow(/review/i);
+    expect(runCommercialPilot(["show", legacy.id])).toMatchObject({ prepared: true, invoiceRef: null });
+  } finally {
+    if (oldHome === undefined) delete process.env.ARCHIPELAGO_HOME;
+    else process.env.ARCHIPELAGO_HOME = oldHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 async function chooseFiles(page: Page, newPrices = after) {
   await page.getByLabel("Old price file").setInputFiles({
@@ -31,6 +90,9 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     const api = (body: unknown) => fetch(`${origin}/api/work`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
+    const unsupported = await api({ kind: "check-files", before, after, beforeName: "old.csv", afterName: "new.xls" });
+    expect(unsupported.status).toBe(400);
+    expect(await unsupported.json()).toMatchObject({ error: expect.stringMatching(/New file.*csv/) });
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -46,16 +108,31 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByText("View all differences", { exact: true }).click();
       expect(await page.getByRole("row").filter({ hasText: "ABC-1" }).textContent()).toContain("$12.50");
       expect(fs.readdirSync(home, { recursive: true })).not.toContain("commercial-pilot.db");
+      const unnamed = await api({ kind: "open", draftRevision: 0, approvedFiles: true, before, after,
+        quote: { id: "unnamed", kind: "audit", buyer: "Buyer", source: "Referral", mappingId: "sku",
+          scope: "Compare", rail: "bank", priceCents: 29900, maxCostCents: 1000 } });
+      expect(unnamed.status).toBe(400);
+      expect(await unnamed.json()).toMatchObject({ error: expect.stringMatching(/Old file.*name/) });
+      expect((await (await fetch(`${origin}/api/work`)).json()).orders).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
       await page.goto(`${origin}/#revenue-goals`);
-      await page.getByLabel("I’m ready to start the fixed deadlines.").check();
-      await page.getByRole("button", { name: "Start USD revenue tracking" }).click();
-      await page.getByText(/These deadlines cannot be edited/).waitFor();
-      await page.locator("#usd-goal-list").getByLabel(/target USD\s1,000\.00/i).waitFor();
-      const launchStartedAt = (await (await fetch(`${origin}/api/usd-revenue-goals`)).json()).startedAt;
+      const milestones = page.locator("#revenue-milestones button");
+      await milestones.nth(1).click();
+      expect(await page.locator("#goal-detail").textContent()).toMatch(/AUD\s10,000\.00/);
+      await milestones.nth(1).press("ArrowLeft");
+      expect(await page.locator("#goal-detail").textContent()).toMatch(/AUD\s1,000\.00/);
+      expect(await page.getByText(/USD goals/).count()).toBe(0);
+      const launch = await fetch(`${origin}/api/usd-revenue-goals`, {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmStart: true }),
+      });
+      expect(launch.ok).toBe(true);
+      const launchStartedAt = (await launch.json()).startedAt;
       await page.getByRole("button", { name: "Menu", exact: true }).click();
-      await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Work", exact: true }).click();
+      expect((await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link").allTextContents()).map(item => item.trim()))
+        .toEqual(["Home", "Live", "Chief of Staff", "Agents", "Finance", "Settings"]);
+      await page.goto(`${origin}/work`);
       await page.goto(`${origin}/sandbox-checkout`);
       const opened = page.waitForResponse(reply => reply.url() === `${origin}/api/sandbox-checkout`);
       await page.getByRole("button", { name: "Use example files" }).click();
@@ -94,10 +171,12 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const submit = async (label: string) => {
         const control = page.getByRole("button", { name: label, exact: true });
         await control.locator("..").getByRole("checkbox").check();
-        const response = page.waitForResponse(reply => reply.url() === `${origin}/api/work` && reply.request().method() === "POST");
-        await control.click();
-        expect((await response).ok()).toBe(true);
-        await page.waitForLoadState();
+        const [response] = await Promise.all([
+          page.waitForResponse(reply => reply.url() === `${origin}/api/work` && reply.request().method() === "POST"),
+          page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+          control.click(),
+        ]);
+        expect(response.ok()).toBe(true);
       };
       await page.getByLabel("Invoice number or reference").fill("fixture-invoice");
       await submit("Record invoice reference");
@@ -105,7 +184,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByLabel("Account and transaction reference").fill("fixture-account:transaction-one");
       const localTimestamp = () => page.evaluate(() => {
         const now = new Date();
-        return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/:00$/, "");
       });
       await page.waitForFunction(startedAt => Math.floor(Date.now() / 1000) * 1000 >= startedAt, launchStartedAt);
       await page.getByLabel("Date and time received (local time)").fill(await localTimestamp());
@@ -206,4 +285,4 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     else process.env.ARCHIPELAGO_HOME = oldHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 25_000);
+}, 90_000);

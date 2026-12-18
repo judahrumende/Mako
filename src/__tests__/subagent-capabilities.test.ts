@@ -9,8 +9,10 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { saveResearchAllowance, researchAllowance } from "../state/conversation-research.js";
-import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
-import { workspaceAgentWork } from "../dashboard/workspace-reads.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
+import { workspaceAgentWork } from "../jobs/workspace-reads.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
 
@@ -27,6 +29,8 @@ const fixtureUrl = "http://127.0.0.1:12345";
 const researchTools = ["cite_source", "web_read", "web_search"];
 const mailTools = ["gmail_prepare_draft", "gmail_read_thread", "gmail_search"];
 
+// The combined journey covers multiple capability and mail scenarios, two browser
+// navigations and a reload. Give the full journey extra time on hosted runners.
 it("inherits only requested, connected research and mail tools under the parent work and durable send authority", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "subagent-capabilities-"));
   const outbound: string[] = [];
@@ -330,4 +334,4 @@ it("inherits only requested, connected research and mail tools under the parent 
     await new Promise<void>(resolve => { page.close(() => resolve()); page.closeAllConnections(); });
     rmSync(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 60_000);

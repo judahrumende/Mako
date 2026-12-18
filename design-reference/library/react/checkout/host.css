@@ -1,0 +1,159 @@
+.owner-checkout {
+  container-type: inline-size;
+  font: 400 1rem/1.5 var(--ac-font);
+  letter-spacing: normal;
+}
+[data-theme="dark"] .owner-checkout {
+  --color-grayscale-1: #111;
+  --color-grayscale-2: #191919;
+  --color-grayscale-3: #222;
+  --color-grayscale-4: #2a2a2a;
+  --color-grayscale-6: #3a3a3a;
+  --color-grayscale-7: #484848;
+  --color-grayscale-9: #6e6e6e;
+  --color-grayscale-10: #999;
+  --color-grayscale-11: #bbb;
+  --color-grayscale-12: #eee;
+}
+/* Scoped equivalent of Tailwind preflight. Keep gallery typography untouched. */
+:where(.owner-checkout *, .owner-checkout *::before, .owner-checkout *::after) {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0 solid;
+}
+:where(.owner-checkout button) {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+:where(.owner-checkout svg) {
+  display: block;
+}
+.owner-checkout .small-shadow {
+  box-shadow: 0 6px 16px #0001;
+}
+.owner-checkout button[aria-label^="Pay with"] {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.owner-checkout .wallet-review {
+  grid-area: 1 / 1;
+  position: relative;
+  z-index: 10;
+  width: min(100%, 20rem);
+  color: var(--color-grayscale-12);
+  text-align: center;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  outline: none;
+}
+.owner-checkout .wallet-review h2 {
+  font: 600 1.25rem/1.35 var(--ac-font);
+  letter-spacing: -0.02em;
+  color: inherit;
+  margin-bottom: 0.5rem;
+}
+.wallet-review p:last-of-type {
+  font-size: 0.8125rem;
+  margin-top: 0.375rem;
+}
+.wallet-review > div {
+  display: flex;
+  gap: 0.625rem;
+  margin-top: 1.25rem;
+}
+.owner-checkout .wallet-review button {
+  flex: 1;
+  min-height: 44px;
+  border: 1px solid currentColor;
+  border-radius: 0.75rem;
+  font-weight: 550;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.owner-checkout .wallet-review button:last-child {
+  background: var(--color-grayscale-12);
+  color: var(--color-grayscale-1);
+  border-color: transparent;
+}
+.owner-checkout .wallet-review button:focus-visible {
+  outline: 2px solid var(--color-grayscale-12);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wallet-review {
+    transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+  .wallet-review button:active {
+    transform: scale(0.97);
+  }
+}
+@container (width < 392px) {
+  .owner-checkout [class*="--card-w:18rem"] {
+    --card-w: min(18rem, calc(100cqw - 64px));
+  }
+}
+#grid.single-checkout {
+  grid-template-columns: minmax(0, 620px);
+  justify-content: center;
+}
+.owner-receipt {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  outline: none;
+}
+.printer-logo > span {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.printer-logo svg {
+  height: 15px;
+}
+.owner-receipt button.printer-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #f6f6f6;
+  color: #171717;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 8px;
+  box-shadow:
+    0 2px #aaa,
+    0 4px 8px #0003;
+}
+.owner-receipt button.printer-home:focus-visible {
+  box-shadow: 0 3px #689de5;
+}
+.owner-receipt .printer-paper {
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.owner-receipt .printer-paper h2 {
+  font: 600 19px/1.5 var(--ac-mono);
+  color: inherit;
+}
+.printer-paper hr {
+  margin: 16px 0;
+  border-top: 1px dashed #999;
+}
+@container (width < 340px) {
+  .owner-receipt .printer-paper {
+    padding-inline: 12px;
+    font-size: 12px;
+  }
+  .owner-receipt section > div:nth-child(2) {
+    padding-inline: 28px;
+  }
+}

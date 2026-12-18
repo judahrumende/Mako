@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { financeStore } from "./manual-finance.js";
-import { compareSupplierExports } from "./skills/supplier-export.js";
+import { compareSupplierExports, sameSupplierSource, supplierFiles } from "./skills/supplier-export.js";
 
 const agent = "chief-of-staff";
 const productPriceCents = 3_900;
@@ -55,7 +55,7 @@ type PilotRow = PilotOrder & {
 };
 type Payment = { statementId: string; amountCents: number; receivedAt: number };
 type MonitoringResult = ReturnType<typeof compareSupplierExports>;
-type UsageRow = { fingerprint: string; inputEvidence: string; resultJson: string };
+type UsageRow = { fingerprint: string; inputEvidence: string; resultJson: string; sourceDigest: string | null };
 
 function hash(value: string) {
   return createHash("sha256").update(value).digest("hex");
@@ -87,8 +87,8 @@ function month(value: unknown) {
   return value;
 }
 
-function currentMonth() {
-  return new Date().toISOString().slice(0, 7);
+function currentMonth(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 7);
 }
 
 function approved(value: unknown) {
@@ -156,25 +156,16 @@ function activePaid(row: PilotRow) {
   return row.receiptAgent === agent && row.receiptAmount === row.amountCents && row.reversedAt === null;
 }
 
-function orderView(row: PilotRow) {
+function orderView(row: PilotRow, now = Date.now()) {
   const { receiptAgent, receiptAmount, reversedAt, ...order } = row;
   const paid = activePaid(row);
   const state = reversedAt !== null ? "reversed" :
     order.cancelledAt !== null ? "cancelled" :
       receiptAgent !== null && !paid ? "payment-mismatch" :
         order.fulfilledAt !== null ? "fulfilled" :
-          order.period !== null && order.period < currentMonth() ? "expired" :
+          order.period !== null && order.period < currentMonth(now) ? "expired" :
             paid ? "paid" : "pending";
   return { ...order, activePaid: paid, fulfilled: order.fulfilledAt !== null, state };
-}
-
-function csv(value: unknown, name: string) {
-  if (typeof value !== "string" || Buffer.byteLength(value) > 256 * 1024) {
-    throw new Error(`${name} must be a CSV of at most 256 KB.`);
-  }
-  const rows = value.trimEnd().split(/\r?\n/).length - 1;
-  if (rows < 1 || rows > 1000) throw new Error(`${name} must contain 1 to 1,000 item rows.`);
-  return value;
 }
 
 export function createGrowthPilotStore(db: Database.Database, finance: ReturnType<typeof financeStore>) {
@@ -206,6 +197,9 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
       FOREIGN KEY (orderId, fingerprint) REFERENCES growth_pilot_usage(orderId, fingerprint)
     );
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('growth_pilot_usage_requests') WHERE name='sourceDigest'").get()) {
+    db.exec("ALTER TABLE growth_pilot_usage_requests ADD COLUMN sourceDigest TEXT");
+  }
   const select = `
     SELECT p.*, r.agent AS receiptAgent, r.amountCents AS receiptAmount, b.reversedAt,
       (SELECT COUNT(*) FROM growth_pilot_usage u WHERE u.orderId = p.id) AS usageCount
@@ -214,12 +208,15 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
     LEFT JOIN bank_reversals b ON b.reference = p.reference`;
   const all = db.prepare<[], PilotRow>(`${select} ORDER BY p.createdAt, p.id`);
   const find = db.prepare<[string], PilotRow>(`${select} WHERE p.id = ?`);
+  const byReference = db.prepare<[string], PilotRow>(`${select} WHERE p.reference = ?`);
   const findUsage = db.prepare<[string, string], UsageRow>(
-    `SELECT fingerprint, inputEvidence, resultJson
+    `SELECT fingerprint, inputEvidence, resultJson, sourceDigest
       FROM growth_pilot_usage_requests JOIN growth_pilot_usage USING (orderId, fingerprint)
       WHERE orderId = ? AND requestId = ?`);
-  const findFingerprint = db.prepare<[string, string], { resultJson: string }>(
-    "SELECT resultJson FROM growth_pilot_usage WHERE orderId = ? AND fingerprint = ?");
+  const findFingerprint = db.prepare<[string, string], Pick<UsageRow, "resultJson" | "sourceDigest">>(
+    `SELECT resultJson, sourceDigest FROM growth_pilot_usage
+      LEFT JOIN growth_pilot_usage_requests r USING (orderId, fingerprint)
+      WHERE orderId = ? AND fingerprint = ? ORDER BY r.rowid LIMIT 1`);
 
   function get(id: string) {
     const row = find.get(id);
@@ -232,7 +229,15 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
   }
 
   return {
-    list: () => all.all().map(orderView),
+    list: (now = Date.now()) => all.all().map(row => orderView(row, now)),
+    find: (id: string, now = Date.now()) => {
+      const row = find.get(id);
+      return row && orderView(row, now);
+    },
+    byReference: (reference: string, now = Date.now()) => {
+      const row = byReference.get(reference);
+      return row && orderView(row, now);
+    },
     issue: db.transaction((input: unknown, eligibility: GrowthPilotEligibility) => {
       const terms = parseTerms(input);
       const order = toOrder(terms);
@@ -310,21 +315,24 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
       }
       const requestId = identifier(value.requestId, "request ID");
       const inputEvidence = text(value.inputEvidence, "customer input approval evidence");
-      const result = compareSupplierExports(csv(value.before, "Old file"), csv(value.after, "New file"));
+      const files = supplierFiles(value);
+      const result = compareSupplierExports(files.before, files.after);
       const existing = findUsage.get(id, requestId);
       if (existing) {
-        if (existing.fingerprint !== result.fingerprint || existing.inputEvidence !== inputEvidence ||
+        if (!sameSupplierSource(existing, files) ||
+            existing.fingerprint !== result.fingerprint || existing.inputEvidence !== inputEvidence ||
             existing.resultJson !== JSON.stringify(result)) throw new Error("This request ID already has different inputs or output.");
         return { order: orderView(row), requestId, result, duplicate: true };
       }
       const duplicate = findFingerprint.get(id, result.fingerprint);
       if (duplicate) {
+        if (!sameSupplierSource(duplicate, files)) throw new Error("This comparison already has different inputs.");
         if (duplicate.resultJson !== JSON.stringify(result)) throw new Error("The deterministic output changed for these inputs.");
       } else {
         if (row.usageCount >= monitoringLimit) throw new Error("The four-comparison quota for this period is exhausted.");
         db.prepare("INSERT INTO growth_pilot_usage VALUES (?, ?, ?)").run(id, result.fingerprint, JSON.stringify(result));
       }
-      db.prepare("INSERT INTO growth_pilot_usage_requests VALUES (?, ?, ?, ?)").run(id, requestId, result.fingerprint, inputEvidence);
+      db.prepare("INSERT INTO growth_pilot_usage_requests VALUES (?, ?, ?, ?, ?)").run(id, requestId, result.fingerprint, inputEvidence, files.sourceDigest);
       return { order: orderView(get(id)), requestId, result, duplicate: Boolean(duplicate) };
     }).immediate,
     cancel: db.transaction((id: string, approval: boolean) => {

@@ -1,12 +1,8 @@
 import { button, el, get, jobPath, link, workspaceIcon } from "./workspace-ui.js";
+import { icon } from "./workspace-library.js";
 
 const parent = path => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
 const child = (path, name) => path === "." ? name : `${path}/${name}`;
-const icon = name => {
-  const node = el("i", `ph ph-${name}`);
-  node.setAttribute("aria-hidden", "true");
-  return node;
-};
 const notice = text => el("p", "agents-empty", text);
 const extension = name => name.includes(".") ? name.split(".").at(-1).toLowerCase() : "";
 const fileIcon = name => {

@@ -10,6 +10,9 @@ import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-c
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+parallelHost();
 
 const model = "z-ai/glm-5.3-flash-20260826";
 const owner = "Ask Alpha to research the Orchid depot opening hours and email facilities@example.net confirming Tuesday collection.";
@@ -248,30 +251,71 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect((await realFetch(callback, { redirect: "manual" })).headers.get("location")).toContain("gmail=connected");
 
     const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
-    browser = await engine.launch(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
+    // Keep local traffic native. WebKit's request interception can race the
+    // agent-screen poll when a document navigates. Unavailable proxy access
+    // blocks external traffic while the loopback fixture bypasses the proxy.
+    const proxy = { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" };
+    browser = await engine.launch(engine === chromium
+      ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : { proxy });
     const context = await browser.newContext({ viewport: { width: 1440, height: 850 }, reducedMotion: "reduce", acceptDownloads: true });
-    await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
-    const page = await context.newPage();
-    const peer = await context.newPage();
-    const pageErrors: string[] = [];
-    for (const tab of [page, peer]) {
-      tab.setDefaultTimeout(10_000);
-      tab.on("pageerror", error => pageErrors.push(error.message));
+    const unexpectedOrigins: string[] = [];
+    if (engine === chromium) {
+      const externalUrl = new RegExp("^(?!" + origin.replaceAll(".", "\\.") + "/)");
+      await context.route(externalUrl, route => route.abort());
     }
+    context.on("request", request => {
+      const url = new URL(request.url());
+      if ((url.protocol === "http:" || url.protocol === "https:") && url.origin !== origin) {
+        unexpectedOrigins.push(url.href);
+      }
+    });
+    const pageErrors: string[] = [];
+    const newTab = async () => {
+      const tab = await context.newPage();
+      tab.setDefaultTimeout(10_000);
+      tab.on("pageerror", error => pageErrors.push(`${tab.url()}: ${error.stack || error.message}`));
+      return tab;
+    };
+    let page = await newTab();
+    const peer = await newTab();
+    const navigation = { waitUntil: "domcontentloaded" as const, timeout: 20_000 };
+    const navigateFresh = async (url: string) => {
+      const previous = page;
+      page = await newTab();
+      await page.goto(url, navigation);
+      await previous.close();
+    };
     const send = async (tab: typeof page, label: string, text: string) => {
       await tab.getByRole("textbox", { name: label }).fill(text);
       await tab.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
       await tab.getByRole("button", { name: "Send message", exact: true }).click();
       await tab.waitForURL("**/*chat=*");
     };
+    const expectFilePreview = async (expected: string) => {
+      const preview = page.getByLabel("Read-only file preview");
+      // Wait in the browser for navigation, scoped provenance and the file read
+      // to settle. Host-side polling competes with the dashboard under load.
+      await preview.filter({ hasText: expected }).waitFor({ state: "visible", timeout: 15_000 });
+      expect(await preview.textContent()).toBe(expected);
+    };
     const alphaBase = "/api/agents/alpha/conversations";
     const betaBase = "/api/agents/beta/conversations";
     const chiefId = () => new URL(page.url()).searchParams.get("chat");
-    await page.goto(`${origin}/chief`);
+    const screenReady = async (tab: typeof page, name: string) => {
+      await tab.getByRole("button", { name: `${name}’s screen` })
+        .filter({ hasNotText: /Checking browser|Browser unavailable/ }).waitFor();
+    };
+    await page.goto(`${origin}/chief`, navigation);
     await send(page, "Message your Chief of Staff", owner);
     const chiefChat = chiefId();
     const chiefPath = `/api/chief/conversations/${chiefChat}`;
-    await page.getByRole("link", { name: "View Alpha conversation" }).click();
+    const alphaLink = await page.getByRole("link", { name: "View Alpha conversation" }).getAttribute("href");
+    expect(alphaLink).toBeTruthy();
+    const alphaUrl = new URL(alphaLink!, origin);
+    expect(alphaUrl.origin).toBe(origin);
+    expect(alphaUrl.pathname + alphaUrl.search).toMatch(/^\/agents\?bot=alpha&chat=/);
+    await navigateFresh(alphaUrl.href);
+    await screenReady(page, "Alpha");
     const workerChat = new URL(page.url()).searchParams.get("chat");
     const workerPath = `${alphaBase}/${workerChat}`;
     const workerMessage = async () => (await read(workerPath)).messages[0];
@@ -287,8 +331,9 @@ it("completes a delegated office collection with live sources, overlapping helpe
       await card.locator("summary").click();
       await card.getByText(child.task, { exact: true }).first().waitFor();
     }
-    await peer.goto(`${origin}/agents?bot=beta&new=1`);
+    await peer.goto(`${origin}/agents?bot=beta&new=1`, navigation);
     await send(peer, "Message Beta", independent);
+    await screenReady(peer, "Beta");
     await peer.getByText(peerNote, { exact: true }).waitFor();
     const betaChat = new URL(peer.url()).searchParams.get("chat");
     expect((await read(`${betaBase}/${betaChat}`)).messages[0].state).toBe("succeeded");
@@ -347,7 +392,20 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(existsSync(path.join(agentDirectory("alpha"), "workspace", "maintenance.txt"))).toBe(false);
     expect(readFileSync(path.join(agentDirectory("beta"), "workspace", "maintenance.txt"), "utf8")).toBe(peerNote);
 
+    await navigateFresh(`${origin}/jobs/alpha/${completed.jobId}`);
+    await page.locator(".ws-subagent-card").first().waitFor();
+    expect(await page.locator(".ws-subagent-card").count()).toBe(childTasks.length);
+    for (const child of childTasks) {
+      const card = page.locator(".ws-subagent-card").filter({ hasText: `Subagent · ${child.title}` });
+      if (await card.getAttribute("open") === null) await card.locator("summary").click();
+      await card.getByText(child.result, { exact: true }).last().waitFor();
+    }
+    await page.setViewportSize({ width: 1199, height: 789 });
+    await navigateFresh(`${origin}/agents?bot=alpha&chat=${workerChat}`);
+    await page.getByText(/Gmail confirmed Tuesday collection/).first().waitFor();
+    await screenReady(page, "Alpha");
     const inspector = page.locator(".agents-inspector");
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await inspector.getByRole("tab", { name: "Sources" }).click();
     await inspector.getByRole("button", { name: /Orchid depot.*Verified read.*1 reference/ }).click();
     const sourceDialog = page.getByRole("dialog", { name: "Source details" });
@@ -362,6 +420,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(workerTitle).toMatch(/^Research the Orchid depot opening hours/);
     await inspector.getByText(workerTitle, { exact: true }).first().waitFor();
     await inspector.getByRole("tab", { name: "Home" }).click();
+    await page.keyboard.press("Escape");
     await page.getByRole("link", { name: "View originating Chief conversation" }).click();
     await vi.waitFor(async () => {
       expect(externalErrors).toEqual([]);
@@ -374,7 +433,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
         expect.objectContaining({ agentId: "alpha", jobId: completed.jobId, path: filename }),
       ]) } });
     await page.getByRole("link", { name: filename, exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(note);
+    await expectFilePreview(note);
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download file" }).click();
     expect(readFileSync((await (await download).path())!, "utf8")).toBe(note);
@@ -395,26 +454,29 @@ it("completes a delegated office collection with live sources, overlapping helpe
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 151 * 60_000);
     try {
       expect(Date.now()).toBeGreaterThan(lastActivity + 150 * 60_000);
-      await page.goto(`${origin}/agents?bot=alpha`);
+      await navigateFresh(`${origin}/agents?bot=alpha`);
       await send(page, "Message Alpha", later);
+      await screenReady(page, "Alpha");
       await page.getByText("Recalled Tuesday collection and access badge reminder.", { exact: true }).waitFor();
       const newest = new URL(page.url()).searchParams.get("chat");
       expect(newest).not.toBe(workerChat);
       expect(await read(`${alphaBase}/${newest}`)).toMatchObject({ title: later,
         messages: [{ text: later, state: "succeeded" }] });
-      await page.reload();
+      await page.reload(navigation);
       await page.getByText("Recalled Tuesday collection and access badge reminder.", { exact: true }).waitFor();
     } finally { clock.mockRestore(); }
-    await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`);
+    await navigateFresh(`${origin}/agents?bot=alpha&chat=${workerChat}`);
     await page.getByText("Access badge reminder added.", { exact: true }).waitFor();
+    await screenReady(page, "Alpha");
     expect(await page.locator(".ws-subagent-card").count()).toBe(childTasks.length);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Open agent context" }).click();
-    await inspector.getByRole("tab", { name: "Files" }).click();
-    await inspector.getByRole("treeitem", { name: "logistics", exact: true }).click();
-    await inspector.getByRole("treeitem", { name: "orchid", exact: true }).click();
-    await inspector.getByRole("treeitem", { name: "collection.md", exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(updatedNote);
+    const finalInspector = page.locator(".agents-inspector");
+    await finalInspector.getByRole("tab", { name: "Files" }).click();
+    await finalInspector.getByRole("treeitem", { name: "logistics", exact: true }).click();
+    await finalInspector.getByRole("treeitem", { name: "orchid", exact: true }).click();
+    await finalInspector.getByRole("treeitem", { name: "collection.md", exact: true }).click();
+    await expectFilePreview(updatedNote);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.keyboard.press("Escape");
     expect(sent).toHaveLength(1);
@@ -424,6 +486,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(finalFleet.agents.map((agent: { id: string; earnings: string }) => [agent.id, agent.earnings]).sort())
       .toEqual(initialFleet.agents.map((agent: { id: string; earnings: string }) => [agent.id, agent.earnings]).sort());
     expect(pageErrors).toEqual([]);
+    expect(unexpectedOrigins).toEqual([]);
     expect(externalErrors).toEqual([]);
   } finally {
     for (const release of releaseChildren.values()) release();

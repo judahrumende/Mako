@@ -6,11 +6,16 @@ import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, initializeAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { JobStore } from "../state/jobs.js";
-import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose, subagentsForJob } from "../state/subagents.js";
+import { remainingMonthlyAllowance } from "../state/provider-usage.js";
+import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
+import { finishSubagent, initializeSubagents, startSubagent, subagentPurpose } from "../state/subagents.js";
 import { citeSource, finishResearch, finishSourceRead, reserveResearch, reserveSourceRead, researchEvidence, saveResearchAllowance, sourceEvidence } from "../state/conversation-research.js";
 import { beginMailOperation, finishMailOperation, initializeConversationMail, mailEvidence } from "../state/conversation-mail.js";
 import { beginOrdinarySend, finishOrdinaryAttempt, ordinarySendEvidence } from "../state/ordinary-mail.js";
@@ -182,7 +187,9 @@ it("executes real child requests under both parents' job limits and retains exac
     }), { timeout: 7000 });
     expect(requests[9]?.tools).toEqual([]);
     expect(JSON.stringify(requests[10]?.messages)).toContain("OpenRouter returned HTTP 400.");
-    expect(await currentWorker()).toEqual(workerMessage);
+    const reloadedWorker = await currentWorker();
+    expect(reloadedWorker).toEqual({ ...workerMessage, checkedAt: expect.any(Number) });
+    expect(reloadedWorker.checkedAt).toBeGreaterThanOrEqual(workerMessage.checkedAt);
     expect(requests).toHaveLength(11);
     const limited = await start("alpha", "Use the existing shared call allowance.");
     await vi.waitFor(async () => expect((await read(limited.route)).messages[0]).toMatchObject({
@@ -260,23 +267,30 @@ it.each(["available", "unavailable", "authorization", "exhausted", "reservation-
       const directory = await initializeAgent("alpha", "Review ordinary business notes.");
       const config = path.join(directory, "agent.json");
       writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), providerChain: ["openai", "chatgpt"] }));
-      setUnattended(directory, scenario === "exhausted"
-        ? { monthlyLimitNanos: 13_000, maxRequestNanos: 13_000 }
-        : scenario === "reservation-too-high" ? { monthlyLimitNanos: 1_030_000, maxRequestNanos: 1_029_000 }
-        : { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000 });
+      const { outputLimit, ...budget } = scenario === "exhausted"
+        ? { monthlyLimitNanos: 13_000, maxRequestNanos: 13_000, outputLimit: 16 }
+        : scenario === "reservation-too-high"
+          // The remaining 10,000 covers selection (8,125), but not the counted request (13,000 minimum).
+          ? { monthlyLimitNanos: 1_030_000, maxRequestNanos: 1_020_000, outputLimit: 2030 }
+          : { monthlyLimitNanos: 4_000_000, maxRequestNanos: 1_029_000, outputLimit: 2048 };
+      setUnattended(directory, budget);
       const chat = randomUUID();
       updateAgentConversation("alpha", { id: chat });
       submitAgentMessage("alpha", chat, { id: randomUUID(), text: "Delegate the total extraction.", workMode: "files" });
       expect(await dispatchAgentMessage("alpha")).toBe(true);
       const message = agentConversation("alpha", chat).messages[0]!;
       const child = message.subagents[0]!;
+      const parentHold = 40 * 125 + outputLimit * 500;
+      expect(requests[0]?.max_output_tokens).toBe(outputLimit);
+      expect(message.attempts[0]).toMatchObject({
+        status: "actual", inputTokens: 40, outputTokens: 5, costNanos: 7_500, reservedCostNanos: parentHold,
+      });
       expect(child.selection).toMatchObject({
         requiredCapabilities: ["text"],
         candidate: {
           provider: "openai", model: "gpt-6-luna", available: true,
           priceNanosPerToken: { input: 125, output: 500 },
-          remainingAllowanceNanos: scenario === "exhausted" ? 5_500
-            : scenario === "reservation-too-high" ? 1_022_500 : 3_992_500,
+          remainingAllowanceNanos: budget.monthlyLimitNanos - parentHold,
           reservation: "token-count",
         },
         excludedProviders: [{ provider: "chatgpt", reason: expect.stringContaining("cannot be reserved") }],
@@ -291,6 +305,14 @@ it.each(["available", "unavailable", "authorization", "exhausted", "reservation-
           selectedRunner: null, actualRunner: null, attempts: [],
         });
         expect(requests).toHaveLength(1);
+        const db = new Database(stateFile(directory), { readonly: true });
+        try {
+          expect(remainingMonthlyAllowance(db, budget)).toBe(0);
+          await agentOperation("alpha", "reconcile", {
+            attemptId: message.attempts[0]?.id, statementLine: "parent-bill", currency: "USD", costNanos: 8_000,
+          });
+          expect(remainingMonthlyAllowance(db, budget)).toBe(5_000);
+        } finally { db.close(); }
       } else if (scenario === "reservation-too-high") {
         expect(message.state).toBe("needs_review");
         expect(child).toMatchObject({
@@ -346,7 +368,9 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       submitAgentMessage("alpha", conversationId, { id: message, text: "Delegate work.", workMode: "files" });
       initializeSubagents(db);
       const jobs = new JobStore(db);
-      const job = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat")!;
+      const receipt = jobs.claimDashboardJob(message, jobs.get(`worker-chat-${message}`)!.prompt, Date.now(), Date.now() + 60000, "worker-chat");
+      if (receipt.kind !== "fresh") throw new Error("Expected a fresh claim.");
+      const job = receipt.job;
       const scope = { agentId: "alpha", conversationId, jobId: job.id };
       const completed = randomUUID(), child = randomUUID();
       startSubagent(db, scope, completed, "Completed sibling", "Review note",
@@ -357,7 +381,7 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       db.prepare(`INSERT INTO provider_usage (attempt_id,started_at,job_id,purpose,model,status,reserved_cost_nanos)
         VALUES (?,?,?,?,?,'pending',1000000)`).run(randomUUID(), new Date().toISOString(), job.id, subagentPurpose(child), model);
       db.exec("ALTER TABLE conversation_subagents DROP COLUMN selection");
-      expect(subagentsForJob(db, job.id)).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents).toMatchObject([{ id: completed, selection: null }, { id: child, selection: null }]);
       initializeSubagents(db);
 
       saveResearchAllowance(true, 5);
@@ -408,7 +432,7 @@ it("retains an interrupted child record when the parent claim is recovered", asy
       beginMailOperation(db, job.id, { ...mail, threadId: "child-thread" }, child);
       beginMailOperation(db, job.id, { ...mail, operation: "gmail_prepare_draft", threadId: null }, child);
       beginOrdinarySend(scope, mailbox, null, child);
-      const pendingActivity = subagentsForJob(db, job.id)[1]!.activity;
+      const pendingActivity = jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents[1]!.activity;
       expect(pendingActivity.map(({ label, status }) => [label, status])).toEqual(expect.arrayContaining([
         ["Searched public web", "Outcome unconfirmed"],
         ["Access public page", "Outcome unconfirmed"],
@@ -417,9 +441,9 @@ it("retains an interrupted child record when the parent claim is recovered", asy
         ["Send ordinary email", "Outcome unconfirmed"],
       ]));
       expect(pendingActivity).toHaveLength(7);
-      expect(subagentsForJob(db, job.id)[0]!.activity).toEqual([]);
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents[0]!.activity).toEqual([]);
       await withWorkerLock(directory, async lease => { jobs.recover(lease); });
-      expect(subagentsForJob(db, job.id)).toMatchObject([{
+      expect(jobExecutionEvidence(db, "alpha").detail(jobs.get(job.id)!).subagents).toMatchObject([{
         id: completed, status: "succeeded", result: "Reviewed note.", activity: [],
       }, {
         id: child, status: "interrupted", error: "Previous worker stopped before completing this job.",

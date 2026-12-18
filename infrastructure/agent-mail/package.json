@@ -1,0 +1,11 @@
+{
+  "name": "archipelago-agent-mail-gateway",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@autopilot-mail/core": "1.0.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
+  }
+}

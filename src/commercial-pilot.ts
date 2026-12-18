@@ -1,9 +1,26 @@
 import type Database from "better-sqlite3";
+import { sameSupplierSource } from "./skills/supplier-export.js";
+import { checkedChanges } from "./skills/supplier-accuracy.js";
 import { parsePilotEvent, type PilotEvent, type PilotQuote, type SupplierResult } from "./commercial-pilot-input.js";
 
 type OrderRow = { terms: string; result: string | null };
 type EntryRow = { payload: string; recorded_at: string };
 type RevisionRow = { approval_ref: string; result: string };
+
+function releaseComparison(result: SupplierResult) {
+  const { sources, sourceDigest, format, fingerprint, changes } = result;
+  if (!sources || !sourceDigest || format !== "sku-unit-price-usd-v1") {
+    throw new Error("Review the original approved source files before releasing this comparison.");
+  }
+  checkedChanges({ ...sources, currency: "USD", fingerprint, artifact: JSON.stringify(changes) }, "stable");
+  return { sourceDigest, format, fingerprint, changes };
+}
+
+function sameResult(saved: SupplierResult | null, candidate: SupplierResult | null) {
+  if (!saved || !candidate) return saved === candidate;
+  return sameSupplierSource(saved, candidate) && saved.fingerprint === candidate.fingerprint && saved.format === candidate.format &&
+    JSON.stringify(saved.changes) === JSON.stringify(candidate.changes);
+}
 
 function account(entries: PilotEvent[]) {
   let collectedCents = 0;
@@ -149,8 +166,13 @@ export function commercialPilot(db: Database.Database) {
     const suppliedResult = result === null ? null : JSON.stringify(result);
     const existing = find.get(order.id);
     if (existing) {
-      if (existing.terms !== terms || (order.kind === "audit" && existing.result !== suppliedResult)) {
+      const original = existing.result === null ? null : JSON.parse(existing.result);
+      if (existing.terms !== terms || (order.kind === "audit" && !sameResult(original, result))) {
         throw new Error("The order ID already exists with different terms or inputs.");
+      }
+      if (order.kind === "audit" && !original?.sources && result?.sources) {
+        releaseComparison(result);
+        db.prepare("UPDATE pilot_orders SET result=? WHERE id=?").run(suppliedResult, order.id);
       }
       return show(order.id);
     }
@@ -180,7 +202,7 @@ export function commercialPilot(db: Database.Database) {
         throw new Error("Link repeats to a paid, accepted audit with the same buyer, supplier mapping, referral, and a recorded follow-up.");
       }
       if (findRepeat.get(previous)) throw new Error("The prior order already has a linked repeat offer.");
-      if ((findRevision.get(previous)?.result ?? find.get(previous)?.result) === suppliedResult) {
+      if (read(previous).result?.fingerprint === result?.fingerprint) {
         throw new Error("A repeat comparison needs new approved inputs.");
       }
     }
@@ -196,14 +218,18 @@ export function commercialPilot(db: Database.Database) {
     if (state.order.kind === "audit" && makeResult) throw new Error("Audit inputs were pinned at quote time; omit the files.");
     const candidate = makeResult?.();
     if (state.result) {
-      if (candidate && JSON.stringify(candidate) !== JSON.stringify(state.result)) {
+      if (candidate && !sameResult(state.result, candidate)) {
         throw new Error("The implementation already has different approved inputs.");
       }
-      return state.result;
+      if (!state.result.sources && candidate?.sources && !state.revision) {
+        db.prepare("UPDATE pilot_orders SET result=? WHERE id=?").run(JSON.stringify(candidate), id);
+        return releaseComparison(candidate);
+      }
+      return releaseComparison(state.result);
     }
     if (!candidate) throw new Error("Provide the two approved CSV exports for the implementation.");
     db.prepare("UPDATE pilot_orders SET result = ? WHERE id = ?").run(JSON.stringify(candidate), id);
-    return candidate;
+    return releaseComparison(candidate);
   });
 
   const revise = db.transaction((id: string, approvalRef: string, makeResult: () => SupplierResult) => {
@@ -211,10 +237,14 @@ export function commercialPilot(db: Database.Database) {
     fulfillment(state);
     if (state.revision) {
       const result = makeResult();
-      if (state.revision.approval_ref !== approvalRef || state.revision.result !== JSON.stringify(result)) {
+      if (!state.result || state.revision.approval_ref !== approvalRef || !sameResult(state.result, result)) {
         throw new Error("The order already has different correction terms.");
       }
-      return result;
+      if (!state.result.sources && result.sources) {
+        db.prepare("UPDATE pilot_revisions SET result=? WHERE order_id=?").run(JSON.stringify(result), id);
+        return releaseComparison(result);
+      }
+      return releaseComparison(state.result);
     }
     if (!state.entries.some(entry => entry.kind === "delivery") || state.entries.some(entry => entry.kind === "acceptance")) {
       throw new Error("Record the original delivery and revise before recording final buyer acceptance.");
@@ -222,7 +252,7 @@ export function commercialPilot(db: Database.Database) {
     const result = makeResult();
     if (result.fingerprint === state.result?.fingerprint) throw new Error("Corrected inputs must differ from the original inputs.");
     db.prepare("INSERT INTO pilot_revisions VALUES (?, ?, ?)").run(id, approvalRef, JSON.stringify(result));
-    return result;
+    return releaseComparison(result);
   });
 
   const record = db.transaction((id: string, entry: PilotEvent) => {
@@ -309,6 +339,7 @@ export function commercialPilot(db: Database.Database) {
         if (entry.fingerprint !== state.result?.fingerprint) {
           throw new Error("Delivery must match the exact prepared comparison.");
         }
+        releaseComparison(state.result);
         break;
       case "acceptance":
         if (state.entries.some(old => old.kind === "correction-request") && !state.revision) {

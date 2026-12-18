@@ -21,6 +21,22 @@ type Attempt = FileWorkScope & {
 
 const file = () => path.join(fleetDirectory(), "ordinary-mail.db");
 
+export function pendingOrdinaryMail() {
+  if (!fs.existsSync(file())) return 0;
+  const db = new Database(file(), { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare<[], number>("SELECT count(*) FROM ordinary_send_intents WHERE status='pending'").pluck().get() ?? 0;
+  } finally { db.close(); }
+}
+
+export function pendingWorkerMail(agentId: string) {
+  if (!fs.existsSync(file())) return false;
+  const db = new Database(file(), { readonly: true, fileMustExist: true });
+  try {
+    return !!db.prepare("SELECT 1 FROM ordinary_send_intents WHERE agentId=? AND status='pending' LIMIT 1").get(agentId);
+  } finally { db.close(); }
+}
+
 function releaseUnusedClaims(db: Database.Database) {
   db.exec(`DELETE FROM ordinary_thread_claims AS c WHERE NOT EXISTS (
     SELECT 1 FROM ordinary_send_intents i WHERE i.mailbox=c.mailbox AND i.status<>'failed'

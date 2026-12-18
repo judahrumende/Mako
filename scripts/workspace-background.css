@@ -1,0 +1,29 @@
+body:has(#workspace-background) {
+  isolation: isolate;
+}
+
+#workspace-background {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+
+#workspace-background .shader-frame {
+  width: 100%;
+  height: 100%;
+}
+
+[data-theme="light"] #workspace-background {
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: multiply;
+}
+
+body.workspace-ui:has(#workspace-background canvas) :is(#main-content, .chief-layout, .agents-center) {
+  background-color: transparent;
+}
+
+body.workspace-ui:has(#workspace-background canvas) :is(.ar-card, .ws-sidebar, .ws-rail, .ws-finance-nav) {
+  background-color: color-mix(in srgb, var(--ar-face) 86%, transparent);
+}

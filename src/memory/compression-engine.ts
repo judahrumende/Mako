@@ -10,7 +10,7 @@ import { ulid } from "ulid";
 import type { ContextManager, ContextUtilization } from "./context-manager.js";
 import { EventStream, estimateTokens, type EventType, type StreamEvent } from "./event-stream.js";
 import { KnowledgeStore } from "./knowledge-store.js";
-import type { OpenRouterClient } from "../inference/openrouter.js";
+import type { ProviderClient } from "../inference/client.js";
 
 const STAGE_1_THRESHOLD = 70;
 const STAGE_2_THRESHOLD = 80;
@@ -108,7 +108,8 @@ export class CompressionEngine {
     private readonly contextManager: ContextManager,
     private readonly eventStream: EventStream,
     private readonly knowledgeStore: KnowledgeStore,
-    private readonly inference: Pick<OpenRouterClient, "chat">,
+    private readonly inference: Pick<ProviderClient, "chat">,
+    private readonly checkpointDirectory = CHECKPOINT_DIR,
   ) {}
 
   async evaluate(utilization: ContextUtilization): Promise<CompressionPlan> {
@@ -424,8 +425,8 @@ export class CompressionEngine {
 
     await this.rehydrateActiveTasks(active.activeTaskIds, allEvents, agentAddress);
 
-    await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
-    const filePath = path.join(CHECKPOINT_DIR, `${checkpointId}.json`);
+    await fs.mkdir(this.checkpointDirectory, { recursive: true });
+    const filePath = path.join(this.checkpointDirectory, `${checkpointId}.json`);
     const checkpoint: ConversationCheckpoint = {
       id: checkpointId,
       agentAddress,

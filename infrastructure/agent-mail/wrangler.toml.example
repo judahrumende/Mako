@@ -1,0 +1,15 @@
+name = "archipelago-agent-mail"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+DOMAIN = "agents.example.com"
+FREE_PLAN_CONFIRMED = "no"
+FREE_INBOX_LIMIT = "100"
+FREE_DAILY_LIMIT = "100"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "archipelago-agent-mail"
+database_id = "REPLACE_WITH_AUTHORISED_D1_ID"

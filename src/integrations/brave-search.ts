@@ -1,8 +1,15 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { onlineFetch } from "../state/connectivity.js";
+import { MandateError, requireChiefDispatch, requireMandate } from "../operating-mandate.js";
+import { reconnectAllowed } from "../host-authority.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
+import { connectionEvidence } from "../connection-evidence.js";
 
 type SearchEvidence = {
   result: "accepted" | "rejected" | "rate-limited" | "unavailable";
@@ -88,6 +95,35 @@ function writeSettings(settings: SearchSettings) {
   privateWrite(storage, JSON.stringify(settings));
 }
 
+export function exportBraveHostSettings() {
+  const saved = braveSearchSettings();
+  return saved ? { market: saved.market, enabled: saved.enabled } : null;
+}
+export function restoreBraveHostSettings(value: unknown, directory: string) {
+  if (value === null) return;
+  if (!record(value) || typeof value.market !== "string" || value.market.length > 512 || typeof value.enabled !== "boolean") {
+    throw new Error("Invalid transferred Brave settings.");
+  }
+  // The key is supplied and verified separately.
+  privateWriteAt(directory, { market: value.market, enabled: value.enabled });
+}
+function privateWriteAt(directory: string, settings: Pick<SearchSettings, "market" | "enabled">) {
+  writeFileSync(join(directory, "host-brave-settings.json"), JSON.stringify(settings), { flag: "wx", mode: 0o600, flush: true });
+}
+export async function reconnectBraveSearch(lease: SalesLease, key: unknown, approved: unknown) {
+  assertSalesLease(lease);
+  if (!reconnectAllowed() || approved !== true || !validKey(key)) throw new Error("Confirm the Brave connection check.");
+  requireHostServiceIdentity("brave", key);
+  requireMandate("research");
+  const raw = privateRead("host-brave-settings.json");
+  if (!raw) throw new Error("Transferred Brave settings are missing.");
+  const settings = JSON.parse(raw) as Pick<SearchSettings, "market" | "enabled">;
+  await requestSearch(key, "Public search connection check", 1);
+  assertSalesLease(lease);
+  writeSettings({ key, ...settings, evidence: evidence("connection check") });
+  connectionEvidence("brave", key).record("verified");
+}
+
 function replacementKey(candidate: unknown, prior?: SearchSettings) {
   const key = typeof candidate === "string" && candidate.trim() ? candidate.trim() : prior?.key;
   if (!validKey(key)) throw new Error("Enter a valid Brave Search API key.");
@@ -102,7 +138,7 @@ export function saveBraveDiscoverySettings(input: { key: unknown; market: string
 
 async function requestSearch(key: string, query: string, count: number): Promise<unknown[]> {
   const params = new URLSearchParams({ q: query, count: String(count), safesearch: "strict", text_decorations: "false" });
-  const response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+  const response = await onlineFetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
     headers: { "X-Subscription-Token": key, Accept: "application/json" },
     redirect: "error", signal: AbortSignal.timeout(15_000),
   });
@@ -137,6 +173,7 @@ export async function connectBraveSearch(lease: SalesLease, candidate: unknown, 
   try { prior = braveSearchSettings(); } catch {}
   const key = replacementKey(candidate, prior);
   const settings: SearchSettings = { key, market: prior?.market ?? defaultMarket, enabled: prior?.enabled ?? false };
+  requireChiefDispatch();
   let checked: SearchEvidence;
   try {
     await requestSearch(key, "Public search connection check", 1);
@@ -146,7 +183,11 @@ export async function connectBraveSearch(lease: SalesLease, candidate: unknown, 
   }
   assertSalesLease(lease);
   const keptPrior = checked.result !== "accepted" && !!prior && prior.key !== key;
-  if (!keptPrior) writeSettings({ ...settings, evidence: checked });
+  if (!keptPrior) {
+    writeSettings({ ...settings, evidence: checked });
+    connectionEvidence("brave", key).record(checked.result === "accepted" ? "verified"
+      : checked.result === "rejected" ? "rejected" : "unavailable");
+  }
   return { attempt: evidenceView(checked), keptPrior };
 }
 
@@ -154,9 +195,10 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   assertSalesLease(lease);
   const settings = braveSearchSettings();
   if (!settings?.enabled) throw new Error("Brave sales discovery is not enabled.");
+  requireChiefDispatch("research");
   let results: unknown[];
   try {
-    results = await requestSearch(settings.key, query, 8);
+    results = await observedSearch(settings.key, query, 8);
   } catch (error) {
     assertSalesLease(lease);
     writeSettings({ ...settings, evidence: evidence("sales discovery", error ?? new Error()) });
@@ -165,6 +207,18 @@ export async function searchBraveForSales(lease: SalesLease, query: string) {
   assertSalesLease(lease);
   writeSettings({ ...settings, evidence: evidence("sales discovery") });
   return results;
+}
+
+async function observedSearch(key: string, query: string, count: number) {
+  const observation = connectionEvidence("brave", key);
+  try {
+    const result = await requestSearch(key, query, count);
+    observation.record("verified");
+    return result;
+  } catch (error) {
+    observation.record(error instanceof SearchRejected && [401, 403, 422].includes(error.status) ? "rejected" : "unavailable");
+    throw error;
+  }
 }
 
 function discoveredSource(raw: unknown): DiscoveredSource[] {
@@ -183,10 +237,11 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   let settings: SearchSettings | undefined;
   let unavailable: string | undefined;
   try {
+    requireMandate("research");
     settings = braveSearchSettings();
     if (!settings) unavailable = "Brave Search is disconnected. Connect it in the workspace.";
-  } catch {
-    unavailable = "Brave Search connection is unavailable. Reconnect it in the workspace.";
+  } catch (error) {
+    unavailable = error instanceof MandateError ? error.message : "Brave Search connection is unavailable. Reconnect it in the workspace.";
   }
   const reservation = reserveResearch(scope, query, unavailable, subagentId);
   const searchId = Number(reservation.id);
@@ -200,7 +255,7 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   }
   let sources: DiscoveredSource[];
   try {
-    sources = (await requestSearch(settings.key, query, 5)).flatMap(discoveredSource);
+    sources = (await observedSearch(settings.key, query, 5)).flatMap(discoveredSource);
   } catch (error) {
     const detail = evidenceView(evidence("connection check", error ?? new Error())).detail;
     finishResearch(reservation.id, { status: "failed", detail });
