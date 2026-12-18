@@ -11,7 +11,10 @@ concurrency:
 jobs:
   build-and-test:
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    # Chromium's sandbox is required by the private browser runtime.
+    # Migrate before the 2027-04-17 runner retirement.
+    # https://github.com/actions/runner-images/issues/14254
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,7 +39,8 @@ jobs:
       - name: Run tests
         # Run 50231344424 stopped at 10 minutes with most files still pending.
         timeout-minutes: 60
-        run: pnpm test
+        # Bound concurrent browser processes on the hosted runner.
+        run: pnpm test --maxWorkers=2 --minWorkers=2
       - name: Verify standalone jobs, fleet dispatch, and fleet restore
         timeout-minutes: 5
         run: node scripts/verify-standalone.mjs --fleet --reports

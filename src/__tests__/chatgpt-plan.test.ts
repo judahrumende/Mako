@@ -158,6 +158,11 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await page.getByRole("button", { name: "Continue to invest" }).click();
     expect(await page.getByLabel("Starting funds (AUD)").inputValue()).toBe("20.00");
     await page.getByRole("button", { name: "Save and continue" }).click();
+    await page.getByRole("button", { name: "Edit mandate" }).click();
+    await page.getByRole("button", { name: "Research only", exact: true }).click();
+    await page.getByRole("button", { name: "Review terms" }).click();
+    await page.getByRole("button", { name: "Confirm mandate" }).click();
+    await page.getByText(/Effective revision 1/).waitFor();
     await page.getByRole("button", { name: "Continue with research only" }).click();
     await page.getByRole("button", { name: "Launch Archipelago" }).click();
     await page.waitForURL(`${origin}/chief?launch=1`);
@@ -204,6 +209,11 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     expect(await page.locator('#chief-work-mode option[value="files"]').isDisabled()).toBe(false);
     expect((await detail()).jobs.find((job: { id: string }) => job.id.startsWith("chief-chat-")).attempts)
       .toEqual([expect.objectContaining({ provider: "chatgpt", status: "actual", costNanos: null })]);
+    // The owner reconciles the fixture subscription charge before another
+    // paid request can use the fleet's verified USD headroom.
+    const firstChat = (await detail()).jobs.find((job: { id: string }) => job.id.startsWith("chief-chat-"));
+    await agentOperation("chief-of-staff", "reconcile", { attemptId: firstChat.attempts[0].id,
+      currency: "USD", costNanos: 7500, statementLine: "fixture-first-chat" });
     expect(primaryCalls).toBe(1);
     expect(calls).toBe(1);
     await page.goto(`${origin}/chief?new=1`);
@@ -319,6 +329,8 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     const chosen = (await detail()).jobs.find((job: { output: string; attempts: { requestedModel: string }[] }) => job.output === "The plan fixture checklist" &&
       job.attempts.some((attempt: { requestedModel: string }) => attempt.requestedModel === "gpt-6-luna"));
     expect(chosen.attempts).toEqual([expect.objectContaining({ provider: "chatgpt", requestedModel: "gpt-6-luna", reportedModel: "gpt-6-luna", costNanos: null })]);
+    await agentOperation("chief-of-staff", "reconcile", { attemptId: chosen.attempts[0].id,
+      currency: "USD", costNanos: 7500, statementLine: "fixture-selected-chat" });
     expect((await detail()).jobs.find((job: { id: string }) => job.id === renewed.id).attempts).toEqual(renewed.attempts);
     expect(primaryCalls).toBe(3);
     expect(planModels).toEqual(["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6-luna"]);
