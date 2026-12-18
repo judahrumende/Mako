@@ -9,6 +9,7 @@ import { withFinance } from "../manual-finance.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail, qualifySalesLead, recordSalesReply, salesLead } from "../sales.js";
 import { salesService } from "../dashboard/sales-service.js";
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
 
 let home: string;
@@ -32,7 +33,7 @@ async function buyer(name: string) {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
   qualifySalesLead(lead.id, email, "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
-  const draft = defaultSalesDraft(lead.id);
+  const draft = defaultSalesDraft(lead.id, "USD", new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   claimSalesMail(draft.id, "sales@example.net", true);
   finishSalesMail(draft.id, { id: `quote-${name}`, threadId: `thread-${name}` });
   const replyId = `reply-${name}`;
@@ -53,6 +54,7 @@ beforeEach(async () => {
     f.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
     f.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
   });
+  verifyFixtureTradingIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered" });
   inbox.clear();
   await start();
 });

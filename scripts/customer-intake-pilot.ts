@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 
 // Always use a new disposable home. No customer data or live delivery adapter.
 const home = mkdtempSync(join(tmpdir(), "archipelago-intake-pilot-"));
@@ -33,10 +33,21 @@ try {
     f.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
     f.saveBusinessIdentity({ name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered", approved: true });
   });
+  const identity = { name: "Fixture", abn: "51824753556", contact: "owner@example.net", gst: "not-registered" };
+  const checkedAt = Date.now();
+  const keys = { register: generateKeyPairSync("ed25519"), adviser: generateKeyPairSync("ed25519") };
+  for (const kind of ["register", "adviser"] as const) {
+    process.env[`ARCHIPELAGO_${kind.toUpperCase()}_PUBLIC_KEY`] = keys[kind].publicKey.export({ type: "spki", format: "pem" }).toString();
+    const payload = JSON.stringify({ ...identity, kind, checkedAt, reference: `fixture-${kind}-1`,
+      ...(kind === "register" ? { active: true, gstRegistered: false }
+        : { registerReference: "fixture-register-1", outcome: "reviewed" }) });
+    const signature = sign(null, Buffer.from(payload), keys[kind].privateKey).toString("base64");
+    withFinance(f => f.importTradingEvidence({ approved: true, expectedRevision: 1, evidence: { payload, signature } }));
+  }
   const email = "alpha@example.org";
   const { lead } = sales.addSalesLead({ organization: "Alpha fixture", sourceUrl: "https://alpha.example.org", evidence: "Fixture referral" });
   sales.qualifySalesLead(lead.id, email, "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
-  const draft = sales.defaultSalesDraft(lead.id);
+  const draft = sales.defaultSalesDraft(lead.id, "USD", new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   sales.claimSalesMail(draft.id, "sales@example.net", true);
   sales.finishSalesMail(draft.id, { id: "fixture-quote", threadId: "fixture-thread" });
   sales.recordSalesReply(lead.id, { id: "fixture-reply", from: email, receivedAt: Date.now(), text: `I accept quote ${draft.id}` },
