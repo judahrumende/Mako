@@ -25,7 +25,7 @@ try {
     return qualifySalesLead(lead.id, `${name}@example.org`, "Requested an audit", { requestedAt: Date.now() }, "sales@example.org").id;
   });
   recordDemandEvidence({ action: "link-demand-organization", leadId: b, organizationId: a, evidence: "Registry", approved: true });
-  const quote = defaultSalesDraft(b);
+  const quote = defaultSalesDraft(b, "USD", "2027-01-15");
   claimSalesMail(quote.id, "sales@example.org", true);
   finishSalesMail(quote.id, { id: "sent-quote", threadId: "fixture-thread" });
   const thread = { account: "sales@example.org", threadId: "fixture-thread", mode: "all" };
