@@ -20,8 +20,9 @@ PLAYWRIGHT_ENGINE=webkit node --import tsx scripts/verify-home-outcomes.mjs
 
 The four test files passed 69 tests. Chromium and WebKit passed the Home
 journey in Light and Dark, including 320 px layout, missing cost allocation,
-a reconciled loss, payout gaps, an unavailable finance read and recovery.
-The browser test simulates a failed local read. It does not establish actual
-network outage detection or live bank statement connectivity. Existing
+a reconciled loss, payout gaps, browser offline mode and recovery.
+The browser test takes the browser offline and restores access to the local
+server. It does not establish host network outage detection or live bank
+statement connectivity. Existing
 connectivity and dispatch recovery gates remain in force. No provider, bank,
 payment or customer effects were exercised.

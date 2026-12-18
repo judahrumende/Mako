@@ -35,12 +35,12 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await exact("Verified Owner payouts").waitFor();
   }
-  // Simulate a failed financial observation, then restore it without changing records.
+  // Take the browser offline, then restore it without changing local records.
   await page.clock.install();
-  await page.route("**/api/finance-position", route => route.abort());
+  await context.setOffline(true);
   await page.clock.fastForward(31000);
   await main.getByText(/Payout refresh unavailable/).waitFor();
-  await page.unroute("**/api/finance-position");
+  await context.setOffline(false);
   await page.clock.fastForward(31000);
   await main.getByText(/All-time evidence checked/).waitFor();
   assert.deepEqual(errors, []);
