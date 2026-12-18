@@ -278,3 +278,9 @@ confirmation and mandate, changed or stale destination, insufficient cash,
 per-transfer and daily limits, and duplicate identities. No live bank adapter,
 transfer or account access was used. Production transfer authorization and
 independent receipt evidence remain separate prerequisites.
+
+### #105 · Verified paid report delivery · 2026-12-18
+
+- **Local implementation.** `src/orders.ts` rechecks the current successful, non-owner-resolved Job output against the verified catalog revision when preparing, releasing or recording a report. The sales send check reads the current Job evidence through `src/order-operations.ts` immediately before dispatch. `src/customer-records.ts` exposes the separately recorded delivery receipt and revision alongside quote acceptance, preserving the receipt after a reversal.
+- **Verification.** Node 22 targeted orders and customer-records tests cover changed output, owner resolution, permission withdrawal, settlement reversal, receipt history and idempotent recovery after a lost connector response. The report payment gate, bank reconciliation, OnlinePay, manual finance and order reads suites also passed. Run `pnpm typecheck` and `pnpm exec vitest run --maxWorkers=1 --minWorkers=1 src/__tests__/{orders,customer-records,report-order-pay-gate,bank-reconciliation,onlinepay,manual-finance,order-reads}.test.ts` for the local checks.
+- **Limits.** Delivery acceptance still requires a separate explicit buyer confirmation through the existing growth action. Connector recovery depends on the connector's durable idempotency contract. No live mail, payment, bank access or customer data was used. Continue with the next unblocked issue.

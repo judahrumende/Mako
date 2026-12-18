@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
-import { JobStore, jobResolvedByOwner, type Job } from "./state/jobs.js";
+import { JobStore, jobEvidenceFields, jobResolvedByOwner, type Job } from "./state/jobs.js";
 import { readBankReconciliation, type BankStatementEntry, type BankStatements } from "./bank-reconciliation.js";
 import { audCents, readFinanceDatabase, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, openReportCommitments, readOrderStore, reportEvidence, requireApprovedCatalog, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
@@ -217,8 +217,20 @@ function readOrdersDb<T>(file: string, read: (db: Database.Database) => T) {
 
 export function verifiedSalesReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered") {
   const agent = "chief-of-staff";
+  const getJob = (jobId: string) => {
+    const file = stateFile(agentDirectory(agent));
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+    return readLocalDb(file, db => reportJobEvidence(db, jobId));
+  };
   return readOrdersDb(path.join(agentDirectory(agent), "bank-orders.db"),
-    db => readOrderStore(db, agent).verifiedReport(id, recipient, fingerprint, state));
+    db => readOrderStore(db, agent).verifiedReport(id, recipient, fingerprint, state, getJob));
+}
+
+function reportJobEvidence(db: Database.Database, jobId: string) {
+  return hasTable(db, "agent_jobs")
+    ? db.prepare<[string], Pick<Job, "state" | "output" | "error" | "failureKind" | "resolution">>(
+      `SELECT state,output,error,${jobEvidenceFields(db)} FROM agent_jobs WHERE id=?`).get(jobId)
+    : undefined;
 }
 
 function readLocalDb<T>(file: string, read: (db: Database.Database) => T) {
@@ -262,7 +274,7 @@ async function writeOrders<T>(agent: string, action: (context: OrderWriteContext
     const jobs = new JobStore(state.raw, false);
     const orders = createOrderStore(revenue, agent, {
       enqueue: (key, prompt, verifiedOutput) => jobs.enqueueOnce(key, prompt, verifiedOutput),
-      get: key => jobs.get(key),
+      get: key => reportJobEvidence(state.raw, key),
     });
     revenue.exec(`CREATE TABLE IF NOT EXISTS report_delivery_retries (
       order_id TEXT PRIMARY KEY REFERENCES bank_report_orders(id), checks INTEGER NOT NULL, next_check INTEGER NOT NULL
@@ -290,6 +302,7 @@ export function orderOperations(agent: string) {
       return readFinanceDatabase(db => readBankReconciliation(db, agent)) ?? [];
     },
     list: async () => await read(orders => orders.list()) ?? [],
+    deliveryEvidence: async (id: string, recipient: string) => await read(orders => orders.deliveryEvidence(id, recipient)) ?? null,
     deliveredCatalog: (input: CatalogExport) => read(orders => orders.deliveredCatalog(input)),
     async invoice(id: string) {
       const order = await read(orders => orders.get(id));
