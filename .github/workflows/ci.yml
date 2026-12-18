@@ -2,7 +2,7 @@ name: Archipelago CI
 on: [push, pull_request]
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,8 +20,8 @@ jobs:
           node dist/index.js --version | grep -F 'Archipelago v'
           node packages/cli/dist/index.js --help | grep -F 'Archipelago creator CLI v'
           node packages/cli/dist/index.js --version | grep -F 'Archipelago creator CLI v'
-      - name: Install Chromium for dashboard checks
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium and WebKit for browser checks
+        run: pnpm exec playwright install --with-deps chromium webkit
       - name: Run tests
         timeout-minutes: 10
         run: pnpm test
