@@ -1,5 +1,6 @@
+import { autopilotLaunchStatus } from "./autopilot-launch.js";
 import { beginChatGptSignIn, chatGptStatus, completeChatGptSignIn, refreshChatGptModels } from "../inference/chatgpt-session.js";
-import { openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
+import { checkSavedOpenAiKey, openAiStatus, saveOpenAiKey } from "../inference/openai-session.js";
 import { withFleetLock, withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { completeMailSignIn } from "../sales-mail.js";
@@ -30,9 +31,22 @@ export async function connectionRoutes({ request, response, pathname, searchPara
       return send(response, 400, "Gmail sign-in could not be completed. Return to your workspace and try again.");
     }
   }
+  if (pathname === "/api/autopilot-setup" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    return sendJson(response, 200, autopilotLaunchStatus());
+  }
   if (pathname === "/api/openai" && request.method === "GET") {
     if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
     return sendJson(response, 200, openAiStatus());
+  }
+  if (pathname === "/api/openai/check" && request.method === "POST") {
+    if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });
+    if (process.env.ARCHIPELAGO_FIXTURE_URL) return sendJson(response, 409, { error: "OpenAI API connections are disabled in fixture mode." });
+    try {
+      return sendJson(response, 200, await checkSavedOpenAiKey());
+    } catch {
+      return sendJson(response, 400, { error: "Could not verify saved GPT-6 Luna access. Review the API connection." });
+    }
   }
   if (pathname === "/api/openai" && request.method === "POST") {
     if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });

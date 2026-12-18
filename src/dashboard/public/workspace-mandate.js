@@ -7,7 +7,7 @@ function display(field, value) {
   return field.unit === "cents" ? (value / 100).toFixed(2) : String(value);
 }
 
-export function mandatePanel({ draft, onDraft } = {}) {
+export function mandatePanel({ draft, onDraft, onState, presets = false } = {}) {
   const panel = stack(meta("Checking the fleet mandate…"));
   panel.tabIndex = -1;
   let saved;
@@ -33,6 +33,7 @@ export function mandatePanel({ draft, onDraft } = {}) {
 
   function overview(focus = true) {
     const { current, previous } = saved;
+    onState?.({ current, editing: false });
     panel.replaceChildren(
       current ? label(`Effective revision ${current.revision} · Policy ${current.policyVersion} · ${localTime(current.confirmedAt)}`)
         : label("No mandate confirmed"),
@@ -53,6 +54,7 @@ export function mandatePanel({ draft, onDraft } = {}) {
   }
 
   function edit(choices, focus = true) {
+    onState?.({ current: saved.current, editing: true });
     const terms = {};
     function choose(key, value) {
       terms[key] = value;
@@ -70,7 +72,17 @@ export function mandatePanel({ draft, onDraft } = {}) {
       select.onchange = () => choose(key, item.options[select.selectedIndex]);
       return wrapper;
     });
-    panel.replaceChildren(label("Choose fleet activities, tools and limits"), ...inputs,
+    const choicesPanel = presets ? el("div", "ws-stack-small",
+      meta("Choose a starting policy, then review every permission and limit."),
+      ...[["Research only", false], ["Supplier audits", true]].map(([name, audits]) =>
+        action(name, () => {
+          const next = Object.fromEntries(Object.entries(saved.fields).map(([key, item]) => [key, item.options[0]]));
+          Object.assign(next, { research: true, openAi: true, monthlyUsdCents: 1000,
+            supplierAudits: audits, customerReplies: audits });
+          updateDraft({ expectedRevision: saved.current?.revision ?? 0, policyVersion: saved.policyVersion, terms: next });
+          edit(next);
+        }))) : null;
+    panel.replaceChildren(label("Choose fleet activities, tools and limits"), choicesPanel, ...inputs,
       el("div", "ws-actions", action("Review terms", () => review(terms)), action("Cancel", cancel)));
     if (focus) panel.focus();
   }
@@ -99,6 +111,7 @@ export function mandatePanel({ draft, onDraft } = {}) {
   }
 
   function failure(error) {
+    onState?.({ current: null, editing: true });
     const issue = el("p", "", error.status === 409 ? error.message : "Could not verify the mandate. Reload to check the saved revision.");
     issue.role = "alert";
     const retry = action("Reload mandate", () => {

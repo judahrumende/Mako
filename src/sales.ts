@@ -11,6 +11,7 @@ import { MandateError, requireChiefDispatch, requireSalesContact } from "./opera
 import { businessSalesStatus, searchBusiness, type BusinessInbound } from "./integrations/business-sales.js";
 import type { SalesLease } from "./dispatch-lock.js";
 import { commercialMailAddressKey, hasRemovedContactAddresses, removedAddress, removedEvidence, removedMessage, threadHash, webEnquiryId } from "./sales-retention.js";
+import { organizationOrders } from "./sales-repeat-business.js";
 import type { GrowthAcceptance } from "./growth-accounting.js";
 import { demandChannels, demandReads, demandStore, type AuditVersion, type DemandChannel } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
@@ -18,7 +19,7 @@ import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { verifyReportMail, requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwner, withdrawn } from "./sales-permission.js";
-import { agreementHistory, bindReplyQuote, offeredAgreement, orderDueDate, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, orderCancellation, orderDueDate, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   incomingReview,
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
@@ -165,7 +166,7 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
       throw new Error("Confirm the recipient's permission before drafting a message.");
     }
     if (!repeatOffer && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
-    if (repeatOffer?.period && db.prepare("SELECT 1 FROM sales_orders WHERE leadId=? AND period=?").get(id, repeatOffer.period)) {
+    if (repeatOffer?.period && organizationOrders(db, id).some(order => order.period === repeatOffer.period)) {
       throw new Error("This monitoring month already has an accepted offer.");
     }
     const { latest, reply, blocker } = salesDraftContext(db, id);
@@ -284,6 +285,7 @@ function requireMailAgreement(db: Database.Database, message: Message) {
   if (message.kind === "quote" && message.orderId) {
     const order = orderHistory(db, message.leadId).find(row => row.orderId === message.orderId);
     if (!order) throw new Error("Review the original order.");
+    if (orderCancellation(db, order.orderId)) throw new Error("This order was cancelled.");
     const history = agreementHistory(db, order);
     if (history.activeTerms || pendingRenewal(db, order, history.renewals.at(-1)).quote?.id !== message.id) {
       throw new Error("Prepare updated terms before sending.");

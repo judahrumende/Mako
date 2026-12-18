@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { captureQualitySource, qualityInstruction, storedQualitySource, verifyQuality } from "./delegation-quality.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
@@ -130,21 +131,7 @@ function deliverIntent(db: Database.Database, id: string) {
   if (progress.kind === "blocked" && progress.needsMirror) mirrorBlockedRevision(db, progress.row);
 }
 
-export type QualityCheck = { id: string; actual: string; expected: string };
-type ReviewTerms = { role: string; workload: string; allowanceMs: number; qualityChecks?: QualityCheck[] };
-
-export function validateQualityChecks(value: unknown): QualityCheck[] {
-  if (!Array.isArray(value) || !value.length || value.length > 50) throw new Error("Provide 1 to 50 quality checks.");
-  const ids = new Set<string>();
-  return value.map(item => {
-    if (!item || typeof item !== "object" || Object.keys(item).length !== 3 ||
-        typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(item.id) || ids.has(item.id) ||
-        typeof item.actual !== "string" || item.actual.length > 256 ||
-        typeof item.expected !== "string" || item.expected.length > 256) throw new Error("Invalid quality check.");
-    ids.add(item.id);
-    return { id: item.id, actual: item.actual, expected: item.expected };
-  });
-}
+type ReviewTerms = { role: string; workload: string; allowanceMs: number; qualitySource?: string };
 
 type ChiefIntent =
   | { kind: "assignment"; workerId: string; task: string; review?: ReviewTerms }
@@ -197,10 +184,10 @@ function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: 
       const { role, workload, allowanceMs } = intent.review;
       db.prepare("INSERT INTO delegation_observations(delegationId,role,workload,allowanceMs) VALUES (?,?,?,?)")
         .run(id, role, workload, allowanceMs);
-      if (intent.review.qualityChecks) {
-        const checks = validateQualityChecks(intent.review.qualityChecks);
+      if (intent.review.qualitySource) {
+        const source = captureQualitySource(db, scope, intent.review.qualitySource, intent.review);
         db.prepare("INSERT INTO delegation_quality_checks(delegationId,checks) VALUES (?,?)")
-          .run(id, JSON.stringify(checks));
+          .run(id, JSON.stringify(source));
       }
     }
     if (error) recordChiefActivity(db, scope.jobId, "error");
@@ -219,8 +206,9 @@ export function delegateWork(db: Database.Database, scope: FileWorkScope, worker
   if (delegationContext(db, scope).kind !== "assignment" || new JobStore(db, false).get(scope.jobId)?.state !== "running") {
     throw new Error("Only the active Chief of Staff conversation may delegate work.");
   }
-  const checks = review?.qualityChecks && validateQualityChecks(review.qualityChecks);
-  const instruction = checks ? `${task}\nQuality checks: ${JSON.stringify(checks)}. Return JSON {"corrections":[{"id":"check-id","value":"corrected value"}]} for mismatches only.` : task;
+  if (review && "qualityChecks" in review) throw new Error("Caller-asserted quality checks are not supported.");
+  const source = review?.qualitySource ? captureQualitySource(db, scope, review.qualitySource, review) : null;
+  const instruction = source ? `${task}\nSource rows: ${qualityInstruction(source)}` : task;
   if (instruction.length > 4000) throw new Error("Quality assignment exceeds the task limit.");
   return submitChiefIntent(db, scope, { kind: "assignment", workerId, task: instruction, review }, beforeEffect);
 }
@@ -236,11 +224,11 @@ export function reviseDelegatedWork(db: Database.Database, scope: FileWorkScope,
 type Observation = { state: DelegationState; error: string | null; output: string | null; fresh?: boolean;
   resolution?: Job["resolution"]; failureKind?: Job["failureKind"]; workerEventAt?: number | null; workerAttempts?: number };
 
-function observe(progress: DelegationProgress): Observation {
+function observe(db: Database.Database, progress: DelegationProgress): Observation {
   const { row } = progress;
   if (progress.kind !== "linked") return row;
-  return readDelegationAgent(row.workerId, db => {
-    const jobs = new JobStore(db, false);
+  return readDelegationAgent(row.workerId, workerDb => {
+    const jobs = new JobStore(workerDb, false);
     const job = jobs.get(row.workerJobId);
     if (!job) throw new Error("Worker job unavailable.");
     if (job.state === "queued") {
@@ -250,6 +238,11 @@ function observe(progress: DelegationProgress): Observation {
     }
     const event = { failureKind: job.failureKind, workerEventAt: job.lastEventAt, workerAttempts: job.attempts };
     if (job.state === "needs_review") return { ...event, state: "waiting", error: job.error ?? "Worker needs owner review.", output: null };
+    const source = storedQualitySource(db, row.parentId ?? row.id);
+    if (source && job.state === "succeeded" && !jobResolvedByOwner(job) && !verifyQuality(source, job.output).valid) {
+      return { ...event, state: "failed", error: "Source verification rejected the proposed corrections.",
+        output: job.output, fresh: true, resolution: job.resolution };
+    }
     return { ...event, state: job.state, error: job.error, output: job.output, fresh: executionStatus(job) === "fresh",
       resolution: job.resolution };
   });
@@ -278,7 +271,7 @@ export function delegationsForJob(db: Database.Database, originJobId: string, ma
       const reviewId = conversationJobId(managerId, row.resultMessageId);
       const reviewJobId = jobs.get(reviewId) ? reviewId : null;
       try {
-        const current = observe(delegationProgress(db, row));
+        const current = observe(db, delegationProgress(db, row));
         const ownerResolved = (current.state === "succeeded" || current.state === "failed") &&
           jobResolvedByOwner({ state: current.state, error: current.error, resolution: current.resolution, failureKind: current.failureKind });
         return { ...row, ...current, reviewJobId, ownerResolved, state: current.state === "running" && !current.fresh ? "unconfirmed" : current.state,
@@ -349,7 +342,7 @@ function reconcileRecorded(db: Database.Database, id: string, managerId: string)
       case "linked":
         db.transaction(() => {
           const linked = current();
-          if (linked.kind === "linked") recordObservation(db, linked.row, observe(linked));
+          if (linked.kind === "linked") recordObservation(db, linked.row, observe(db, linked));
         }).immediate();
         progress = current();
         if (progress.kind !== "outcome") return;
@@ -381,7 +374,7 @@ function reconcileTransferred(db: Database.Database, teams: Database.Database, i
     const progress = delegationProgress(db, row);
     if (progress.kind === "linked") {
       // Keep the original Job's status without delivering new material to the former Chief.
-      const observation = observe(progress);
+      const observation = observe(db, progress);
       recordObservation(db, row, { ...observation, output: null, error: null });
     } else if (progress.kind === "intent") {
       const link = workerLink(row);

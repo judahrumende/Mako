@@ -148,8 +148,14 @@ export function revisionBlock(db: Database.Database, row: Delegation, parent: De
     FROM ${conversationTurnRelation(db, conversationJobPrefix(row.workerId))} m JOIN work_sessions s ON s.conversationId=m.conversationId
     WHERE s.workIdentity=? AND m.delegationId IS NOT NULL AND m.dispatchError IS NULL ORDER BY m.messageRow DESC LIMIT 1
   `).get(row.workIdentity);
-  if (!parent || latest?.delegationId !== row.parentId || latest.state !== parent.state ||
-      latest.output !== parent.output || latest.error !== parent.error || !["succeeded", "failed"].includes(latest.state ?? "")) {
+  // A source-verification rejection changes the Chief's assessment of an
+  // otherwise completed Worker turn. The original output must still match.
+  const rejectedBySource = parent?.state === "failed" &&
+    parent.error === "Source verification rejected the proposed corrections." &&
+    latest?.state === "succeeded" && latest.error === null;
+  if (!parent || latest?.delegationId !== row.parentId || (!rejectedBySource && latest.state !== parent.state) ||
+      latest.output !== parent.output || (!rejectedBySource && latest.error !== parent.error) ||
+      !["succeeded", "failed"].includes(latest.state ?? "")) {
     return "This outcome is no longer the latest completed Worker turn. Review the current Worker conversation.";
   }
 }

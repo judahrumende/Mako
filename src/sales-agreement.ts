@@ -139,11 +139,18 @@ export function agreementHistory(db: Database.Database, order: SalesAcceptance) 
 }
 
 export function requireCurrentAgreement(db: Database.Database, order: SalesAcceptance) {
+  if (orderCancellation(db, order.orderId)) throw new AgreementReview("This order was cancelled. Review any payment or refund separately.");
   const { activeTerms } = agreementHistory(db, order);
   if (!activeTerms) {
     throw new AgreementReview("Review the original terms and obtain renewed agreement before proceeding.");
   }
   return activeTerms;
+}
+
+export function orderCancellation(db: Database.Database, orderId: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sales_order_cancellations'").get()) return;
+  return db.prepare<[string], { requestId: string; evidence: string; cancelledAt: number }>(
+    "SELECT requestId,evidence,cancelledAt FROM sales_order_cancellations WHERE orderId=?").get(orderId);
 }
 
 export function pendingRenewal(db: Database.Database, order: SalesAcceptance, last?: Renewal, replyId?: string) {
@@ -168,6 +175,7 @@ export function pendingRenewal(db: Database.Database, order: SalesAcceptance, la
 
 export function renewAgreement(leadId: string, orderId: string, replyId?: string) {
   return withSales(db => db.transaction(() => {
+    if (orderCancellation(db, orderId)) throw new Error("This order was cancelled.");
     const lead = requireLead(db, leadId);
     const order = orderHistory(db, leadId).find(row => row.orderId === orderId);
     if (!order?.currency || !order.version || !lead.email || !lead.consentAt || !["qualified", "invoiced"].includes(lead.stage) ||

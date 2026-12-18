@@ -21,6 +21,36 @@ mail reconnection remain incomplete. Agent inbox history, legacy provider keys
 and OnlinePay data block export until a verified migration is available. No
 live host, provider, payment or customer action was used.
 
+### [#134](https://github.com/judahrumende/Mako/issues/134) · Guided Autopilot launch
+
+2026-12-18 · The existing four-stage setup now offers starting fund and
+operating policy selections, reviews the exact confirmed mandate, and displays
+the cumulative payout priority and maximum starting-fund exposure. Launch
+requires current AI access evidence, an effective mandate with research and
+OpenAI authority, a nonzero fleet USD ceiling, saved funds and the reviewed
+mandate revision. Zero starting funds remain valid. Saved connections can be
+checked explicitly without exposing their keys. Bank details can be reviewed
+and reconfirmed without retyping. Bank settlement remains manual and a bank
+route needs no merchant account. Missing identity and adviser evidence are
+shown as outstanding work.
+
+Changed `src/dashboard/autopilot-launch.ts`, the agent and connection routes,
+OpenAI session handling, owner setup and mandate controls, and the dashboard
+and owner setup tests. The focused API test covers absent, changed and stale
+authority or evidence, and verifies one Chief and one initial review.
+The owner journey covers selection, zero, draft secrecy, explicit confirmation,
+manual bank review and lost-response recovery. The commercial readiness suite
+covers bank-only manual settlement and blocked unattended operation.
+No live provider, payment or customer action was performed. The initial review
+still requires actual provider access at dispatch. Live commercial readiness
+remains unverified.
+
+Verification uses Node 22, `pnpm typecheck`, `pnpm build:workspace`,
+`pnpm exec vitest run src/__tests__/dashboard-server.test.ts src/__tests__/owner-setup.test.ts src/__tests__/commercial-readiness.test.ts`,
+and `PLAYWRIGHT_ENGINE=webkit` for the owner journey. The disposable Cloud
+matrix passed 520 cases each in Chromium and WebKit with no layout errors
+or recorded console errors. The tour reference was inspected locally.
+
 ### [#115](https://github.com/judahrumende/Mako/issues/115) · Commercial strategy review
 
 2026-12-18 · The existing growth service now records local weekly and monthly
@@ -288,6 +318,25 @@ Unknown contribution, comparable cost targets and fault attribution remain
 unknown where source evidence is unavailable. No retirement, payment or
 external operation is authorized by an assessment.
 
+2026-12-18 · Independent review corrections. QA source rows now have to match
+the originating Owner's `quality-source` block and a recorded write in the
+active Chief job. The service computes totals independently, rejects invalid
+corrections before recording a successful result, and permits a bounded
+revision of the rejected turn. Historical caller-asserted checks cannot score.
+Verified operational deliverables can establish contribution. An optional
+Owner-supplied `cost-target` block must match the role and workload; cost
+efficiency uses complete, reported OpenRouter usage for the exact Worker job.
+Other costs and fault attribution remain unknown without evidence. A numeric
+correction establishes prevention in the checked result only.
+
+Node 22 offline frozen install, `pnpm typecheck`, and six focused suites
+(worker-quality, worker-performance, team-ownership, automatic-delegation,
+delegation-follow-ups and chief-supervision) passed, with 87 tests. Fixtures
+cover source mismatch, rejected corrections, verified QA and operations,
+reported cost against a target, and linked remediation. No live effects or
+financial authority were exercised. Commercial contribution and provider
+fault attribution still need independent linked evidence.
+
 ### #79 · 2026-12-18
 
 - **Local status.** Calendar and evidence logic implemented against the integrated operating expense ledger. The Chief launch time anchors calendar months, with the earliest capital record used for installations without a Chief. Deadlines are inclusive and month ends clamp to the last UTC day. Cumulative verified credits count once, and returned credits reduce the total.
@@ -414,3 +463,29 @@ evidence are local fixtures. Live settlement, delivery, independent demand
 and real profitability remain unverified. The report Job uses the deterministic
 catalog artifact and has no provider attempts. No live operation was performed.
 Next, persist commercial objectives under #110.
+
+### #116 · Repeat business and permitted follow-up · 2026-12-18
+
+Sales now shows first and repeat buyers, due permitted follow-ups, renewed,
+lapsed, cancelled and refunded or reversed organisations. Accepted current
+and future monitoring periods are shown separately from active confirmed
+receipts. Buyer-reported satisfaction and savings are recorded with outcome
+evidence and never counted as cash. Cancellation holds further report work
+and renewal; any return of funds follows the separate refund process.
+
+A repeat quote requires a fresh buyer request and exact acceptance, fresh
+approved exports, a distinct period and its own settlement. Linked contacts
+share period and file-duplication checks. Follow-up permission expires and
+withdrawal suppresses reminders. The existing reviewed email flow retains
+its approval and permission checks. No automatic debit or live message is
+authorised by these changes.
+
+Node 22 disposable service fixtures cover cancellation, refund/reversal,
+opt-out, satisfaction and reported savings, linked contacts, missing and
+reused files, duplicate periods, early quotes and a lapsed buyer returning.
+The report payment invariant, customer records, orders, bank reconciliation,
+order reads, OnlinePay and manual finance suites passed. Sales dashboard
+browser checks passed in Chromium and WebKit in both themes, including a
+320 px layout check. Workspace build and typecheck passed. No live payment,
+provider or customer communication was exercised. Live demand, buyer
+satisfaction and recurring receipts remain unverified.

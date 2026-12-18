@@ -30,6 +30,33 @@ export function openAiKey(): string | undefined {
   return connection()?.key;
 }
 
+export async function checkSavedOpenAiKey() {
+  const key = openAiKey();
+  if (!key) throw new Error("No saved OpenAI key.");
+  const evidence = connectionEvidence("openai", key);
+  let outcome: "verified" | "rejected" | "unavailable" = "unavailable";
+  try {
+    const response = await onlineFetch(`https://api.openai.com/v1/models/${OPENAI_MODEL}`, {
+      headers: { Authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      if (accessRejected(response.status)) outcome = "rejected";
+      await response.body?.cancel();
+      throw new Error("OpenAI could not verify access to GPT-6 Luna.");
+    }
+    if ((await response.json()).id !== OPENAI_MODEL) throw new Error("OpenAI did not confirm GPT-6 Luna.");
+    outcome = "verified";
+  } finally {
+    const recorded = await withProviderAccount(fleetDirectory(), "write", async () => {
+      if (openAiKey() !== key) return false;
+      evidence.record(outcome);
+      return true;
+    });
+    if (!recorded) throw new Error("The saved connection changed or is busy. Check it again.");
+  }
+  return openAiStatus();
+}
+
 export async function saveOpenAiKey(candidate: string) {
   const key = candidate.trim();
   if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Enter a valid OpenAI API key.");

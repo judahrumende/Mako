@@ -795,7 +795,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       const row = el("div", "sales-message ws-stack-small",
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${accepted.issuedAt === null ? "Invoice pending" : orderStage(report)}`));
-      agreementControls(row, lead, accepted);
+      if (accepted.cancellation) {
+        row.append(el("p", "ws-meta", `Cancelled · ${accepted.cancellation.evidence}`));
+      } else {
+        agreementControls(row, lead, accepted);
+        if (accepted.issuedAt !== null) row.append(disclosure("Record cancellation",
+          form("Save cancellation", [
+            field("Buyer cancellation evidence", "evidence", { multiline: true, max: 1200 }),
+            field("I confirm the buyer requested cancellation. Any refund requires separate review.", "approved", { type: "checkbox" }),
+          ], values => post({ action: "cancel-order", id: lead.id, orderId: accepted.orderId,
+            evidence: values.get("evidence"), approved: values.has("approved"), requestId: crypto.randomUUID() }))));
+      }
       for (const correction of accepted.correctionHistory ?? []) {
         row.append(el("p", "ws-meta",
           `Correction ${correction.revision} · deadline ${correction.deadline ?? "not recorded"} · predecessor ${correction.predecessorRevision ?? "original or legacy unknown"}`),
@@ -804,6 +814,8 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
+          outcome.satisfaction ? el("p", "ws-meta", `Buyer satisfaction · ${outcome.satisfaction}`) : null,
+          outcome.reportedSavingsCents != null ? el("p", "ws-meta", `Buyer-reported savings · ${aud(outcome.reportedSavingsCents)}`) : null,
           outcome.correctionDeadline ? el("p", "ws-meta", `Agreed correction deadline ${outcome.correctionDeadline}`) : null,
           outcome.correctionRevision ? el("p", "ws-meta", `Correction version ${outcome.correctionRevision}`) : null,
           outcome.agreementEvidence ? el("p", "ws-meta", `Agreement evidence · ${outcome.agreementEvidence}`) : null,
@@ -852,12 +864,18 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         const kind = el("select");
         kind.name = "kind";
         kind.append(new Option("Feedback", "feedback"), new Option("Correction requested", "correction"), new Option("Correction resolved", "resolved"));
+        const satisfaction = el("select");
+        satisfaction.name = "satisfaction";
+        satisfaction.append(new Option("Not reported", ""), new Option("Satisfied", "satisfied"),
+          new Option("Neutral", "neutral"), new Option("Dissatisfied", "dissatisfied"));
         const latestCorrectionMessage = lead.messages.filter(message => message.orderId === accepted.orderId &&
           message.kind === "correction" && message.state === "sent").at(-1);
         row.append(disclosure("Record customer outcome",
           form("Save outcome", [
             el("label", "ws-stack-small", "Outcome", kind),
             field("Buyer feedback or correction evidence", "evidence", { multiline: true, max: 1200 }),
+            el("label", "ws-stack-small", "Buyer-reported satisfaction", satisfaction),
+            field("Buyer-reported savings in AUD (optional)", "reportedSavingsAud", { required: false }),
             field("Agreed correction deadline", "correctionDeadline", { type: "date", required: false }),
             field("Buyer evidence agreeing to deadline and original scope", "agreementEvidence", { max: 1200, required: false }),
             field("Exact correction version accepted", "correctionRevision", { value: latestCorrectionMessage?.correctionVersion ?? "", required: false }),
@@ -897,8 +915,7 @@ async function load() {
   const qualified = state.summary.qualified;
   const invoices = state.orders.length;
   const orderMap = new Map(state.orders.map(order => [order.id, order]));
-  const paid = state.orders.reduce((sum, order) =>
-    sum + (["paid", "queued", "delivering", "delivered"].includes(order.state) ? order.amountCents : 0), 0);
+  const retention = state.retention;
   const drafts = state.summary.drafts;
   const next = leads.flatMap(lead => {
     const attention = leadAttention(lead, orderMap.get(lead.orderId));
@@ -943,7 +960,17 @@ async function load() {
       metric(String(qualified), "Qualified contacts"),
       metric(String(drafts), "Prospects with drafts"),
       metric(String(invoices), "Invoices issued")),
-    meta(`${aud(paid)} in confirmed bank receipts from this pipeline. Only confirmed deposits count as revenue.`)));
+    el("h3", "", "Repeat business"),
+    el("div", "sales-counts",
+      metric(String(retention?.firstBuyers ?? "Unavailable"), "First buyers"),
+      metric(String(retention?.repeatBuyers ?? "Unavailable"), "Repeat buyers"),
+      metric(String(retention?.due ?? "Unavailable"), "Due for permitted follow-up"),
+      metric(String(retention?.renewed ?? "Unavailable"), "Renewed"),
+      metric(String(retention?.lapsed ?? "Unavailable"), "Lapsed"),
+      metric(String(retention?.cancelled ?? "Unavailable"), "Cancelled"),
+      metric(String(retention?.refunded ?? "Unavailable"), "Refunded or reversed")),
+    meta(retention?.collectedCents == null ? "Collected receipts unavailable." : `${aud(retention.collectedCents)} in active confirmed receipts.`),
+    meta(`${aud(retention?.contractedRecurringCents ?? 0)} in accepted current or future monitoring periods. Each period requires fresh acceptance, files and settlement.`)));
   const offerOpen = $("sales-offer")?.open;
   const offerPanel = disclosure(el("span", "", "Supplier price-change audit"),
     el("p", "", offer.scope),

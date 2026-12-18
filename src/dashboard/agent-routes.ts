@@ -1,3 +1,4 @@
+import { autopilotLaunchStatus } from "./autopilot-launch.js";
 import { pipeline } from "node:stream/promises";
 import { assessChiefSupervision } from "../chief-supervision.js";
 import { assessWorkerPerformance, recordWorkerRemediation } from "../worker-performance.js";
@@ -269,6 +270,15 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
       }
       if (payload.launchAutopilot && !withFinance(finance => finance.budget()).configured) {
         return sendJson(response, 409, { error: "Save your starting funds and operating limits before launching Autopilot.", issue: "budget", rejection: true });
+      }
+      if (payload.launchAutopilot) {
+        const readiness = autopilotLaunchStatus();
+        if (readiness.mandateIssue || readiness.mandateRevision !== payload.mandateRevision) {
+          return sendJson(response, 409, { error: readiness.mandateIssue ?? "The mandate changed. Review the current revision before launch.", issue: "mandate", rejection: true });
+        }
+        if (readiness.chat.state !== "verified" || readiness.api.state !== "verified") {
+          return sendJson(response, 409, { error: "Check both AI connections again before launch.", issue: "connections", rejection: true });
+        }
       }
       const agent = await createLocalAgent(payload);
       sendJson(response, 201, agent);
