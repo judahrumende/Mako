@@ -92,6 +92,12 @@ export function financeHistory(now: number, read = readFinanceDatabase) {
       if (row.reversedAt !== null) events.push({ ...source, id: `reversal:${row.reference}`, type: "reversal",
         at: row.reversedAt, amountCents: -row.amountCents, reason: row.reason ?? "Bank reversal" });
     }
+    for (const row of db.prepare<[], { statementId: string; reference: string; agent: string; amountCents: number; receivedAt: number; confirmedAt: number }>(
+      sql("SELECT f.*,r.agent FROM bank_refunds f JOIN bank_receipts r USING(reference)")).all()) {
+      events.push({ id: `refund:${row.statementId}`, type: "reversal", agentId: row.agent, reference: row.reference,
+        amountCents: -row.amountCents, at: row.confirmedAt, receivedAt: row.receivedAt,
+        href: `/finance?tab=invoices&agent=${encodeURIComponent(row.agent)}`, reason: "Verified bank refund" });
+    }
     const paymentEvidenceAvailable = cardEvents(db, events, sql) && schema.paymentEvidenceAvailable;
     for (const row of db.prepare<[], {
       id: string; agent: string; amount: number; at: number; reason: string; purchase: string | null; proposal: string | null;

@@ -313,7 +313,9 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const operatingExpenseCents = Math.max(review?.cashExpensesCents ?? 0, directCostCents - policy.spentCents - workerPaidCents);
     const expenseCents = operatingExpenseCents + workerPaidCents;
     const laborCents = review?.laborCents ?? 0;
-    const holdsCents = review?.holdsCents ?? 0;
+    const refundHoldsCents = db.prepare<[], number>(sql(`SELECT COALESCE(SUM(amountCents),0)
+      FROM refund_claims WHERE state IN ('claimed','uncertain','disputed')`)).pluck().get() ?? 0;
+    const holdsCents = (review?.holdsCents ?? 0) + refundHoldsCents;
     const otherCommitmentsCents = review?.otherCommitmentsCents ?? 0;
     const contributionCents = acceptedCents - gstCents - Math.max(directCostCents, expenseCents + policy.spentCents) - laborCents - cardFeesCents - seedPaid;
     const mandate = activeMandate();

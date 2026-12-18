@@ -104,6 +104,9 @@ export function cardSettlement(db: Database.Database) {
         WHERE reference=(SELECT reference FROM bank_card_routes WHERE merchantReference=?)`).run(Number(active), Number(active), Date.now(), merchantReference);
     },
     adjust(input: CardAdjustment) {
+      if (db.prepare("SELECT 1 FROM bank_refunds WHERE statementId=?").get(input.statementId)) {
+        throw new Error("This statement ID is already assigned to a bank refund.");
+      }
       const prior = db.prepare<[string], typeof input>("SELECT * FROM bank_card_adjustments WHERE statementId=?").get(input.statementId);
       if (prior) {
         if (JSON.stringify(Object.entries(prior).sort()) !== JSON.stringify(Object.entries(input).sort())) throw new Error("Bank adjustment already has different evidence.");

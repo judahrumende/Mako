@@ -17,6 +17,8 @@ export const activePaymentRelation = `
     WHERE substr(r.reference,1,5)<>'CARD-'
       AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
       AND NOT EXISTS(SELECT 1 FROM bank_card_routes c WHERE c.reference=r.reference)
+      AND NOT EXISTS(SELECT 1 FROM refund_claims f WHERE f.reference=r.reference AND f.state<>'released')
+      AND NOT EXISTS(SELECT 1 FROM refund_disputes d WHERE d.reference=r.reference AND d.resolution IS NULL)
     UNION ALL
     SELECT a.reference,c.agent,a.grossCents,r.receivedAt,a.feeCents,'card' AS rail
     FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
@@ -24,6 +26,8 @@ export const activePaymentRelation = `
     WHERE a.active=1 AND a.grossCents=c.amountCents AND a.verifiedAt>=@verifiedSince
       AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
       AND NOT EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference)
+      AND NOT EXISTS(SELECT 1 FROM refund_claims f WHERE f.reference=a.reference AND f.state<>'released')
+      AND NOT EXISTS(SELECT 1 FROM refund_disputes d WHERE d.reference=a.reference AND d.resolution IS NULL)
 `;
 
 export function activePaymentParameters(now: number) {
