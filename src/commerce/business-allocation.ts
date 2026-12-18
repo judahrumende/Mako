@@ -10,6 +10,7 @@ type Facts = {
   contributionCents: number;
   growthAvailableCents: number;
   unresolvedObligations: number;
+  recentPaidBuyers: number;
 };
 type Allocation = {
   offer: string; chiefId: string; workers: string; plan: string; allocatedAt: number;
@@ -25,7 +26,15 @@ function schema(db: Database.Database) {
   CREATE TABLE IF NOT EXISTS business_worker_dispositions (
     offer TEXT NOT NULL, workerId TEXT NOT NULL, decision TEXT NOT NULL, evidence TEXT NOT NULL,
     PRIMARY KEY(offer,workerId)
+  );
+  CREATE TABLE IF NOT EXISTS business_allocation_events (
+    id INTEGER PRIMARY KEY, offer TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
   )`);
+}
+
+function event(db: Database.Database, offer: string, action: string, detail: unknown) {
+  db.prepare("INSERT INTO business_allocation_events (offer,action,detail,at) VALUES (?,?,?,?)")
+    .run(offer, action, JSON.stringify(detail), Date.now());
 }
 
 function allocations(db: Database.Database): Allocation[] {
@@ -68,14 +77,21 @@ export function businessAllocationReview(db: Database.Database, facts: Facts) {
   }));
   const blockers: string[] = [];
   if (facts.strategy.constraint !== "capacity") blockers.push("Verified repeat demand and reconciled profitable work are required.");
+  if (facts.recentPaidBuyers < 2) blockers.push("Recent paid and accepted demand from independent buyers is required.");
   if (facts.growthAvailableCents <= 0) blockers.push("No confirmed growth funds are available.");
   if (records.some(row => row.closedAt === null)) blockers.push("An existing dedicated allocation is already active for this offer.");
   return {
     eligible: blockers.length === 0, blockers, offer: "supplier-audit",
     offerOwner: "fleet", evidence: facts.strategy.evidence,
-    availableCents: facts.growthAvailableCents, contributionCents: facts.contributionCents,
+    availableCents: facts.growthAvailableCents, contributionCents: facts.contributionCents, recentPaidBuyers: facts.recentPaidBuyers,
     alternatives: ["Reuse existing capacity", "Allocate a dedicated Chief and exclusive Team"],
     unresolvedObligations: facts.unresolvedObligations, records,
+    events: db.prepare("SELECT 1 FROM sqlite_master WHERE name='business_allocation_events'").get()
+      ? db.prepare<[], { offer: string; action: string; detail: string; at: number }>(
+        "SELECT offer,action,detail,at FROM business_allocation_events ORDER BY id DESC LIMIT 50").all()
+        .map(row => ({ ...row, detail: JSON.parse(row.detail) as unknown }))
+      : [],
+    spendingAuthority: "Allocation records a Team assignment. Each expense still requires its existing funding and approval checks.",
     closureRule: "Settle customer and financial obligations first. Review each Worker separately.",
   };
 }
@@ -111,6 +127,7 @@ export function changeBusinessAllocation(db: Database.Database, facts: Facts, in
     db.prepare("INSERT INTO business_team_allocations VALUES (?,?,?,?,?,NULL,NULL) ON CONFLICT(offer) DO UPDATE SET chiefId=excluded.chiefId, workers=excluded.workers, plan=excluded.plan, allocatedAt=excluded.allocatedAt, closedAt=NULL, closureReason=NULL")
       .run(offer, chiefId, JSON.stringify(workers), JSON.stringify(plan), Date.now());
     db.prepare("DELETE FROM business_worker_dispositions WHERE offer=?").run(offer);
+    event(db, offer, "allocated", { chiefId, workers, plan, evidence: facts.strategy.evidence });
     return;
   }
   if (!current) throw new Error("No active dedicated Business allocation.");
@@ -126,8 +143,10 @@ export function changeBusinessAllocation(db: Database.Database, facts: Facts, in
     if (decision === "retired" ? !retired : retired || (decision === "reassigned" ? manager === current.chiefId : manager !== current.chiefId)) {
       throw new Error("Complete the separate Worker responsibility or retirement decision first.");
     }
+    const evidence = reason(input.evidence);
     db.prepare("INSERT OR REPLACE INTO business_worker_dispositions VALUES (?,?,?,?)")
-      .run(offer, workerId, decision, reason(input.evidence));
+      .run(offer, workerId, decision, evidence);
+    event(db, offer, "worker-reviewed", { workerId, decision, evidence });
     return;
   }
   if (input.action === "close-business") {
@@ -144,8 +163,10 @@ export function changeBusinessAllocation(db: Database.Database, facts: Facts, in
         throw new Error("Review each Worker separately before closing the Business.");
       }
     }
+    const closureReason = reason(input.reason);
     db.prepare("UPDATE business_team_allocations SET closedAt=?,closureReason=? WHERE offer=?")
-      .run(Date.now(), reason(input.reason), offer);
+      .run(Date.now(), closureReason, offer);
+    event(db, offer, "closed", { chiefId: current.chiefId, closureReason });
     return;
   }
   throw new Error("Choose a valid Business allocation action.");

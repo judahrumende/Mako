@@ -277,6 +277,28 @@ node --import tsx scripts/verify-dashboard-audit.mjs
 
 ## Run log
 
+### [#125](https://github.com/judahrumende/Mako/issues/125) · Dedicated Business allocation and closure
+
+2026-12-18 · Locally implemented and verified with disposable fixtures.
+`src/commerce/business-allocation.ts` records the compared alternatives,
+incremental cost, demand and management evidence, closure criteria, and
+individual Worker decisions. `src/commerce/growth-service.ts` uses current
+reconciled strategy and paid demand, available growth funds and existing
+exclusive Team ownership. The supplier audit remains a fleet offer.
+Allocation queues a bounded Team capacity review and grants no spending or
+customer authority. Closure waits for financial and customer obligations and
+checks each Worker's current responsibility or separately completed retirement.
+Allocation and closure events remain in the finance history.
+
+Node 22 typecheck passed. The business allocation, commercial strategy and
+Worker retirement suites passed 10 tests. The allocation fixture also checks
+unfunded demand, excess cost, open financial holds, stale Worker decisions and
+reassignment. The service currently covers the supplier-audit offer and
+requires an existing promoted exclusive Team. Incremental cost and management
+evidence are recorded estimates and explanations. Actual spending remains
+subject to separate controls. No live customer, provider or payment action
+was performed.
+
 Business readiness diagnostics: local commits `8a7198a` and `41cff81`. Build, typecheck, Home, dashboard audit and Cloud checks passed in Chromium and WebKit. Standards review separated dashboard mode from observed supervisor activity. Spec review added real mode selection with a fixture key and an unreadable Chief without Workers. Full suite: 832 passed, 14 failed. [Thirteen cases](https://github.com/judahrumende/Mako/issues/142) also failed in the pre-change workspace. The remaining retirement case passed in isolation. No live proof.
 
 ### 00 · 2026-12-13

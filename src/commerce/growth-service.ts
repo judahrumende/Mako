@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory, stateFile } from "../local-config.js";
-import { activeMandate, requireChiefDispatch } from "../operating-mandate.js";
+import { activeMandate, requireChiefDispatch, requireDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting, type GrowthCostAllocation } from "../growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
@@ -18,6 +18,7 @@ import { JobStore, type Job } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
 import { commercialStrategy, strategyPeriods } from "./strategy-review.js";
 import { businessAllocationReview, changeBusinessAllocation } from "./business-allocation.js";
+import { workerResponsibility, isChief } from "../team-ownership.js";
 
 const chief = "chief-of-staff";
 const deliveryAction = "Check delivery for ";
@@ -364,10 +365,15 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
   }, now);
   const allocationFacts = {
     strategy, contributionCents: capital.contributionCents, growthAvailableCents: capital.growthAvailableCents,
+    recentPaidBuyers: new Set(capital.sales.filter(sale => sale.kind !== "product" &&
+      sale.acceptedAt >= now - 45 * 86_400_000 && sale.acceptedAt <= now).map(sale => sale.customerId)).size,
     unresolvedObligations: orders.filter(order => order.paid && !order.accepted).length +
       pilots.filter(pilot => pilot.activePaid && (!pilot.accepted ||
         pilot.kind === "monitoring" && pilot.period === today.slice(0, 7))).length +
-      corrections.length + refundReviews + Number(!reconciled || capital.payoutBlocked || capital.reserveShortfallCents > 0),
+      corrections.length + refundReviews +
+      capital.workers.filter(worker => worker.closedAt === null).length +
+      Number(!reconciled || capital.payoutBlocked || capital.reserveShortfallCents > 0 ||
+        (capital.review?.holdsCents ?? 0) > 0 || (capital.review?.otherCommitmentsCents ?? 0) > 0),
   };
   return { ...policy, configured: budget.configured, reserveCents: budget.reserveCents,
     strategy,
@@ -390,9 +396,9 @@ export function growthSnapshot() {
 
 export function growthStatusForAgent() {
   const { stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
-    growthAvailableCents, reconciled, methods, nextAction, orders, strategy } = growthSnapshot();
+    growthAvailableCents, reconciled, methods, nextAction, orders, strategy, businessAllocation } = growthSnapshot();
   return JSON.stringify({ stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
-    growthAvailableCents, reconciled, methods, nextAction, strategy,
+    growthAvailableCents, reconciled, methods, nextAction, strategy, businessAllocation,
     fundedReferences: orders.filter(order => order.paid && !order.deliveryReceipt).map(order => order.invoiceId).slice(0, 10) });
 }
 
@@ -534,6 +540,7 @@ function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"])
 export function recordGrowthReview(snapshot = growthSnapshot()) {
   const reviewed = reviewCommitment(snapshot.followUps);
   if (snapshot.configured) recordStrategyReviews(snapshot);
+  if (snapshot.businessAllocation.records.length) recordBusinessTeamReview(snapshot);
   if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return reviewed;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({
@@ -543,6 +550,27 @@ export function recordGrowthReview(snapshot = growthSnapshot()) {
   })).digest("hex");
   queueSalesReview(`growth-${key}`, growthReviewPrompt, output);
   return reviewed;
+}
+
+function recordBusinessTeamReview(snapshot: ReturnType<typeof growthSnapshot>) {
+  if (snapshot.strategy.constraint !== "capacity") return;
+  for (const allocation of snapshot.businessAllocation.records) {
+    if (allocation.closedAt !== null || !isChief(allocation.chiefId) ||
+        !allocation.workers.every(worker => workerResponsibility(worker).managerId === allocation.chiefId)) continue;
+    requireDispatch(allocation.chiefId, "manageTeams");
+    const db = createDatabase(stateFile(agentDirectory(allocation.chiefId)));
+    try {
+      db.raw.transaction(() => {
+        const jobs = new JobStore(db.raw, false);
+        if (jobs.pauseReason() || jobs.reviews().length) return;
+        const id = `business-${digest(`${allocation.offer}-${allocation.allocatedAt}-${allocation.chiefId}`)}`;
+        if (jobs.get(id)) return;
+        jobs.enqueueOnce(id, "Review dedicated supplier audit Team capacity. " +
+          "Review delivery quality and supervision within your own Team. The offer, customer relationship and settlement remain with the fleet. " +
+          "Use only approved resources. Do not contact customers, spend funds or expand authority from this review.", undefined, "followup");
+      }).immediate();
+    } finally { db.close(); }
+  }
 }
 
 function recordStrategyReviews(snapshot: ReturnType<typeof growthSnapshot>) {
@@ -584,6 +612,7 @@ export function growthService(payload?: unknown) {
         strategy: snapshot.strategy, contributionCents: snapshot.contributionCents,
         growthAvailableCents: snapshot.growthAvailableCents,
         unresolvedObligations: snapshot.businessAllocation.unresolvedObligations,
+        recentPaidBuyers: snapshot.businessAllocation.recentPaidBuyers,
       }, input);
     }).immediate());
     return growthSnapshot();
