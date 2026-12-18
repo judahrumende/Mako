@@ -1,10 +1,7 @@
 import { chromium, type BrowserContext, type Page, type Route } from "playwright";
 import fs from "node:fs";
-import { createServer } from "node:http";
 import path from "node:path";
-import os from "node:os";
 import { randomInt, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { requireMandate } from "../operating-mandate.js";
 import { beginAgentRegistration, fillAgentCredential, useAgentConfirmation, useVerifiedAgentAccount } from "../agent/agent-credentials.js";
 import { openWorkspace } from "../agent/workspace.js";
@@ -19,6 +16,15 @@ import { openBrowserRecords, requestBrowserRegistration, browserRegistrationRequ
 import { verificationRequired, type Verification } from "./verification.js";
 import { savedBrowserGuide } from "./screen-history.js";
 import { startBrowserRelay } from "./browser-relay.js";
+import { browserMemoryAvailable, denyProxy } from "./capacity.js";
+import { queuedBrowserScope, reserveBrowser } from "./capacity-queue.js";
+import { sensitivePage } from "./page-safety.js";
+import { safeControlLabel } from "./control-labels.js";
+import { browserView } from "./browser-view-state.js";
+import { checkpointBrowser, record } from "./browser-evidence.js";
+import { applyOwnerInput } from "./owner-input.js";
+import { BrowserControlLease } from "./control-lease.js";
+import { appendTeaching, discardInterruptedTeaching, pendingTeaching, startTeaching, transitionTeaching } from "./teaching.js";
 
 export type BrowserViewScope = BrowserScope & { generation: number };
 export type BrowserView = {
@@ -26,9 +32,9 @@ export type BrowserView = {
   site: string | null; sensitive: boolean; control: "agent" | "owner" | "waiting";
   verification?: Verification;
   tabs?: { id: string; site: string | null; active: boolean }[];
-  external?: boolean; pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
+  teachingId?: string; proposal?: { id: string; site: string; steps: string[] }; external?: boolean; pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
 };
-export type BrowserControl = "takeover" | "handback" | "teach-start" | "teach-end" | "teach-discard" | "disconnect";
+export type BrowserControl = "takeover" | "handback" | "teach-start" | "teach-end" | "teach-discard" | "teach-save" | "disconnect";
 export type BrowserInput = { type: "click"; x: number; y: number } | { type: "scroll"; deltaX: number; deltaY: number } |
   { type: "key"; key: string } | { type: "text"; text: string };
 type Session = {
@@ -40,35 +46,15 @@ type Session = {
   signedInOrigin: string | null; readableSignedInPage: boolean; redactions: string[]; watchTab?: (page: Page) => void;
   control: BrowserView["control"]; status: BrowserView["status"]; sensitive: boolean;
   origins: Set<string>; active: () => void; transport: BrowserTransport; release: () => void;
-  busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; teachingSince: number | null; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
+  busy: Promise<void>; grant: string | null; beforeEffect: (() => void) | null; lease: BrowserControlLease; timer?: NodeJS.Timeout; watchdog?: NodeJS.Timeout;
   verification?: Verification; verificationDeferred?: boolean;
   protected: boolean; reloads: number; needsInspection: boolean; lastStep?: string; repeat: { key: string; count: number } | null; pointer: { x: number; y: number } | null;
 };
 let current: Session | undefined;
-const waiting = new Map<string, BrowserScope>();
-
-function view(session: Session): BrowserView {
-  const db = openBrowserRecords();
-  try {
-    const actions = db.prepare<[string, string], { action: string; outcome: string; at: number }>(
-      "SELECT action,outcome,at FROM actions WHERE agentId=? AND jobId=? ORDER BY at DESC LIMIT 20",
-    ).all(session.scope.agentId, session.scope.jobId);
-    let site: string | null = null;
-    try { site = publicBrowserUrl(session.page.url()).origin; } catch {}
-    return { ...session.scope, generation: session.generation, status: session.status, site, verification: session.verification,
-      tabs: session.tabs.map(tab => {
-        let site: string | null = null;
-        try { site = publicBrowserUrl(tab.page.url()).origin; } catch {}
-        return { id: tab.id, site, active: tab.page === session.page };
-      }),
-      sensitive: session.sensitive, pointer: session.pointer, lastStep: session.lastStep, control: session.control, teaching: session.teachingSince !== null,
-      teachingSince: session.teachingSince, actions };
-  } finally { db.close(); }
-}
 
 export function readBrowserView(agentId: string): BrowserView {
-  if (current?.scope.agentId === agentId) return view(current);
-  const queued = [...waiting.values()].find(scope => scope.agentId === agentId);
+  if (current?.scope.agentId === agentId) return browserView(current);
+  const queued = queuedBrowserScope(agentId);
   if (queued) return { ...queued, generation: 0, status: "queued", site: null, sensitive: false,
     control: "waiting", pointer: null, teaching: false, teachingSince: null, actions: [] };
   // The dashboard resolves this lock through the private viewer relay.
@@ -95,96 +81,10 @@ function scoped(scope: BrowserViewScope): Session {
   return current;
 }
 
-function checkpointBrowser(session: Session, stage: string) {
-  let url: string | null = null;
-  try {
-    const current = publicBrowserUrl(session.page.url());
-    if (!session.protected && !session.sensitive && !current.search &&
-      /^\/(?:[a-zA-Z_-]{1,30}\/?)*$/.test(current.pathname)) url = current.href;
-  } catch {}
-  const db = openBrowserRecords();
-  try {
-    db.prepare(`INSERT INTO browser_checkpoints VALUES (?,?,?,?,?)
-      ON CONFLICT(agentId,jobId) DO UPDATE SET url=excluded.url,stage=excluded.stage,at=excluded.at`)
-      .run(session.scope.agentId, session.scope.jobId, url, stage, Date.now());
-  } finally { db.close(); }
-}
-
-function record(session: Session, action: string, outcome: string) {
-  const db = openBrowserRecords();
-  try {
-    db.prepare("INSERT INTO actions VALUES (?,?,?,?,?,?,?)").run(randomUUID(), session.scope.agentId,
-      session.scope.jobId, session.generation, action, outcome, Date.now());
-  } finally { db.close(); }
-}
-
 async function serial<T>(session: Session, fn: () => Promise<T>): Promise<T> {
   const next = session.busy.then(fn);
   session.busy = next.then(() => {}, () => {});
   return next;
-}
-
-function browserMemoryAvailable(): boolean {
-  if (os.platform() === "darwin") {
-    try {
-      const pressure = Number(execFileSync("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 1000, encoding: "utf8" }).trim());
-      const result = execFileSync("/usr/bin/memory_pressure", ["-Q"], { timeout: 1500, encoding: "utf8" });
-      const available = Number(result.match(/free percentage:\s*(\d+)/i)?.[1]);
-      return pressure <= 2 && available >= 15;
-    } catch { return false; }
-  }
-  return os.freemem() / os.totalmem() >= 0.15;
-}
-
-async function denyProxy(): Promise<{ address: string; close: () => void }> {
-  const server = createServer((_request, response) => { response.writeHead(403); response.end(); });
-  server.on("connect", (_request, socket) => socket.destroy());
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") { server.close(); throw new Error("Browser proxy unavailable."); }
-  return { address: `http://127.0.0.1:${address.port}`, close: () => { server.close(); server.closeAllConnections(); } };
-}
-
-function lockBrowser(profile: string): () => void {
-  const dir = path.join(fleetDirectory(), "browser");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = path.join(dir, "active.lock");
-  const token = randomUUID();
-  try { fs.mkdirSync(lock, { mode: 0o700 }); }
-  catch {
-    const reclaim = path.join(dir, "reclaim.lock");
-    try {
-      fs.mkdirSync(reclaim, { mode: 0o700 });
-      try {
-        const owner = JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")) as { pid: number; token: string; profile: string };
-        if (!Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !owner.profile) throw new Error("Unknown browser owner.");
-        let dead = false;
-        try { process.kill(owner.pid, 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === "ESRCH"; }
-        const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
-        if (!dead || processes.includes(owner.profile)) throw new Error("Browser owner is still active.");
-        fs.rmSync(lock, { recursive: true });
-        fs.mkdirSync(lock, { mode: 0o700 });
-      } finally { fs.rmSync(reclaim, { recursive: true, force: true }); }
-    } catch { throw new Error("Browser capacity is reserved. Waiting for the active browser."); }
-  }
-  fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, token, profile }), { mode: 0o600 });
-  return () => {
-    try {
-      const owner = JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8"));
-      if (owner.pid === process.pid && owner.token === token) fs.rmSync(lock, { recursive: true });
-    } catch {}
-  };
-}
-
-async function sensitivePage(page: Page): Promise<boolean> {
-  try {
-    return await page.evaluate(() => Boolean(document.querySelector(
-      'input[autocomplete="one-time-code"],input[name="otp" i],input[name="totp" i],input[name="verification_code" i],input[type=password],input[autocomplete*=password],input[autocomplete*=credit],input[autocomplete=email],input[type=email],input[name*=token i],input[name*=secret i]',
-    )));
-  } catch { return true; }
 }
 
 async function routeRequest(session: Session, route: Route) {
@@ -239,6 +139,8 @@ async function routeRequest(session: Session, route: Route) {
 async function closeSession(session: Session) {
   if (current !== session) return;
   current = undefined;
+  session.lease.release();
+  try { discardInterruptedTeaching(session.scope); } catch { /* Browser shutdown must still release capacity. */ }
   session.stopRelay?.();
   if (session.timer) clearTimeout(session.timer);
   if (session.watchdog) clearTimeout(session.watchdog);
@@ -275,42 +177,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
   );
   if (!requestOrigins.size) throw new Error("The assignment has no approved website.");
   const profile = path.join(agentDirectory(scope.agentId), "browser-profile");
-  // The queue is durable and shared by server processes. The oldest eligible
-  // request gets the single fleet slot; the execution guard bounds the wait.
-  const ticket = randomUUID();
-  const queue = openBrowserRecords();
-  let release: (() => void) | undefined;
-  try {
-    queue.prepare("INSERT INTO browser_queue VALUES (?,?,?,?,?,?)")
-      .run(ticket, scope.agentId, scope.jobId, process.pid, 0, Date.now());
-    waiting.set(ticket, scope);
-    const until = Date.now() + 120_000;
-    while (!release) {
-      active();
-      const rows = queue.prepare<[], { id: string; pid: number }>(
-        "SELECT id,pid FROM browser_queue ORDER BY priority DESC,requestedAt,id"
-      ).all();
-      for (const row of rows) {
-        if (row.pid === process.pid) continue;
-        try { process.kill(row.pid, 0); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ESRCH") queue.prepare("DELETE FROM browser_queue WHERE id=? AND pid=?").run(row.id, row.pid);
-        }
-      }
-      const head = queue.prepare<[], { id: string }>("SELECT id FROM browser_queue ORDER BY priority DESC,requestedAt,id LIMIT 1").get();
-      if (head?.id === ticket && !current && browserMemoryAvailable()) {
-        try { release = lockBrowser(profile); } catch {}
-      }
-      if (!release) {
-        if (Date.now() >= until) throw new Error("Waiting for browser capacity or memory.");
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-    }
-  } finally {
-    waiting.delete(ticket);
-    queue.prepare("DELETE FROM browser_queue WHERE id=? AND pid=?").run(ticket, process.pid);
-    queue.close();
-  }
+  const release = await reserveBrowser(scope, profile, active, () => Boolean(current));
   let proxy: Awaited<ReturnType<typeof denyProxy>> | undefined;
   let isolated: Awaited<ReturnType<typeof launchIsolatedBrowser>> | undefined;
   try {
@@ -334,11 +201,18 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     const ownedProxy = proxy;
     const session: Session = { scope, context, page, tabs: [{ id: randomUUID(), page }], tabLimit: Math.max(1, Math.min(3, options.tabLimit ?? 3)), generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
       sensitive: true, origins, requestOrigins, safeGetUrl: null, loginGate: null,
-      dispose: isolated?.close, signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
+      dispose: isolated?.close, signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, lease: undefined as unknown as BrowserControlLease, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
+    discardInterruptedTeaching(scope);
+    session.lease = new BrowserControlLease(() => {
+      if (current !== session) return;
+      session.control = "waiting";
+      session.status = "paused";
+      try { discardInterruptedTeaching(session.scope); } catch { /* Keep control revoked. */ }
+    });
     current = session;
     session.stopRelay = await startBrowserRelay(scope, {
       read: readBrowserView, attention: browserAttention, frame: captureBrowserFrame,
-      control: browserControl, input: browserInput,
+      control: browserControl, heartbeat: browserHeartbeat, input: browserInput,
     });
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
@@ -403,79 +277,82 @@ export async function captureBrowserFrame(scope: BrowserViewScope): Promise<Buff
   });
 }
 
-export async function browserControl(scope: BrowserViewScope, action: BrowserControl): Promise<BrowserView> {
+export async function browserHeartbeat(scope: BrowserViewScope, client: string): Promise<BrowserView> {
   const session = scoped(scope);
-  if (action === "takeover" || action === "disconnect") {
-    session.control = action === "takeover" ? "owner" : "waiting";
+  session.lease.renew(client);
+  return browserView(session);
+}
+
+export async function browserControl(scope: BrowserViewScope, action: BrowserControl, client = "direct-runtime", teachingId?: string): Promise<BrowserView> {
+  const session = scoped(scope);
+  let undoClaim: (() => boolean) | undefined;
+  if (action === "takeover") {
+    undoClaim = session.lease.claim(client);
+    session.control = "owner";
     session.status = "paused";
     if (session.timer) clearTimeout(session.timer);
-  }
+  } else session.lease.renew(client);
   return serial(session, async () => {
     if (current !== session || session.generation !== scope.generation) throw new Error("Browser view changed.");
+    session.lease.require(client);
+    const teaching = pendingTeaching(session.scope);
     if (action === "handback") {
-      if (session.control !== "owner") throw new Error("Take control before handing it back.");
+      if (teaching) throw new Error("Resolve teaching before handing control back.");
       session.sensitive = session.protected || await sensitivePage(session.page);
+      session.lease.require(client);
+      session.lease.release();
       session.control = "agent"; session.status = session.verification ? "paused" : "live"; session.needsInspection = true;
       record(session, "Owner handback", "Inspection required");
       idle(session);
+    } else if (action === "disconnect") {
+      discardInterruptedTeaching(session.scope);
+      session.lease.release();
+      session.control = "waiting"; session.status = "paused";
+      record(session, "Owner disconnected", "Handback required");
     } else if (action === "teach-start") {
-      if (session.verification || session.control !== "owner" || session.teachingSince !== null) throw new Error("Take control before teaching.");
-      session.teachingSince = Date.now();
-      const db = openBrowserRecords();
-      try { db.prepare("INSERT INTO teaching VALUES (?,?,?,'recording',?,NULL)")
-        .run(randomUUID(), session.scope.agentId, session.scope.jobId, session.teachingSince); } finally { db.close(); }
+      let site: string;
+      try { site = publicBrowserUrl(session.page.url()).origin; } catch { throw new Error("Teaching unavailable on this page."); }
+      if (session.verification || session.sensitive || session.protected) throw new Error("Teaching unavailable on this page.");
+      startTeaching(session.scope, site);
       record(session, "Teaching started", "Recording");
-    } else if (action === "teach-end" || action === "teach-discard") {
-      const db = openBrowserRecords();
-      try { db.prepare("UPDATE teaching SET state=?,endedAt=? WHERE agentId=? AND jobId=? AND state IN ('recording','proposed')")
-        .run(action === "teach-end" ? "proposed" : "discarded", Date.now(), session.scope.agentId, session.scope.jobId); }
-      finally { db.close(); }
-      session.teachingSince = null;
-      record(session, action === "teach-end" ? "Teaching ended" : "Teaching discarded", action === "teach-end" ? "Proposed" : "Discarded");
+    } else if (action === "teach-end" || action === "teach-discard" || action === "teach-save") {
+      if (!teaching || teaching.id !== teachingId) throw new Error("Teaching session changed.");
+      transitionTeaching(session.scope, teaching.id, action === "teach-end" ? "end" : action === "teach-save" ? "save" : "discard");
+      record(session, action === "teach-end" ? "Teaching ended" : action === "teach-save" ? "Teaching saved" : "Teaching discarded",
+        action === "teach-end" ? "Proposed" : action === "teach-save" ? "Saved" : "Discarded");
     }
-    return view(session);
+    return browserView(session);
+  }).catch(error => {
+    if (undoClaim?.() && current === session) {
+      session.control = "waiting";
+      session.status = "paused";
+    }
+    throw error;
   });
 }
 
-export async function browserInput(scope: BrowserViewScope, input: BrowserInput): Promise<BrowserView> {
+export async function browserInput(scope: BrowserViewScope, input: BrowserInput, client = "direct-runtime"): Promise<BrowserView> {
   const session = scoped(scope);
   return serial(session, async () => {
     if (current !== session || session.generation !== scope.generation) throw new Error("Browser view changed.");
+    session.lease.renew(client);
     if (session.control !== "owner") throw new Error("Exclusive owner control is required.");
     if (session.verification === "authentication" || session.sensitive || session.protected || await sensitivePage(session.page)) throw new Error("Sensitive input is unavailable in the viewer.");
-    if (input.type === "click") {
-      if (![input.x, input.y].every(Number.isFinite) || input.x < 0 || input.y < 0 || input.x >= 960 || input.y >= 720) throw new Error("Invalid pointer.");
-      // Owner input cannot bypass the external submission gate.
-      const step = await session.page.evaluate(({ x, y }) => {
-        const element = document.elementFromPoint(x, y)?.closest("a,button,input,select,textarea,[role=button]") as HTMLElement | null;
-        return { role: element?.getAttribute("role") ?? element?.tagName.toLowerCase() ?? "control",
-          label: element?.getAttribute("aria-label") ?? element?.innerText ?? "" };
-      }, input);
-      session.lastStep = session.protected ? "Owner click" : safeControlLabel(step.role, step.label);
-      const submits = await session.page.evaluate(({ x, y }) => {
-        const element = document.elementFromPoint(x, y)?.closest("button,input");
-        return element instanceof HTMLButtonElement && Boolean(element.form) && element.type === "submit" ||
-          element instanceof HTMLInputElement && Boolean(element.form) && ["submit","image"].includes(element.type);
-      }, input);
-      if (submits) throw new Error("Use the approved submission workflow.");
-      session.pointer = { x: input.x, y: input.y };
-      await session.page.mouse.click(input.x, input.y);
-    } else if (input.type === "scroll") {
-      if (![input.deltaX, input.deltaY].every(Number.isFinite)) throw new Error("Invalid scroll.");
-      await session.page.mouse.wheel(Math.max(-2000, Math.min(2000, input.deltaX)), Math.max(-2000, Math.min(2000, input.deltaY)));
-    } else if (input.type === "key") {
-      if (input.key === "Enter" && await session.page.evaluate(() => Boolean(document.activeElement?.closest("form")))) {
-        throw new Error("Use the approved submission workflow.");
-      }
-      if (!["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(input.key)) throw new Error("Unsupported key.");
-      await session.page.keyboard.press(input.key);
-    } else if (input.type === "text") {
-      if (input.text.length > 2000) throw new Error("Text exceeds limit.");
-      await session.page.keyboard.insertText(input.text);
-    } else throw new Error("Invalid browser input.");
-    session.sensitive = session.protected || await sensitivePage(session.page);
+    await applyOwnerInput(session, input, () => {
+      if (current !== session || session.generation !== scope.generation || session.control !== "owner") throw new Error("Browser view changed.");
+      session.lease.require(client);
+    });
+    const teaching = pendingTeaching(session.scope);
+    if (teaching?.state === "recording" && !session.sensitive && !session.protected) {
+      let site: string | undefined;
+      try { site = publicBrowserUrl(session.page.url()).origin; } catch {}
+      const step = input.type === "text" ? "Enter the approved value (text omitted)" :
+        input.type === "scroll" ? (input.deltaY > 0 ? "Scroll down" : "Scroll up") :
+        input.type === "key" ? "Press " + input.key : session.lastStep || "Select the demonstrated control";
+      if (site) appendTeaching(session.scope, teaching.id, site, step);
+    }
     record(session, "Owner " + input.type, session.sensitive ? "Sensitive step excluded" : "Completed");
-    return view(session);
+    return browserView(session);
   });
 }
 
@@ -495,13 +372,6 @@ export function isBrowserAction(value: unknown): value is BrowserAction {
     (action.field === undefined || action.field === "email" || action.field === "password");
 }
 
-const safeLabels = new Set(["close", "dismiss", "cancel", "next", "back", "continue", "search", "register", "sign up", "submit", "save", "open"]);
-function safeControlLabel(role: string, label: string): string {
-  const safeRole = ["a", "button", "input", "select", "textarea", "link"].includes(role.toLowerCase()) ? role.toLowerCase() : "control";
-  const normalized = label.trim().toLowerCase();
-  return `Click ${safeRole}${safeLabels.has(normalized) ? " · " + normalized : ""}`;
-}
-
 function pageHasSite(page: Page): boolean { return /^https?:\/\//.test(page.url()); }
 
 async function controls(page: Page) {
@@ -519,7 +389,7 @@ async function controls(page: Page) {
 export function browserAttention() {
   const session = current;
   if (!session) return [];
-  const { agentId, jobId, site, verification } = view(session);
+  const { agentId, jobId, site, verification } = browserView(session);
   const registration = !verification && browserRegistrationRequests(agentId, session.scope.jobId)
     .some(row => (row as { state: string }).state === "pending");
   return verification || registration ? [{ agentId, jobId, site, kind: verification ?? "registration" }] : [];

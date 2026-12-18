@@ -6,6 +6,7 @@ import { OPENROUTER_MODEL } from "./inference/openrouter.js";
 import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
+import { withHostAuthority } from "./host-authority.js";
 import { observePath } from "./state/connectivity.js";
 import { systemNetwork } from "./network-path.js";
 import { fleetPaused, pauseFleet, requireExecutionHost } from "./state/fleet-state.js";
@@ -47,11 +48,14 @@ async function main(args: string[]): Promise<void> {
     || (command === "skills" && !value)
     || (command === "orders" && (value === "list" || value === "show"))
     || (command === "pilot" && (["list", "show", "compare", "due"].includes(id) || (id === "prepare" && args.length === 3)));
-  requireExecutionHost({ inspection });
-  if (inspection || process.env.ARCHIPELAGO_FIXTURE_URL || !["work", "supervise", "orders"].includes(command)) return run(args);
-  observePath(systemNetwork.online());
-  const stop = systemNetwork.watch(observePath);
-  try { await run(args); } finally { stop(); }
+  if (inspection) { requireExecutionHost({ inspection }); return run(args); }
+  return withHostAuthority(async () => {
+    requireExecutionHost();
+    if (process.env.ARCHIPELAGO_FIXTURE_URL || !["work", "supervise", "orders"].includes(command)) return run(args);
+    observePath(systemNetwork.online());
+    const stop = systemNetwork.watch(observePath);
+    try { await run(args); } finally { stop(); }
+  });
 }
 
 async function hostCommand(args: string[]) {
@@ -63,7 +67,7 @@ async function hostCommand(args: string[]) {
   }
   if (command === "publish" && file && args.length === 2) {
     const { publishCoordinator } = await import("./host-network.js");
-    publishCoordinator(file); return;
+    await publishCoordinator(file); return;
   }
   if (command === "serve" && file && args.length === 6) {
     const { serveCoordinator } = await import("./host-network.js");
@@ -80,19 +84,19 @@ async function hostCommand(args: string[]) {
     console.log(clearNetworkLease(file, destination)); return;
   }
   let result: unknown;
-  if (command === "status" && args.length === 1) result = handover.hostStatus();
+  if (command === "status" && args.length === 1) result = await handover.hostStatus();
   else if (command === "enroll" && file && args.length === 2) result = handover.enrollHost(file);
-  else if (command === "invite" && args.length === 1) result = handover.inviteHost();
+  else if (command === "invite" && args.length === 1) result = await handover.inviteHost();
   else if (command === "pair" && args.length === 1) {
     const { readFileSync } = await import("node:fs");
-    result = handover.acceptHost(readFileSync(0, "utf8").trim());
+    result = await handover.acceptHost(readFileSync(0, "utf8").trim());
   }
-  else if (command === "quiesce" && args.length === 1) handover.quiesceHost();
+  else if (command === "quiesce" && args.length === 1) await handover.quiesceHost();
   else if (command === "export" && file && args.length === 2) await handover.exportHostBundle(file);
   else if (command === "restore" && file && destination && args.length === 3) await handover.restoreHostBundle(file, destination);
-  else if (command === "transfer" && args.length === 1) result = handover.transferHost();
-  else if (command === "activate" && args.length === 1) handover.activateHost();
-  else if (command === "cancel" && args.length === 1) handover.cancelHandover();
+  else if (command === "transfer" && args.length === 1) result = await handover.transferHost();
+  else if (command === "activate" && args.length === 1) await handover.activateHost();
+  else if (command === "cancel" && args.length === 1) await handover.cancelHandover();
   else if (command === "reconnect" && args.length === 1) {
     const { startHostReconnect } = await import("./host-reconnect.js");
     await startHostReconnect();

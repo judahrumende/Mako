@@ -48,13 +48,17 @@ key. Configure the certificate's CA in Node's trust store or through
    and ledger totals. It creates a non-executing home.
 4. On the source run `host transfer`. A lost acknowledgement cannot restore
    source authority. Query `host status` on both hosts to determine the
-   committed owner. On the restored target run `host reconnect`, and use the
+   committed owner. Retrying transfer returns the recorded result only while
+   that same ownership epoch remains current. On the restored target run `host reconnect`, and use the
    loopback page to verify the original required services. Then run
    `host activate`. The fleet stays paused until the owner explicitly resumes.
    Provider credentials are re-entered locally. ChatGPT checks the signed
    account identity, Gmail checks the mailbox, and API keys are pinned to
    their original fingerprints. Business tools retain their original provider
    identity and inbox. Potentially billable checks require separate consent.
+   Activation can be retried after an interrupted manifest publication or
+   cleanup. The published manifest is checked against the original evidence
+   before arming, and a retry completes any remaining cleanup after arming.
 5. To cancel before cutover, run `host cancel` on the source. Its pause
    remains. Rollback after cutover requires a new invitation and a complete
    transfer from the current owner. The old copy never resumes automatically.
@@ -66,6 +70,11 @@ expiry. A partition blocks new authority checks and prevents cutover while a
 lease remains. A lost lease acknowledgement can also strand a lease. Restore
 connectivity and stop the affected host processes. Reconcile uncertain
 external effects before any further transfer.
+
+Remote execution acquires a lease over verified HTTPS before entering
+synchronous execution checks. A dashboard holds its lease until shutdown.
+An operation's scoped lease stops authorizing synchronous checks when the
+operation returns, including in detached callbacks.
 
 On the coordinator machine, `host leases FILE` lists outstanding lease IDs
 and host IDs. Only after physically fencing the listed host and verifying its

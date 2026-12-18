@@ -1,38 +1,9 @@
 import { browserRegistrationRequests, decideBrowserRegistration } from "../browser/records.js";
-import { saveBrowserGuide, saveScreenshot, deleteScreenshots, screenHistory, screenshot } from "../browser/screen-history.js";
+import { saveScreenshot, deleteScreenshots, screenHistory, screenshot } from "../browser/screen-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
-import { idleBrowserView, type BrowserInput, type BrowserViewScope } from "../browser/agent-browser.js";
+import { idleBrowserView, type BrowserInput } from "../browser/agent-browser.js";
 import { readScreen, screenAttention, screenControl, screenFrame, screenHeartbeat, screenInput } from "../browser/browser-view-client.js";
 import { localReadOrMutation, readJsonBody, send, sendJson, type RouteHandler } from "./dashboard-http.js";
-
-type ControlLease = { scope: BrowserViewScope; client: string; draft?: { site: string; steps: string[]; ended: boolean }; expiry?: NodeJS.Timeout };
-let owner: ControlLease | undefined;
-
-function release() {
-  clearTimeout(owner?.expiry);
-  owner = undefined;
-}
-
-async function disconnect(scope: BrowserViewScope, lease: ControlLease) {
-  if (owner === lease) release();
-  const current = await readScreen(scope.agentId);
-  if (current.teaching || lease.draft) await screenControl(scope, "teach-discard", lease.client);
-  return screenControl(scope, "disconnect", lease.client);
-}
-
-function heartbeat(lease: ControlLease) {
-  clearTimeout(lease.expiry);
-  lease.expiry = setTimeout(() => {
-    if (owner !== lease) return;
-    release();
-    void readScreen(lease.scope.agentId).then(current => {
-      if (current.jobId === lease.scope.jobId && current.control === "owner") {
-        return disconnect({ ...lease.scope, generation: current.generation }, lease);
-      }
-    }).catch(() => {});
-  }, 12000);
-  lease.expiry.unref();
-}
 
 function validInput(input: BrowserInput) {
   switch (input?.type) {
@@ -116,56 +87,17 @@ export const agentScreenRoutes: RouteHandler = async ({ request, response, pathn
       saveScreenshot(scope, frame);
       return sendJson(response, 200, current);
     }
-    if (action === "takeover" && current.control !== "owner") {
-      release();
-      const result = await screenControl(scope, "takeover", client);
-      owner = { client, scope };
-      heartbeat(owner);
-      return sendJson(response, 200, result);
-    }
-    if (!owner || owner.client !== client || owner.scope.agentId !== agentId ||
-        owner.scope.jobId !== scope.jobId || current.control !== "owner") {
-      return sendJson(response, 409, { error: "Another viewer has control or this session ended." });
-    }
-    owner.scope = scope;
-    heartbeat(owner);
     if (action === "heartbeat") return sendJson(response, 200, await screenHeartbeat(scope, client));
     if (action === "input" && validInput(body.input as BrowserInput)) {
-      const lease = owner;
-      const input = body.input as BrowserInput;
-      const next = await screenInput(scope, input, client);
-      if (lease.draft && !lease.draft.ended && current.teaching && !next.sensitive &&
-          current.site === lease.draft.site && lease.draft.steps.length < 50) {
-        const step = input.type === "text" ? "Enter the approved value (text omitted)" :
-          input.type === "scroll" ? (input.deltaY > 0 ? "Scroll down" : "Scroll up") :
-          input.type === "key" ? "Press " + input.key :
-          next.lastStep || "Select the demonstrated control";
-        if (input.type !== "text" || lease.draft.steps.at(-1) !== step) lease.draft.steps.push(step.slice(0, 200));
-      }
-      return sendJson(response, 200, next);
+      return sendJson(response, 200, await screenInput(scope, body.input as BrowserInput, client));
     }
-    if (action === "save-guide" && owner.draft?.ended) {
-      saveBrowserGuide(agentId, owner.draft.site, owner.draft.steps);
-      owner.draft = undefined;
-      return sendJson(response, 200, current);
+    if (action === "save-guide" || action === "teach-end" || action === "teach-discard") {
+      if (typeof body.teachingId !== "string") return sendJson(response, 400, {});
+      const control = action === "save-guide" ? "teach-save" : action;
+      return sendJson(response, 200, await screenControl(scope, control, client, body.teachingId));
     }
-    if (action === "teach-start" && (!current.site || current.sensitive || owner.draft)) {
-      return sendJson(response, 409, { error: "Teaching unavailable on this page." });
-    }
-    if (action === "handback" && (current.teaching || owner.draft)) return sendJson(response, 409, { error: "End teaching first." });
-    if (action === "disconnect") return sendJson(response, 200, await disconnect(scope, owner));
-    if (action === "handback" || action === "teach-start" ||
-        action === "teach-end" || action === "teach-discard") {
-      const lease = owner;
-      const result = await screenControl(scope, action, client);
-      if (action === "teach-start" && current.site) lease.draft = { site: current.site, steps: [], ended: false };
-      if (action === "teach-discard") lease.draft = undefined;
-      if (action === "teach-end" && lease.draft) {
-        lease.draft.ended = true;
-        return sendJson(response, 200, { ...result, proposal: lease.draft });
-      }
-      if (action === "handback" && owner === lease) release();
-      return sendJson(response, 200, result);
+    if (action === "takeover" || action === "handback" || action === "disconnect" || action === "teach-start") {
+      return sendJson(response, 200, await screenControl(scope, action, client));
     }
     return sendJson(response, 400, {});
   } catch { return sendJson(response, 409, { error: "Browser action unavailable. Check the current tab." }); }

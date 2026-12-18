@@ -15,7 +15,7 @@ export function openBrowserRecords(): Database.Database {
   db.pragma("journal_mode = WAL");
   db.transaction(() => {
     const version = db.pragma("user_version", { simple: true }) as number;
-    if (version > 4) throw new Error("Browser records are newer than this runtime.");
+    if (version > 5) throw new Error("Browser records are newer than this runtime.");
     if (version === 0) {
       db.exec(`CREATE TABLE grants (
         id TEXT PRIMARY KEY, agentId TEXT NOT NULL, jobId TEXT NOT NULL, url TEXT NOT NULL,
@@ -52,6 +52,15 @@ export function openBrowserRecords(): Database.Database {
       );
       PRAGMA user_version = 4;`);
     }
+    if (version < 5) {
+      db.exec(`ALTER TABLE teaching ADD COLUMN site TEXT;
+        ALTER TABLE teaching ADD COLUMN steps TEXT NOT NULL DEFAULT '[]';
+        UPDATE teaching SET state='discarded', endedAt=COALESCE(endedAt, startedAt)
+          WHERE state IN ('recording','proposed');
+        CREATE INDEX teaching_scope ON teaching(agentId,jobId,state,startedAt);
+        PRAGMA user_version = 5;`);
+    }
+
   }).immediate();
   return db;
 }

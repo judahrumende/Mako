@@ -52,6 +52,11 @@ it("shows and controls a separately running worker browser through the dashboard
     expect((await post("takeover", { client: crypto.randomUUID() })).status).toBe(409);
     expect((await post("input", { client: crypto.randomUUID(), input: { type: "click", x: 50, y: 50 } })).status).toBe(409);
     expect((await post("input", { input: { type: "click", x: 50, y: 50 } })).status).toBe(200);
+    const teaching = await (await post("teach-start")).json() as { teachingId: string };
+    expect((await post("input", { input: { type: "click", x: 50, y: 50 } })).status).toBe(200);
+    expect((await post("teach-end", { teachingId: teaching.teachingId })).status).toBe(200);
+    expect((await post("save-guide", { teachingId: teaching.teachingId, client: crypto.randomUUID() })).status).toBe(409);
+    expect((await post("save-guide", { teachingId: teaching.teachingId })).status).toBe(200);
     expect((await post("handback")).status).toBe(200);
     worker.send("inspect");
     expect((await message(worker)).result).toContain("123");
@@ -90,13 +95,13 @@ it("shows and controls a separately running worker browser through the dashboard
     expect((await message(worker)).view).toMatchObject({ control: "waiting", status: "paused" });
     const { enrollHost, inviteHost, acceptHost, quiesceHost, exportHostBundle } = await import("../host-handover.js");
     enrollHost(path.join(auxiliary, "coordinator.db"));
-    const invitation = inviteHost();
+    const invitation = await inviteHost();
     const staging = path.join(auxiliary, "staging");
     mkdirSync(staging);
     process.env.ARCHIPELAGO_HOME = staging;
-    acceptHost(invitation);
+    await acceptHost(invitation);
     process.env.ARCHIPELAGO_HOME = home;
-    quiesceHost();
+    await quiesceHost();
     await expect(exportHostBundle(path.join(auxiliary, "transfer.enc"))).rejects.toThrow(/browser/i);
   } finally {
     for (const child of children) {

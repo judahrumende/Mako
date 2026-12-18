@@ -65,14 +65,14 @@ it.each(["success", "interrupted"])("checks Business tools before activation wit
       await provisionBusinessInbox(lease, true);
     });
     enrollHost(path.join(root, "authority.db"));
-    const invitation = inviteHost();
-    vi.stubEnv("ARCHIPELAGO_HOME", staging); acceptHost(invitation);
-    vi.stubEnv("ARCHIPELAGO_HOME", source); quiesceHost();
+    const invitation = await inviteHost();
+    vi.stubEnv("ARCHIPELAGO_HOME", staging); await acceptHost(invitation);
+    vi.stubEnv("ARCHIPELAGO_HOME", source); await quiesceHost();
     const bundle = path.join(root, "bundle"); await exportHostBundle(bundle);
     vi.stubEnv("ARCHIPELAGO_HOME", staging); await restoreHostBundle(bundle, restored);
-    vi.stubEnv("ARCHIPELAGO_HOME", source); transferHost();
+    vi.stubEnv("ARCHIPELAGO_HOME", source); await transferHost();
     vi.stubEnv("ARCHIPELAGO_HOME", restored);
-    expect(() => activateHost()).toThrow(/original services/i);
+    await expect(activateHost()).rejects.toThrow(/original services/i);
     server = await startHostReconnect();
     if (!server.listening) await new Promise<void>(resolve => server!.once("listening", resolve));
     const address = server.address();
@@ -92,13 +92,13 @@ it.each(["success", "interrupted"])("checks Business tools before activation wit
     expect(inboxChecks).toBe(1);
     expect(hostMayDispatch()).toBe(false);
     if (mode === "interrupted") {
-      expect(() => activateHost()).toThrow(/reconcile Business tools/i);
+      await expect(activateHost()).rejects.toThrow(/reconcile Business tools/i);
       expect((await post("fixture-project-key", true)).status).toBe(400);
       expect(calls).toBe(1);
       expect(hostMayDispatch()).toBe(false);
       return;
     }
-    activateHost();
+    await activateHost();
     expect(hostMayDispatch()).toBe(true);
     expect((await post("fixture-project-key", true)).status).toBe(403);
   } finally {

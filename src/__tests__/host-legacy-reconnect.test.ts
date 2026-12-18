@@ -38,12 +38,12 @@ it("requires the original Gmail mailbox and Brave key through the isolated liste
       accessToken: "old-access", refreshToken: "old-refresh", expiresAt: Date.now() + 60000, email: "owner@example.com" }));
     privateWrite("sales-search.json", JSON.stringify({ key: "fixture-brave-key", market: "Australia", enabled: true }));
     enrollHost(path.join(root, "authority.db"));
-    const invite = inviteHost();
-    vi.stubEnv("ARCHIPELAGO_HOME", staging); acceptHost(invite);
-    vi.stubEnv("ARCHIPELAGO_HOME", source); quiesceHost();
+    const invite = await inviteHost();
+    vi.stubEnv("ARCHIPELAGO_HOME", staging); await acceptHost(invite);
+    vi.stubEnv("ARCHIPELAGO_HOME", source); await quiesceHost();
     const bundle = path.join(root, "bundle"); await exportHostBundle(bundle);
     vi.stubEnv("ARCHIPELAGO_HOME", staging); await restoreHostBundle(bundle, restored);
-    vi.stubEnv("ARCHIPELAGO_HOME", source); transferHost();
+    vi.stubEnv("ARCHIPELAGO_HOME", source); await transferHost();
     vi.stubEnv("ARCHIPELAGO_HOME", restored);
     server = await startHostReconnect();
     if (!server.listening) await new Promise<void>(resolve => server!.once("listening", resolve));
@@ -62,7 +62,7 @@ it("requires the original Gmail mailbox and Brave key through the isolated liste
     const healthFile = path.join(restored, "health-brave.json");
     const health = fs.readFileSync(healthFile);
     fs.writeFileSync(healthFile, "{}");
-    expect(() => activateHost()).toThrow(/connection evidence changed/i);
+    await expect(activateHost()).rejects.toThrow(/connection evidence changed/i);
     fs.writeFileSync(healthFile, health);
     const signIn = async () => {
       const result = await post("/reconnect/gmail", { clientId: "fixture-client", clientSecret: "fixture-secret" });
@@ -72,11 +72,11 @@ it("requires the original Gmail mailbox and Brave key through the isolated liste
       }), { redirect: "manual" });
     };
     expect((await signIn()).headers.get("Location")).toContain("failed");
-    expect(() => activateHost()).toThrow(/original services/i);
+    await expect(activateHost()).rejects.toThrow(/original services/i);
     mailbox = "owner@example.com";
     expect((await signIn()).headers.get("Location")).toContain("connected");
     expect(hostMayDispatch()).toBe(false);
-    activateHost();
+    await activateHost();
     expect(hostMayDispatch()).toBe(true);
   } finally {
     if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
