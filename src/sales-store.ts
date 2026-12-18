@@ -288,6 +288,38 @@ export function requireLead(db: Database.Database, id: string): Lead {
   return lead;
 }
 
+// Draft mutations run inside the caller's immediate Sales transaction. The
+// predicates keep dispatch evidence intact even when a caller has an old ID.
+export function insertSalesQuoteDraft(db: Database.Database, input: {
+  id: string; leadId: string; subject: string; body: string; createdAt: number;
+  replyId: string | null; repeatOffer: string | null; kind: "quote" | "repeat";
+  currency: CatalogCurrency | null; version: AuditVersion | null; expiresAt: number | null;
+}) {
+  db.prepare(`INSERT INTO sales_messages
+    (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt)
+    VALUES (@id,@leadId,@subject,@body,'draft',@createdAt,@replyId,@repeatOffer,@kind,@currency,@version,@expiresAt)`).run(input);
+}
+
+export function removeSalesDraft(db: Database.Database, id: string) {
+  const result = db.prepare(`DELETE FROM sales_messages WHERE id=? AND state='draft'
+    AND account IS NULL AND sentAt IS NULL AND providerId IS NULL AND threadId IS NULL`).run(id);
+  if (result.changes !== 1) throw new Error("Check the current draft before replacing it.");
+}
+
+export function rotateSalesDraft(db: Database.Database, id: string, replacementId: string, replyId?: string) {
+  const result = db.prepare(`UPDATE sales_messages SET id=?, replyId=COALESCE(?,replyId), createdAt=?
+    WHERE id=? AND state='draft' AND account IS NULL AND sentAt IS NULL
+      AND providerId IS NULL AND threadId IS NULL`).run(replacementId, replyId ?? null, Date.now(), id);
+  if (result.changes !== 1) throw new Error("Check the current draft before replacing it.");
+}
+
+export function claimSalesDraft(db: Database.Database, id: string, account: string) {
+  const result = db.prepare(`UPDATE sales_messages SET state='sending',account=?,sentAt=?
+    WHERE id=? AND state='draft' AND account IS NULL AND sentAt IS NULL
+      AND providerId IS NULL AND threadId IS NULL`).run(account, Date.now(), id);
+  if (result.changes !== 1) throw new Error("The message was already sent, claimed or needs review.");
+}
+
 export function leadView(db: Database.Database, lead: Lead): SalesLead {
   // Older fleets can load the pipeline before demandStore installs the service column.
   // A null service denotes an assigned audit, an absent assignment follows the manual test.
