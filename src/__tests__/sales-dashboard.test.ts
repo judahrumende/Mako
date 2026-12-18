@@ -13,6 +13,7 @@ import { salesTick } from "../dashboard/sales-service.js";
 import { privateWrite } from "../private-storage.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { addSalesLead, closeSalesLead, draftSalesMail, qualifySalesLead, salesLead } from "../sales.js";
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 
 it("discovers a company, sends only an approved message, tracks a reply, and gates a verified AUD audit on payment", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-"));
@@ -135,6 +136,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
     const identity = { name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "registered-taxable", approved: true };
     withFinance(finance => finance.saveBusinessIdentity(identity));
+    verifyFixtureTradingIdentity(identity);
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected loopback listener.");
@@ -295,6 +297,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     const draft = (await sales()).leads[0].messages[0];
     expect(draft.state).toBe("draft");
     expect(draft.body).toContain(offer.text);
+    await page.getByLabel("Proposed payment due date (UTC)").fill("2027-01-15");
+    await page.getByRole("button", { name: "Save quote payment due date" }).click();
+    await expect.poll(async () => (await sales()).leads[0].messages[0].quoteDueDate).toBe("2027-01-15");
     expect((await post("/api/sales", { action: "send", id: draft.id, approved: false })).status).toBe(400);
     expect(sends).toBe(0);
     expect(await (await post("/api/sales", { action: "send", id: draft.id, approved: true })).text()).toMatch(/mandate revision 2.*inbound/);
@@ -376,7 +381,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel("Old price list").setInputFiles(before);
     withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abnUnresolved: true,
       contact: "fixture@example.net", gst: "not-registered", approved: true }));
-    const incompleteIdentity = await post("/api/sales", {
+    const invoiceRequest = {
       action: "invoice", id: lead.id, replyId: (await sales()).leads[0].replies[0].id,
       offer: "audit", period: null, offerVersion: "standard", currency: "AUD",
       approved: true, approvedFiles: true,
@@ -384,17 +389,23 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 1000 },
       beforeName: before.name, before: before.buffer.toString(),
       afterName: after.name, after: after.buffer.toString(),
-    });
+    };
+    const incompleteIdentity = await post("/api/sales", invoiceRequest);
     expect(incompleteIdentity.status).toBe(400);
     expect(await incompleteIdentity.text()).toMatch(/business identity and GST treatment/i);
     expect((await sales()).leads[0].orderHistory).toHaveLength(0);
     expect((await sales()).leads[0].messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(0);
     withFinance(finance => finance.saveBusinessIdentity(identity));
+    const unverifiedTax = await post("/api/sales", invoiceRequest);
+    expect(unverifiedTax.status).toBe(400);
+    expect(await unverifiedTax.text()).toMatch(/register.*adviser/i);
+    expect((await sales()).leads[0].orderHistory).toHaveLength(0);
+    verifyFixtureTradingIdentity(identity, 3);
     const invoiceResponse = page.waitForResponse(response =>
       response.url().endsWith("/api/sales") && response.request().method() === "POST");
     await page.getByRole("button", { name: "Create invoice and payment email draft" }).click();
     expect(await (await invoiceResponse).json()).toMatchObject({
-      amountCents: 29_900, currency: "AUD", gstCents: 2718, dueDate: null, paymentRoute: "bank",
+      amountCents: 29_900, currency: "AUD", gstCents: 2718, dueDate: "2027-01-15", paymentRoute: "bank",
     });
     await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
     const record = (await sales()).leads[0];
@@ -435,6 +446,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect(sends).toBe(1);
     expect((await sales()).leads[0].messages.at(-1).state).toBe("draft");
     withFinance(finance => finance.saveBusinessIdentity(identity));
+    verifyFixtureTradingIdentity(identity, 5);
     expect((await capabilities()).invoice.state).toBe("manual");
     const expired = new Database(path.join(home, "sales.db"));
     try { expired.prepare("UPDATE sales_leads SET consentExpiresAt=1 WHERE id=?").run(lead.id); }

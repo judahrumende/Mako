@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { closeSalesLead, recordBusinessInbound, salesOrderHistory } from "../sales.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import { confirmOperatingMandate, operatingMandate, type MandateTerms } from "../operating-mandate.js";
 import { customerRecords } from "../customer-records.js";
 import { growthWorkerActive, reserveGrowthWorker, reserveGrowthWorkerInTransaction } from "../commerce/growth-service.js";
@@ -165,7 +166,9 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
   try {
     await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review incoming enquiries.", openRouterKey: "fixture-model" });
     withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
-    withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true }));
+    const identity = { name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true };
+    withFinance(finance => finance.saveBusinessIdentity(identity));
+    verifyFixtureTradingIdentity(identity);
     withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -290,7 +293,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     expect(current.leads.filter((item: { enquiry: unknown }) => item.enquiry)).toHaveLength(1);
     expect((await post({ action: "qualify", requestedAt: Date.parse(firstAt), id: lead.id, email: customer, consent: "Customer requested information", approved: false })).status).toBe(400);
     expect((await post({ action: "qualify", requestedAt: Date.parse(firstAt), id: lead.id, email: customer, consent: "Customer requested information", approved: true })).status).toBe(200);
-    const draft = await (await post({ action: "draft", id: lead.id })).json();
+    const draft = await (await post({ action: "draft", id: lead.id, dueDate: "2027-01-15" })).json();
     if (mode !== "legacy") revise({});
     if (mode === "unverified") {
       await expect(withSalesLock(home, lease => searchBusiness(lease, "Australia"))).rejects.toThrow(/revision 1.*USD headroom/);
@@ -409,7 +412,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       amountCents: 29900,
       currency: "AUD",
       gstCents: 0,
-      dueDate: null,
+      dueDate: "2027-01-15",
       paymentRoute: "bank",
     });
     const retry = await (await post(initialTerms)).json();
@@ -419,9 +422,12 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       amountCents: invoice.amountCents,
       currency: "AUD",
       gstCents: 0,
-      dueDate: null,
+      dueDate: "2027-01-15",
       paymentRoute: "bank",
     });
+    const changedDate = await post({ ...initialTerms, dueDate: "2027-01-16" });
+    expect(changedDate.status).toBe(400);
+    expect(await changedDate.text()).toMatch(/due date differs/i);
     expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)
       .messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(1);
     const legacyInvoice = new Database(path.join(home, "sales.db"));
@@ -434,7 +440,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
       legacyInvoice.prepare("UPDATE sales_messages SET body=replace(body,'Bank: Westpac\n',''),paymentRoute=NULL WHERE orderId=? AND kind='invoice'").run(invoice.id);
       const legacyRetry = await (await post(initialTerms)).json();
       expect(legacyRetry).toMatchObject({
-        id: invoice.id, invoiceId: invoice.invoiceId, gstCents: null, dueDate: null, paymentRoute: null,
+        id: invoice.id, invoiceId: invoice.invoiceId, gstCents: null, dueDate: "2027-01-15", paymentRoute: null,
       });
       expect((await state()).leads.find((item: { id: string }) => item.id === lead.id)
         .messages.filter((message: { kind: string }) => message.kind === "invoice")).toHaveLength(1);
@@ -527,7 +533,8 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await offerForm.getByLabel("The buyer requested another offer.").check();
     await offerForm.getByRole("button", { name: "Prepare repeat offer draft" }).click();
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).repeatOffer).toBeTruthy();
-    const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).json();
+    const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true, dueDate: "2027-01-15" })).json();
+    expect((await post({ action: "set-quote-due-date", id: lead.id, draftId: offerDraft.id, dueDate: "2027-01-15" })).status).toBe(200);
     expect(offerDraft.body).toContain("249.00");
     if (mode === "mandate") {
       const denied = await post({ action: "send", id: offerDraft.id, approved: true });
@@ -760,7 +767,7 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await page.goto(`${origin}/work?view=sales`);
     const quoteAudit = async (name: string) => {
       await appendReply(`<${name}-request@example.net>`, "Please quote another comparison of AUD price lists.");
-      const quote = await (await post({ action: "draft-repeat", id: lead.id, offer: "audit", currency: "AUD", approved: true })).json();
+      const quote = await (await post({ action: "draft-repeat", id: lead.id, offer: "audit", currency: "AUD", approved: true, dueDate: "2027-01-15" })).json();
       expect(quote.body).toContain("Terms revision");
       expect((await post({ action: "send", id: quote.id, approved: true })).status).toBe(200);
       return quote.id;

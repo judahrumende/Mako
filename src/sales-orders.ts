@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { agreementForReply, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreedDueDate, agreementForReply, paymentDueDate, requireCurrentAgreement } from "./sales-agreement.js";
 import type { ReportOrder } from "./orders.js";
 import { verifiedSalesReport } from "./order-operations.js";
 import { sameSupplierSource } from "./skills/supplier-export.js";
@@ -22,6 +22,7 @@ export function approvedSalesOrder(input: {
   currency?: CatalogCurrency;
   contract?: SupplierContract;
   version?: AuditVersion;
+  dueDate?: unknown;
 }) {
   const { id, replyId, approved, terms, inputFingerprint, priorFingerprints } = input;
   const version = input.version ?? "standard";
@@ -47,7 +48,13 @@ export function approvedSalesOrder(input: {
           (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId)) !== inputFingerprint) {
         throw new Error("This reply already accepted an order with different terms or files.");
       }
-      requireCurrentAgreement(db, existing);
+      const agreement = requireCurrentAgreement(db, existing);
+      if (input.dueDate !== undefined && paymentDueDate(input.dueDate) !== agreedDueDate(agreement)) {
+        throw new Error("The payment due date differs from the accepted terms.");
+      }
+      if (existing.issuedAt === null && !agreedDueDate(agreement)) {
+        throw new Error("Obtain the buyer's agreement to an explicit payment due date before invoicing.");
+      }
       return { lead, acceptance: existing };
     }
     requireChiefDispatch({ auditCents: offer.amountCents });
@@ -81,6 +88,10 @@ export function approvedSalesOrder(input: {
     const key = previous ? JSON.stringify([id, replyId]) : id;
     const orderId = salesOrderId(key);
     const agreement = agreementForReply(db, reply, terms, input.currency ?? "USD", version);
+    if (!agreedDueDate(agreement.agreementText)) throw new Error("Obtain the buyer's agreement to an explicit payment due date before invoicing.");
+    if (input.dueDate !== undefined && paymentDueDate(input.dueDate) !== agreedDueDate(agreement.agreementText)) {
+      throw new Error("The payment due date differs from the accepted terms.");
+    }
     const acceptance = { ...terms, ...agreement, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
       contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest };
@@ -118,6 +129,14 @@ export function salesTaxEvidence() {
   return withSales(db => db.prepare<[], { orderId: string; gstCents: number | null }>("SELECT orderId,gstCents FROM sales_orders WHERE issuedAt IS NOT NULL").all());
 }
 
+export function salesInvoiceDueDate(orderId: string) {
+  return withSales(db => {
+    const order = db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=? AND issuedAt IS NOT NULL").get(orderId);
+    if (!order) return null;
+    return agreedDueDate(requireCurrentAgreement(db, order));
+  });
+}
+
 export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrder) {
   return withSales(db => db.transaction(() => {
     const { leadId: id, replyId } = acceptance;
@@ -132,16 +151,23 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
       return lead;
     }
     const agreement = requireCurrentAgreement(db, acceptance);
+    const dueDate = agreedDueDate(agreement);
+    if (!dueDate) throw new Error("Obtain the buyer's agreement to an explicit payment due date before invoicing.");
+    const taxEvidence = withFinance(finance => finance.invoiceTaxEvidence());
+    if (!taxEvidence) throw new Error("Obtain current signed register and adviser evidence before invoicing.");
     const identity = invoiceIdentity(currentBilling(), order.amountCents, order.recipient, acceptance.acceptedAt);
-    db.prepare("UPDATE sales_orders SET issuedAt=?,invoiceIdentity=?,gstCents=? WHERE orderId=?").run(Date.now(), identity.text, identity.gstCents, order.id);
+    db.prepare("UPDATE sales_orders SET issuedAt=?,invoiceIdentity=?,gstCents=?,invoiceTaxEvidence=? WHERE orderId=?")
+      .run(Date.now(), identity.text, identity.gstCents, JSON.stringify(taxEvidence), order.id);
     db.prepare("UPDATE sales_leads SET stage='invoiced',acceptedReplyId=?,orderId=? WHERE id=? AND stage IN ('qualified','invoiced')")
       .run(replyId, order.id, id);
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? AND state = 'sent' ORDER BY createdAt DESC LIMIT 1").get(id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Supplier price-change audit invoice";
     const description = acceptance.offer === "audit" ? "supplier price-change audit" : `prepaid monitoring month (${acceptance.period}, UTC) for one comparison`;
-    const body = `${identity.text}Thank you for confirming the agreed ${description}.\n\nInvoice ${order.invoiceId}\nAmount due: AUD $${(order.amountCents / 100).toFixed(2)}\nBank: Westpac\nAccount name: ${order.bank.name}\nBSB: ${order.bank.bsb}\nAccount number: ${order.bank.accountNumber}\nPayment reference: ${order.invoiceId}\n\nWe will prepare the verified report after the matching bank deposit is confirmed.`;
+    const body = `${identity.text}Thank you for confirming the agreed ${description}.\n\nInvoice ${order.invoiceId}\nAmount due: AUD $${(order.amountCents / 100).toFixed(2)}\nPayment due date: ${dueDate} (UTC).\nBank: Westpac\nAccount name: ${order.bank.name}\nBSB: ${order.bank.bsb}\nAccount number: ${order.bank.accountNumber}\nPayment reference: ${order.invoiceId}\n\nWe will prepare the verified report after the matching bank deposit is confirmed.`;
+    const invoiceBody = `${body}\n\n${agreement}`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,orderId,kind,paymentRoute) VALUES (?,?,?,?,'draft',?,?,?,'invoice','bank')")
-      .run(orderMessageId(db, acceptance, "invoice"), id, subject, `${body}\n\n${agreement}`, Date.now(), replyId, order.id);
+      .run(orderMessageId(db, acceptance, "invoice"), id, subject, invoiceBody, Date.now(), replyId, order.id);
+    db.prepare("UPDATE sales_orders SET invoiceDigest=? WHERE orderId=?").run(digest(invoiceBody), order.id);
     return requireLead(db, id);
   }).immediate());
 }
@@ -154,10 +180,10 @@ export function salesMessageOrder(id: string) {
 }
 
 function matchingInvoiceOrder(db: Database.Database, message: Message, billing: BusinessIdentity) {
-  const order = message.orderId && db.prepare<[string, string], SalesAcceptance>(
-    "SELECT * FROM sales_orders WHERE orderId=? AND leadId=? AND issuedAt IS NOT NULL").get(message.orderId, message.leadId);
+  const order = message.orderId ? db.prepare<[string, string], SalesAcceptance>(
+    "SELECT * FROM sales_orders WHERE orderId=? AND leadId=? AND issuedAt IS NOT NULL").get(message.orderId, message.leadId) : undefined;
   const { email } = requireLead(db, message.leadId);
-  if (!order || !email) return;
+  if (!order?.invoiceTaxEvidence || order.invoiceDigest !== digest(message.body) || !email) return;
   const identity = invoiceIdentity(billing, order.amountCents, email, order.acceptedAt);
   if (order.invoiceIdentity === identity.text && order.gstCents === identity.gstCents && message.body.startsWith(identity.text)) return order;
 }
@@ -171,6 +197,7 @@ export function invoiceDraftsMatch(billing: BusinessIdentity) {
 }
 
 export function requireInvoiceIdentity(db: Database.Database, message: Message) {
+  if (!withFinance(finance => finance.invoiceTaxEvidence())) throw new Error("Review trading identity and current signed register and adviser evidence before sending the invoice.");
   const order = matchingInvoiceOrder(db, message, currentBilling());
   if (!order) throw new Error("Review the invoice before sending. Its trading identity does not match Billing.");
   const terms = requireCurrentAgreement(db, order);
@@ -223,6 +250,7 @@ export function setSalesCardInvoice(id: string, checkout: { reference: string; u
     const body = `${order.invoiceIdentity}Thank you for confirming the agreed comparison.\n\nAmount due: AUD $${(checkout.amountCents / 100).toFixed(2)}\nInvoice ${checkout.reference}\nPay securely: ${checkout.url}\n\nCard, Apple Pay and Google Pay where available. Work begins after the actual bank settlement is confirmed.\n\n${order.agreementText}`;
     db.prepare("UPDATE sales_messages SET body=?,paymentRoute='card',cardReference=?,checkoutUrl=? WHERE id=? AND state='draft'")
       .run(body, checkout.reference, checkout.url, id);
+    db.prepare("UPDATE sales_orders SET invoiceDigest=? WHERE orderId=?").run(digest(body), order.orderId);
     return { ...message, body, paymentRoute: "card", cardReference: checkout.reference, checkoutUrl: checkout.url };
   }).immediate());
 }

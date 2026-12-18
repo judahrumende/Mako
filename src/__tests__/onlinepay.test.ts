@@ -5,6 +5,7 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import { salesService } from "../dashboard/sales-service.js";
 import { checkOnlinePayInvoices } from "../dashboard/onlinepay.js";
 import { withFinance } from "../manual-finance.js";
@@ -299,7 +300,7 @@ describe("OnlinePay checkout", () => {
     await post({ ...identity, gst: "registered-taxable" });
     const { id } = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested an offer." }).lead;
     qualifySalesLead(id, "buyer@example.net", "Requested this offer.", { requestedAt: Date.now() }, "mail@example.net");
-    const quote = defaultSalesDraft(id);
+    const quote = defaultSalesDraft(id, "USD", "2027-01-15");
     claimSalesMail(quote.id, "mail@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
     recordSalesReply(id, { id: "reply", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() },
@@ -313,6 +314,7 @@ describe("OnlinePay checkout", () => {
     await expect(issue()).rejects.toThrow(/identity/);
     expect(salesLead(id).orderHistory).toEqual([]);
     await importCheck("register", { ...observed, gstRegistered: true, reference: "fixture-corrected", checkedAt: Date.now() });
+    verifyFixtureTradingIdentity({ ...identity, gst: "registered-taxable" });
     await issue();
     const draft = salesLead(id).messages[1];
     expect(draft.body).toContain("Tax invoice\nFixture Business\nTrading as: Fixture Trading\nABN: 51824753556");
@@ -422,9 +424,10 @@ describe("OnlinePay checkout", () => {
     withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
     expect((await post({ action: "save-business-identity", name: "Fixture Business", abn: "51824753556",
       contact: "fixture@example.net", gst: "not-registered", approved: true })).status).toBe(200);
+    verifyFixtureTradingIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered" });
     const lead = addSalesLead({ organization: "Fixture buyer", sourceUrl: "https://example.net", evidence: "Requested a quote." }).lead;
     qualifySalesLead(lead.id, "buyer@example.net", "Buyer requested this specific offer.", { requestedAt: Date.now() }, "sales@example.net");
-    const quote = defaultSalesDraft(lead.id);
+    const quote = defaultSalesDraft(lead.id, "USD", "2027-01-15");
     claimSalesMail(quote.id, "sales@example.net", true);
     finishSalesMail(quote.id, { id: "sent-quote", threadId: "thread" });
     recordSalesReply(lead.id, { id: "fixture-accepted", from: "buyer@example.net", text: `I accept quote ${quote.id}`, receivedAt: Date.now() },

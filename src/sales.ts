@@ -18,7 +18,7 @@ import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import { verifyReportMail, requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwner, withdrawn } from "./sales-permission.js";
-import { agreementHistory, bindReplyQuote, offeredAgreement, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
+import { agreementHistory, bindReplyQuote, offeredAgreement, orderDueDate, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
   incomingReview,
   withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
@@ -30,7 +30,7 @@ export {
   type LeadStage, type SalesMessageState, type SalesAcceptance, type SalesLead, type SalesOutcome,
 } from "./sales-store.js";
 export {
-  approvedSalesOrder, salesTaxEvidence, markSalesInvoiced, salesMessageOrder, salesInvoiceDraft,
+  approvedSalesOrder, salesTaxEvidence, salesInvoiceDueDate, markSalesInvoiced, salesMessageOrder, salesInvoiceDraft,
   salesInvoiceTexts, salesMessageKind, setSalesCardInvoice, salesDeliveryOrder, draftSalesDelivery, draftSalesCorrection,
   salesOutcomes, salesCustomerReview, recordSalesOutcome,
 } from "./sales-orders.js";
@@ -149,14 +149,15 @@ export function closeSalesLead(id: string) {
 }
 
 export function draftSalesMail(id: string, subject: unknown, body: unknown, repeatOffer?: OfferTerms & { currency?: CatalogCurrency },
-  quote?: { currency: CatalogCurrency; version: AuditVersion }) {
+  quote?: { currency: CatalogCurrency; version: AuditVersion }, dueDate?: string | null) {
   const title = salesText(subject, "a subject", 150);
   const introduction = salesText(body, "the message", 3000);
   if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
   const currency = quote?.currency ?? repeatOffer?.currency ?? "USD";
   const version = quote?.version ?? "standard";
   const expiresOn = quoteExpiryDate();
-  const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version);
+  const date = paymentDueDate(dueDate);
+  const agreement = offeredAgreement(repeatOffer ?? { offer: "audit", period: null }, currency, version, date);
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
@@ -185,9 +186,9 @@ export function draftSalesMail(id: string, subject: unknown, body: unknown, repe
     const enquiry = latestEnquiry(db, id);
     const priorSubject = latest?.subject ?? enquiry?.subject;
     const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
-    db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
+    db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt,quoteDueDate) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?,?)")
       .run(messageId, id, threadSubject, content, Date.now(), reply?.id ?? enquiry?.id ?? null, repeatTerms,
-        repeatOffer ? "repeat" : "quote", currency, version, Date.parse(expiresOn) + 86_400_000 - 1);
+        repeatOffer ? "repeat" : "quote", currency, version, Date.parse(expiresOn) + 86_400_000 - 1, date);
     return { id: messageId, leadId: id, subject: threadSubject, body: content };
   }).immediate());
 }
@@ -199,13 +200,32 @@ function quoteBody(introduction: string, id: string, expiresOn: string, text: st
 const introductionFor = (lead: Lead) => `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. There is no obligation. If you prefer not to hear from us, please reply and we will stop.`;
 const repeatIntroduction = "Hello,\n\nThanks for your reply. A repeat comparison requires fresh approved exports. There is no obligation. If you prefer not to hear from us, please reply and we will stop.";
 
-export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
+export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD", dueDate?: string | null) {
   const { lead, version } = withSales(db => ({ lead: requireLead(db, id), version: demandStore(db).current()?.offerVersion ?? "standard" }));
-  return draftSalesMail(id, "Supplier price-change audit", introductionFor(lead), undefined, { currency, version });
+  return draftSalesMail(id, "Supplier price-change audit", introductionFor(lead), undefined, { currency, version }, dueDate);
 }
 
-export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
-  return draftSalesMail(id, "Repeat supplier comparison", repeatIntroduction, currency === "AUD" ? { ...terms, currency } : terms);
+export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD", dueDate?: string | null) {
+  return draftSalesMail(id, "Repeat supplier comparison", repeatIntroduction, currency === "AUD" ? { ...terms, currency } : terms, undefined, dueDate);
+}
+
+export function setDraftPaymentDueDate(id: string, messageId: string, value: unknown) {
+  const date = paymentDueDate(value);
+  if (!date) throw new Error("Choose the payment due date to include in the buyer's quote.");
+  return withSales(db => db.transaction(() => {
+    const message = db.prepare<[string, string], Message>(`SELECT * FROM sales_messages WHERE id=? AND leadId=?
+      AND state='draft' AND account IS NULL AND sentAt IS NULL AND orderId IS NULL`).get(messageId, id);
+    if (!message || (message.kind !== "quote" && message.kind !== "repeat") ||
+        !message.quoteCurrency || !message.quoteVersion) throw new Error("Choose an undispatched quote.");
+    const terms = message.kind === "repeat" ? savedRepeatTerms(message.repeatOffer, message.quoteCurrency) : { offer: "audit", period: null } as const;
+    if (!terms) throw new Error("Review the quoted terms.");
+    const prior = offeredAgreement(terms, message.quoteCurrency, message.quoteVersion, message.quoteDueDate).text;
+    if (!message.body.endsWith(`\n\n${prior}`)) throw new Error("Review the quoted terms.");
+    const next = offeredAgreement(terms, message.quoteCurrency, message.quoteVersion, date).text;
+    db.prepare("UPDATE sales_messages SET body=?,quoteDueDate=? WHERE id=?")
+      .run(message.body.slice(0, -prior.length) + next, date, messageId);
+    return { id: messageId, dueDate: date };
+  }).immediate());
 }
 
 export function staleOffer(message: Message) {
@@ -214,7 +234,7 @@ export function staleOffer(message: Message) {
   const version = message.quoteVersion ?? "standard";
   const terms: OfferTerms | null = message.kind === "repeat" ? savedRepeatTerms(message.repeatOffer, currency) : { offer: "audit", period: null };
   if (!terms) return null;
-  const { text } = offeredAgreement(terms, currency, version);
+  const { text } = offeredAgreement(terms, currency, version, message.quoteDueDate);
   if (message.quoteCurrency && message.quoteVersion && message.quoteExpiresAt && message.quoteExpiresAt > Date.now() &&
       message.body.endsWith(quoteBody("", message.id, new Date(message.quoteExpiresAt).toISOString().slice(0, 10), text))) return;
   return { currency, version, text };
@@ -420,7 +440,8 @@ function salesMessagePrice(db: Database.Database, lead: Lead, message: Exclude<M
     const date = new Date(quoteExpiresAt).toISOString().slice(0, 10);
     if (quoteExpiresAt !== Date.parse(date) + 86_400_000 - 1) return 0;
     const audit = { offer: "audit", period: null } satisfies OfferTerms;
-    const agreement = offeredAgreement(audit, quoteCurrency, quoteVersion);
+    const order = message.orderId ? orderHistory(db, lead.id).find(row => row.orderId === message.orderId) : undefined;
+    const agreement = offeredAgreement(audit, quoteCurrency, quoteVersion, order ? orderDueDate(db, order) : message.quoteDueDate);
     if (message.orderId) {
       const order = orderHistory(db, lead.id).find(row => row.orderId === message.orderId);
       return order?.offer === "audit" && order.amountCents === agreement.amountCents && order.scope === agreement.scope &&
