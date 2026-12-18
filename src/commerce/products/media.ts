@@ -359,4 +359,3 @@ Independent practice issue · No sponsor placement included.`),
         ${circle(172,173,10,"#512438")}${captions.map((caption,i)=>`<g class="frame${i}">${label(caption,150,267,16)}</g>`).join("")}`;
     }),"svg"),
 ];
-
