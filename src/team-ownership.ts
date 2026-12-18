@@ -1,3 +1,4 @@
+import { workerWorkStopped } from "./worker-retirement-state.js";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -372,6 +373,7 @@ export function transferWorker({ expected, managerId }: { expected: Responsibili
   const { workerId } = expected;
   return ledger(true, db => {
     const current = responsibility(db, workerId);
+    if (workerWorkStopped(workerId)) throw new Error("Resolve the Worker Retirement case before transferring responsibility.");
     const split = promotion(db);
     if (managerId === original && split) throw new Error("The Principal directs Chiefs, not Workers.");
     if (current.revision !== expected.revision || current.managerId !== expected.managerId ||

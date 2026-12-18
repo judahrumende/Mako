@@ -1,3 +1,5 @@
+import { isChief, withTeamLock } from "../team-ownership.js";
+import { workerRetired, workerWorkStopped } from "../worker-retirement-state.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -44,13 +46,18 @@ export function updateAgentConversation(agentId: string, input: unknown) {
 }
 
 export function submitAgentMessage(agentId: string, conversationId: string, input: unknown) {
-  return admitMessage(agentId, { kind: "selected", conversationId: conversationIdentifier(conversationId) }, input);
+  return directAdmission(agentId, () =>
+    admitMessage(agentId, { kind: "selected", conversationId: conversationIdentifier(conversationId) }, input));
 }
 
 export function submitAutomaticAgentMessage(agentId: string, input: unknown) {
   const data = record(input);
   const contextConversationId = data.contextConversationId == null ? null : conversationIdentifier(data.contextConversationId);
-  return admitMessage(agentId, { kind: "automatic", contextConversationId }, data);
+  return directAdmission(agentId, () => admitMessage(agentId, { kind: "automatic", contextConversationId }, data));
+}
+
+function directAdmission<T>(agentId: string, admit: () => T) {
+  return isChief(agentId) ? admit() : withTeamLock(() => admit());
 }
 
 type DelegatedRequest = Pick<Delegation, "id" | "parentId" | "originConversationId" | "originJobId" |
@@ -68,6 +75,9 @@ export function enqueueDelegatedMessage(delegation: DelegatedRequest, block: Del
 }
 
 function admitMessage(agentId: string, route: SessionRoute, input: unknown, assignment?: DelegationAdmission) {
+  if (workerRetired(agentId) || (!assignment && workerWorkStopped(agentId))) {
+    throw new ConversationRejected("Worker is unavailable for new work.");
+  }
   const data = record(input);
   const id = conversationIdentifier(data.id);
   const message = data.text;
