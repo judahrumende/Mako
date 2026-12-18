@@ -272,7 +272,24 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       input.valueAsNumber = now.getTime() - now.getTimezoneOffset() * 60_000;
       return input.value;
     });
+    // The incoming Gmail fragment opens its connection before the owner moves
+    // to a prospect. Native disclosure controls also support keyboard and touch.
+    await expect.poll(() => page.locator("#gmail-connection").getAttribute("open")).not.toBeNull();
     await prospect.click();
+    const summary = page.locator(".sales-lead > summary").first();
+    await expect.poll(() => page.locator(".sales-lead").first().getAttribute("open")).not.toBeNull();
+    await summary.press("Space");
+    await expect.poll(() => page.locator(".sales-lead").first().getAttribute("open")).toBeNull();
+    await summary.press("Enter");
+    await expect.poll(() => page.locator(".sales-lead").first().getAttribute("open")).not.toBeNull();
+    const touchPage = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    try {
+      await touchPage.goto(`${origin}/work?view=sales`);
+      await touchPage.locator(".sales-lead > summary").first().tap();
+      await expect.poll(() => touchPage.locator(".sales-lead").first().getAttribute("open")).not.toBeNull();
+    } finally {
+      await touchPage.close();
+    }
     const requested = page.getByLabel("Buyer request time (local)");
     expect(await requested.count()).toBe(1);
     expect(await requested.inputValue()).toBe("");
