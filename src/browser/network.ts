@@ -38,7 +38,9 @@ export const publicTransport: BrowserTransport = async request => {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true });
   if (!addresses.length || addresses.some(entry => !publicAddress(entry.address))) throw new Error("Non-public DNS result.");
-  const address = addresses[0]!;
+  // Pin one validated address, including its family. Without a family Node 22
+  // asks lookup for an array and rejects the single-address callback.
+  const address = addresses.find(entry => entry.family === 4) ?? addresses[0]!;
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     if (!["host", "connection", "proxy-authorization", "proxy-connection", "transfer-encoding", "upgrade", "accept-encoding"].includes(name.toLowerCase())) headers[name] = value;
@@ -46,7 +48,7 @@ export const publicTransport: BrowserTransport = async request => {
   headers["accept-encoding"] = "identity";
   return new Promise((resolve, reject) => {
     const req = (url.protocol === "https:" ? https : http).request(url, {
-      method: request.method, headers, agent: false,
+      method: request.method, headers, agent: false, family: address.family,
       lookup: (_host, _options, callback) => callback(null, address.address, address.family),
       timeout: 20_000,
     }, res => {
