@@ -56,9 +56,13 @@ export function leadPanel(lead, orders, demand, outcomes, page, versions) {
   if (has("close")) body.append(action(lead.orderId ? "Stop contact" : "Close prospect", { action: "decline", id: lead.id }));
   const details = disclosure(el("span", "", lead.organization), body);
   details.classList.add("sales-lead");
-  details.querySelector("summary").append(status(available.stage, attention ? "attention" : "neutral"));
+  const summary = details.querySelector("summary");
+  summary.append(status(available.stage, attention ? "attention" : "neutral"));
+  summary.addEventListener("click", event => {
+    event.preventDefault();
+    details.open = !details.open;
+  });
   details.id = `sales-${lead.id}`;
   details.dataset.leadId = lead.id;
   return details;
 }
-

@@ -1,4 +1,4 @@
-import type { Message, SalesLead } from "./sales-store.js";
+import type { SalesLead } from "./sales-store.js";
 import { freshAcceptanceReplies, liveQuotePermission, mayAcceptReply, mayClaimMessage, mayDraftQuote } from "./sales-policy.js";
 
 export type LeadAction = "qualify" | "draft" | "repeat" | "invoice" | "link" | "demand-evidence" | "close";
@@ -6,9 +6,9 @@ export type MessageAction = "set-due-date" | "card-checkout" | "regenerate" | "r
   "mailbox-needed" | "blocked" | "review-correction" | "obsolete-terms" | "request-proof";
 export type OrderAction = "prepare-renewal" | "wait-renewal" | "record-renewal" | "cancel" | "download" | "manual-correction" |
   "correct" | "outcome" | "delivery";
-type PresentedMessage = Message & { staleOffer?: boolean; staleReplyAnchor?: boolean; reportNeedsReview?: boolean };
+type PresentedMessage = SalesLead["messages"][number] & { staleOffer?: boolean; staleReplyAnchor?: boolean; reportNeedsReview?: boolean };
 type PresentedOrder = SalesLead["orderHistory"][number] & {
-  activeTerms: boolean; renewalQuoteId?: string; renewalReplyId?: string; cancellation: unknown;
+  activeTerms?: string | null; renewalQuoteId?: string; renewalReplyId?: string; cancellation?: unknown;
 };
 export type PresentedLead = Omit<SalesLead, "messages" | "orderHistory"> & {
   messages: PresentedMessage[]; orderHistory: PresentedOrder[];
@@ -26,7 +26,7 @@ export type SalesActions = {
   stage: string; attention: [number, string, string] | null;
 };
 
-export function salesActions(lead: PresentedLead | SalesLead, options: Options = {}): SalesActions {
+export function salesActions(lead: PresentedLead, options: Options = {}): SalesActions {
   const now = options.now ?? Date.now();
   const order = lead.orderId ? options.orders?.get(lead.orderId) : undefined;
   const bounce = lead.notices.some(item => item.kind === "bounce");
@@ -40,7 +40,7 @@ export function salesActions(lead: PresentedLead | SalesLead, options: Options =
   if (!bounce && mayDraftQuote(lead, false, Boolean(options.suppressed), now) && (!last || revised)) actions.push("draft");
   if (options.demandEnabled) actions.push("demand-evidence");
   if (lead.stage !== "declined") actions.push("close", "link");
-  const replyIds = freshAcceptanceReplies(lead as SalesLead).map(reply => reply.id);
+  const replyIds = freshAcceptanceReplies(lead).map(reply => reply.id);
   const previous = lead.orderHistory.at(-1);
   const pending = previous && previous.issuedAt === null;
   const latest = lead.messages.at(-1);
@@ -48,11 +48,10 @@ export function salesActions(lead: PresentedLead | SalesLead, options: Options =
     replyIds.includes(reply.id) && reply.receivedAt >= (latest.sentAt ?? Infinity) && reply.id !== latest.replyId);
   if (lead.stage === "invoiced" && !pending && freshRequest) actions.push("repeat");
   if (mayAcceptReply(lead, Boolean(options.suppressed)) && replyIds.length &&
-      (!pending || !("activeTerms" in previous) || previous.activeTerms)) actions.push("invoice");
+      (!pending || previous.activeTerms !== null)) actions.push("invoice");
   const messages: Record<string, MessageAction[]> = {};
   for (const message of lead.messages) {
     const flags: MessageAction[] = [];
-    const m = message as PresentedMessage;
     const state = message.orderId ? options.orders?.get(message.orderId)?.state : undefined;
     const claimable = mayClaimMessage(lead, message, Boolean(options.suppressed)) && !bounce &&
       (message.kind !== "delivery" || ["queued", "delivering"].includes(state ?? "")) &&
@@ -61,9 +60,9 @@ export function salesActions(lead: PresentedLead | SalesLead, options: Options =
     if (message.state === "draft" && bounce) flags.push("blocked");
     else if (claimable) {
       if (options.cardCheckoutEnabled && message.kind === "invoice" && state === "awaiting_payment") flags.push("card-checkout");
-      if ((message.kind === "delivery" || message.kind === "correction") && (m.reportNeedsReview || !message.reportDigest)) {
+      if ((message.kind === "delivery" || message.kind === "correction") && (message.reportNeedsReview || !message.reportDigest)) {
         flags.push(message.kind === "delivery" ? "regenerate" : "review-correction");
-      } else if (m.staleOffer || m.staleReplyAnchor) {
+      } else if (message.staleOffer || message.staleReplyAnchor) {
         flags.push("replace", options.connected ? "send" : "mailbox-needed");
       }
       else if (message.kind === "quote" && message.orderId &&
@@ -76,7 +75,7 @@ export function salesActions(lead: PresentedLead | SalesLead, options: Options =
   }
   const orders: Record<string, OrderAction[]> = {};
   for (const entry of lead.orderHistory) {
-    const row = entry as PresentedOrder;
+    const row = entry;
     const state = options.orders?.get(row.orderId)?.state;
     const flags: OrderAction[] = [];
     if (!row.cancellation) {
@@ -109,9 +108,10 @@ export function salesActions(lead: PresentedLead | SalesLead, options: Options =
     : lead.replies.length ? "Buyer replied" : last?.state === "sent" ? "Awaiting reply" : "Contact approved";
   return { actions, messages, orders, replyIds, permissionExpired: expired, senderRequired: !lead.consentSender, stage, attention };
 }
+const orderStages: Record<string, string> = { awaiting_payment: "Awaiting bank payment", paid: "Paid · report pending", queued: "Paid · report queued",
+    delivering: "Delivery prepared", delivered: "Delivered", reversed: "Payment reversed" };
 function orderStage(state?: string) {
-  return ({ awaiting_payment: "Awaiting bank payment", paid: "Paid · report pending", queued: "Paid · report queued",
-    delivering: "Delivery prepared", delivered: "Delivered", reversed: "Payment reversed" } as Record<string, string>)[state ?? ""] ?? "Invoice issued";
+  return orderStages[state ?? ""] ?? "Invoice issued";
 }
 function salesAttention(lead: SalesLead | PresentedLead, order: OrderState | undefined, bounce: boolean, expired: boolean): SalesActions["attention"] {
   if (lead.stage === "declined") return null;

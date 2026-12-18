@@ -332,11 +332,31 @@ async function load() {
   connectionPanels(state, revision);
   const focused = document.activeElement;
   const histories = [...document.querySelectorAll(".sales-lead details[id^=history-][open]")];
-  $("sales-leads").replaceChildren(...(leads.length ? leads.map(lead => {
+  const container = $("sales-leads");
+  const existing = new Map([...container.querySelectorAll(":scope > .sales-lead")].map(node => [node.dataset.leadId, node]));
+  const panels = leads.map(lead => {
+    const signature = JSON.stringify([lead, state.experiments[0], state.outcomes, state.auditOfferVersions, state.orders, state.mailbox]);
+    const prior = existing.get(lead.id);
+    if (prior?.salesSignature === signature) return prior;
     const panel = leadPanel(lead, orderMap, state.experiments[0], state.outcomes, state, state.auditOfferVersions);
+    panel.salesSignature = signature;
     panel.open = open.has(lead.id);
+    if (prior?.contains(focused) && focused === prior.querySelector("summary")) {
+      panel.restoreSummaryFocus = true;
+    }
     return panel;
-  }) : [el("p", "ws-empty", "No prospects yet. Enable business discovery or add an opt-in referral.")]));
+  });
+  if (!panels.length) {
+    container.replaceChildren(el("p", "ws-empty", "No prospects yet. Enable business discovery or add an opt-in referral."));
+  } else {
+    // Keep unchanged disclosures mounted while a refresh completes.
+    const keep = new Set(panels);
+    for (const child of [...container.children]) if (!keep.has(child)) child.remove();
+    panels.forEach((panel, index) => {
+      if (container.children[index] !== panel) container.insertBefore(panel, container.children[index] ?? null);
+      if (panel.restoreSummaryFocus) panel.querySelector("summary").focus({ preventScroll: true });
+    });
+  }
   for (const history of histories) {
     if (history.isConnected) void historyReaders.get(history)();
     else if ($(history.id)) $(history.id).open = true;

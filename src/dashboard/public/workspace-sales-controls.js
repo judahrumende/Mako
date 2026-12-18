@@ -89,4 +89,3 @@ export function reveal(label, target) {
     focus.scrollIntoView({ block: "nearest" });
   }, "primary");
 }
-
