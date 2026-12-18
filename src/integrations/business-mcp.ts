@@ -6,6 +6,9 @@ import { accessRejected, connectionEvidence } from "../connection-evidence.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const origin = "https://backend.composio.dev";
 const storage = "business-mcp.json";
@@ -81,6 +84,25 @@ function connection(): Connection | undefined {
   const billingAccount = value.billingAccount;
   if (billingAccount !== undefined && (typeof billingAccount !== "string" || !/^[a-f0-9]{64}$/.test(billingAccount))) throw new Error("Invalid business account.");
   return { billingAccount, key: value.key, userId: value.userId, url: trustedUrl(value.url).href, sessionId: identifier(value.sessionId) };
+}
+
+// A transfer carries the provider user identity and billing scope, excluding
+// the project key and session URL. The owner supplies the original key again.
+export function exportBusinessMcpHostIdentity() {
+  const saved = connection();
+  return saved ? { userId: saved.userId, billingAccount: project(saved) } : null;
+}
+function parseHostIdentity(value: unknown) {
+  if (!record(value) || typeof value.userId !== "string" || !/^archipelago_[a-f0-9-]{36}$/.test(value.userId) ||
+      typeof value.billingAccount !== "string" || !/^[a-f0-9]{64}$/.test(value.billingAccount)) {
+    throw new Error("Invalid transferred Business tools identity.");
+  }
+  return { userId: value.userId, billingAccount: value.billingAccount };
+}
+export function restoreBusinessMcpHostIdentity(value: unknown, directory: string) {
+  if (value === null) return;
+  const identity = parseHostIdentity(value);
+  writeFileSync(join(directory, "business-host-identity.json"), JSON.stringify(identity), { flag: "wx", mode: 0o600, flush: true });
 }
 
 export function businessMcpConnected(): boolean {
@@ -193,7 +215,10 @@ export async function connectBusinessMcp(key: string, verification?: {
   try {
     if (!validKey(key)) throw new Error("Invalid business MCP credential.");
     previous = connection();
-    const userId = previous?.userId ?? `archipelago_${randomUUID()}`;
+    const rawIdentity = privateRead("business-host-identity.json");
+    const transferred = rawIdentity ? parseHostIdentity(JSON.parse(rawIdentity)) : undefined;
+    if (transferred) requireHostServiceIdentity("business", key);
+    const userId = previous?.userId ?? transferred?.userId ?? `archipelago_${randomUUID()}`;
     const filters = {
       tavily: { enable: toolkits.tavily },
       agent_mail: { enable: toolkits.agent_mail },
@@ -226,7 +251,7 @@ export async function connectBusinessMcp(key: string, verification?: {
     const result: unknown = await response.json();
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
     const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href, sessionId: identifier(result.session_id),
-      billingAccount: previous && (previous.key === key || verification) ? project(previous) : undefined };
+      billingAccount: transferred?.billingAccount ?? (previous && (previous.key === key || verification) ? project(previous) : undefined) };
     await withSession(saved, async client => {
       if (verification && previous?.key !== key) {
         const started = Date.now(), reference = randomUUID();
@@ -243,6 +268,7 @@ export async function connectBusinessMcp(key: string, verification?: {
         if (!ownsInbox) {
           throw new Error("The project does not own the recorded business inbox.");
         }
+        if (transferred && "id" in expectedInbox) businessEvidence(expectedInbox.id, saved)?.record("verified", "Mailbox access");
       }
     }, () => { rejected = true; });
     privateWrite(storage, JSON.stringify(saved));

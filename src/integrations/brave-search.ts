@@ -1,6 +1,10 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { onlineFetch } from "../state/connectivity.js";
 import { MandateError, requireChiefDispatch, requireMandate } from "../operating-mandate.js";
+import { reconnectAllowed } from "../host-authority.js";
+import { requireHostServiceIdentity } from "../host-service-identities.js";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
 import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
@@ -89,6 +93,35 @@ export function braveSearchStatus(): ReturnType<typeof connectionView> {
 
 function writeSettings(settings: SearchSettings) {
   privateWrite(storage, JSON.stringify(settings));
+}
+
+export function exportBraveHostSettings() {
+  const saved = braveSearchSettings();
+  return saved ? { market: saved.market, enabled: saved.enabled } : null;
+}
+export function restoreBraveHostSettings(value: unknown, directory: string) {
+  if (value === null) return;
+  if (!record(value) || typeof value.market !== "string" || value.market.length > 512 || typeof value.enabled !== "boolean") {
+    throw new Error("Invalid transferred Brave settings.");
+  }
+  // The key is supplied and verified separately.
+  privateWriteAt(directory, { market: value.market, enabled: value.enabled });
+}
+function privateWriteAt(directory: string, settings: Pick<SearchSettings, "market" | "enabled">) {
+  writeFileSync(join(directory, "host-brave-settings.json"), JSON.stringify(settings), { flag: "wx", mode: 0o600, flush: true });
+}
+export async function reconnectBraveSearch(lease: SalesLease, key: unknown, approved: unknown) {
+  assertSalesLease(lease);
+  if (!reconnectAllowed() || approved !== true || !validKey(key)) throw new Error("Confirm the Brave connection check.");
+  requireHostServiceIdentity("brave", key);
+  requireMandate("research");
+  const raw = privateRead("host-brave-settings.json");
+  if (!raw) throw new Error("Transferred Brave settings are missing.");
+  const settings = JSON.parse(raw) as Pick<SearchSettings, "market" | "enabled">;
+  await requestSearch(key, "Public search connection check", 1);
+  assertSalesLease(lease);
+  writeSettings({ key, ...settings, evidence: evidence("connection check") });
+  connectionEvidence("brave", key).record("verified");
 }
 
 function replacementKey(candidate: unknown, prior?: SearchSettings) {

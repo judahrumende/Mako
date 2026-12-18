@@ -89,8 +89,9 @@ export async function withHostReconnect<T>(action: () => Promise<T>): Promise<T>
   try {
     const current = authority(db);
     const verified = db.prepare("SELECT 1 FROM hosts WHERE id=? AND verifiedDigest IS NOT NULL").get(host.id);
+    const armed = db.prepare<[string], number | null>("SELECT armedEpoch FROM hosts WHERE id=?").pluck().get(host.id);
     if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
-        current.phase !== "active" || !verified) throw new Error("This host does not own the verified restore.");
+        current.phase !== "active" || !verified || armed === current.epoch) throw new Error("This host does not own an unarmed verified restore.");
   } finally { db.close(); }
   return reconnect.run(true, action);
 }

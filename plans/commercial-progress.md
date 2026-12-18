@@ -16,10 +16,13 @@ Implementation and commands are documented in
 successful transfer, a lost acknowledgement, unavailable coordinator, active
 execution, stale Continue, tampering, copied identity, cancellation and
 rollback. Node 22 typecheck and workspace build passed. The local coordinator
-does not provide secure physical remote transport. Business tools and legacy
-mail reconnection remain incomplete. Agent inbox history, legacy provider keys
-and OnlinePay data block export until a verified migration is available. No
-live host, provider, payment or customer action was used.
+does not provide secure physical remote transport. The isolated listener now
+reconnects the original AI, Business tools, Brave and Gmail identities. Local
+fixtures exercise original identity rejection, approval, paid search and inbox
+verification, Sales retention and activation. A failed paid check can leave
+an unresolved reservation and block activation. Agent inbox history, legacy
+provider keys and OnlinePay data block export until a verified migration is
+available. No live host, provider, payment or customer action was used.
 
 ### [#134](https://github.com/judahrumende/Mako/issues/134) · Guided Autopilot launch
 

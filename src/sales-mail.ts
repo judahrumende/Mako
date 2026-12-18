@@ -6,6 +6,7 @@ import { commercialMailAddressKey } from "./sales-retention.js";
 import { mailNotice } from "./sales-permission.js";
 import { maxOutgoingText } from "./sales-store.js";
 import { accessRejected, connectionEvidence } from "./connection-evidence.js";
+import { requireHostServiceIdentity } from "./host-service-identities.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -281,6 +282,7 @@ export async function completeMailSignIn(query: URLSearchParams): Promise<string
         headers: { Authorization: `Bearer ${tokens.accessToken}` },
       });
       if (!emailAddress(profile.emailAddress)) throw new Error("Could not identify the Gmail mailbox.");
+      requireHostServiceIdentity("gmail", profile.emailAddress);
       const previous = mailStatus();
       if (previous.email && previous.email.toLowerCase() !== profile.emailAddress.toLowerCase()) {
         throw new Error("Reconnect the same Gmail mailbox to keep your sales threads associated.");
