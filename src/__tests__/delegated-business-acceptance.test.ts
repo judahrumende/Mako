@@ -256,15 +256,35 @@ it("completes a delegated office collection with live sources, overlapping helpe
     // blocks external traffic while the loopback fixture bypasses the proxy.
     const proxy = { server: "http://127.0.0.1:1", bypass: "127.0.0.1,localhost" };
     browser = await engine.launch(engine === chromium
-      ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome", proxy } : { proxy });
+      ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : { proxy });
     const context = await browser.newContext({ viewport: { width: 1440, height: 850 }, reducedMotion: "reduce", acceptDownloads: true });
-    const page = await context.newPage();
-    const peer = await context.newPage();
+    const unexpectedOrigins: string[] = [];
+    if (engine === chromium) {
+      const externalUrl = new RegExp("^(?!" + origin.replaceAll(".", "\\.") + "/)");
+      await context.route(externalUrl, route => route.abort());
+    }
+    context.on("request", request => {
+      const url = new URL(request.url());
+      if ((url.protocol === "http:" || url.protocol === "https:") && url.origin !== origin) {
+        unexpectedOrigins.push(url.href);
+      }
+    });
     const pageErrors: string[] = [];
-    for (const tab of [page, peer]) {
+    const newTab = async () => {
+      const tab = await context.newPage();
       tab.setDefaultTimeout(10_000);
       tab.on("pageerror", error => pageErrors.push(`${tab.url()}: ${error.stack || error.message}`));
-    }
+      return tab;
+    };
+    let page = await newTab();
+    const peer = await newTab();
+    const navigation = { waitUntil: "domcontentloaded" as const, timeout: 20_000 };
+    const navigateFresh = async (url: string) => {
+      const previous = page;
+      page = await newTab();
+      await page.goto(url, navigation);
+      await previous.close();
+    };
     const send = async (tab: typeof page, label: string, text: string) => {
       await tab.getByRole("textbox", { name: label }).fill(text);
       await tab.getByRole("combobox", { name: "Conversation work mode" }).selectOption("files");
@@ -274,7 +294,6 @@ it("completes a delegated office collection with live sources, overlapping helpe
     const alphaBase = "/api/agents/alpha/conversations";
     const betaBase = "/api/agents/beta/conversations";
     const chiefId = () => new URL(page.url()).searchParams.get("chat");
-    const navigation = { waitUntil: "domcontentloaded" as const, timeout: 20_000 };
     const screenReady = async (tab: typeof page, name: string) => {
       await tab.getByRole("button", { name: `${name}’s screen` })
         .filter({ hasNotText: /Checking browser|Browser unavailable/ }).waitFor();
@@ -283,7 +302,12 @@ it("completes a delegated office collection with live sources, overlapping helpe
     await send(page, "Message your Chief of Staff", owner);
     const chiefChat = chiefId();
     const chiefPath = `/api/chief/conversations/${chiefChat}`;
-    await page.getByRole("link", { name: "View Alpha conversation" }).click();
+    const alphaLink = await page.getByRole("link", { name: "View Alpha conversation" }).getAttribute("href");
+    expect(alphaLink).toBeTruthy();
+    const alphaUrl = new URL(alphaLink!, origin);
+    expect(alphaUrl.origin).toBe(origin);
+    expect(alphaUrl.pathname + alphaUrl.search).toMatch(/^\/agents\?bot=alpha&chat=/);
+    await navigateFresh(alphaUrl.href);
     await screenReady(page, "Alpha");
     const workerChat = new URL(page.url()).searchParams.get("chat");
     const workerPath = `${alphaBase}/${workerChat}`;
@@ -361,7 +385,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(existsSync(path.join(agentDirectory("alpha"), "workspace", "maintenance.txt"))).toBe(false);
     expect(readFileSync(path.join(agentDirectory("beta"), "workspace", "maintenance.txt"), "utf8")).toBe(peerNote);
 
-    await page.goto(`${origin}/jobs/alpha/${completed.jobId}`, navigation);
+    await navigateFresh(`${origin}/jobs/alpha/${completed.jobId}`);
     await page.locator(".ws-subagent-card").first().waitFor();
     expect(await page.locator(".ws-subagent-card").count()).toBe(childTasks.length);
     for (const child of childTasks) {
@@ -370,7 +394,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
       await card.getByText(child.result, { exact: true }).last().waitFor();
     }
     await page.setViewportSize({ width: 1199, height: 789 });
-    await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`, navigation);
+    await navigateFresh(`${origin}/agents?bot=alpha&chat=${workerChat}`);
     await page.getByText(/Gmail confirmed Tuesday collection/).first().waitFor();
     await screenReady(page, "Alpha");
     const inspector = page.locator(".agents-inspector");
@@ -423,7 +447,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 151 * 60_000);
     try {
       expect(Date.now()).toBeGreaterThan(lastActivity + 150 * 60_000);
-      await page.goto(`${origin}/agents?bot=alpha`, navigation);
+      await navigateFresh(`${origin}/agents?bot=alpha`);
       await send(page, "Message Alpha", later);
       await screenReady(page, "Alpha");
       await page.getByText("Recalled Tuesday collection and access badge reminder.", { exact: true }).waitFor();
@@ -434,16 +458,17 @@ it("completes a delegated office collection with live sources, overlapping helpe
       await page.reload(navigation);
       await page.getByText("Recalled Tuesday collection and access badge reminder.", { exact: true }).waitFor();
     } finally { clock.mockRestore(); }
-    await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`, navigation);
+    await navigateFresh(`${origin}/agents?bot=alpha&chat=${workerChat}`);
     await page.getByText("Access badge reminder added.", { exact: true }).waitFor();
     await screenReady(page, "Alpha");
     expect(await page.locator(".ws-subagent-card").count()).toBe(childTasks.length);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Open agent context" }).click();
-    await inspector.getByRole("tab", { name: "Files" }).click();
-    await inspector.getByRole("treeitem", { name: "logistics", exact: true }).click();
-    await inspector.getByRole("treeitem", { name: "orchid", exact: true }).click();
-    await inspector.getByRole("treeitem", { name: "collection.md", exact: true }).click();
+    const finalInspector = page.locator(".agents-inspector");
+    await finalInspector.getByRole("tab", { name: "Files" }).click();
+    await finalInspector.getByRole("treeitem", { name: "logistics", exact: true }).click();
+    await finalInspector.getByRole("treeitem", { name: "orchid", exact: true }).click();
+    await finalInspector.getByRole("treeitem", { name: "collection.md", exact: true }).click();
     await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 15000 }).toBe(updatedNote);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.keyboard.press("Escape");
@@ -454,6 +479,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     expect(finalFleet.agents.map((agent: { id: string; earnings: string }) => [agent.id, agent.earnings]).sort())
       .toEqual(initialFleet.agents.map((agent: { id: string; earnings: string }) => [agent.id, agent.earnings]).sort());
     expect(pageErrors).toEqual([]);
+    expect(unexpectedOrigins).toEqual([]);
     expect(externalErrors).toEqual([]);
   } finally {
     for (const release of releaseChildren.values()) release();
