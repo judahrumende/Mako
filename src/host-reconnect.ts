@@ -7,7 +7,7 @@ import { fleetDirectory } from "./fleet-paths.js";
 import { beginMailSignIn, completeMailSignIn } from "./sales-mail.js";
 import { reconnectBraveSearch } from "./integrations/brave-search.js";
 import { reconnectBusinessSales } from "./integrations/business-sales.js";
-import { checkpointHostBusinessReconnect } from "./host-handover.js";
+import { checkpointHostBusinessReconnect, checkpointHostServiceReconnect } from "./host-handover.js";
 
 const page = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Reconnect Archipelago</title>
 <body><main><h1>Reconnect this host</h1><p>Verify the original services before activating execution. The fleet remains paused.</p>
@@ -76,7 +76,8 @@ export async function startHostReconnect() {
         return;
       }
       if (pathname === "/auth/gmail/callback" && request.method === "GET") {
-        const result = await withReconnectSalesLock(fleetDirectory(), () => completeMailSignIn(searchParams));
+        const result = await checkpointHostServiceReconnect("gmail", () =>
+          withReconnectSalesLock(fleetDirectory(), () => completeMailSignIn(searchParams)));
         if (!result) throw new Error("Connection busy.");
         response.writeHead(303, { Location: "/settings?gmail=" + (result.includes("gmail=connected") ? "connected" : "failed") }).end();
         return;
@@ -91,7 +92,7 @@ export async function startHostReconnect() {
               return { url: beginMailSignIn("http://" + host, body.clientId.trim(), body.clientSecret.trim()) };
             }
             if (typeof body.key !== "string" || body.key.length > 1024) throw new Error("Invalid key.");
-            if (pathname === "/reconnect/brave") await reconnectBraveSearch(lease, body.key, body.approved);
+            if (pathname === "/reconnect/brave") await checkpointHostServiceReconnect("brave", () => reconnectBraveSearch(lease, body.key, body.approved));
             else await checkpointHostBusinessReconnect(() => reconnectBusinessSales(lease, body.key as string, body.approved === true));
             return { verified: true };
           });
@@ -100,8 +101,11 @@ export async function startHostReconnect() {
         } catch { sendJson(response, 400, { error: "Connection could not be verified." }); }
         return;
       }
+      const handle = () => connectionRoutes({ request, response, pathname, searchParams });
+      const service = pathname === "/api/openai" && request.method === "POST" ? "openai"
+        : pathname === "/auth/callback" ? "chatgpt" : undefined;
       if (!["/api/openai", "/api/chatgpt", "/api/chatgpt/sign-in", "/auth/callback"].includes(pathname) ||
-          await connectionRoutes({ request, response, pathname, searchParams }) === false) {
+          (service ? await checkpointHostServiceReconnect(service, handle) : await handle()) === false) {
         response.writeHead(404).end();
       }
     }).catch(() => { if (!response.headersSent) response.writeHead(403); response.end(); });

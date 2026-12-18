@@ -205,7 +205,15 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await page.goto(`${origin}/work?view=sales`);
     await page.getByLabel("Composio project API key").fill(key);
     await page.getByRole("button", { name: "Connect business tools" }).click();
-    await page.getByLabel("Total approved business tool allowance (USD)").waitFor();
+    // Connecting reloads the sales panel. Wait for that render and open the
+    // allowance disclosure if it is collapsed before interacting with it.
+    await page.locator("#sales-status").getByText("Saved.", { exact: true }).waitFor({ timeout: 15000 });
+    const allowancePanel = page.locator("details").filter({ has: page.getByText("Market and spending allowance", { exact: true }) }).last();
+    await allowancePanel.waitFor({ timeout: 15000 });
+    if (!await allowancePanel.evaluate(element => (element as HTMLDetailsElement).open)) {
+      await allowancePanel.locator("summary").first().click();
+    }
+    await page.getByLabel("Total approved business tool allowance (USD)").waitFor({ timeout: 15000 });
     expect(connections).toBe(1);
     expect(await health()).toMatchObject({
       search: { provider: "Tavily", state: "unverified" },

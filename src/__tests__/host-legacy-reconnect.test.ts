@@ -59,6 +59,11 @@ it("requires the original Gmail mailbox and Brave key through the isolated liste
     expect(searches).toBe(0);
     expect((await post("/reconnect/brave", { key: "fixture-brave-key", approved: true })).status).toBe(200);
     expect(searches).toBe(1);
+    const healthFile = path.join(restored, "health-brave.json");
+    const health = fs.readFileSync(healthFile);
+    fs.writeFileSync(healthFile, "{}");
+    expect(() => activateHost()).toThrow(/connection evidence changed/i);
+    fs.writeFileSync(healthFile, health);
     const signIn = async () => {
       const result = await post("/reconnect/gmail", { clientId: "fixture-client", clientSecret: "fixture-secret" });
       const url = new URL((await result.json()).url);

@@ -254,7 +254,7 @@ function metadataHashes(root: string) {
   return Object.fromEntries(restoredMetadata.filter(name => fs.existsSync(path.join(root, name)))
     .map(name => [name, digest(fs.readFileSync(path.join(root, name)))]));
 }
-function verifyRestoredFiles(root: string, salesDigest?: string) {
+function verifyRestoredFiles(root: string, salesDigest?: string, healthHashes: Record<string, string> = {}) {
   const marker = fs.existsSync(path.join(root, "restore-rehearsal.json")) ? "restore-rehearsal.json" : "host-restore-manifest.json";
   const manifest = JSON.parse(fs.readFileSync(path.join(root, marker), "utf8")) as {
     entries: Array<{ path: string; kind: string; sha256?: string }>;
@@ -272,6 +272,7 @@ function verifyRestoredFiles(root: string, salesDigest?: string) {
     }
   }
   if (fs.existsSync(path.join(root, "agents"))) verifyTree("agents");
+  if (fs.existsSync(path.join(root, "skills"))) verifyTree("skills");
   const required = (hostIdentity() as (HostIdentity & { requiredServices?: string[] }) | undefined)?.requiredServices ?? [];
   const reconnectFiles = new Set([...restoredMetadata, "host-restore-manifest.json", "execution-host-required", "execution-host.json"]);
   const serviceFiles: Record<string, string[]> = {
@@ -283,6 +284,26 @@ function verifyRestoredFiles(root: string, salesDigest?: string) {
   for (const service of required) for (const name of serviceFiles[service] ?? []) reconnectFiles.add(name);
   for (const name of fs.readdirSync(root)) {
     if (expectedPaths.has(name)) continue;
+    // BEGIN IMMEDIATE creates an uncommitted, empty SQLite journal while
+    // the reconnect sales lease is held. Accept only its inert header.
+    if (name === "sales.lock.db-journal") {
+      const file = safeEntry(root, name), stat = fs.lstatSync(file);
+      if (!fs.existsSync(path.join(root, "sales.lock.db")) || !stat.isFile() || stat.nlink !== 1 || stat.size !== 512) {
+        throw new Error("Unexpected restored lock journal.");
+      }
+      const bytes = fs.readFileSync(file);
+      if (bytes.subarray(0, 12).some(Boolean) || bytes.readUInt32BE(16) !== 0 ||
+          bytes.readUInt32BE(20) !== 512 || bytes.readUInt32BE(24) !== 4096 ||
+          bytes.subarray(28).some(Boolean)) throw new Error("Unexpected restored lock journal.");
+      continue;
+    }
+    if (healthHashes[name]) {
+      const file = safeEntry(root, name), stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || digest(fs.readFileSync(file)) !== healthHashes[name]) {
+        throw new Error("Restored connection evidence changed.");
+      }
+      continue;
+    }
     if (name.endsWith(".lock.db") && ["sales.lock.db", "provider-account.lock.db", "chatgpt-session.lock.db"].includes(name)) {
       const file = safeEntry(root, name);
       const stat = fs.lstatSync(file);
@@ -299,6 +320,9 @@ function verifyRestoredFiles(root: string, salesDigest?: string) {
       continue;
     }
     throw new Error("Unexpected restored database or file.");
+  }
+  for (const name of Object.keys(healthHashes)) {
+    if (!fs.existsSync(safeEntry(root, name))) throw new Error("Restored connection evidence changed.");
   }
   for (const entry of manifest.entries) {
     const file = safeEntry(root, entry.path);
@@ -319,6 +343,22 @@ function reconnectSalesDigest(db: Database.Database, id: string) {
   db.exec("CREATE TABLE IF NOT EXISTS reconnect_checkpoints(host TEXT PRIMARY KEY,salesDigest TEXT NOT NULL)");
   return db.prepare<[string], string>("SELECT salesDigest FROM reconnect_checkpoints WHERE host=?").pluck().get(id);
 }
+function reconnectHealthHashes(db: Database.Database, id: string) {
+  db.exec("CREATE TABLE IF NOT EXISTS reconnect_health(host TEXT PRIMARY KEY, hashes TEXT NOT NULL)");
+  const raw = db.prepare<[string], string>("SELECT hashes FROM reconnect_health WHERE host=?").pluck().get(id);
+  return raw ? JSON.parse(raw) as Record<string, string> : {};
+}
+function captureHealth(services: string[], hashes: Record<string, string>) {
+  const next = { ...hashes };
+  for (const service of services) {
+    const name = `health-${service}.json`, file = path.join(fleetDirectory(), name);
+    if (!fs.existsSync(file)) continue;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unexpected connection evidence.");
+    next[name] = digest(fs.readFileSync(file));
+  }
+  return next;
+}
 // Business verification can record a paid search in sales.db. Check the
 // original snapshot before it runs and bind that one permitted mutation to
 // the coordinator, including when the provider fails after dispatch.
@@ -332,15 +372,39 @@ export async function checkpointHostBusinessReconnect<T>(action: () => Promise<T
     if (!metadata || JSON.stringify(metadataHashes(fleetDirectory())) !== metadata) {
       throw new Error("Transfer identity evidence changed.");
     }
-    verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
+    const hashes = reconnectHealthHashes(db, host.id);
+    verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id), hashes);
     try { return await action(); }
     finally {
       const file = path.join(fleetDirectory(), "sales.db");
-      if (fs.existsSync(file)) {
-        const hash = digest(fs.readFileSync(file));
-        verifyRestoredFiles(fleetDirectory(), hash);
-        db.prepare("INSERT OR REPLACE INTO reconnect_checkpoints VALUES (?,?)").run(host.id, hash);
-      }
+      const hash = fs.existsSync(file) ? digest(fs.readFileSync(file)) : undefined;
+      const next = captureHealth(["tavily", "agentmail"], hashes);
+      verifyRestoredFiles(fleetDirectory(), hash, next);
+      if (hash) db.prepare("INSERT OR REPLACE INTO reconnect_checkpoints VALUES (?,?)").run(host.id, hash);
+      db.prepare("INSERT OR REPLACE INTO reconnect_health VALUES (?,?)").run(host.id, JSON.stringify(next));
+    }
+  } finally { db.close(); }
+}
+
+// Only the service being checked may update its diagnostic evidence. Bind the
+// resulting file to the coordinator before allowing another reconnect or arm.
+export async function checkpointHostServiceReconnect<T>(
+  service: "openai" | "chatgpt" | "brave" | "gmail", action: () => Promise<T>,
+): Promise<T> {
+  const host = identity(), db = coordinator(host.coordinator);
+  try {
+    const current = authority(db);
+    if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
+        current.phase !== "active") throw new Error("This host does not own the verified restore.");
+    const metadata = db.prepare<[string], string>("SELECT metadata FROM restored_requirements WHERE host=?").pluck().get(host.id);
+    if (!metadata || JSON.stringify(metadataHashes(fleetDirectory())) !== metadata) throw new Error("Transfer identity evidence changed.");
+    const sales = reconnectSalesDigest(db, host.id), hashes = reconnectHealthHashes(db, host.id);
+    verifyRestoredFiles(fleetDirectory(), sales, hashes);
+    try { return await action(); }
+    finally {
+      const next = captureHealth([service], hashes);
+      verifyRestoredFiles(fleetDirectory(), sales, next);
+      db.prepare("INSERT OR REPLACE INTO reconnect_health VALUES (?,?)").run(host.id, JSON.stringify(next));
     }
   } finally { db.close(); }
 }
@@ -437,7 +501,7 @@ export function activateHost() {
       if (armed === current.epoch) return;
       if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
           !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
-      verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
+      verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id), reconnectHealthHashes(db, host.id));
       verifyHostServiceIdentities();
       requireReconnectedBusinessReconciled();
       const requirements = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='restored_requirements'").get()
