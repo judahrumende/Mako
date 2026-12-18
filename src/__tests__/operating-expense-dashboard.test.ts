@@ -65,6 +65,12 @@ it("shows one durable funding gap on Home and records a decline without paying",
     await page.getByRole("heading", { name: "Operating funding requests" }).waitFor({ state: "hidden" });
     await page.goto(`${origin}/finance`);
     await page.getByRole("heading", { name: "Operating funds and payouts" }).waitFor();
+    await page.getByText("Owner payout calendar", { exact: true }).click();
+    expect(await page.getByText("Cumulative minimum", { exact: true }).count()).toBe(4);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => (window as unknown as { archipelagoTheme: { setPreference: (value: string) => void } }).archipelagoTheme.setPreference(value), theme);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
     await page.getByText("Expenses by service and agent").click();
     await page.getByText("declined", { exact: true }).waitFor();
     expect(await page.getByText("Additional Owner share", { exact: true }).count()).toBe(1);
@@ -73,6 +79,10 @@ it("shows one durable funding gap on Home and records a decline without paying",
       headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
       body: JSON.stringify({ action: "decide", id: "hosting", decision: "approved", confirm: true }) });
     expect(denied.status).toBe(403);
+    const payout = await fetch(`${origin}/api/operating-expenses`, { method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({ action: "payout", id: "invented", amountCents: 100000, verified: true, confirm: true }) });
+    expect(payout.status).toBe(503);
   } finally { await browser.close(); }
 }, 30_000);
 

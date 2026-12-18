@@ -14,6 +14,23 @@ it("uses launch-relative calendar months with inclusive deadlines and carries ve
   });
 });
 
+it("protects every cumulative milestone through its exact deadline and retains the final floor", () => {
+  const startedAt = Date.parse("2028-01-31T12:00:00Z");
+  const deadlines = [
+    ["2028-02-07T12:00:00Z", 100_000],
+    ["2028-02-29T12:00:00Z", 1_000_000],
+    ["2028-07-31T12:00:00Z", 10_000_000],
+    ["2029-01-31T12:00:00Z", 100_000_000],
+  ] as const;
+  for (const [date, minimumCents] of deadlines) {
+    const deadline = Date.parse(date);
+    expect(payoutAllocation({ startedAt, now: deadline, eligibleCents: 0, verifiedPayoutCents: 0, growthPercent: 30 }))
+      .toMatchObject({ minimumCents, deadline, outstandingCents: minimumCents, discretionaryCents: 0 });
+  }
+  expect(payoutAllocation({ startedAt, now: Date.parse("2030-01-01T00:00:00Z"),
+    eligibleCents: 0, verifiedPayoutCents: 0, growthPercent: 30 }).minimumCents).toBe(100_000_000);
+});
+
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

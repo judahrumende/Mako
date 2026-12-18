@@ -174,3 +174,11 @@ Business readiness diagnostics: local commits `8a7198a` and `41cff81`. Build, ty
 - **Remaining limits.** Competing scheduler ticks were exercised through `dispatchQueue` and `work`; this does not rehearse a second physical host. Full backup restoration and host handover remain open under 17A.
 
 Append each unit's date, status, changed paths, commands and results, Owner checks, live evidence, remaining risks or exact blocker, and next runnable unit here. Update its register row at start and close.
+
+### #79 · 2026-12-18
+
+- **Local status.** Calendar and evidence logic implemented against the integrated operating expense ledger. The Chief launch time anchors calendar months, with the earliest capital record used for installations without a Chief. Deadlines are inclusive and month ends clamp to the last UTC day. Cumulative verified credits count once, and returned credits reduce the total.
+- **Evidence.** The service accepts statements from a trusted adapter, checks the saved receiving destination and matches business debits to independent Owner credits. Pending debits, returns and legacy manually recorded payouts hold growth. Replays are idempotent. The HTTP manual payout form cannot create verified receipts.
+- **Checks.** Node 22: `pnpm typecheck` passed. The focused financial regression run passed 111 tests. The operating expense dashboard tests passed in Chromium and WebKit at 320 px, including light and dark theme checks. The Chromium Cloud matrix passed 520 checks. WebKit completed 520 checks with stylesheet CSP console errors across routes. `pnpm build:workspace` failed because this checkout lacks the checkout showcase dependencies `@phosphor-icons/react`, `motion`, `clsx` and `tailwind-merge`.
+- **Limits.** No independent production statement adapter is connected. Legacy manual payout records require independent reconciliation before growth can resume. No real transfer, account access or live verification occurred. The local fixture proves matching and rejection only.
+- **Next.** Integrate the independent statement provider under separate authorization and resolve the legacy records before claiming live payout clearance. Continue other eligible local units independently.

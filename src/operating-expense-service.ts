@@ -220,7 +220,8 @@ export function reconcileOwnerPayout(provider: PayoutStatements, source: "busine
     }
     if (entry.kind === "debit") {
       const p = position(db, now);
-      if (!p.capital.reconciled || entry.at < (p.capital.review?.reconciledAt ?? Infinity) ||
+      if (!p.capital.reconciled || entry.at < payoutLaunchTime(db, now) ||
+          entry.at < (p.capital.review?.reconciledAt ?? Infinity) ||
           entry.amountCents > p.allocation.ownerCents - p.paid - p.payoutState.pendingCents ||
           entry.amountCents > p.capital.unrestrictedCashCents - p.payoutState.outgoingCents -
             p.payoutState.legacyCents - p.spent - p.reserved - p.allocation.reserveCents) {
