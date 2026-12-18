@@ -7,6 +7,7 @@ import { fleetDirectory } from "./fleet-paths.js";
 import { beginMailSignIn, completeMailSignIn } from "./sales-mail.js";
 import { reconnectBraveSearch } from "./integrations/brave-search.js";
 import { reconnectBusinessSales } from "./integrations/business-sales.js";
+import { reconnectHostAgentInbox } from "./integrations/agent-mail.js";
 import { checkpointHostBusinessReconnect, checkpointHostServiceReconnect } from "./host-handover.js";
 
 const page = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Reconnect Archipelago</title>
@@ -18,6 +19,8 @@ const page = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Reconn
 <button>Sign in to the original mailbox</button></form>
 <form id="brave"><h2>Brave Search</h2><label>Original API key <input name="key" type="password" required autocomplete="off"></label>
 <label><input name="approved" type="checkbox" required> Approve one potentially billable search check</label><button>Verify search</button></form>
+<form id="agent-inboxes"><h2>Agent inboxes</h2><label>Original provider token <input name="key" type="password" required autocomplete="off"></label>
+<label><input name="approved" type="checkbox" required> Approve provider verification</label><button>Verify inboxes</button></form>
 <form id="business"><h2>Business tools</h2><label>Original Composio project key <input name="key" type="password" required autocomplete="off"></label>
 <label><input name="approved" type="checkbox" required> Approve a search check within the saved allowance. Inbox verification may also incur provider charges.</label><button>Verify tools</button></form>
 <script>
@@ -33,7 +36,7 @@ document.getElementById('chat').onclick = async () => {
   const data = await response.json(); if (response.ok && data.url) location.href = data.url;
   else status.textContent = 'Could not start sign-in.'; } catch { status.textContent = 'Sign-in failed.'; }
 };
-for (const service of ['gmail', 'brave', 'business']) {
+for (const service of ['gmail', 'brave', 'business', 'agent-inboxes']) {
   document.getElementById(service).onsubmit = async event => {
     event.preventDefault(); const form = event.target, data = Object.fromEntries(new FormData(form));
     if (service !== 'gmail') data.approved = Boolean(data.approved);
@@ -52,7 +55,7 @@ if (outcome) status.textContent = outcome === 'connected' ? 'Gmail verified.' : 
 function relevantPage() {
   const required = (hostIdentity() as (ReturnType<typeof hostIdentity> & { requiredServices?: string[] }))?.requiredServices ?? [];
   let html = page;
-  const sections = { api: ["openai"], chat: ["chatgpt"], gmail: ["gmail"], brave: ["brave"], business: ["tavily", "agentmail"] };
+  const sections = { api: ["openai"], chat: ["chatgpt"], gmail: ["gmail"], brave: ["brave"], business: ["tavily", "agentmail"], "agent-inboxes": ["agent-inboxes"] };
   for (const [id, services] of Object.entries(sections)) {
     if (!services.some(service => required.includes(service))) {
       html = html.replace('id="' + id + '"', 'hidden id="' + id + '"');
@@ -82,7 +85,7 @@ export async function startHostReconnect() {
         response.writeHead(303, { Location: "/settings?gmail=" + (result.includes("gmail=connected") ? "connected" : "failed") }).end();
         return;
       }
-      if (["/reconnect/gmail", "/reconnect/brave", "/reconnect/business"].includes(pathname) && request.method === "POST") {
+      if (["/reconnect/gmail", "/reconnect/brave", "/reconnect/business", "/reconnect/agent-inboxes"].includes(pathname) && request.method === "POST") {
         if (!sameLocalOrigin(request)) { sendJson(response, 403, { error: "Local origin required." }); return; }
         try {
           const body = await readJsonBody(request, 4096) as Record<string, unknown>;
@@ -92,7 +95,8 @@ export async function startHostReconnect() {
               return { url: beginMailSignIn("http://" + host, body.clientId.trim(), body.clientSecret.trim()) };
             }
             if (typeof body.key !== "string" || body.key.length > 1024) throw new Error("Invalid key.");
-            if (pathname === "/reconnect/brave") await checkpointHostServiceReconnect("brave", () => reconnectBraveSearch(lease, body.key, body.approved));
+            if (pathname === "/reconnect/agent-inboxes") await checkpointHostServiceReconnect("agent-inboxes", () => reconnectHostAgentInbox(body.key as string, body.approved === true));
+            else if (pathname === "/reconnect/brave") await checkpointHostServiceReconnect("brave", () => reconnectBraveSearch(lease, body.key, body.approved));
             else await checkpointHostBusinessReconnect(() => reconnectBusinessSales(lease, body.key as string, body.approved === true));
             return { verified: true };
           });

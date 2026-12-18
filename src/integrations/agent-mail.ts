@@ -379,3 +379,37 @@ let singleton: AgentMail | undefined;
 export function agentMail() {
   return singleton ??= new AgentMail({ isActiveAgent: id => agentIds().includes(id) });
 }
+
+// Reconnect only the original provider. The transferred database remains
+// read-only while the isolated handover listener verifies the credential.
+export async function reconnectHostAgentInbox(token: string, approved: boolean) {
+  const { expectedInboxIdentity, saveVerifiedInboxToken } = await import("../host-private-state.js");
+  const root = fleetDirectory(), expected = expectedInboxIdentity(root);
+  if (!approved || !expected || !token || token.length > 4096 || /[\x00-\x20\x7f]/.test(token) || digest(token) !== expected.tokenHash)
+    throw new Error("Approve and enter the original Agent inbox credential.");
+  const db = new Database(join(root, "agent-mail.db"), { readonly: true, fileMustExist: true });
+  try {
+    const row = db.prepare<[], { config: string }>("SELECT config FROM mail_connection WHERE id=1").get();
+    const config = row && JSON.parse(row.config) as Connection | undefined;
+    if (!config || config.endpoint !== expected.endpoint || config.domain !== expected.domain) throw new Error("Agent inbox identity changed.");
+    const request = async (path: string, method = "GET", body?: unknown) => {
+      const response = await agentGatewayFetch(serviceOrigin(config.endpoint) + path, {
+        method, redirect: "error", signal: AbortSignal.timeout(15000),
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error("Agent inbox verification failed.");
+      const text = await response.text();
+      if (text.length > 1_000_000) throw new Error("Agent inbox response exceeds the limit.");
+      return JSON.parse(text) as unknown;
+    };
+    if (config.endpoint === hostedOrigin) {
+      const saved = db.prepare<[], string>("SELECT username FROM agent_inboxes WHERE email IS NOT NULL").pluck().all();
+      await hostedInboxes(request).check(saved);
+    } else {
+      const proof = providerConnection(await request("/v1/connection"));
+      if (proof.domain !== expected.domain) throw new Error("Agent inbox domain changed.");
+    }
+    saveVerifiedInboxToken(root, token);
+  } finally { db.close(); }
+}

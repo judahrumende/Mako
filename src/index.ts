@@ -57,6 +57,28 @@ async function main(args: string[]): Promise<void> {
 async function hostCommand(args: string[]) {
   const handover = await import("./host-handover.js");
   const [command, file, destination] = args;
+  if (command === "prepare-network" && file && destination && args.length === 3) {
+    const { prepareNetworkCoordinator } = await import("./host-network.js");
+    await prepareNetworkCoordinator(file, destination); return;
+  }
+  if (command === "publish" && file && args.length === 2) {
+    const { publishCoordinator } = await import("./host-network.js");
+    publishCoordinator(file); return;
+  }
+  if (command === "serve" && file && args.length === 6) {
+    const { serveCoordinator } = await import("./host-network.js");
+    const port = Number(args[5]);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid port.");
+    serveCoordinator(file, args[2], args[3], args[4], port); return;
+  }
+  if (command === "leases" && file && args.length === 2) {
+    const { listNetworkLeases } = await import("./host-network.js");
+    console.log(JSON.stringify(listNetworkLeases(file))); return;
+  }
+  if (command === "clear-lease" && file && destination && args[3] === "--host-fenced" && args.length === 4) {
+    const { clearNetworkLease } = await import("./host-network.js");
+    console.log(clearNetworkLease(file, destination)); return;
+  }
   let result: unknown;
   if (command === "status" && args.length === 1) result = handover.hostStatus();
   else if (command === "enroll" && file && args.length === 2) result = handover.enrollHost(file);
