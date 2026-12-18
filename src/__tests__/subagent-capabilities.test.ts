@@ -29,6 +29,8 @@ const fixtureUrl = "http://127.0.0.1:12345";
 const researchTools = ["cite_source", "web_read", "web_search"];
 const mailTools = ["gmail_prepare_draft", "gmail_read_thread", "gmail_search"];
 
+// The combined journey covers multiple capability and mail scenarios, two browser
+// navigations and a reload. Give the full journey extra time on hosted runners.
 it("inherits only requested, connected research and mail tools under the parent work and durable send authority", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "subagent-capabilities-"));
   const outbound: string[] = [];
@@ -332,4 +334,4 @@ it("inherits only requested, connected research and mail tools under the parent 
     await new Promise<void>(resolve => { page.close(() => resolve()); page.closeAllConnections(); });
     rmSync(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 60_000);
