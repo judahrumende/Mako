@@ -4,8 +4,9 @@ import { isAgentId } from "./fleet-paths.js";
 import { workerResponsibility, workerResponsibilityInLedger, withTeamLock } from "./team-ownership.js";
 import { conversationJobPrefix } from "./state/jobs.js";
 import { readDelegationAgent } from "./conversations/delegation-records.js";
-import { validateQualityChecks } from "./conversations/delegation-service.js";
+import { storedQualitySource, verifyQuality } from "./conversations/delegation-quality.js";
 import { privateRead, privateWrite } from "./private-storage.js";
+import { jobAttempts } from "./state/provider-usage.js";
 
 const performanceDimensions = ["contribution", "quality", "completion", "costEfficiency", "reliability", "usefulLearning"] as const;
 export type PerformanceDimension = typeof performanceDimensions[number];
@@ -64,7 +65,7 @@ const missingSourceReasons: Record<PerformanceDimension, string> = {
   contribution: "No Worker-attributed contribution source is recorded.",
   quality: "No deterministic quality verification is linked to this assignment.",
   completion: "Completion is derived from the recorded assignment outcome.",
-  costEfficiency: "No approved comparable cost target provides a defensible denominator.",
+  costEfficiency: "No matching owner cost target and complete reported Worker usage are available.",
   reliability: "Recorded failures do not distinguish Worker faults from provider or upstream failures.",
   usefulLearning: "No verified improvement after a linked revision is available.",
 };
@@ -309,52 +310,56 @@ export function recordWorkerRemediation(input: {
   });
 }
 
-function verifiedCorrections(checks: ReturnType<typeof validateQualityChecks>, output: string | null) {
-  const mismatches = new Map(checks.filter(c => c.actual !== c.expected).map(c => [c.id, c.expected]));
-  let corrections: unknown = null;
-  try { corrections = JSON.parse(output ?? "null")?.corrections; } catch { /* Invalid output fails verification. */ }
-  let correct = 0, invalid = 0;
-  const seen = new Set<string>();
-  if (!Array.isArray(corrections)) invalid = 1;
-  else for (const item of corrections) {
-    if (!item || typeof item.id !== "string" || seen.has(item.id) || !mismatches.has(item.id) ||
-        item.value !== mismatches.get(item.id)) { invalid++; continue; }
-    seen.add(item.id);
-    correct++;
-  }
-  return { correct, quality: mismatches.size ? correct / (mismatches.size + invalid) : invalid ? 0 : 1 };
-}
-
 // Read the Chief's committed assignment and the reconciled Worker outcome together.
 // A quality check is fixed before dispatch and is never supplied with a score.
 function observedAssignments(managerId: string, workerId: string, revision: number, cutoff: number, now: number) {
   return readDelegationAgent(managerId, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='delegation_quality_checks'").get()) return [];
     const rows = db.prepare<[number, string, string, number, number, number], {
-      id: string; role: string; workload: string; checks: string | null; state: string; output: string | null; revisionOutput: string | null; observedAt: number;
-    }>(`SELECT d.id,o.role,o.workload,q.checks,d.state,d.output,o.workerEventAt AS observedAt,
+      id: string; workerJobId: string; role: string; workload: string; state: string; error: string | null; output: string | null; revisionOutput: string | null; observedAt: number;
+    }>(`SELECT d.id,d.workerJobId,o.role,o.workload,d.state,d.error,d.output,o.workerEventAt AS observedAt,
         (SELECT c.output FROM chief_delegations c JOIN delegation_observations co ON co.delegationId=c.id
          WHERE c.parentId=d.id AND c.workerId=d.workerId AND c.workIdentity=d.workIdentity
            AND c.requestedBy='chief' AND c.state='succeeded' AND c.resolution IS NULL
            AND co.workerEventAt BETWEEN o.workerEventAt AND ?) AS revisionOutput
       FROM chief_delegations d JOIN delegation_observations o ON o.delegationId=d.id
-      LEFT JOIN delegation_quality_checks q ON q.delegationId=d.id
       JOIN chief_messages m ON ? || m.id=d.originJobId AND m.conversationId=d.originConversationId
       WHERE d.workerId=? AND m.teamRevision>=? AND o.role IS NOT NULL AND o.workload IS NOT NULL AND d.requestedBy='chief' AND d.parentId IS NULL
         AND d.resolution IS NULL AND d.state IN ('succeeded','failed') AND o.workerEventAt BETWEEN ? AND ?
         ORDER BY o.workerEventAt DESC,d.id DESC`).all(now, conversationJobPrefix(managerId), workerId, revision, cutoff, now);
     return rows.map(row => {
-      const checks = row.checks ? validateQualityChecks(JSON.parse(row.checks)) : [];
-      const verified = checks.length && row.state === "succeeded" && row.output !== null
-        ? verifiedCorrections(checks, row.output) : null;
-      const revised = verified && row.revisionOutput ? verifiedCorrections(checks, row.revisionOutput) : null;
+      const source = storedQualitySource(db, row.id);
+      const rejected = row.error === "Source verification rejected the proposed corrections.";
+      const verified = source && (row.state === "succeeded" || rejected) && row.output !== null
+        ? verifyQuality(source, row.output) : null;
+      const revised = source && verified && row.revisionOutput ? verifyQuality(source, row.revisionOutput) : null;
       const quality = verified?.quality ?? null;
-      const correct = Math.max(verified?.correct ?? 0, revised?.correct ?? 0);
+      const correct = Math.max(verified?.valid ? verified.correct : 0, revised?.valid ? revised.correct : 0);
       const usefulLearning = revised && verified ? Number(revised.quality > verified.quality) : null;
-      const assignmentKind: AssignmentKind = checks.length ? "quality-assurance" : row.role === "commercial" ? "commercial" : "operations";
+      const assignmentKind: AssignmentKind = row.role === "quality-assurance" ? "quality-assurance"
+        : row.role === "commercial" ? "commercial" : "operations";
+      // A verified operational deliverable contributes to the assigned work.
+      // Commercial contribution requires independently settled financial evidence.
+      const contribution = assignmentKind === "operations" && verified ? Number(verified.valid) : null;
+      let costEfficiency: number | null = null;
+      const target = source?.costTarget;
+      if (target && target.role === row.role && target.workload === row.workload &&
+          Number.isSafeInteger(target.nanos) && target.nanos > 0) {
+        try {
+          const attempts = readDelegationAgent(workerId, workerDb => jobAttempts(workerDb, row.workerJobId));
+          // OpenRouter reports actual costs. Other providers may record estimates
+          // until a separate reconciliation establishes the charge.
+          if (attempts.length && attempts.every(attempt => attempt.provider === "openrouter" &&
+              attempt.status === "actual" && attempt.answered === 1 && attempt.requestId !== null &&
+              attempt.costNanos !== null && Number.isSafeInteger(attempt.costNanos) && attempt.costNanos >= 0)) {
+            const cost = attempts.reduce((sum, attempt) => sum + (attempt.costNanos ?? 0), 0);
+            if (Number.isSafeInteger(cost)) costEfficiency = cost <= target.nanos ? 1 : target.nanos / cost;
+          }
+        } catch { /* Unavailable usage cannot establish cost efficiency. */ }
+      }
       return { id: row.id, role: row.role, workload: row.workload, assignmentKind, observedAt: row.observedAt,
-        preventedErrors: correct, metrics: { contribution: null, quality, completion: row.state === "succeeded" ? 1 : 0,
-          costEfficiency: null, reliability: row.state === "succeeded" && row.output !== null ? 1 : null, usefulLearning } satisfies PerformanceMetrics };
+        preventedErrors: correct, metrics: { contribution, quality, completion: row.state === "succeeded" ? 1 : 0,
+          costEfficiency, reliability: null, usefulLearning } satisfies PerformanceMetrics };
     });
   });
 }

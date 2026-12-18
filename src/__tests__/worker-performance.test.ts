@@ -95,7 +95,7 @@ it("derives completed assignments from authoritative outcomes and leaves unsuppo
     missingSources: {
       quality: "No deterministic quality verification is linked to this assignment.",
       reliability: "Recorded failures do not distinguish Worker faults from provider or upstream failures.",
-      costEfficiency: "No approved comparable cost target provides a defensible denominator.",
+      costEfficiency: "No matching owner cost target and complete reported Worker usage are available.",
     },
   });
 });
