@@ -228,11 +228,50 @@ async function settings() {
     }
   }
   document.addEventListener("workspace:theme", syncTheme);
+  const mailStatus = el("p", "ws-meta", "Checking Agent inbox connection…");
+  mailStatus.setAttribute("role", "status");
+  const mailEndpoint = field("Cloudflare gateway HTTPS address", { placeholder: "https://mail.example.com" });
+  const mailToken = field("Gateway API token", { type: "password" });
+  const endpointInput = mailEndpoint.querySelector("input");
+  const tokenInput = mailToken.querySelector("input");
+  tokenInput.autocomplete = "off";
+  tokenInput.spellcheck = false;
+  const mailSave = button("Verify and connect inboxes", async () => {
+    if (!endpointInput.value.trim() || !tokenInput.value.trim()) {
+      (!endpointInput.value.trim() ? endpointInput : tokenInput).focus();
+      return;
+    }
+    mailSave.disabled = true;
+    mailStatus.textContent = "Verifying the gateway…";
+    try {
+      const result = await get("/api/agent-mail", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: endpointInput.value.trim(), token: tokenInput.value }) });
+      tokenInput.value = "";
+      showMailStatus(result);
+      notify({ id: "settings-agent-mail", kind: "success", message: "Agent inbox gateway verified." });
+    } catch (error) {
+      mailStatus.textContent = error.message;
+    } finally { mailSave.disabled = false; }
+  }, primary);
+  function showMailStatus(result) {
+    mailStatus.textContent = !result ? "Agent inbox status unavailable." : result.configured
+      ? `Last verified · ${result.domain} · ${result.inboxLimit} inbox allowance · ${result.dailyLimit} messages/day allowance · ${result.outbound ? "Outbound eligible" : "Inbound only"}`
+      : "Not connected. Set up the Cloudflare gateway and verify its inbound routing first.";
+    if (result?.endpoint) endpointInput.value = result.endpoint;
+  }
+  addEventListener("pagehide", () => { tokenInput.value = ""; });
+  void get("/api/agent-mail").then(showMailStatus).catch(() => showMailStatus(null));
+  const agentInboxes = el("div", "ws-stack-small", mailStatus,
+    el("p", "", "Connect the fleet’s Autopilot Mail gateway after configuring Cloudflare Email Routing. Each agent receives its own address on demand. Sales and shared mailboxes stay unchanged."),
+    mailEndpoint, mailToken, el("div", "ws-actions", mailSave),
+    el("p", "ws-meta", "The token is stored in macOS Keychain. Inbound routing does not enable sending or paid upgrades."));
+
   const groups = [
     ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
     ["mandate", "Operating mandate", mandatePanel()],
     ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable real jobs", "/help#runtime"), check)],
     ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
+    ["agent-inboxes", "Agent inboxes", agentInboxes],
     ["help", "Help", link("Open help", "/help")],
     ["owner-checkout", "Owner checkout demo", el("p", "", "Fictional cards only. No charge or subscription."), link("Open checkout demo", "/settings/owner-checkout")],
     ["classic", "Classic dashboard", el("p", "", "Office and portfolio views."), link("Open classic dashboard", "/classic")],
