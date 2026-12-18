@@ -42,6 +42,9 @@ function dbUse<T>(fn:(db:Database.Database)=>T):T {
       accepted INTEGER, reference TEXT UNIQUE, invoice TEXT, output TEXT, outputHash TEXT,
       issued INTEGER, downloaded INTEGER, acceptance TEXT, cost INTEGER, costEvidence TEXT, reversed INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, enquiry TEXT, action TEXT NOT NULL, at INTEGER NOT NULL); `);
+    const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(enquiries)").all().map(r=>r.name));
+    if(!columns.has("outcomeAt")) db.exec("ALTER TABLE enquiries ADD COLUMN outcomeAt INTEGER");
+    if(!columns.has("reversalReason")) db.exec("ALTER TABLE enquiries ADD COLUMN reversalReason TEXT");
     return fn(db);
   } finally { db.close(); }
 }
@@ -49,7 +52,8 @@ type Copy={id:string;template:string;brand:string;plan:string;approved:number};
 type Enquiry={id:string;copyId:string;tokenHash:string;buyer:string;email:string;input:string;created:number;
   quote:string|null;quoteHash:string|null;quoteApproved:number;accepted:number|null;reference:string|null;
   invoice:string|null;output:string|null;outputHash:string|null;issued:number|null;downloaded:number|null;
-  acceptance:string|null;cost:number|null;costEvidence:string|null;reversed:number};
+  acceptance:string|null;cost:number|null;costEvidence:string|null;reversed:number;
+  outcomeAt:number|null;reversalReason:string|null};
 function event(db:Database.Database,id:string,action:string) {
   db.prepare("INSERT INTO events(enquiry,action,at) VALUES(?,?,?)").run(id,action,Date.now());
 }
@@ -136,11 +140,24 @@ export function submitProductEnquiry(input:Record<string,unknown>) {
     return {token};
   }).immediate());
 }
-export function chiefProductReview() {
+export function chiefProductReview(before?:number) {
   authority();
-  return dbUse(db=>db.prepare<[],Enquiry>("SELECT * FROM enquiries ORDER BY created DESC LIMIT 50").all()
+  insist(before===undefined || (Number.isSafeInteger(before) && before>0),"Choose a valid enquiry cursor.");
+  return dbUse(db=>db.prepare<[number,number],Enquiry & {cursor:number}>(
+    "SELECT rowid AS cursor,* FROM enquiries WHERE rowid < ? ORDER BY rowid DESC LIMIT ?"
+  ).all(before??Number.MAX_SAFE_INTEGER,50)
     .map(r=>({id:r.id,copyId:r.copyId,created:r.created,quoted:!!r.quoteApproved,accepted:!!r.accepted,
-      invoiced:!!r.reference,delivered:!!r.downloaded,reversed:!!r.reversed})));
+      invoiced:!!r.reference,delivered:!!r.downloaded,reversed:!!r.reversed,cursor:r.cursor})));
+}
+export function inspectProductEnquiry(id:string) {
+  authority();
+  return dbUse(db=>{
+    const r=enquiry(db,id), c=copy(db,r.copyId), s=offer(c);
+    const reviewHash=hash(JSON.stringify([r.id,r.copyId,r.input,s.scope,s.priceCents]));
+    return {id:r.id,copyId:c.id,brand:JSON.parse(c.plan).brand,scope:s.scope,priceCents:s.priceCents,
+      reviewHash,untrustedBuyerData:{name:r.buyer,email:r.email,input:r.input},
+      approvedCopy:!!c.approved,accepted:!!r.accepted,reversed:!!r.reversed};
+  });
 }
 export function draftProductQuote(id:string,dueDate:unknown) {
   authority();
@@ -231,10 +248,12 @@ export function confirmProductPayment(reference:string,statementId:string,amount
 }
 export function reverseProductPayment(reference:string,reason:string,approved:boolean) {
   insist(approved===true,"Confirm the reversal.");
+  reconcileProductFinance();
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>dbUse(db=>db.transaction(()=>{
     const r=byRef(db,reference);
+    if(r.reversed) return {reversed:true};
     f.reverse(reference,chief,reason);
-    db.prepare("UPDATE enquiries SET reversed=1 WHERE id=?").run(r.id);
+    db.prepare("UPDATE enquiries SET reversed=1,reversalReason=? WHERE id=?").run(String(reason).trim(),r.id);
     event(db,r.id,"payment-reversed");return {reversed:true};
   }).immediate())).immediate());
 }
@@ -277,6 +296,7 @@ export function downloadProduct(token:unknown) {
 export function recordProductOutcome(reference:string,cost:number,costEvidence:string,acceptance:string,approved:boolean) {
   insist(approved===true && Number.isSafeInteger(cost) && cost>=0,"Confirm actual costs and buyer acceptance.");
   const ce=plain(costEvidence,"cost evidence",500), ae=plain(acceptance,"separate buyer acceptance evidence",1000);
+  reconcileProductFinance();
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>dbUse(db=>db.transaction(()=>{
     const r=byRef(db,reference), c=copy(db,r.copyId), s=offer(c);
     insist(!r.reversed && r.downloaded && r.output && hash(r.output)===r.outputHash &&
@@ -286,17 +306,49 @@ export function recordProductOutcome(reference:string,cost:number,costEvidence:s
     // Tax is pinned by the issued invoice, even if the current seller changes.
     const gstMatch=/^GST included: AUD \$([\d.]+)$/m.exec(r.invoice??"");
     const gstCents=gstMatch?Math.round(Number(gstMatch[1])*100):0;
+    const outcomeAt=Date.now();
     growthAccounting(fd).accept({reference,customerId:hash(r.email),kind:"product",period:null,
-      evidence:ae,acceptedAt:Date.now(),deliveryCostCents:cost,gstCents});
-    db.prepare("UPDATE enquiries SET cost=?,costEvidence=?,acceptance=? WHERE id=?").run(cost,ce,ae,r.id);
+      evidence:ae,acceptedAt:outcomeAt,deliveryCostCents:cost,gstCents});
+    db.prepare("UPDATE enquiries SET cost=?,costEvidence=?,acceptance=?,outcomeAt=? WHERE id=?").run(cost,ce,ae,outcomeAt,r.id);
     event(db,r.id,"buyer-acceptance-recorded");return {accepted:true,contributionBeforeTaxAndFees:s.priceCents-cost};
   }).immediate())).immediate());
+}
+
+// Product commits can precede the enclosing finance commit. Rebuild the finance
+// evidence from the immutable product record before further effects or dispatch.
+export function reconcileProductFinance() {
+  if(!fs.existsSync(join(fleetDirectory(),"product-workflows.db"))) return;
+  const rows=dbUse(db=>db.prepare<[],Enquiry>(
+    "SELECT * FROM enquiries WHERE reference IS NOT NULL AND (acceptance IS NOT NULL OR reversed=1)"
+  ).all());
+  if(!rows.length)return;
+  withFinanceDatabase((fd,f)=>fd.transaction(()=>{
+    for(const r of rows){
+      const reference=r.reference!;
+      const reversed=fd.prepare("SELECT 1 FROM bank_reversals WHERE reference=?").get(reference);
+      if(r.acceptance && !reversed){
+        insist(r.cost!==null && r.costEvidence && r.invoice,"Incomplete product acceptance evidence.");
+        const gstMatch=/^GST included: AUD \$([\d.]+)$/m.exec(r.invoice);
+        growthAccounting(fd).accept({reference,customerId:hash(r.email),kind:"product",period:null,
+          evidence:r.acceptance,acceptedAt:r.outcomeAt??r.downloaded??r.issued!,
+          deliveryCostCents:r.cost,gstCents:gstMatch?Math.round(Number(gstMatch[1])*100):0});
+      } else if(r.acceptance && reversed){
+        insist(fd.prepare("SELECT 1 FROM growth_acceptances WHERE reference=?").get(reference),
+          "Reversed product acceptance requires finance review.");
+      }
+      if(r.reversed && !reversed){
+        insist(r.reversalReason,"Product reversal requires its original reason.");
+        f.reverse(reference,chief,r.reversalReason);
+      }
+    }
+  }).immediate());
 }
 
 // Only an explicitly approved, accepted invoice with an active exact bank
 // receipt can produce a file. An interrupted attempt is safe to replay.
 export function fulfilDueProducts() {
   if(!fs.existsSync(join(fleetDirectory(),"product-workflows.db")))return 0;
+  reconcileProductFinance();
   try{authority();}catch{return 0;}
   const refs=dbUse(db=>db.prepare<[],{reference:string}>(
     "SELECT reference FROM enquiries WHERE reference IS NOT NULL AND output IS NULL AND reversed=0 LIMIT 1000"
