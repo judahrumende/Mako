@@ -17,20 +17,20 @@ export async function screenAttention() {
     return [...local, ...remote.filter(item => !local.some(row => row.agentId === item.agentId && row.jobId === item.jobId))];
   } catch { return local; }
 }
-export function screenControl(scope: BrowserViewScope, action: BrowserControl, client: string) {
+function routeScreenInteraction(scope: BrowserViewScope, message: object, local: () => Promise<BrowserView>) {
   return readBrowserView(scope.agentId).external
-    ? requestBrowserRelay<BrowserView>({ op: "control", scope, action, client })
-    : browserControl(scope, action);
+    ? requestBrowserRelay<BrowserView>({ ...message, scope })
+    : local();
+}
+export function screenControl(scope: BrowserViewScope, action: BrowserControl, client: string) {
+  return routeScreenInteraction(scope, { op: "control", action, client }, () => browserControl(scope, action));
 }
 export function screenInput(scope: BrowserViewScope, input: BrowserInput, client: string) {
-  return readBrowserView(scope.agentId).external
-    ? requestBrowserRelay<BrowserView>({ op: "input", scope, input, client })
-    : browserInput(scope, input);
+  return routeScreenInteraction(scope, { op: "input", input, client }, () => browserInput(scope, input));
 }
 export function screenHeartbeat(scope: BrowserViewScope, client: string) {
-  return readBrowserView(scope.agentId).external
-    ? requestBrowserRelay<BrowserView>({ op: "control", scope, action: "heartbeat", client })
-    : Promise.resolve(readBrowserView(scope.agentId));
+  return routeScreenInteraction(scope, { op: "control", action: "heartbeat", client },
+    () => Promise.resolve(readBrowserView(scope.agentId)));
 }
 export async function screenFrame(scope: BrowserViewScope) {
   if (!readBrowserView(scope.agentId).external) return captureBrowserFrame(scope);

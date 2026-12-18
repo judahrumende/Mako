@@ -7,7 +7,8 @@ import { expect, it } from "vitest";
 
 it("runs a TLS coordinator with separate CLI homes and fences an unreachable host", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-network-"));
-  const source = path.join(root, "source"), target = path.join(root, "target");
+  const source = path.join(root, "source");
+  let target = path.join(root, "target");
   fs.mkdirSync(source); fs.mkdirSync(target);
   const key = path.join(root, "key.pem"), cert = path.join(root, "cert.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
@@ -38,6 +39,41 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     cli(target, ["pair"], invite);
     expect(JSON.parse(cli(target, ["status"])).canDispatch).toBe(false);
     expect(JSON.parse(cli(source, ["status"])).canDispatch).toBe(true);
+    // Both actions have acquired authority before the coordinator is partitioned.
+    const actions = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import {withHostAuthority} from './src/host-authority.ts';
+      let finish;
+      const gate = new Promise(resolve => { finish = resolve; });
+      const success = withHostAuthority(async () => { await gate; return 'completed'; });
+      const failure = withHostAuthority(async () => { await gate; throw Error('original failure'); });
+      const results = Promise.allSettled([success, failure]);
+      process.send('ready');
+      process.once('message', async () => {
+        process.send((await results).map(result => result.status === 'fulfilled'
+          ? result.value : result.reason.message));
+        process.disconnect();
+      });
+      process.on('message', () => finish());
+    `], { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    const [ready] = await once(actions, "message");
+    expect(ready).toBe("ready");
+    server.kill(); await once(server, "exit"); server = undefined;
+    const result = once(actions, "message");
+    const actionsExited = once(actions, "exit");
+    actions.send("finish");
+    expect((await result)[0]).toEqual(["completed", "original failure"]);
+    await actionsExited;
+    // Restart the coordinator. The unacknowledged releases remain fenced.
+    server = spawn(process.execPath, ["--import", "tsx", "src/index.ts", "host", "serve", networkFile, cert, key, "127.0.0.1", new URL(address).port],
+      { env, stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise<void>((resolve, reject) => {
+      server!.stdout!.once("data", () => resolve());
+      server!.once("exit", code => reject(Error("Coordinator exited " + code)));
+    });
+    const stranded = JSON.parse(cli(source, ["leases", networkFile])) as Array<{ id: string }>;
+    expect(stranded).toHaveLength(2);
+    expect(() => cli(source, ["quiesce"])).toThrow();
+    for (const lease of stranded) cli(source, ["clear-lease", networkFile, lease.id, "--host-fenced"]);
     const holder = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
       "import {acquireHostAuthority} from './src/host-authority.ts'; acquireHostAuthority(); console.log('held'); setInterval(()=>{}, 1000);"],
       { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: ["ignore", "pipe", "pipe"] });
@@ -52,6 +88,31 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     expect(() => cli(source, ["quiesce"])).toThrow();
     // The fixture process has exited, so the coordinator operator can fence its lease.
     cli(source, ["clear-lease", networkFile, leases[0].id, "--host-fenced"]);
+    const connectivity = (script: string) => JSON.parse(execFileSync(process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", script],
+      { env: { ...env, ARCHIPELAGO_HOME: source }, encoding: "utf8" }).trim());
+    const outage = connectivity(`
+      import {observePath, connectivityStatus} from './src/state/connectivity.ts';
+      observePath(false); observePath(true); console.log(JSON.stringify(connectivityStatus()));
+    `).outage as string;
+    const continueOutage = () => connectivity(`
+      import {continueOnline} from './src/state/connectivity.ts';
+      console.log(JSON.stringify(continueOnline('${outage}', () => ({checked:true}), () => true)));
+    `);
+    // The service preflight rejects an unresolved outage. Simulate the
+    // coordinator winning a race after that preflight using its RPC boundary.
+    expect(() => cli(source, ["quiesce"])).toThrow();
+    connectivity(`
+      import {hostIdentity} from './src/host-authority.ts';
+      import {remoteCall} from './src/host-network.ts';
+      console.log(JSON.stringify(remoteCall(hostIdentity(), 'quiesce')));
+    `);
+    expect(continueOutage()).toBe(false);
+    cli(source, ["cancel"]);
+    expect(continueOutage()).toEqual({ checked: true });
+    // Cancellation discards the previous pairing. Pair a fresh fixture target.
+    target = path.join(root, "replacement-target"); fs.mkdirSync(target);
+    cli(target, ["pair"], cli(source, ["invite"]));
     cli(source, ["quiesce"]);
     const bundle = path.join(root, "bundle.enc"), restored = path.join(root, "restored");
     cli(source, ["export", bundle]);
@@ -59,6 +120,7 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     // Discard the cutover acknowledgement, then retry. The source stays fenced.
     cli(source, ["transfer"]);
     expect(() => cli(source, ["transfer"])).toThrow();
+    expect(continueOutage()).toBe(false);
     expect(JSON.parse(cli(source, ["status"])).canDispatch).toBe(false);
     expect(JSON.parse(cli(restored, ["status"])).canDispatch).toBe(false);
     cli(restored, ["activate"]);
