@@ -6,6 +6,7 @@ import { agentIds } from "../fleet-paths.js";
 import { agentSummaryIndex } from "../state/agent-summary.js";
 import { availableHistory, type FinanceHistory } from "../finance-history.js";
 import { forecastMilestones, milestones, type RevenueTargets } from "../revenue-milestones.js";
+import { ambitiousRevenueGap } from "../ambitious-revenue-gap.js";
 
 const [week, month, halfYear, year] = milestones;
 const defaults: RevenueTargets = {
@@ -117,7 +118,7 @@ export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = a
     .filter(receipt => startedAt !== null && receipt.settledAt >= startedAt)
     .sort((a, b) => a.settledAt - b.settledAt);
   return {
-    startedAt, targets, historyComplete,
+    startedAt, targets, historyComplete, ambition: ambitiousRevenueGap(now),
     milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }).map(row => {
       if (row.status !== "met") return { ...row, achievedAt: null };
       let remaining = BigInt(row.targetAud) * 100n;
