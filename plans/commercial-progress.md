@@ -554,3 +554,46 @@ retirement and adverse rulings through the roster service. Run
 `pnpm typecheck` and `pnpm build:workspace`. These checks do not establish
 safe live concurrency, host capacity, funding or a justification to recruit.
 No live dispatch, provider calls or provisioning were performed.
+
+### #139 · Integrated commercial rehearsal · 2026-12-18
+
+The disposable service rehearsal in `customer-records.test.ts` uses the
+local public enquiry listener, a saved operating mandate and bank details,
+and the normal sales, order, finance and expense services. Four fixture
+buyers are needed to cross the initial AUD 1,000 protected Owner threshold.
+Each enquiry and invoice is replayed. Short payment and delivery before
+settlement are rejected. The first report exercises a failed fixture mailbox
+request and a subsequent approved send. The other reports use the manual
+delivery receipt route. Acceptance is recorded separately for each order.
+
+Redacted reconciliation, in AUD
+
+| Evidence | Amount |
+| --- | ---: |
+| Four exact bank receipts, 4 × 299 | 1,196.00 |
+| First order delivery cost | 2.00 |
+| First order labour cost | 1.00 |
+| Accepted contribution, first order | 296.00 |
+| Accepted contribution, other three orders | 897.00 |
+| Total contribution | 1,193.00 |
+| Protected Owner amount, including half of 193.00 surplus | 1,096.50 |
+| Growth, 30% of surplus | 57.90 |
+| Additional reserve, 20% of surplus | 38.60 |
+| Verified Owner credit after matching debit | 1,096.50 |
+| Reinvestment expense, replayed once | 10.00 |
+| Remaining growth | 47.90 |
+| Cash after payout and expense, including 10.00 opening funds | 97.50 |
+
+Before cost reconciliation, contribution remains unknown and growth is
+blocked. Before the Owner credit, growth is blocked. A returned Owner
+transfer blocks growth again. Reversing the first bank receipt removes its
+acceptance, retains its 3.00 incurred costs and blocks further delivery.
+
+Run under Node 22 with `pnpm exec vitest run src/__tests__/customer-records.test.ts
+-t 'rehearses public enquiries'` (on one line). The payment-gate, bank,
+manual-finance, OnlinePay, order and payout suites provide separate bounded
+checks. All identities, mailbox responses, statements and costs are local
+fixtures. The public listener is loopback only. No live provider, payment,
+customer or transfer was used. Card and escrow routes are outside this
+bank-only rehearsal. Live demand, bank settlement, provider delivery and
+profitability remain unverified.
