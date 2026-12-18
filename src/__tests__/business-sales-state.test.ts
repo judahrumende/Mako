@@ -131,7 +131,7 @@ it.each([
   expect(businessSalesStatus(february)).toMatchObject({ monthlyMills: 8, undatedMills: 8 });
 });
 
-function inboxProvider(logs: typeof purchase[]) {
+function inboxProvider(logs: typeof purchase[], charge: string | null = "0") {
   privateWrite("business-mcp.json", JSON.stringify({ key: "fixture-key", userId: "archipelago_fixture",
     sessionId, url: "https://backend.composio.dev/mcp/fixture" }));
   const requests: string[] = [];
@@ -156,7 +156,7 @@ function inboxProvider(logs: typeof purchase[]) {
     if (request.params.name !== "AGENT_MAIL_LIST_POD_INBOXES") throw new Error("Connection lost after dispatch");
     const inbox = { inbox_id: `${inboxEmail}.fixture`, email: inboxEmail, deactivate_at: new Date(mailbox.expiresAt).toISOString() };
     return respond({ content: [{ type: "text", text: JSON.stringify({ successful: true, data: { inboxes: [inbox] },
-      instant_charge: { currency: "USD", amount: "0" } }) }] });
+      ...(charge === null ? {} : { instant_charge: { currency: "USD", amount: charge } }) }) }] });
   });
   return requests;
 }
@@ -266,4 +266,25 @@ it("keeps overlapping purchases undated until recovery and rejects a conflicting
 it("does not let dated costs consume a pending hold", () => {
   save({ pending: { operation: "Search", mills: 8 }, confirmedByMonth: { "2020-01": 2000 } });
   expect(() => businessSalesStatus()).toThrow("monthly business tool costs");
+});
+
+it("retains a matchable reservation when an inbox verification has no charge or log", async () => {
+  save({ pending: { operation: "Renew inbox", mills: 2000 }, reservedMills: 2000,
+    mailbox: { ...mailbox, expiresAt: started } });
+  const requests = inboxProvider([], null);
+  await withSalesLock(home, recoverBusinessInbox);
+  const status = businessSalesStatus();
+  expect(status).toMatchObject({ pending: null, unreportedReadCalls: 1 });
+  const hold = status.unmatchedReservations.find(entry => entry.reservedMills === 0);
+  expect(hold).toBeDefined();
+  if (!hold) throw new Error("Missing verification reservation");
+  const match = () => withSalesLock(home, async lease => matchBusinessCost(lease, {
+    reference: hold.reference, approved: true, currency: "USD", statementLine: "verification-charge",
+    actualMills: 3, creditMills: 1,
+  }));
+  await match();
+  await expect(match()).rejects.toThrow();
+  expect(businessSalesStatus()).toMatchObject({ reservedMills: 2003, statementMills: 3,
+    creditMills: 1, unreportedReadCalls: 0, unmatchedReservations: [] });
+  expect(requests).toEqual(["AGENT_MAIL_LIST_POD_INBOXES"]);
 });
