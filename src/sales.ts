@@ -37,14 +37,14 @@ export {
 } from "./sales-orders.js";
 
 export function salesLead(id: string) {
-  const lead=readSales(db => leadView(db, requireLead(db, id)));
+  const lead=readSales(db => leadView(db, requireLead(db, id)), { projectLegacy: true });
   if (!lead) throw new Error("Unknown sales lead.");
   return lead;
 }
 
 export function salesOrderHistory() {
   return readSales(db => db.prepare<[], { leadId: string; orderId: string; replyId: string; kind: OfferTerms["offer"]; period: string | null }>(
-    "SELECT leadId,orderId,replyId,offer AS kind,period FROM sales_orders WHERE issuedAt IS NOT NULL ORDER BY rowid").all()) ?? [];
+    "SELECT leadId,orderId,replyId,offer AS kind,period FROM sales_orders WHERE issuedAt IS NOT NULL ORDER BY rowid").all(), { projectLegacy: true }) ?? [];
 }
 
 export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
@@ -56,7 +56,7 @@ export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
       if (selected) leads.unshift(selected);
     }
     return leads.map(lead => leadView(db, lead));
-  }) ?? [];
+  }, { projectLegacy: true }) ?? [];
 }
 
 export function salesSummary() {

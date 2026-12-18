@@ -95,10 +95,13 @@ it("recovers recognizable legacy terms without rewriting the sent quote or admit
       "ALTER TABLE sales_messages DROP COLUMN kind; ALTER TABLE sales_messages DROP COLUMN quoteCurrency;" +
       "ALTER TABLE sales_messages DROP COLUMN quoteVersion; ALTER TABLE sales_messages DROP COLUMN quoteExpiresAt;");
   } finally { db.close(); }
+  const legacyFile = path.join(home, "sales.db");
+  const legacyBytes = fs.readFileSync(legacyFile);
   const migrated = salesLead(person.id);
   expect(migrated.messages[0]).toMatchObject({ kind: "quote", state: "sent", body: draft.body, subject: draft.subject,
     providerId: "legacy-receipt", threadId: "legacy-thread" });
   expect(migrated.orderHistory[0]).toMatchObject({ orderId: original.orderId, currency: "AUD", version: "small", scope: original.scope });
+  expect(fs.readFileSync(legacyFile)).toEqual(legacyBytes);
   expect(approvedSalesOrder(terms).acceptance.orderId).toBe(original.orderId);
   const malformed = new Database(path.join(home, "sales.db"));
   try { malformed.prepare("UPDATE sales_orders SET scope='Unknown historical scope',currency=NULL,version=NULL WHERE orderId=?").run(original.orderId); }

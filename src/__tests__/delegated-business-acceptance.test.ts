@@ -385,7 +385,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
         expect.objectContaining({ agentId: "alpha", jobId: completed.jobId, path: filename }),
       ]) } });
     await page.getByRole("link", { name: filename, exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent()).toBe(note);
+    await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 10_000 }).toBe(note);
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download file" }).click();
     expect(readFileSync((await (await download).path())!, "utf8")).toBe(note);

@@ -64,7 +64,9 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     legacy.pragma("foreign_keys = OFF");
     legacy.exec("ALTER TABLE sales_messages DROP COLUMN orderId; ALTER TABLE sales_messages DROP COLUMN repeatOffer; DROP TABLE sales_orders");
     legacy.close();
+    const legacyBytes = fs.readFileSync(path.join(home, "sales.db"));
     expect(salesOrderHistory()).toEqual([{ leadId: lead.id, orderId: invoice.id, replyId: acceptance().message_id, kind: "audit", period: null }]);
+    expect(fs.readFileSync(path.join(home, "sales.db"))).toEqual(legacyBytes);
     const initialTerms = { action: "invoice", id: lead.id, replyId: acceptance().message_id, approved: true, approvedFiles: true,
       before: "sku,unit_price\nABC,10.00", after: "sku,unit_price\nABC,12.50" };
     expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);

@@ -149,13 +149,36 @@ function checkSalesFile(file: string, flags: number) {
   }
 }
 
-export function readSales<T>(action: (db: Database.Database) => T) {
+export function readSales<T>(action: (db: Database.Database) => T, options?: { projectLegacy?: boolean }) {
   const file = path.join(fleetDirectory(), "sales.db");
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
   checkSalesFile(file, 0);
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-  try { return db.transaction(() => action(db))(); }
-  finally { db.close(); }
+  try {
+    return db.transaction(() => {
+      if (!options?.projectLegacy) return action(db);
+      // Old stores are projected through the same migration as command paths.
+      // The source remains read-only, including when a legacy table is absent.
+      const hasColumns = (table: string, required: string[]) => {
+        const columns = new Set(db.prepare<[], { name: string }>(`PRAGMA table_info(${table})`).all().map(column => column.name));
+        return required.every(column => columns.has(column));
+      };
+      const current = hasColumns("sales_orders", ["invoiceIdentity", "gstCents", "contractJson", "currency", "version"]) &&
+        hasColumns("sales_messages", ["orderId", "repeatOffer", "kind", "paymentRoute", "cardReference", "checkoutUrl",
+          "quoteCurrency", "quoteVersion", "quoteExpiresAt"]) &&
+        hasColumns("sales_leads", ["consentExpiresAt"]) && hasColumns("sales_search_runs", ["startedAt"]);
+      if (current) return action(db);
+      const bytes = db.serialize();
+      // SQLite's in-memory deserializer cannot open a WAL-mode image.
+      bytes[18] = 1;
+      bytes[19] = 1;
+      const projection = new Database(bytes);
+      try {
+        initializeSales(projection);
+        return projection.transaction(() => action(projection))();
+      } finally { projection.close(); }
+    })();
+  } finally { db.close(); }
 }
 
 export function inferSalesInvoiceRoute(body: string) {
@@ -164,13 +187,7 @@ export function inferSalesInvoiceRoute(body: string) {
   return { route, cardReference: card?.[1] ?? null, checkoutUrl: card?.[2] ?? null };
 }
 
-export function withSales<T>(action: (db: Database.Database) => T): T {
-  const dir = fleetDirectory();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, "sales.db");
-  checkSalesFile(file, fs.constants.O_CREAT);
-  const db = new Database(file);
-  try {
+function initializeSales(db: Database.Database) {
     db.pragma("foreign_keys = ON");
     db.exec(`
       CREATE TABLE IF NOT EXISTS sales_leads (
@@ -276,6 +293,16 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
           .run(kind, invoice?.route ?? null, invoice?.cardReference ?? null, invoice?.checkoutUrl ?? null, message.id);
       }
     }).immediate();
+}
+
+export function withSales<T>(action: (db: Database.Database) => T): T {
+  const dir = fleetDirectory();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, "sales.db");
+  checkSalesFile(file, fs.constants.O_CREAT);
+  const db = new Database(file);
+  try {
+    initializeSales(db);
     return action(db);
   } finally {
     db.close();

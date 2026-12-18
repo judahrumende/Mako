@@ -211,6 +211,9 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
     const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId=? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(lead.id);
+    if ((!message.orderId || message.repeatOffer) && demandStore(db).organizationSuppressed(lead.id)) {
+      throw new Error("This organization has opted out.");
+    }
     const review=draftReview(db,leadView(db,lead));
     if (review?.draft.id===id) {
       if (review.blocked) throw new Error("The recipient or draft is no longer approved.");
@@ -220,7 +223,6 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
       const { demand, parallel } = leadDemand(db, lead.id, true);
-      if (demand.organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
       const test = demand.current();
       if (staleOffer(message, test?.offerVersion ?? "standard")) throw new Error("Review and replace the outdated draft before sending.");
       if (test?.blocker) throw new Error(test.blocker);

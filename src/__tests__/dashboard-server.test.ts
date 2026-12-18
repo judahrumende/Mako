@@ -839,7 +839,12 @@ describe("local agent dashboard server", () => {
       const chiefRequest = calls.find(call => call.includes(supervisory.text));
       expect(chiefRequest).toContain("Alpha follow-up result.");
       expect(chiefRequest).toContain("Beta private result.");
-      const newChatRequest = calls.find(call => call.includes(failed.text) && call.includes("Draft for Alpha."));
+      const newChatRequest = calls.find(call => {
+        const request = JSON.parse(call) as { messages: { role: string; content: string }[] };
+        return request.messages[0].content.includes("Draft for Alpha.") &&
+          request.messages.at(-1)?.content.endsWith(failed.text);
+      });
+      expect(newChatRequest).toBeDefined();
       expect(newChatRequest).not.toContain("Alpha first result.");
       expect(newChatRequest).not.toContain("Beta sensitive instruction.");
     } finally {
