@@ -290,6 +290,7 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
         fs.writeFileSync(path.join(destination, "worker-performance.key"), payload.performanceKey, { flag: "wx", mode: 0o600, flush: true });
       }
       if (JSON.stringify(evidence(destination)) !== JSON.stringify(payload.evidence)) throw new Error("Job or ledger evidence differs.");
+      fs.writeFileSync(path.join(destination, "execution-host-required"), "1", { flag: "wx", mode: 0o600, flush: true });
       fs.writeFileSync(path.join(destination, "execution-host.json"),
         JSON.stringify({ ...host, requiredServices: payload.services }), { flag: "wx", mode: 0o600, flush: true });
       db.transaction(() => {

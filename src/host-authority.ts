@@ -11,13 +11,17 @@ export const secret = () => randomBytes(32).toString("hex");
 export const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 export function hostIdentity(): HostIdentity | undefined {
   const value = privateRead(identityFile);
-  if (!value) return;
+  if (!value) {
+    if (fs.existsSync(path.join(fleetDirectory(), "execution-host-required"))) throw new Error("Execution host identity is missing.");
+    return;
+  }
   const identity = JSON.parse(value) as HostIdentity;
   if (!path.isAbsolute(identity.coordinator) || !/^[a-f0-9-]{36}$/.test(identity.id) ||
       !/^[a-f0-9]{64}$/.test(identity.secret)) throw new Error("Invalid execution host identity.");
   return identity;
 }
 export function saveHost(identity: HostIdentity) {
+  privateWrite("execution-host-required", "1");
   privateWrite(identityFile, JSON.stringify(identity));
 }
 export function coordinator(file: string, create = false): Database.Database {
