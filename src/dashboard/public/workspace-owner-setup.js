@@ -76,13 +76,26 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
   const layout = $("setup-layout");
   $("agent-form").replaceWith($("owner-setup-template").content.cloneNode(true));
   let mandateDraft = draft?.mandate;
+  let mandateState = null;
+  let launchStatus = null;
+  function onMandateState(value) {
+    mandateState = value;
+    updateControls();
+    if (!value.editing) {
+      void get("/api/autopilot-setup").then(result => {
+        launchStatus = result;
+        if (current === "launch") renderReview();
+        updateControls();
+      }).catch(() => { launchStatus = null; updateControls(); });
+    }
+  }
   function onDraft(value) {
     mandateDraft = value;
     saveDraft();
   }
-  let mandate = mandatePanel({ draft: mandateDraft, onDraft });
-  $("owner-tools").before(el("section", "ws-panel ws-stack-small", el("h3", "", "Operating mandate"),
-    el("p", "", "Confirmation saves separately, even if you exit setup. You can also review these terms in Settings."), mandate));
+  let mandate = mandatePanel({ draft: mandateDraft, onDraft, onState: onMandateState, presets: true });
+  $("owner-tools").before(el("section", "ws-panel ws-stack-small", el("h3", "", "Goals and operating mandate"),
+    el("p", "", "Choose permitted activities and fleet limits. Confirmation saves separately, even if you exit setup. You can also review these terms in Settings."), mandate));
   $("setup-stages").classList.add("owner-setup-stages");
   const form = $("owner-setup-form");
   let pointerNavigation = false;
@@ -146,10 +159,13 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     back.hidden = current === "connect";
     back.disabled = busy || pending;
     discard.disabled = busy || pending;
-    next.disabled = busy || pending || navigating;
+    const needsMandate = ["enable", "launch"].includes(current) &&
+      (!mandateState?.current || mandateState.editing || launchStatus?.mandateIssue);
+    next.disabled = busy || pending || navigating || Boolean(needsMandate) ||
+      (current === "launch" && (!launchStatus || launchStatus.chat.state !== "verified" || launchStatus.api.state !== "verified"));
     next.textContent = ({
       connect: "Continue to invest", invest: "Save and continue",
-      enable: ownerCapability(sales, prospectiveBank()).ready ? "Review launch" : "Continue with research only",
+      enable: capabilityFor(prospectiveBank()).ready ? "Review launch" : "Continue with research only",
       launch: "Launch Archipelago",
     })[current];
   }
@@ -205,13 +221,29 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     editor.open = !api?.connected;
   }
 
+  function paintProof() {
+    for (const [id, proof] of [["owner-chat-proof", launchStatus?.chat], ["owner-api-proof", launchStatus?.api]]) {
+      const node = $(id);
+      node.textContent = !proof ? "Connection evidence unavailable." :
+        `Access evidence · ${proof.state}${proof.lastSuccessAt ? ` · Last checked ${new Date(proof.lastSuccessAt).toLocaleString()}` : ""}`;
+    }
+    updateControls();
+  }
+
   async function refreshConnections() {
-    [chat, api] = await Promise.all([get("/api/chatgpt").catch(() => null), get("/api/openai").catch(() => null)]);
+    [chat, api, launchStatus] = await Promise.all([get("/api/chatgpt").catch(() => null), get("/api/openai").catch(() => null),
+      get("/api/autopilot-setup").catch(() => null)]);
     paintConnections();
-    return Boolean(chat?.connected && api?.connected && !chat.fixture);
+    paintProof();
+    if (current === "enable") updateCapability();
+    return Boolean(chat?.connected && api?.connected && !chat.fixture &&
+      launchStatus?.chat.state === "verified" && launchStatus?.api.state === "verified");
   }
 
   function refreshForecast() {
+    for (const button of document.querySelectorAll("[data-funds]")) {
+      button.setAttribute("aria-pressed", String(amountCents(funds.value) === Number(button.dataset.funds) * 100));
+    }
     const seedCents = amountCents(funds.value);
     const reserveCents = amountCents(reserve.value);
     audNumber(reserveCents === null ? null : recommendedFunds(reserveCents), recommended);
@@ -267,11 +299,25 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     return { ...entries, bsb: entries.bsb.replace("-", "") };
   }
 
+  function capabilityFor(bank) {
+    const capability = ownerCapability(sales, bank);
+    const blockers = [...capability.blockers];
+    if (bank && launchStatus?.bank.state !== "manual") blockers.push("Review the saved receiving bank details.");
+    if (launchStatus?.identity.state !== "confirmed") {
+      blockers.push(...(launchStatus?.identity.reasons.length ? launchStatus.identity.reasons : ["Invoice identity evidence is unavailable."]));
+    }
+    return { ready: blockers.length === 0, blockers: [...new Set(blockers)] };
+  }
+
   function updateCapability() {
-    const capability = ownerCapability(sales, prospectiveBank());
-    $("owner-bank-status").textContent = bankLabel(finance.bank);
-    $("owner-bank-status").dataset.tone = finance.bank ? "success" : "warn";
+    const capability = capabilityFor(prospectiveBank());
+    $("owner-bank-status").textContent = finance.bank
+      ? `${bankLabel(finance.bank)} · ${launchStatus?.bank.state ?? "unavailable"}` : bankLabel(finance.bank);
+    $("owner-bank-status").dataset.tone = launchStatus?.bank.state === "manual" ? "success" : "warn";
     $("owner-bank-editor").querySelector("summary").textContent = finance.bank ? "Edit receiving details" : "Add receiving details";
+    $("owner-bank-reconfirm").hidden = !finance.bank;
+    $("owner-bank-saved").textContent = finance.bank
+      ? `${finance.bank.name} · BSB ${finance.bank.bsb} · Account ${finance.bank.accountNumber}` : "";
     if (!same(displayedCapability, capability)) {
       displayedCapability = capability;
       $("owner-capability").replaceChildren(
@@ -298,7 +344,8 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
 
   function reviewSnapshot() {
     return { policy: financeVersion(finance), bank: finance.bank, chat: chat?.connected ? { email: chat.email, model: chat.model } : null,
-      api: api?.connected === true, capability: ownerCapability(sales, finance.bank),
+      mandate: mandateState?.current ?? null,
+      api: api?.connected === true, capability: capabilityFor(finance.bank),
       business: sales?.business?.connected ? { email: sales.business.email, active: sales.business.mailboxActive,
         allowed: sales.business.allowanceMills, reserved: sales.business.reservedMills, enabled: sales.business.enabled } : null,
       brave: sales?.brave?.state ?? null, gmail: sales?.gmailConnection?.state ?? null };
@@ -312,21 +359,41 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
       edit);
   }
 
+  function payoutPriority() {
+    const milestones = launchStatus?.payoutMilestones ?? [];
+    return el("div", "ws-stack-small owner-review-capability",
+      el("strong", "", "Owner payout priority"),
+      ...milestones.map(({ months, cents }) => meta(`${months === 0 ? "First 7 days" : `Month ${months}`}: ${aud(cents)} cumulative minimum`)),
+      meta("Protect obligations and reserves first. Verified Owner payouts count once. Growth uses eligible surplus within the approved limit."));
+  }
+
   function renderReview() {
     launchReview = reviewSnapshot();
     const { seedCents, reserveCents, reinvestPercent, minimumReturnPercent } = finance.budget;
     const { capability, business } = launchReview;
     $("owner-review").replaceChildren(
       row("AI connections", `${chat?.connected ? `ChatGPT · ${chat.email}` : "ChatGPT not confirmed"}; ${api?.connected ? "GPT-6 Luna connected" : "OpenAI API not confirmed"}`, "connect"),
+      el("div", "ws-stack-small owner-review-capability", el("strong", "", "Operating mandate"),
+        launchReview.mandate ? el("div", "ws-stack-small",
+          meta(`Revision ${launchReview.mandate.revision} · Policy ${launchReview.mandate.policyVersion}`),
+          ...Object.entries(launchReview.mandate.fields).map(([key, field]) => {
+            const value = launchReview.mandate.terms[key];
+            return meta(`${field.label}: ${field.unit === "boolean" ? value ? "Yes" : "No" : field.unit === "cents" ? (value / 100).toFixed(2) : value}`);
+          })) : meta("No current mandate confirmed.")),
       row("Starting funds", `${aud(seedCents)} · ${aud(reserveCents)} protected reserve`, "invest"),
+      payoutPriority(),
+      row("Maximum operating exposure", launchReview.mandate
+        ? `${aud(Math.min(Math.max(0, seedCents - reserveCents), launchReview.mandate.terms.monthlyAudCents))} from starting AUD funds · US$${(launchReview.mandate.terms.monthlyUsdCents / 100).toFixed(2)} monthly ceiling`
+        : "Confirm the mandate", "invest"),
       row("Operating limits", `${reinvestPercent}% reinvestment · ${minimumReturnPercent}% minimum estimated return · US$10/month, US$0.02/request per agent`, "invest"),
       row("Business tools", business ? `Composio connected · US$${(business.allowed / 1000).toFixed(2)} total approved allowance${business.active ? ` · ${business.email}` : " · Inbox not active"}`
         : sales ? `Composio not connected · Brave ${launchReview.brave} · Gmail ${launchReview.gmail}` : "Status unavailable", "enable"),
-      row("Receiving payments", bankLabel(finance.bank), "enable"),
+      row("Invoice identity", launchStatus?.identity.state ?? "Unavailable", "enable"),
+      row("Receiving payments", `${bankLabel(finance.bank)} · Bank receipts require manual confirmation. OnlinePay is optional.`, "enable"),
       el("div", "ws-stack-small owner-review-capability", el("strong", "", capability.ready ? "Business operations configured" : "Research only"),
         capability.blockers.length ? el("ul", "owner-blockers", ...capability.blockers.map(blocker => el("li", "", blocker))) : null));
     $("owner-launch-note").textContent = capability.ready
-      ? "Your Chief will review business records and the approved sales plan."
+      ? "Your Chief will review business records and the approved sales plan. Bank settlement requires your confirmation, so operation is not unattended."
       : "Your Chief will research first and flag missing information or permissions.";
   }
 
@@ -392,6 +459,12 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
       showIssue("Both ChatGPT and GPT-6 Luna API access are required before launch.");
       return;
     }
+    if (!launchStatus || launchStatus.mandateIssue || launchStatus.mandateRevision !== reviewed?.mandate?.revision ||
+        !mandateState?.current || mandateState.editing) {
+      selectStep("enable");
+      showIssue(launchStatus?.mandateIssue ?? "The mandate changed. Review and confirm the current terms before launch.");
+      return;
+    }
     if (!finance.budget.configured) {
       fillFunds();
       selectStep("invest");
@@ -410,7 +483,7 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     saveDraft();
     status.textContent = "Creating Chief of Staff and queuing its first review…";
     try {
-      const created = await post("/api/agents", { id: chiefId, name: chiefName, instructions, provider: "openai", launchAutopilot: true }, 12_000);
+      const created = await post("/api/agents", { id: chiefId, name: chiefName, instructions, provider: "openai", launchAutopilot: true, mandateRevision: launchStatus.mandateRevision }, 12_000);
       if (created.id !== chiefId) throw new Error("The response did not confirm the Chief's identity.");
       navigating = true;
       clearDraft();
@@ -422,6 +495,9 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
           finance = await get("/api/payments");
           fillFunds();
           selectStep("invest");
+        } else if (error.issue === "mandate") {
+          await refreshConnections();
+          selectStep("enable");
         } else {
           await refreshConnections();
           selectStep("connect");
@@ -452,7 +528,8 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     try {
       if (current === "connect") {
         if (!await refreshConnections()) {
-          showIssue("Connect both ChatGPT and the capped OpenAI API before continuing.");
+          showIssue(chat?.connected && api?.connected ? "Check both saved connections before continuing."
+            : "Connect both ChatGPT and the capped OpenAI API before continuing.");
           return;
         }
         selectStep("invest");
@@ -464,6 +541,16 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
       } else if (current === "enable") {
         await saveFinance("bank", bankInput());
         await tools.refresh({ render: false });
+        await refreshConnections();
+        if (launchStatus?.mandateIssue || !launchStatus || !mandateState?.current || mandateState.editing) {
+          showIssue(launchStatus?.mandateIssue ?? "Confirm the operating mandate before continuing.");
+          return;
+        }
+        if (!launchStatus || launchStatus.chat.state !== "verified" || launchStatus.api.state !== "verified") {
+          selectStep("connect");
+          showIssue("Check both AI connections again before launch.");
+          return;
+        }
         selectStep("launch");
       } else await launch();
     } catch (error) { showIssue(error.message); }
@@ -480,7 +567,7 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     if (busy || pending) return;
     clearDraft();
     mandateDraft = undefined;
-    const replacement = mandatePanel({ onDraft });
+    const replacement = mandatePanel({ onDraft, onState: onMandateState, presets: true });
     mandate.replaceWith(replacement);
     mandate = replacement;
     clearSecrets();
@@ -489,10 +576,45 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
     selectStep("connect");
   });
 
+  $("owner-bank-confirm").addEventListener("click", async () => {
+    if (busy || !finance.bank) return;
+    if (!$("owner-bank-approved").checked) {
+      $("owner-bank-approved").focus();
+      showIssue("Confirm the saved details against your bank first.");
+      return;
+    }
+    const reviewed = finance.bank;
+    setBusy(true);
+    issue.hidden = true;
+    try {
+      const latest = await get("/api/payments");
+      if (!same(latest.bank, reviewed)) {
+        finance = latest;
+        throw new Error("Saved bank details changed. Review them before confirming.");
+      }
+      await post("/api/payments", { action: "bank", ...reviewed });
+      finance = await get("/api/payments");
+      await refreshConnections();
+      status.textContent = "Saved bank details confirmed.";
+    } catch (error) { showIssue(error.message); }
+    finally {
+      $("owner-bank-approved").checked = false;
+      updateCapability();
+      setBusy(false);
+    }
+  });
+
   $("owner-provider-refresh").addEventListener("click", async () => {
     if (busy) return;
     setBusy(true);
-    try { await refreshConnections(); } finally { setBusy(false); }
+    try {
+      const checks = [];
+      if (chat?.connected) checks.push(post("/api/chatgpt/models", {}));
+      if (api?.connected) checks.push(post("/api/openai/check", {}));
+      const results = await Promise.allSettled(checks);
+      await refreshConnections();
+      if (results.some(result => result.status === "rejected")) showIssue("A saved connection could not be verified. Review its status or reconnect.");
+    } finally { setBusy(false); }
   });
   $("owner-chat-connect").addEventListener("click", async event => {
     if (busy) return;
@@ -533,6 +655,14 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
   apiKey.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); apiSave.click(); }
   });
+
+  for (const button of document.querySelectorAll("[data-funds]")) {
+    button.addEventListener("click", () => {
+      funds.value = amount(Number(button.dataset.funds) * 100);
+      refreshForecast();
+      saveDraft();
+    });
+  }
 
   $("owner-use-recommendation").addEventListener("click", () => {
     funds.value = amount(recommendedFunds(amountCents(reserve.value) ?? finance.budget.reserveCents));

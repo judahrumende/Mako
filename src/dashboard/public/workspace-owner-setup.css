@@ -246,3 +246,10 @@
     justify-self: start;
   }
 }
+
+#owner-fund-presets [aria-pressed="true"] {
+  background: var(--ac-selected, var(--ac-panel));
+  outline: 1px solid var(--ac-line);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}

@@ -2,6 +2,36 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### [#134](https://github.com/judahrumende/Mako/issues/134) · Guided Autopilot launch
+
+2026-12-18 · The existing four-stage setup now offers starting fund and
+operating policy selections, reviews the exact confirmed mandate, and displays
+the cumulative payout priority and maximum starting-fund exposure. Launch
+requires current AI access evidence, an effective mandate with research and
+OpenAI authority, a nonzero fleet USD ceiling, saved funds and the reviewed
+mandate revision. Zero starting funds remain valid. Saved connections can be
+checked explicitly without exposing their keys. Bank details can be reviewed
+and reconfirmed without retyping. Bank settlement remains manual and a bank
+route needs no merchant account. Missing identity and adviser evidence are
+shown as outstanding work.
+
+Changed `src/dashboard/autopilot-launch.ts`, the agent and connection routes,
+OpenAI session handling, owner setup and mandate controls, and the dashboard
+and owner setup tests. The focused API test covers absent, changed and stale
+authority or evidence, and verifies one Chief and one initial review.
+The owner journey covers selection, zero, draft secrecy, explicit confirmation,
+manual bank review and lost-response recovery. The commercial readiness suite
+covers bank-only manual settlement and blocked unattended operation.
+No live provider, payment or customer action was performed. The initial review
+still requires actual provider access at dispatch. Live commercial readiness
+remains unverified.
+
+Verification uses Node 22, `pnpm typecheck`, `pnpm build:workspace`,
+`pnpm exec vitest run src/__tests__/dashboard-server.test.ts src/__tests__/owner-setup.test.ts src/__tests__/commercial-readiness.test.ts`,
+and `PLAYWRIGHT_ENGINE=webkit` for the owner journey. The disposable Cloud
+matrix passed 520 cases each in Chromium and WebKit with no layout errors
+or recorded console errors. The tour reference was inspected locally.
+
 ### [#115](https://github.com/judahrumende/Mako/issues/115) · Commercial strategy review
 
 2026-12-18 · The existing growth service now records local weekly and monthly
