@@ -246,3 +246,20 @@ external operation is authorized by an assessment.
 - **Unattended boundary.** The service accepts statement identifiers from a trusted `BankStatements` adapter, which must independently read authenticated bank evidence. It checks the AUD currency and saved invoice account fingerprint. No production bank adapter is configured, so unattended settlement remains unavailable in a normal installation. A file import stays supervised on replay.
 - **Limits.** No bank account was accessed, no funds moved and no live invoice issued. Partial or excess payments require separate Owner review. Before enabling unattended use, verify the actual bank adapter, account identity, statement completeness and reversal polling.
 - **Checks.** Node 22: `pnpm typecheck` passed. The bank reconciliation, report payment gate and manual finance suites passed 12 tests. OnlinePay passed 16 tests, including its Chromium and WebKit fixture checks. The payment gate exercised 256 four-action traces. The new tests also reject an earlier debit and reuse of a reversal debit as another credit.
+
+### #104 · Refunds and disputes, local service verification
+
+The local finance service records policy-authorised claims against the original
+bank or merchant route. It serialises competing claims, protects reconciled
+funds and reserves, and holds disputed or uncertain effects. Verified return
+evidence records bank refunds or existing card adjustments once. Confirmed
+returns invalidate exact payment authority and appear in finance history.
+Dispute and uncertain-claim release require verified resolution evidence.
+
+Disposable fixtures cover partial returns, duplicate callbacks, redirection,
+competing processes, dispute holds, no-effect recovery and card adjustments.
+Run `pnpm exec vitest run src/__tests__/refund-resolution.test.ts src/__tests__/manual-finance.test.ts src/__tests__/report-order-pay-gate.test.ts src/__tests__/onlinepay.test.ts`
+and `pnpm typecheck` under Node 22. No live provider adapter, refund dispatch,
+bank transfer or customer communication was exercised. A production adapter
+must independently verify policy, provider authority and authenticated return
+or resolution evidence before these service operations can be used.
