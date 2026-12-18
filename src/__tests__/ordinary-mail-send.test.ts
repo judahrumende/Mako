@@ -157,7 +157,9 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
   try {
     for (const id of ["alpha", "beta", "gamma", "chief-of-staff"]) {
       const directory = await createConfiguredAgent({ id, name: id, instructions: `${id} private work`, openRouterKey: "fixture" });
-      setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000 });
+      // The Chief's tool schemas and second turn exceed 1M nanos in conservative
+      // input reservation alone. Leave room for output in this offline fixture.
+      setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_500_000 });
     }
     withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" }));
     const initialFinance = withFinance(finance => finance.budget());
