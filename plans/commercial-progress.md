@@ -2,6 +2,25 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### [#133](https://github.com/judahrumende/Mako/issues/133) · Paired execution handover
+
+2026-12-18 · Local paired-host protocol uses a single private SQLite
+coordinator, authenticated single-use invitations and an encrypted transfer
+bundle. Execution locks hold the authority record during work. Quiescing
+requires those locks to drain, and transfer revokes the source before the
+verified target can activate. The target stays paused until explicitly resumed.
+Rollback requires a fresh verified transfer and reconciled intervening work.
+
+Implementation and commands are documented in
+[host handover](../docs/agents/host-handover.md). Disposable tests cover
+successful transfer, a lost acknowledgement, unavailable coordinator, active
+execution, stale Continue, tampering, copied identity, cancellation and
+rollback. Node 22 typecheck and workspace build passed. The local coordinator
+does not provide secure physical remote transport. Business tools and legacy
+mail reconnection remain incomplete. Agent inbox history, legacy provider keys
+and OnlinePay data block export until a verified migration is available. No
+live host, provider, payment or customer action was used.
+
 ### [#134](https://github.com/judahrumende/Mako/issues/134) · Guided Autopilot launch
 
 2026-12-18 · The existing four-stage setup now offers starting fund and
