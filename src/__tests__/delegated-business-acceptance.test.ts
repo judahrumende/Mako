@@ -291,6 +291,13 @@ it("completes a delegated office collection with live sources, overlapping helpe
       await tab.getByRole("button", { name: "Send message", exact: true }).click();
       await tab.waitForURL("**/*chat=*");
     };
+    const expectFilePreview = async (expected: string) => {
+      const preview = page.getByLabel("Read-only file preview");
+      // Wait in the browser for navigation, scoped provenance and the file read
+      // to settle. Host-side polling competes with the dashboard under load.
+      await preview.filter({ hasText: expected }).waitFor({ state: "visible", timeout: 15_000 });
+      expect(await preview.textContent()).toBe(expected);
+    };
     const alphaBase = "/api/agents/alpha/conversations";
     const betaBase = "/api/agents/beta/conversations";
     const chiefId = () => new URL(page.url()).searchParams.get("chat");
@@ -426,7 +433,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
         expect.objectContaining({ agentId: "alpha", jobId: completed.jobId, path: filename }),
       ]) } });
     await page.getByRole("link", { name: filename, exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 15000 }).toBe(note);
+    await expectFilePreview(note);
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download file" }).click();
     expect(readFileSync((await (await download).path())!, "utf8")).toBe(note);
@@ -469,7 +476,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     await finalInspector.getByRole("treeitem", { name: "logistics", exact: true }).click();
     await finalInspector.getByRole("treeitem", { name: "orchid", exact: true }).click();
     await finalInspector.getByRole("treeitem", { name: "collection.md", exact: true }).click();
-    await expect.poll(() => page.getByLabel("Read-only file preview").textContent(), { timeout: 15000 }).toBe(updatedNote);
+    await expectFilePreview(updatedNote);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.keyboard.press("Escape");
     expect(sent).toHaveLength(1);

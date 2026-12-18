@@ -56,7 +56,19 @@ try {
   assert.equal(await editor.inputValue(), "");
   await editor.fill("An unsent follow-up.");
   assert.equal(await page.locator(".agents-inspector").isVisible(), false);
-  await page.locator('.worker-chat-author img[src="/art/penguin.svg"]').first().waitFor();
+  const author = page.locator(".worker-chat-author").filter({ hasText: "Alpha" }).first();
+  await author.waitFor();
+  assert.equal(new URL(await author.getAttribute("href"), origin).pathname, "/agents/alpha/profile");
+  const mascot = author.locator(".ws-avatar img");
+  await mascot.waitFor();
+  // Resolve the selected default through the same public interface as the Cloud UI.
+  const mascotSource = await page.evaluate(async () => {
+    const { avatarImage, defaultAvatar } = await import("/workspace-ui.js");
+    return avatarImage(defaultAvatar);
+  });
+  assert.equal(mascotSource, "/art/penguin.svg");
+  assert.equal(await mascot.getAttribute("src"), mascotSource);
+  await page.waitForFunction(image => image.complete && image.naturalWidth > 0, await mascot.elementHandle());
   await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Chats" }).click();
   await page.locator(".agents-chat-row").getByText("Exact Alpha instructions.").waitFor();
