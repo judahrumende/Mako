@@ -1,5 +1,5 @@
 import { agentPath, localTime } from "./workspace-ui.js";
-import { status as evidenceStatus } from "./workspace-library.js";
+import { card, status as evidenceStatus } from "./workspace-library.js";
 import { metricText } from "./workspace-dom.js";
 import { dispatchLabel } from "./workspace-agent-cards.js";
 import { businessName, horizon } from "./coast.js";

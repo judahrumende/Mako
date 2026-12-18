@@ -8,7 +8,7 @@ import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
 import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
-  downloadServiceOrder,previewServiceOrder,fulfilServiceOrders } from "../commerce/service-orders.js";
+  downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
 const state=vi.hoisted(()=>({enabled:true}));
 vi.mock("../commerce/commercial-mandate.js",async original=>({
@@ -112,4 +112,41 @@ it("quarantines changed input without publishing or repeating work",()=>{
   expect(fulfilServiceOrders()).toBe(0);
   expect(serviceOrders()[0]).toMatchObject({review:true,ready:false});
   expect(()=>downloadServiceOrder(order.token)).toThrow();
+});
+
+it("does not accept a legacy download timestamp after an interrupted retry",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  fulfilServiceOrders();
+  const legacyStamp=Date.now();
+  withSales(db=>{
+    db.prepare("UPDATE service_orders SET downloadedAt=? WHERE reference=?").run(legacyStamp,reference);
+    db.exec("ALTER TABLE service_orders DROP COLUMN downloadAttempts");
+    db.exec("ALTER TABLE service_orders DROP COLUMN transmittedAt");
+  });
+  downloadServiceOrder(token); // The transport disconnects before completion.
+  expect(()=>acceptServiceDelivery({reference,evidence:"Buyer confirmed the delivered file",approved:true})).toThrow(/verified buyer download/i);
+  expect(serviceOrders()[0].transmittedAt).toBeNull();
+  downloadServiceOrder(token).complete();
+  expect(serviceOrders()[0].transmittedAt).toEqual(expect.any(Number));
+});
+
+it("replaces an expired service offer with a fresh approval identity",async()=>{
+  const {salesLead, salesDraftReviews, replaceSalesDraft, claimSalesMail}=await import("../sales.js");
+  const {operationStore}=await import("../commerce/commercial-mandate.js");
+  operationStore(true,db=>db.exec("CREATE TABLE ventures(key TEXT,state TEXT); INSERT INTO ventures VALUES ('demand:2','active')"));
+  withSales(db=>{
+    db.exec("DELETE FROM sales_replies");
+    db.exec("UPDATE sales_messages SET state='draft',sentAt=NULL,quoteExpiresAt=1 WHERE id='sent'");
+    db.exec("UPDATE service_quotes SET expiresAt=1 WHERE messageId='sent'");
+    db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes) VALUES (1,'parent','AU','inbound',?,60)").run(Date.now());
+    db.exec("UPDATE demand_experiments SET parentId=1 WHERE id=2");
+  });
+  const lead=salesLead("buyer");
+  expect(salesDraftReviews([lead])[0].review).toMatchObject({staleTerms:true,blocked:false});
+  expect(()=>claimSalesMail("sent","sales@example.invalid",true)).toThrow(/replace/i);
+  const replacement=replaceSalesDraft("buyer","sent");
+  expect(replacement.review.draft.id).not.toBe("sent");
+  expect(replacement.review).toMatchObject({staleTerms:false,blocked:false});
+  expect(()=>claimSalesMail(replacement.review.draft.id,"sales@example.invalid",false)).toThrow(/approve/i);
 });

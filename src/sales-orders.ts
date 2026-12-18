@@ -101,7 +101,7 @@ function invoiceIdentity(amountCents: number, recipient: string, issuedAt: numbe
 }
 
 export function salesTaxEvidence() {
-  return withSales(db => db.prepare<[], { orderId: string; gstCents: number | null }>("SELECT orderId,gstCents FROM sales_orders WHERE issuedAt IS NOT NULL").all());
+  return readSales(db => db.prepare<[], { orderId: string; gstCents: number | null }>("SELECT orderId,gstCents FROM sales_orders WHERE issuedAt IS NOT NULL").all()) ?? [];
 }
 
 export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrder) {
@@ -258,19 +258,20 @@ export function draftSalesCorrection(input: { leadId: string; orderId: string; i
 }
 
 export function salesOutcomes() {
-  return withSales(db => db.prepare<[], SalesOutcome>("SELECT * FROM sales_customer_outcomes ORDER BY recordedAt, rowid").all());
+  return readSales(db => db.prepare<[], SalesOutcome>("SELECT * FROM sales_customer_outcomes ORDER BY recordedAt, rowid").all()) ?? [];
 }
 
 export function salesCustomerReview() {
-  return withSales(db => {
-    const demand = demandStore(db);
+  return readSales(db => {
+    const demand = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+      ? demandStore(db,undefined,false) : undefined;
     return db.prepare<[], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
     SELECT o.*, s.leadId, CASE WHEN l.stage <> 'declined' AND l.email IS NOT NULL AND
       NOT EXISTS(SELECT 1 FROM sales_suppressed p WHERE p.email=l.email) THEN 1 ELSE 0 END AS followUpAllowed
     FROM sales_customer_outcomes o JOIN sales_orders s ON s.orderId=o.orderId
     JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all()
-      .map(row => ({ ...row, followUpAllowed: demand.organizationSuppressed(row.leadId) ? 0 : row.followUpAllowed }));
-  });
+      .map(row => ({ ...row, followUpAllowed: demand?.organizationSuppressed(row.leadId) ? 0 : row.followUpAllowed }));
+  }) ?? [];
 }
 
 export function recordSalesOutcome(orderId: string, input: Record<string, unknown>) {

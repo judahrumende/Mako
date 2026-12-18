@@ -168,6 +168,18 @@ function orderView(row: PilotRow, now = Date.now()) {
   return { ...order, activePaid: paid, fulfilled: order.fulfilledAt !== null, state };
 }
 
+// Observation never installs the pilot schema on an older ledger.
+export function readGrowthPilots(db: Database.Database, now = Date.now()) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='growth_pilot_orders'").get()) return [];
+  return db.prepare<[], PilotRow>(`
+    SELECT p.*, r.agent AS receiptAgent, r.amountCents AS receiptAmount, b.reversedAt,
+      (SELECT COUNT(*) FROM growth_pilot_usage u WHERE u.orderId=p.id) AS usageCount
+    FROM growth_pilot_orders p
+    LEFT JOIN bank_receipts r ON r.reference=p.reference
+    LEFT JOIN bank_reversals b ON b.reference=p.reference
+    ORDER BY p.createdAt,p.id`).all().map(row=>orderView(row,now));
+}
+
 function csv(value: unknown, name: string) {
   if (typeof value !== "string" || Buffer.byteLength(value) > 256 * 1024) {
     throw new Error(`${name} must be a CSV of at most 256 KB.`);

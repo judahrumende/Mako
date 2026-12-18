@@ -22,7 +22,7 @@ type Order = {
   reference:string; leadId:string; replyId:string; experimentId:number; serviceId:string;
   priceCents:number; issuedAt:number; gstCents:number; downloadedAt:number|null;
 };
-export type ServiceStatus = Order & { downloadAttempts:number; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
+export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
 type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
   scope:string; messageId:string; review:number;
@@ -41,7 +41,7 @@ function schema(db:Database.Database){
     messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
     priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
     scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, review INTEGER NOT NULL DEFAULT 0
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
   )`);
 }
 
@@ -142,8 +142,9 @@ export function serviceOrders():ServiceStatus[]{
     if(!columns.length)return [];
     // Older fleets have no attempt history. Upgrade only on a buyer write.
     const attempts=columns.some(c=>c.name==="downloadAttempts")?"downloadAttempts":"0";
-    return db.prepare<[],Order & {downloadAttempts:number;ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
-      priceCents,issuedAt,gstCents,downloadedAt,${attempts} AS downloadAttempts,review,output IS NOT NULL AS ready
+    const transmission=columns.some(c=>c.name==="transmittedAt")?"transmittedAt":"NULL";
+    return db.prepare<[],Order & {downloadAttempts:number;transmittedAt:number|null;ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
+      priceCents,issuedAt,gstCents,downloadedAt,${attempts} AS downloadAttempts,${transmission} AS transmittedAt,review,output IS NOT NULL AS ready
       FROM service_orders ORDER BY issuedAt,reference`).all();
   })??[];
   if(!rows.length)return [];
@@ -155,7 +156,8 @@ export function serviceOrders():ServiceStatus[]{
     "SELECT reference FROM growth_acceptances WHERE reference LIKE 'SV%'").all().map(row=>row.reference)));
   return rows.map(row=>{
     const paid=payments?.amounts.get(row.reference)===row.priceCents;
-    return {...row,paid,accepted:paid && !!accepted?.has(row.reference),reversed:payments?.reversed.has(row.reference)??false,ready:paid && !!row.ready,review:!!row.review};
+    const transmitted=row.transmittedAt!==null && row.transmittedAt>=row.issuedAt && row.transmittedAt<=Date.now();
+    return {...row,paid,accepted:paid && transmitted && !!accepted?.has(row.reference),reversed:payments?.reversed.has(row.reference)??false,ready:paid && !!row.ready,review:!!row.review};
   });
 }
 
@@ -195,7 +197,8 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     throw Error("Confirm the customer's acceptance of the delivered file.");
   paidResult(req.reference,(db,row,financeDb)=>{
     const now=Date.now();
-    if(!row.downloadedAt || row.downloadedAt>now || row.review || !row.output || digest(row.output)!==row.checksum)
+    if(!("transmittedAt" in row) || typeof row.transmittedAt!=="number" || row.transmittedAt<row.issuedAt || row.transmittedAt>now ||
+       row.review || !row.output || digest(row.output)!==row.checksum)
       throw Error("A verified buyer download is required.");
     const evidence=req.evidence.trim();
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
@@ -254,6 +257,8 @@ function release(token:string,buyer:boolean){
     if(buyer){
       if(!("downloadAttempts" in row))
         db.exec("ALTER TABLE service_orders ADD COLUMN downloadAttempts INTEGER NOT NULL DEFAULT 0");
+      if(!("transmittedAt" in row))
+        db.exec("ALTER TABLE service_orders ADD COLUMN transmittedAt INTEGER");
       db.prepare("UPDATE service_orders SET downloadAttempts=downloadAttempts+1 WHERE reference=?").run(reference);
     }
     return {file,checksum:row.checksum,reference};
@@ -270,7 +275,8 @@ export function downloadServiceOrder(token:string){
     paidResult(reference,(db,row)=>{
       if(row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
         throw Error("Verified service output unavailable.");
-      db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?) WHERE reference=?").run(Date.now(),reference);
+      const now=Date.now();
+      db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?),transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?").run(now,now,reference);
     });
   }
   return {file,complete};

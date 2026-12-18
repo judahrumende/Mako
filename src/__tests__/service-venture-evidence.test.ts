@@ -105,3 +105,19 @@ it("keeps interrupted requests distinct from transmitted and customer-accepted o
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   expect(trial().evidence).toContain("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 1.");
 });
+
+it("holds legacy acceptance evidence after an interrupted retry",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  fulfilServiceOrders();
+  downloadServiceOrder(token).complete();
+  recordServiceCost(reference,400,"Confirmed fixture cost");
+  acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
+  withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN transmittedAt"));
+  downloadServiceOrder(token);
+  expect(()=>acceptServiceDelivery({reference,approved:true,evidence:"Customer confirmed again"})).toThrow(/verified buyer download/i);
+  expect(ventureEvidence(Date.now())[0]).toMatchObject({pending:true,netCents:null,
+    evidence:expect.stringContaining("Orders transmitted: 0. Customer acceptances on active payments: 0.")});
+  downloadServiceOrder(token).complete();
+  expect(ventureEvidence(Date.now())[0].evidence).toContain("Orders transmitted: 1. Customer acceptances on active payments: 1.");
+});

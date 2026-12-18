@@ -105,7 +105,12 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
     FROM growth_reconciliation WHERE id=1`)).get();
   const allocations = () => growthWorkerCommitments(db);
-  const costAllocations = () => db.prepare<[], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations ORDER BY sourceId").all();
+  const costAllocations = () => db.prepare<[], GrowthCostAllocation>(sql("SELECT * FROM growth_cost_allocations ORDER BY sourceId")).all();
+  const acceptanceHistory = () => db.prepare<[], GrowthAcceptance>(sql("SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances")).all();
+  const workerCommitmentHistory = () => db.prepare<[], WorkerCommitment & {releasedAt:number|null}>(sql(`
+    SELECT jobId,agentId,reference,amountCents,actualCents,evidence,closedAt,NULL AS releasedAt FROM growth_worker_commitments
+    UNION ALL SELECT jobId,agentId,reference,amountCents,0,NULL,releasedAt,releasedAt FROM growth_worker_releases
+    ORDER BY agentId,jobId`)).all();
   function capital(policy: {
     seedCents: number; reserveCents: number; reinvestPercent: number;
     revenueCents: number; committedCents: number; spentCents: number; availableCents: number;
@@ -159,7 +164,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax,
     };
   }
-  return { capital, accepted, reconciliation, allocations, costAllocations };
+  return { capital, accepted, reconciliation, allocations, costAllocations, acceptanceHistory, workerCommitmentHistory };
 }
 
 function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof growthAccountingReads>) {

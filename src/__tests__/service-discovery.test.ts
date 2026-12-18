@@ -67,7 +67,7 @@ it("deduplicates observed customers and holds unknown costs, reversals and undel
     insert.run("b","CSV cleanup requested",now);
     insert.run("old","XML sitemap",now-32*86400000);
   });
-  const order={reference:"fixture",priceCents:4900,serviceId:"csv-cleanup",paid:true,accepted:true,reversed:false,downloadedAt:now,gstCents:400};
+  const order={reference:"fixture",priceCents:4900,serviceId:"csv-cleanup",paid:true,accepted:true,reversed:false,downloadedAt:now,transmittedAt:now,gstCents:400};
   const set=(change:Partial<typeof order>)=>vi.mocked(serviceOrders).mockReturnValue([{...order,...change}] as ReturnType<typeof serviceOrders>);
   set({});
   expect(serviceSignals(["csv-cleanup"],now)[0]).toMatchObject({qualified:1,requests:1,netCents:null,pending:true});

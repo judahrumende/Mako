@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { brandForTrial } from "./commerce/business-copies.js";
-import { serviceQuote, serviceQuoteSchema, checkServiceQuote, requestedEdition } from "./commerce/service-quotes.js";
+import { serviceQuote, serviceQuoteSchema, checkServiceQuote, requestedEdition, quotedEdition, checkEditionOutput } from "./commerce/service-quotes.js";
 import { approvedServiceIds } from "./commerce/service-mandate.js";
 import { matchService } from "./commerce/service-discovery.js";
 import { leadDemand } from "./sales-lead-scope.js";
@@ -9,7 +9,7 @@ import { businessSalesStatus } from "./integrations/business-sales.js";
 import type { AuditVersion } from "./sales-demand.js";
 import type { CatalogCurrency } from "./skills/catalog-report.js";
 import {
-  withSales, requireLead, orderHistory, leadView, digest, repeatTermsEqual, salesText,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, repeatTermsEqual, salesText,
   insertSalesQuoteDraft, removeSalesDraft, rotateSalesDraft, claimSalesDraft,
   salesScope, salesOffers, auditOfferVersions, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
@@ -85,14 +85,16 @@ function staleReply(message: Message, reply?: Reply) {
 }
 
 function staleOffer(message: Message, version: AuditVersion) {
-  return message.kind === "quote" && message.quoteVersion !== null &&
-    (message.quoteVersion !== version || (message.quoteExpiresAt ?? 0) <= Date.now());
+  return message.kind === "quote" && (
+    (message.quoteExpiresAt !== null && message.quoteExpiresAt <= Date.now()) ||
+    (message.quoteVersion !== null && (message.quoteVersion !== version || message.quoteExpiresAt === null))
+  );
 }
 
 function draftReview(db: Database.Database, lead: SalesLead) {
   const draft = lead.messages.at(-1);
   if (!draft || draft.state !== "draft" || (draft.kind !== "quote" && draft.kind !== "repeat")) return null;
-  const { demand } = leadDemand(db, lead.id);
+  const { demand } = leadDemand(db, lead.id, false, true);
   const trial = demand.current();
   const reply = lead.replies.at(-1);
   const staleReplyAnchor = staleReply(draft, reply);
@@ -106,7 +108,8 @@ function draftReview(db: Database.Database, lead: SalesLead) {
 }
 
 export function salesDraftReviews(leads: SalesLead[]) {
-  return withSales(db => leads.map(lead => ({ lead, review: draftReview(db, lead) })));
+  return readSales(db => leads.map(lead => ({ lead, review: draftReview(db, lead) }))) ??
+    leads.map(lead => ({ lead, review: null }));
 }
 
 export function replaceSalesDraft(id: string, draftId: string) {
@@ -120,11 +123,31 @@ export function replaceSalesDraft(id: string, draftId: string) {
     if (draft.kind === "quote") leadDemand(db, id, true);
     const replacementId = `mail-${digest(draftId)}`;
     if (review.staleTerms) {
-      if (!draft.quoteCurrency || trial?.serviceId) throw new Error("Review the original offer terms.");
-      // Regenerate under the original drafting checks. Roll back the removal on any failure.
-      removeSalesDraft(db, draftId);
-      const fresh = insertDefaultDraft(db, id, draft.quoteCurrency);
-      rotateSalesDraft(db, fresh.id, replacementId);
+      if (trial?.serviceId) {
+        const quote=db.prepare<[string],{experimentId:number;serviceId:string;priceCents:number}>(
+          "SELECT * FROM service_quotes WHERE messageId=?").get(draftId);
+        if (!quote || quote.experimentId!==trial.id || quote.serviceId!==trial.serviceId)
+          throw new Error("Review the original service offer.");
+        const edition=quotedEdition(db,draftId);
+        const requested=requestedEdition(db,id,trial.serviceId);
+        if (edition?.checksum!==requested?.checksum) throw new Error("Review the latest edition enquiry.");
+        if (edition) checkEditionOutput(trial.serviceId,edition);
+        const expiry=Date.parse(new Date(Date.now()+14*86400000).toISOString().slice(0,10))+86400000-1;
+        const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id),edition);
+        if (offer.priceCents!==quote.priceCents) throw new Error("Review the original service price.");
+        db.exec("PRAGMA defer_foreign_keys = ON");
+        db.prepare("UPDATE service_edition_quotes SET messageId=? WHERE messageId=?").run(replacementId,draftId);
+        db.prepare("UPDATE service_quotes SET messageId=?,expiresAt=? WHERE messageId=?").run(replacementId,expiry,draftId);
+        rotateSalesDraft(db,draftId,replacementId,reply?.id);
+        db.prepare("UPDATE sales_messages SET subject=?,body=?,quoteExpiresAt=? WHERE id=?")
+          .run(offer.subject,offer.body,expiry,replacementId);
+      } else {
+        if (!draft.quoteCurrency) throw new Error("Review the original offer terms.");
+        // Regenerate under the original drafting checks. Roll back the removal on any failure.
+        removeSalesDraft(db, draftId);
+        const fresh = insertDefaultDraft(db, id, draft.quoteCurrency);
+        rotateSalesDraft(db, fresh.id, replacementId);
+      }
     } else if (reply) {
       if (trial?.serviceId) {
         checkServiceQuote(db, draft, trial.id, trial.serviceId);
@@ -188,6 +211,11 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
     const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId=? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(lead.id);
+    const review=draftReview(db,leadView(db,lead));
+    if (review?.draft.id===id) {
+      if (review.blocked) throw new Error("The recipient or draft is no longer approved.");
+      if (review.staleTerms || review.staleReplyAnchor) throw new Error("Review and replace the outdated draft before sending.");
+    }
     if (staleReply(message, reply)) throw new Error("Review the latest buyer reply and replace the draft before sending.");
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");

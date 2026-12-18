@@ -49,7 +49,7 @@ export function expandTrials(now:number,revision:number){
   const held=new Set<number>(),net=new Map<number,number>(),costs=serviceCosts();
   for(const order of serviceOrders()){
     const id=order.experimentId, cost=costs.get(order.reference);
-    if(order.reversed || order.review || order.paid && (!order.accepted || !order.downloadedAt || cost===undefined))held.add(id);
+    if(order.reversed || order.review || order.paid && (!order.accepted || !order.transmittedAt || cost===undefined))held.add(id);
     else if(order.paid && cost!==undefined)net.set(id,(net.get(id)??0)+order.priceCents-order.gstCents-cost);
   }
   for(const [id,amount] of net)if(amount<=0)held.add(id);

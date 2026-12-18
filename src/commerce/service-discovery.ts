@@ -2,7 +2,7 @@ import { allServices as services } from "./service-catalog.js";
 import { serviceCosts } from "./service-mandate.js";
 import { serviceOrders } from "./service-orders.js";
 import { demandStore, type DemandChannel } from "../sales-demand.js";
-import { withSales } from "../sales-store.js";
+import { readSales } from "../sales-store.js";
 
 export type ServiceEvidence = {
   serviceId:string; requests:number; qualified:number; offers:number;
@@ -48,8 +48,9 @@ export function serviceSignals(allowedIds:readonly string[],now=Date.now()):Serv
   const separate=new Set<number>();
   const rows=new Map(services.filter(s=>allowedIds.includes(s.id)).map(s=>[s.id,empty(s.id)]));
   if(!rows.size)return [];
-  withSales(db=>{
-    demandStore(db);
+  readSales(db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return;
+    demandStore(db,undefined,false);
     // The generic storefront and search score describe unbranded trials.
     // Named copies evaluate their own order and cost history independently.
     const reserved=new Set<string>();
@@ -106,7 +107,7 @@ export function serviceSignals(allowedIds:readonly string[],now=Date.now()):Serv
     if(!row)continue;
     if(order.reversed){row.pending=true;row.netCents=null;continue;}
     if(!order.paid)continue;
-    if(!order.accepted || !order.downloadedAt || order.review){row.pending=true;row.netCents=null;continue;}
+    if(!order.accepted || !order.transmittedAt || order.review){row.pending=true;row.netCents=null;continue;}
     row.completed++;
     const cost=costs.get(order.reference);
     if(row.pending || cost===undefined || !Number.isSafeInteger(cost) || cost<0 ||

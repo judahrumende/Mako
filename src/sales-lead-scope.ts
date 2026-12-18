@@ -4,8 +4,8 @@ import { commercialEnabled, operationStore } from "./commerce/commercial-mandate
 
 // A stopped trial can still have outstanding receipts and accepted quotes.
 // Only new acquisition work depends on the current commercial mandate.
-export function leadDemand(db: Database.Database, leadId: string, acquisition = false) {
-  const manual = demandStore(db);
+export function leadDemand(db: Database.Database, leadId: string, acquisition = false, readOnly = false) {
+  const manual = demandStore(db, undefined, !readOnly);
   const row = db.prepare<[string], { experimentId: number }>(
     "SELECT experimentId FROM demand_parallel_leads WHERE leadId=?").get(leadId);
   if (!row) {
@@ -15,7 +15,7 @@ export function leadDemand(db: Database.Database, leadId: string, acquisition = 
       throw Error("Wait for the assigned business to admit this buyer.");
     return { demand: manual, parallel: false };
   }
-  const demand = demandStore(db, row.experimentId);
+  const demand = demandStore(db, row.experimentId, !readOnly);
   if (acquisition) {
     if (!commercialEnabled() || !operationStore(false, store => store.prepare("SELECT 1 FROM ventures WHERE key=? AND state!='retired'").get("demand:" + row.experimentId))) throw new Error("Commercial operation is paused or needs review.");
     if (!demand.requireActive().automatic) throw new Error("The lead assignment is invalid.");

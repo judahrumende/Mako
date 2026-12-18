@@ -85,7 +85,7 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
         case "accept":
           acceptServiceDelivery({reference,approved,evidence:b.evidence as string});break;
         case "cost":
-          if(!approved || !serviceOrders().some(o=>o.reference===reference && o.downloadedAt && o.paid && !o.reversed && !o.review))
+          if(!approved || !serviceOrders().some(o=>o.reference===reference && o.transmittedAt && o.paid && !o.reversed && !o.review))
             throw Error("Check delivery and payment.");
           recordServiceCost(reference,b.cents as number,b.evidence as string);break;
         default:throw Error("Unknown action.");

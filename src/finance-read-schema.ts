@@ -16,10 +16,12 @@ const legacyTables = {
   capital_changes: "id at amountCents priorCosts",
   purchase_payments: "id at",
   worker_cost_changes: "jobId totalCents deltaCents at",
-  growth_worker_commitments: "jobId agentId actualCents",
+  growth_worker_commitments: "jobId agentId reference amountCents actualCents evidence closedAt",
   growth_acceptances: "reference customerId kind period evidence acceptedAt deliveryCostCents",
   growth_card_acceptances: "reference customerId kind period evidence acceptedAt deliveryCostCents",
   growth_sale_tax: "reference gstCents",
+  growth_cost_allocations: "sourceId target category amountCents evidence",
+  growth_worker_releases: "jobId agentId reference amountCents releasedAt",
   growth_reconciliation: "id evidence cashExpensesCents laborCents holdsCents otherCommitmentsCents reconciledAt sourceFingerprint usdRateCents",
 };
 

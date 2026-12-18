@@ -21,8 +21,7 @@ import {
 import { compareOrderExports } from "../skills/supplier-export.js";
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
-import { withFinance, withFinanceDatabase } from "../manual-finance.js";
-import { growthAccounting } from "../growth-accounting.js";
+import { withFinance, readFinanceProjection } from "../manual-finance.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
 const chiefId = "chief-of-staff";
@@ -259,7 +258,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     const business = businessSalesStatus();
     const gmail = mailStatus();
     const mailbox = business.connected ? { connected: business.mailboxActive, email: business.email } : gmail;
-    const accepted = withFinanceDatabase(db => growthAccounting(db).accepted());
+    const accepted = readFinanceProjection((_db, finance) => finance.growth.accepted());
     const acceptedReferences = new Set(accepted.map(sale => sale.reference));
     const attribution = salesDemandAttribution();
     const acceptedOrders = new Set(orders.filter(order => order.state === "delivered" &&
@@ -279,8 +278,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(),
       cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",
-      businessIdentityConfigured: Boolean(withFinance(finance => finance.businessIdentity())),
-      orders: withFinance(finance => orders.map(order => {
+      businessIdentityConfigured: Boolean(readFinanceProjection((_db, finance) => finance.businessIdentity())),
+      orders: readFinanceProjection((_db, finance) => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);
         return { id: order.id, state: order.state, amountCents: order.amountCents,
           cardReference: route?.merchantReference ?? null };

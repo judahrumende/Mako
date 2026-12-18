@@ -62,8 +62,22 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
     for(const service of productServices){
       const from=service.id+"@example.invalid";
       const lead=all.find(l=>l.email===from)!;
-      const draft=lead.messages[0],product=editionsFor(service.id)[index];
+      let draft=lead.messages[0];
+      const product=editionsFor(service.id)[index];
       expect(draft.body).toContain(product.title);
+      if(!orders.length){
+        const original=draft;
+        withSales(db=>{
+          db.prepare("UPDATE sales_messages SET quoteExpiresAt=1 WHERE id=?").run(original.id);
+          db.prepare("UPDATE service_quotes SET expiresAt=1 WHERE messageId=?").run(original.id);
+        });
+        expect(sales.salesDraftReviews([sales.salesLead(lead.id)])[0].review?.staleTerms).toBe(true);
+        expect(()=>sales.claimSalesMail(original.id,account,true,true)).toThrow(/replace/i);
+        draft=sales.replaceSalesDraft(lead.id,original.id).review.draft;
+        expect(draft.id).not.toBe(original.id);
+        expect(draft.body).toContain(product.title);
+        expect(()=>sales.claimSalesMail(draft.id,account,false,true)).toThrow(/approve/i);
+      }
       const line=draft.body.split("\n").find(s=>s.startsWith("I accept "))!;
       expect(line).toContain("edition "+(index+1));
       if(!orders.length){

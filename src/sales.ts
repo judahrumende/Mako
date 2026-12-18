@@ -22,7 +22,7 @@ import type { CatalogCurrency } from "./skills/catalog-report.js";
 import { audCents, cents, withFinance } from "./manual-finance.js";
 import { researchAllowance } from "./state/conversation-research.js";
 import {
-  withSales, requireLead, orderHistory, leadView, digest, publicSource, salesText, salesEmail,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, salesText, salesEmail,
   salesScope, auditVersion, type Lead, type Message, type Reply, type Inbound,
   type OfferTerms, type SalesLead,
 } from "./sales-store.js";
@@ -37,16 +37,18 @@ export {
 } from "./sales-orders.js";
 
 export function salesLead(id: string) {
-  return withSales(db => leadView(db, requireLead(db, id)));
+  const lead=readSales(db => leadView(db, requireLead(db, id)));
+  if (!lead) throw new Error("Unknown sales lead.");
+  return lead;
 }
 
 export function salesOrderHistory() {
-  return withSales(db => db.prepare<[], { leadId: string; orderId: string; replyId: string; kind: OfferTerms["offer"]; period: string | null }>(
-    "SELECT leadId,orderId,replyId,offer AS kind,period FROM sales_orders WHERE issuedAt IS NOT NULL ORDER BY rowid").all());
+  return readSales(db => db.prepare<[], { leadId: string; orderId: string; replyId: string; kind: OfferTerms["offer"]; period: string | null }>(
+    "SELECT leadId,orderId,replyId,offer AS kind,period FROM sales_orders WHERE issuedAt IS NOT NULL ORDER BY rowid").all()) ?? [];
 }
 
 export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
-  return withSales(db => {
+  return readSales(db => {
     const leads = db.prepare<[number], Lead>("SELECT * FROM sales_leads ORDER BY CASE WHEN stage='invoiced' THEN 0 WHEN stage='qualified' THEN 1 ELSE 2 END, discoveredAt DESC, rowid DESC LIMIT 100 OFFSET ?")
       .all(offset);
     if (selectedId && !leads.some(lead => lead.id === selectedId)) {
@@ -54,14 +56,14 @@ export function salesLeads(offset = 0, selectedId?: string): SalesLead[] {
       if (selected) leads.unshift(selected);
     }
     return leads.map(lead => leadView(db, lead));
-  });
+  }) ?? [];
 }
 
 export function salesSummary() {
-  return withSales(db => db.prepare<[], { total: number; qualified: number; drafts: number }>(`
+  return readSales(db => db.prepare<[], { total: number; qualified: number; drafts: number }>(`
     SELECT COUNT(*) AS total, COUNT(CASE WHEN stage IN ('qualified','invoiced') THEN 1 END) AS qualified,
       COUNT(CASE WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=sales_leads.id AND m.state='draft') THEN 1 END) AS drafts
-    FROM sales_leads`).get() ?? { total: 0, qualified: 0, drafts: 0 });
+    FROM sales_leads`).get() ?? { total: 0, qualified: 0, drafts: 0 }) ?? { total: 0, qualified: 0, drafts: 0 };
 }
 
 export function salesAttention(limit = 20) {
@@ -378,15 +380,18 @@ export function restartSalesDemandTest(input: Record<string, unknown>) {
 }
 
 export function salesDemandHistory() {
-  return withSales(db => demandStore(db).history());
+  return readSales(db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+    ? demandStore(db,undefined,false).history() : []) ?? [];
 }
 
 export function salesDemandAttribution() {
-  return withSales(db => demandStore(db).orderAttribution());
+  return readSales(db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+    ? demandStore(db,undefined,false).orderAttribution() : []) ?? [];
 }
 
 export function salesDemandJobs() {
-  return withSales(db => demandStore(db).jobAttribution());
+  return readSales(db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+    ? demandStore(db,undefined,false).jobAttribution() : []) ?? [];
 }
 
 export function salesOrganizationIds() {
@@ -453,16 +458,17 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
 export function salesSearchStatus() {
   const settings = braveSearchStatus();
   const business = businessSalesStatus();
-  const test = withSales(demandTest);
+  const test = readSales(db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+    ? demandStore(db,undefined,false).current() : null) ?? null;
   if (business.connected) return {
     configured: true, enabled: business.enabled, market: business.market,
     demandTest: test,
-    last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
+    last: readSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null) ?? null,
   };
   return {
     configured: settings.configured, enabled: settings.enabled, market: settings.market,
     demandTest: test,
-    last: withSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null),
+    last: readSales(db => db.prepare("SELECT day,state,message,found FROM sales_search_runs ORDER BY day DESC LIMIT 1").get() ?? null) ?? null,
   };
 }
 
@@ -478,13 +484,14 @@ export function sharedBraveConnection() {
   const ordinaryResearch = researchAllowance();
   const selectedForSales = !businessSalesStatus().connected;
   const day = new Date().toISOString().slice(0, 10);
-  const daily = withSales(db => {
-    const demand = demandTest(db);
+  const daily = readSales(db => {
+    const demand = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get()
+      ? demandStore(db,undefined,false).current() : null;
     return {
       claimed: !!db.prepare("SELECT 1 FROM sales_search_runs WHERE day=?").get(day),
       eligible: Boolean(demand && !demand.blocker),
     };
-  });
+  }) ?? {claimed:false,eligible:false};
   return {
     ...connection,
     permissions: { salesDiscovery: connection.enabled && selectedForSales, ordinaryResearch: ordinaryResearch.enabled },

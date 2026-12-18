@@ -1,7 +1,9 @@
-import {copySchema} from "./business-copies.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fleetDirectory } from "../fleet-paths.js";
 import {renderBusinessPlan} from "./business-templates.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
-import { withSales } from "../sales-store.js";
+import { readSales } from "../sales-store.js";
 import { auditVersions, demandChannels, demandStore } from "../sales-demand.js";
 import { workerCreation } from "../worker-approval.js";
 import { growthSnapshot } from "./growth-service.js";
@@ -11,7 +13,6 @@ import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { allServices as services } from "./service-catalog.js";
 import { serviceOrders } from "./service-orders.js";
 import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
-import { serviceQuoteSchema } from "./service-quotes.js";
 import type { VentureInput } from "./ventures.js";
 
 type Trial = {
@@ -23,10 +24,11 @@ type Trial = {
 // The Sales screen shows only recent experiments. Read all attributed counts in one
 // statement, without fetching or passing buyer details or owner free text to jobs.
 function trials(now: number) {
-  return withSales(db => {
-    const parent=demandStore(db).parallelTemplate(now);
-    copySchema(db);
-    db.exec("CREATE INDEX IF NOT EXISTS venture_replies ON sales_replies(leadId, receivedAt)");
+  return readSales(db => {
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return [];
+    const parent=demandStore(db,undefined,false).parallelTemplate(now);
+    const copies=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_copies'").get()
+      ? "business_copies" : "(SELECT NULL AS experimentId,NULL AS snapshot,NULL AS brand WHERE 0)";
     return db.prepare<[number,number|null], Trial>(`
       WITH quotes AS (
         SELECT q.experimentId,
@@ -49,18 +51,18 @@ function trials(now: number) {
         t.id,t.channel,t.offerVersion,t.startedAt,t.closedAt,t.timeLimitMinutes,
         COALESCE(e.minutes,0) AS minutes,COALESCE(q.orders,0) AS orders,
         COALESCE(q.offers,0) AS offers,COALESCE(q.pending,0) AS pending
-      FROM demand_experiments t LEFT JOIN business_copies bc ON bc.experimentId=t.id LEFT JOIN quotes q ON q.experimentId=t.id
+      FROM demand_experiments t LEFT JOIN ${copies} bc ON bc.experimentId=t.id LEFT JOIN quotes q ON q.experimentId=t.id
       LEFT JOIN effort e ON e.experimentId=t.id WHERE t.id>0 ORDER BY t.id
     `).all(now,parent?.id??null);
-  });
+  }) ?? [];
 }
 
 // Quote drafts have no exposure. Only sent quotes assigned to this service
 // count. A live reply, an uncertain send, or an unmatched order holds the trial.
 function serviceResults(now:number){
   type Result={id:number;serviceId:string;offers:number;orders:number;unsettled:number};
-  const quotes=withSales(db=>{
-    serviceQuoteSchema(db);
+  const quotes=readSales(db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_quotes'").get())return [];
     const hasOrders=db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_orders'").get();
     const orders=hasOrders?"service_orders":"(SELECT NULL messageId,NULL reference,NULL serviceId,NULL experimentId,NULL leadId,NULL priceCents WHERE 0)";
     return db.prepare<[number],Result>(`
@@ -78,7 +80,7 @@ function serviceResults(now:number){
       LEFT JOIN demand_organizations o ON o.leadId=m.leadId
       LEFT JOIN demand_parallel_leads a ON a.leadId=m.leadId
       LEFT JOIN ${orders} s ON s.messageId=q.messageId GROUP BY q.experimentId,q.serviceId`).all(now);
-  });
+  }) ?? [];
   const byTrial=new Map<number,Result>();
   for(const q of quotes){
     if(byTrial.has(q.id))q.unsettled++;
@@ -92,7 +94,7 @@ function serviceResults(now:number){
     const cost=costs.get(o.reference);
     b.attempts+=o.downloadAttempts;
     if(o.reversed)b.reversed++;
-    const transmitted=o.downloadAttempts>0 && o.downloadedAt!==null && o.downloadedAt>=o.issuedAt && o.downloadedAt<=now;
+    const transmitted=o.transmittedAt!==null && o.transmittedAt>=o.issuedAt && o.transmittedAt<=now;
     if(transmitted)b.transmitted++;
     const accepted=transmitted && o.paid && !o.reversed && o.ready && !o.review && o.accepted;
     if(accepted)b.accepted++;
@@ -109,17 +111,20 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
   const inputs: VentureInput[] = [];
   const service=serviceResults(now);
   const allowed=approvedServiceIds();
-  const unresolved = withSales(db=>{
-    demandStore(db);
+  const unresolved = readSales(db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_parallel_leads'").get())return new Set<number>();
+    const quotes=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_quotes'").get()
+      ? "service_quotes" : "(SELECT NULL AS messageId WHERE 0)";
     return new Set(db.prepare<[number],{experimentId:number}>(`
       SELECT DISTINCT a.experimentId FROM demand_parallel_leads a
       JOIN sales_messages m ON a.leadId=m.leadId
-      LEFT JOIN service_quotes sq ON sq.messageId=m.id
+      LEFT JOIN ${quotes} sq ON sq.messageId=m.id
       WHERE m.state IN ('sending','unconfirmed') OR
         (m.state='draft' AND sq.messageId IS NULL AND (m.quoteExpiresAt IS NULL OR m.quoteExpiresAt>=?))
       `).all(now).map(r=>r.experimentId));
-  });
-  const active = operationStore(true, db => {
+  }) ?? new Set<number>();
+  const hasOperations=existsSync(join(fleetDirectory(),"commercial-operation.db"));
+  const active = hasOperations ? operationStore(false, db => {
     type Row = { key: string; managerId: string; startedAt: number };
     const result = new Map<string, Row>();
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ventures'").get()) {
@@ -128,8 +133,8 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       }
     }
     return result;
-  });
-  const retired = operationStore(false, db => new Set(db.prepare("SELECT 1 FROM sqlite_master WHERE name='ventures'").get() ? db.prepare<[],{key:string}>("SELECT key FROM ventures WHERE state='retired' AND key LIKE 'demand:%'").all().map(row=>row.key) : []));
+  }) : new Map<string,{key:string;managerId:string;startedAt:number}>();
+  const retired = hasOperations ? operationStore(false, db => new Set(db.prepare("SELECT 1 FROM sqlite_master WHERE name='ventures'").get() ? db.prepare<[],{key:string}>("SELECT key FROM ventures WHERE state='retired' AND key LIKE 'demand:%'").all().map(row=>row.key) : [])) : new Set<string>();
   const allocated = new Set(growth.costAllocations.filter(c => c.category === "cash").map(c => c.sourceId));
   const tools = businessSalesStatus();
   // Refuse attribution if the per-order totals omit a loss or shared cost.

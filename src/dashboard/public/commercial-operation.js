@@ -170,7 +170,7 @@ function servicePanel(){
     for(const o of data.orders){
       const {reference}=o;
       const state=o.reversed?"Reversed":o.review?"Review required":!o.paid?"Awaiting payment":
-        o.accepted?"Accepted":o.downloadedAt?"Downloaded":o.ready?"Ready":"Preparing";
+        o.accepted?"Accepted":o.transmittedAt?"Transmitted":o.ready?"Ready":"Preparing";
       const item=disclosure(names(o.serviceId)+" · "+amount(o.priceCents)+" · "+state,
         note(reference+" · "+new Date(o.issuedAt).toLocaleDateString()),
         note("GST "+amount(o.gstCents)+" · Costs "+amount(o.costCents)),
@@ -191,7 +191,7 @@ function servicePanel(){
           }))));
       }
       if(o.accepted && !o.reversed)details.append(note("Buyer acceptance recorded in Finance."));
-      else if(o.paid && o.downloadedAt && !o.reversed && !o.review){
+      else if(o.paid && o.transmittedAt && !o.reversed && !o.review){
         const total=field("Total verified costs (AUD)"),evidence=field("Supporting reference");
         details.append(disclosure("Record costs",total,evidence,approval("I checked the full cost, including fees and labour.","Save costs",()=>{
           const dollars=value(total).trim();

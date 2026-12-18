@@ -189,6 +189,34 @@ function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof g
   };
 }
 
+function financeProjection(db: Database.Database) {
+  const schema=financeReadSchema(db);
+  const growth=growthAccountingReads(db,schema.sql,schema.paymentEvidenceAvailable);
+  return {
+    ...financeOverview(db,growth,schema.sql),
+    ...financePaymentReads(db,schema.sql,schema.paymentEvidenceAvailable),
+    growth,
+    cardAdjustmentHistory:()=>db.prepare<[],{reference:string;refundCents:number}>(
+      schema.sql("SELECT reference,refundCents FROM bank_card_adjustments ORDER BY receivedAt")).all(),
+    cardFeeHistory:()=>db.prepare<[],{reference:string;feeCents:number}>(schema.sql(`
+      SELECT reference,SUM(feeCents) AS feeCents FROM (
+        SELECT reference,feeCents FROM bank_card_allocations UNION ALL
+        SELECT reference,feeCents FROM bank_card_adjustments
+      ) GROUP BY reference`)).all(),
+  };
+}
+
+export function readFinanceProjection<T>(action:(db:Database.Database,finance:ReturnType<typeof financeProjection>)=>T):T {
+  const result=readFinanceDatabase(db=>({value:action(db,financeProjection(db))}));
+  if(result!==undefined)return result.value;
+  // An absent ledger has the same defaults as a new ledger, without creating a file.
+  const empty=new Database(":memory:");
+  try {
+    financeStore(empty);
+    return empty.transaction(()=>action(empty,financeProjection(empty)))();
+  } finally { empty.close(); }
+}
+
 export function readFinanceOverview(agent: string | null) {
   return readFinanceDatabase(db => {
     const schema = financeReadSchema(db);

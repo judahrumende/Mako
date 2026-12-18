@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { withFinanceDatabase } from "../manual-finance.js";
+import { readFinanceProjection } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { evaluateGrowth } from "../growth-policy.js";
 import { growthPilotCatalog } from "../growth-pilots.js";
@@ -8,10 +8,10 @@ import { growthEvidence, providerCostEvidence, type Finance } from "./growth-evi
 
 const chief = "chief-of-staff";
 
-function inspectGrowth(db: Database.Database, finance: Finance) {
+function inspectGrowth(db: Database.Database, finance: Finance, growth: ReturnType<typeof import("../growth-accounting.js").growthAccountingReads>) {
   const now = Date.now();
   const { budget, capital, orders, pilots, paidPreorders, policyInput, source, costs,
-    costAllocations, unallocatedCash, unallocatedLabor } = growthEvidence(db, finance, now);
+    costAllocations, unallocatedCash, unallocatedLabor } = growthEvidence(db, finance, now, growth);
   const heldCardReferences = finance.orderReversals(chief, now);
   const cardReferences = new Set(finance.cardRoutes(chief).map(row => row.reference));
   const adjusted = new Map<string, number>();
@@ -105,7 +105,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
     growthAvailableCents: capital.growthAvailableCents, reconciled,
-    orders, pilots, workers: growthAccounting(db).workerCommitmentHistory(), review: capital.review, catalog: growthPilotCatalog,
+    orders, pilots, workers: growth.workerCommitmentHistory(), review: capital.review, catalog: growthPilotCatalog,
     demand, customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
     renewalCohort: { due: dueRenewals.size, renewed: [...dueRenewals.values()].filter(Boolean).length },
     economics, experimentEconomics, agentEconomics, customerEconomics, costAllocations, unallocatedCash, unallocatedLabor,
@@ -114,7 +114,7 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
 }
 
 export function growthSnapshot() {
-  return withFinanceDatabase((db, finance) => db.transaction(() => inspectGrowth(db, finance))());
+  return readFinanceProjection((db, finance) => inspectGrowth(db, finance, finance.growth));
 }
 
 export function growthStatusForAgent() {

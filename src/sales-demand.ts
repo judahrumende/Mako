@@ -18,10 +18,11 @@ type Observation = {
   details: string | null;
 };
 
-export function demandStore(db: Database.Database, experimentId?: number) {
+export function demandStore(db: Database.Database, experimentId?: number, initialize = true) {
   if (experimentId !== undefined && (!Number.isSafeInteger(experimentId) || experimentId < 1)) {
     throw new Error("Invalid experiment scope.");
   }
+  function initializeSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS demand_experiments (
       id INTEGER PRIMARY KEY, hypothesis TEXT NOT NULL, market TEXT NOT NULL,
@@ -121,6 +122,15 @@ export function demandStore(db: Database.Database, experimentId?: number) {
     VALUES (0,?,'Unknown','introductions',?,?,?,360)`)
     .run(legacy.hypothesis, legacy.startedAt, Date.now(), "Legacy test: quote attribution unavailable. Approve a new test.");
 
+  }
+  if (initialize) initializeSchema();
+  else {
+    const columns = new Set(db.prepare<[], {name:string}>("PRAGMA table_info(demand_experiments)").all().map(c=>c.name));
+    if (!["automatic","automaticStop","parentId","serviceId","offerVersion","businessCeilingMills","lossLimitCents","fxEvidence"]
+      .every(column=>columns.has(column)) ||
+      !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_job_links'").get())
+      throw new Error("Demand history needs a storage upgrade before it can be reviewed.");
+  }
   const organization = (leadId: string) => db.prepare<[string], { organizationId: string }>(
     "SELECT organizationId FROM demand_organizations WHERE leadId=?").get(leadId)?.organizationId ?? leadId;
   // Automatic expiry, reach and effort limits stop that individual trial.

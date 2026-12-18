@@ -3,10 +3,10 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory } from "../fleet-paths.js";
 import { withFinanceDatabase } from "../manual-finance.js";
-import { growthAccounting } from "../growth-accounting.js";
+import { growthAccounting, growthAccountingReads } from "../growth-accounting.js";
 import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources.js";
 import { evaluateGrowth } from "../growth-policy.js";
-import { createGrowthPilotStore } from "../growth-pilots.js";
+import { createGrowthPilotStore, readGrowthPilots } from "../growth-pilots.js";
 import { salesOrderHistory, salesTaxEvidence, salesDemandJobs } from "../sales.js";
 import { exactPayment } from "../payment-evidence.js";
 
@@ -31,13 +31,16 @@ function salesOrders() {
   }
 }
 
-export type Finance = Parameters<Parameters<typeof withFinanceDatabase>[0]>[1];
+type WriteFinance = Parameters<Parameters<typeof withFinanceDatabase>[0]>[1];
+export type Finance = Pick<WriteFinance,"orderPayments"|"orderReversals"|"exactPayment"|"cashCapital"|"cardRoutes"|"cardFeeHistory"> & {
+  cardAdjustmentHistory:()=>{reference:string;refundCents:number}[];
+};
 
-export function currentObligations(db: Database.Database, finance: Finance, now = Date.now()) {
+export function currentObligations(db: Database.Database, finance: Finance, now = Date.now(), growth=growthAccountingReads(db)) {
   const payments = finance.orderPayments(chief, now);
   const tax = new Map(salesTaxEvidence().map(row => [row.orderId, row.gstCents]));
-  const accepted = new Set(growthAccounting(db).accepted(now).map(sale => sale.reference));
-  const pilots = createGrowthPilotStore(db, finance).list(now).map(pilot => ({ ...pilot, accepted: accepted.has(pilot.reference) }));
+  const accepted = new Set(growth.accepted(now).map(sale => sale.reference));
+  const pilots = readGrowthPilots(db,now).map(pilot => ({ ...pilot, accepted: accepted.has(pilot.reference) }));
   const orders = salesOrders().map(order => ({
     ...order, paid: Boolean(exactPayment(payments, { agent: chief, reference: order.invoiceId, amountCents: order.amountCents })),
     accepted: accepted.has(order.invoiceId),
@@ -46,22 +49,22 @@ export function currentObligations(db: Database.Database, finance: Finance, now 
   return { payments, orders, pilots };
 }
 
-export function growthEvidence(db: Database.Database, finance: Finance, now = Date.now()) {
+export function growthEvidence(db: Database.Database, finance: Finance, now = Date.now(), growth=growthAccountingReads(db)) {
   let source: ReturnType<typeof growthCostSources> | null = null;
   try { source = growthCostSources(); } catch {}
   const sourceFingerprint = source ? growthCostFingerprint(source) : null;
   const { budget, capital } = finance.cashCapital(sourceFingerprint, now);
-  const { orders, pilots } = currentObligations(db, finance, now);
+  const { orders, pilots } = currentObligations(db, finance, now, growth);
   const fees = new Map(finance.cardFeeHistory().map(row => [row.reference, row.feeCents]));
   const paidPreorders = pilots.filter(pilot => pilot.kind === "product" && pilot.activePaid && pilot.cancelledAt === null);
   const paidPreorderCustomers = Math.min(new Set(paidPreorders.map(pilot => pilot.customerId)).size,
     new Set(paidPreorders.map(pilot => pilot.buyerEmail)).size);
-  const costAllocations = growthAccounting(db).costAllocations();
+  const costAllocations = growth.costAllocations();
   const attributedCash = costAllocations.filter(row => row.category === "cash").reduce((sum, row) => sum + row.amountCents, 0);
   const attributedLabor = costAllocations.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0);
   const unallocatedCash = Math.max(0, (capital.review?.cashExpensesCents ?? 0) - attributedCash);
   const unallocatedLabor = Math.max(0, (capital.review?.laborCents ?? 0) - attributedLabor);
-  const historicalAcceptance = new Map(growthAccounting(db).acceptanceHistory().map(sale => [sale.reference, sale]));
+  const historicalAcceptance = new Map(growth.acceptanceHistory().map(sale => [sale.reference, sale]));
   const costs = new Map(orders.map(order => {
     const allocations = costAllocations.filter(row => row.target === order.invoiceId);
     const worker = capital.workers.find(row => row.reference === order.invoiceId);
