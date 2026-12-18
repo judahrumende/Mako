@@ -120,7 +120,13 @@ it("runs an authorised service through the dashboard and isolated buyer download
     await action({...selection,version:1,ids:[serviceId]});
     expect(await (await storefront()).text()).not.toContain("XML sitemap");
     expect(()=>sales.claimSalesMail(other.id,account,true,true)).toThrow();
-    const draft=sales.salesLead(lead.id).messages[0];
+    const original=sales.salesLead(lead.id).messages[0];
+    sales.recordSalesReply(lead.id,{id:"question",from:email,text:"Please confirm the scope",receivedAt:Date.now()});
+    expect(()=>sales.claimSalesMail(original.id,account,true,true)).toThrow(/replace/i);
+    const replacement=await post(owner+"/api/sales",{action:"replace-draft",id:lead.id,draftId:original.id});
+    expect(replacement.status).toBe(200);
+    const draft=await replacement.json();
+    expect(draft).toMatchObject({replyId:"question",actions:["send"]});
     const line="I accept csv-cleanup AUD $49.00";
     expect(draft.body).toContain(line);
     // Simulate a successful connector receipt without dispatching any message.

@@ -3,7 +3,7 @@ import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import {
-  addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
+  addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, replaceSalesDraft, salesDraftReviews, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
   salesSearchStatus, salesThreads, salesText, saveSalesSearch, salesOffer, salesMessageOrder, unconfirmedSalesMail, salesAttention,
   recordBusinessInbound, salesMailAccount, salesMailThread, restartSalesDemandTest,
@@ -42,12 +42,15 @@ export function salesDecisions(limit = 20) {
   return { pending, configured: search.enabled && (business.connected ? business.mailboxActive : mailStatus().connected) };
 }
 
-function chooseMailbox(account: string | null) {
-  const business = businessSalesStatus();
-  const gmail = mailStatus();
+function availableMailbox(account: string | null, business = businessSalesStatus(), gmail = mailStatus()) {
   if (business.mailboxActive && business.email && (!account || account === business.email)) return { kind: "mcp", email: business.email } as const;
   if (gmail.connected && gmail.email && (account === gmail.email || !account && !business.connected)) return { kind: "gmail", email: gmail.email } as const;
-  throw new Error("Connect the original business mailbox before sending.");
+}
+
+function chooseMailbox(account: string | null) {
+  const mailbox = availableMailbox(account);
+  if (!mailbox) throw new Error("Connect the original business mailbox before sending.");
+  return mailbox;
 }
 
 function fields(value: unknown): Record<string, unknown> {
@@ -231,6 +234,14 @@ export async function salesTick() {
   });
 }
 
+function presentDraft({ lead, review }: ReturnType<typeof replaceSalesDraft>,
+  business = businessSalesStatus(), gmail = mailStatus()) {
+  const account = lead.messages.slice().reverse().find(message => message.account)?.account ?? lead.enquiry?.account ?? null;
+  const action = review.blocked ? "blocked" : review.staleTerms || review.staleReplyAnchor ? "replace" :
+    availableMailbox(account, business, gmail) ? "send" : "mailbox-needed";
+  return { ...review.draft, staleReplyAnchor: review.staleReplyAnchor, actions: [action] };
+}
+
 export async function salesService(payload?: unknown, origin?: string, query?: URLSearchParams) {
   if (payload === undefined) {
     const offset = Number(query?.get("offset") ?? "0");
@@ -257,8 +268,13 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       ...test, paidCustomers: new Set(attribution.filter(link => link.experimentId === test.id &&
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
+    const reviewed = salesDraftReviews(leads).map(({ lead, review }) => {
+      if (!review) return lead;
+      const draft = presentDraft({ lead, review }, business, gmail);
+      return { ...lead, messages: [...lead.messages.slice(0, -1), draft] };
+    });
     return {
-      leads, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
+      leads: reviewed, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(),
@@ -313,6 +329,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return lead;
     }
     if (input.action === "decline") return closeSalesLead(id);
+    if (input.action === "replace-draft") {
+      return presentDraft(replaceSalesDraft(id, salesText(input.draftId, "draft ID", 80)));
+    }
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");
