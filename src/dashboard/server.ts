@@ -1,3 +1,5 @@
+import { customerIntakePilot } from "./customer-intake-routes.js";
+import type { IntakeDelivery } from "../customer-intake.js";
 import { agentMailRoutes } from "./agent-mail-routes.js";
 import { operatingExpenseRoutes } from "./operating-expense-routes.js";
 import { agentScreenRoutes } from "./agent-screen.js";
@@ -23,12 +25,13 @@ import { connectivityRoutes } from "./connectivity.js";
 import { systemNetwork, type Network } from "../network-path.js";
 import { requireExecutionHost } from "../state/fleet-state.js";
 
-export function createDashboardServer(network?: Network) {
+export function createDashboardServer(network?: Network, intakeDelivery?: IntakeDelivery) {
   requireExecutionHost();
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [agentMailRoutes, operatingExpenseRoutes, agentScreenRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const intake = customerIntakePilot(intakeDelivery);
+  const routes: RouteHandler[] = [intake.owner, agentMailRoutes, operatingExpenseRoutes, agentScreenRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
@@ -39,6 +42,7 @@ export function createDashboardServer(network?: Network) {
   });
   routes.unshift(connectivityRoutes(server, network));
   server.once("close", sandbox.close);
+  server.once("close", intake.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
 }

@@ -122,3 +122,7 @@ export function compareOrderExports(files: { before: string; after: string }, cu
   verifyOriginalExports(files, comparison.fingerprint, currency, contract);
   return { before, after, ...comparison };
 }
+
+export function validateExport(csv: string, side: "before" | "after", currency: CatalogCurrency, contract?: SupplierContract) {
+  normalizeExport(csv, side, currency, contract);
+}
