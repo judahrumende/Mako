@@ -2,6 +2,34 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### [#114](https://github.com/judahrumende/Mako/issues/114) · Ambitious revenue gap
+
+2026-12-18 · Local implementation. Finance Goals shows the fixed AUD 10 million
+month-one ambition using the payout launch clock, paid and accepted revenue
+after GST, current permissioned AUD offers, host dispatch slots and the pace
+still required. The observed-rate scenario requires at least three days and
+payments on two distinct days. It excludes quotes and stops at the deadline.
+The AUD 299, 20,000 and 49,100 volume scenarios use the assumed 2% conversion
+from [#51](https://github.com/judahrumende/Mako/issues/51); those prices and
+conversion assumptions have no verified repeat demand. A bounded permissioned
+buyer test is the recommended next step. The report grants no spending
+authority and leaves the existing payout and reserve gates unchanged.
+
+Disposable checks cover paid acceptance, unaccepted receipts, reversal,
+missed deadline, current and expired offers, duplicate organisations and
+currency separation. Run `pnpm exec vitest run src/__tests__/ambitious-revenue-gap.test.ts src/__tests__/eligible-surplus.test.ts src/__tests__/strict-revenue.test.ts`
+and `pnpm typecheck` under Node 22. No live buyer, payment, or spending
+activity was performed. Delivery capacity and demand remain unverified.
+
+The merged local checks passed 10 tests across the gap, eligible surplus,
+USD goals and refund suites. The workspace build passed after
+`npm ci --legacy-peer-deps --prefix design-reference/library/react/checkout`.
+Finance Goals rendered in Chromium and WebKit with explicit light and dark
+theme assertions at 390 px. The Chromium Cloud matrix passed 520 cases.
+WebKit completed 520 layout cases without overflow or sky failures and
+exited with 105 repeated CSP stylesheet console messages across routes,
+including fresh Home. Its clean-console check remains unresolved.
+
 ### #80 · Eligible surplus, local service verification
 
 The existing growth ledger and payout calendar remain the allocation authority.

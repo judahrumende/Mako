@@ -20,11 +20,42 @@ const states = {
   missed: "Goal missed",
 };
 const amount = value => Number.isFinite(value) ? dollars.format(value) : "Unavailable";
+const cents = value => Number.isFinite(value) ? amount(value / 100) : "Unavailable";
 const detail = el("section", "goal-detail ar-stack");
 detail.id = "goal-detail";
 detail.hidden = true;
 detail.setAttribute("aria-live", "polite");
 list.after(detail);
+const ambition = el("section", "goal-detail ar-stack");
+ambition.hidden = true;
+list.parentElement.append(ambition);
+
+function showAmbition(gap) {
+  if (!gap) return;
+  const metric = (name, value) => el("div", "", meta(name), el("strong", "", value));
+  const values = el("div", "goal-values",
+    metric("Verified paid and accepted", cents(gap.verifiedCents)),
+    metric("Remaining target", cents(gap.remainingCents)),
+    metric("Required per day", cents(gap.requiredCentsPerDay)),
+    metric("Observed pace scenario", cents(gap.forecastCents)));
+  const pipeline = gap.pipeline
+    ? `${gap.pipeline.offers} current permissioned offers · ${cents(gap.pipeline.quotedCents)} quoted`
+    : "Pipeline evidence unavailable";
+  const scenarios = el("details", "", el("summary", "", "Sales volume scenarios"),
+    ...gap.scenarios.map(s => el("p", "finance-muted",
+      `${cents(s.priceCents)} per order · ${s.orders.toLocaleString()} orders · ${s.opportunitiesAtAssumedTwoPercent.toLocaleString()} opportunities at an assumed 2% conversion`)));
+  ambition.replaceChildren(el("h3", "", "Ambitious first-month revenue target"),
+    el("p", "", `${cents(gap.targetCents)} · ${gap.status}${gap.deadline ? ` · Due ${dates.format(gap.deadline)} UTC` : ""}`),
+    el("p", "", gap.feasibility), values,
+    el("p", "finance-muted", pipeline),
+    el("p", "finance-muted", `Host dispatch slots: ${gap.hostSlots}. ${gap.hostReason ?? ""} ` +
+      (gap.observedOrdersPerDay === null ? "Delivery rate is unverified." :
+        `Observed accepted orders per day: ${gap.observedOrdersPerDay.toFixed(2)}.`) +
+      (gap.requiredOrdersPerDayAt299 === null ? "" :
+        ` Required at AUD 299: ${gap.requiredOrdersPerDayAt299.toFixed(2)} orders per day.`)),
+    el("p", "", gap.recommendation), el("p", "finance-muted", gap.uncertainty), scenarios);
+  ambition.hidden = false;
+}
 let selectedId = new URLSearchParams(location.search).get("goal");
 let signature;
 let request = 0;
@@ -118,6 +149,7 @@ export async function loadRevenueGoals() {
     if (version !== request) return;
     if (!data.milestones.length) throw new Error("Missing goals");
     renderTimeline(data);
+    showAmbition(data.ambition);
     const message = data.startedAt === null ? "Set up your first agent to start the clock."
       : !data.historyComplete ? "Some revenue records could not be read. Complete forecasts are unavailable."
       : `Tracking since ${dates.format(data.startedAt)} UTC.` +

@@ -3,7 +3,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { agentDirectory } from "./fleet-paths.js";
 
-export function payoutLaunchTime(db: Database.Database, now: number) {
+export function chiefLaunchTime(now: number) {
   const file = path.join(agentDirectory("chief-of-staff"), "agent.json");
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (stat) {
@@ -12,6 +12,12 @@ export function payoutLaunchTime(db: Database.Database, now: number) {
     if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || createdAt > now) throw new Error("Invalid Chief launch time.");
     return createdAt as number;
   }
+  return null;
+}
+
+export function payoutLaunchTime(db: Database.Database, now: number) {
+  const chief = chiefLaunchTime(now);
+  if (chief !== null) return chief;
   // Existing installations can have a capital record before a Chief is created.
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='capital_changes'").get()) return now;
   return db.prepare<[], number>("SELECT MIN(at) FROM capital_changes").pluck().get() ?? now;
