@@ -395,3 +395,29 @@ evidence are local fixtures. Live settlement, delivery, independent demand
 and real profitability remain unverified. The report Job uses the deterministic
 catalog artifact and has no provider attempts. No live operation was performed.
 Next, persist commercial objectives under #110.
+
+### #116 · Repeat business and permitted follow-up · 2026-12-18
+
+Sales now shows first and repeat buyers, due permitted follow-ups, renewed,
+lapsed, cancelled and refunded or reversed organisations. Accepted current
+and future monitoring periods are shown separately from active confirmed
+receipts. Buyer-reported satisfaction and savings are recorded with outcome
+evidence and never counted as cash. Cancellation holds further report work
+and renewal; any return of funds follows the separate refund process.
+
+A repeat quote requires a fresh buyer request and exact acceptance, fresh
+approved exports, a distinct period and its own settlement. Linked contacts
+share period and file-duplication checks. Follow-up permission expires and
+withdrawal suppresses reminders. The existing reviewed email flow retains
+its approval and permission checks. No automatic debit or live message is
+authorised by these changes.
+
+Node 22 disposable service fixtures cover cancellation, refund/reversal,
+opt-out, satisfaction and reported savings, linked contacts, missing and
+reused files, duplicate periods, early quotes and a lapsed buyer returning.
+The report payment invariant, customer records, orders, bank reconciliation,
+order reads, OnlinePay and manual finance suites passed. Sales dashboard
+browser checks passed in Chromium and WebKit in both themes, including a
+320 px layout check. Workspace build and typecheck passed. No live payment,
+provider or customer communication was exercised. Live demand, buyer
+satisfaction and recurring receipts remain unverified.

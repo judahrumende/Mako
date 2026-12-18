@@ -48,6 +48,7 @@ export type SalesOutcome = {
   followUpRequestedAt: number | null; followUpSender: string | null; followUpRecipient: string | null;
   evidence: string; minutes: number; nextUpdateOn: string | null; followUpPermission: string | null; recordedAt: number;
   correctionRevision: string | null; correctionDeadline: string | null; agreementEvidence: string | null;
+  satisfaction: "satisfied" | "neutral" | "dissatisfied" | null; reportedSavingsCents: number | null;
 };
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 32);
@@ -301,6 +302,10 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         orderId TEXT NOT NULL REFERENCES sales_orders(orderId), quoteId TEXT PRIMARY KEY REFERENCES sales_messages(id),
         replyId TEXT UNIQUE NOT NULL REFERENCES sales_replies(id), agreementText TEXT NOT NULL, acceptedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_order_cancellations (
+        orderId TEXT PRIMARY KEY REFERENCES sales_orders(orderId),
+        requestId TEXT UNIQUE NOT NULL, evidence TEXT NOT NULL, cancelledAt INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_customer_outcomes (
         id TEXT PRIMARY KEY, orderId TEXT NOT NULL REFERENCES sales_orders(orderId),
         kind TEXT NOT NULL CHECK(kind IN ('feedback','correction','resolved')),
@@ -352,6 +357,9 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
         if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
       }
       for (const [name, type] of [["correctionRevision", "TEXT"], ["correctionDeadline", "TEXT"], ["agreementEvidence", "TEXT"]]) {
+        if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
+      }
+      for (const [name, type] of [["satisfaction", "TEXT"], ["reportedSavingsCents", "INTEGER"]]) {
         if (!outcomeColumns.some(column => column.name === name)) db.exec(`ALTER TABLE sales_customer_outcomes ADD COLUMN ${name} ${type}`);
       }
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();

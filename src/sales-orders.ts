@@ -6,10 +6,11 @@ import { sameSupplierSource } from "./skills/supplier-export.js";
 import { supplierReport } from "./skills/supplier-report.js";
 import type { SupplierReport } from "./skills/supplier-accuracy.js";
 import { permissionTiming } from "./sales-permission.js";
+import { organizationOrders } from "./sales-repeat-business.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
 import { supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 import { requireChiefDispatch } from "./operating-mandate.js";
-import { withFinance, type BusinessIdentity } from "./manual-finance.js";
+import { audCents, withFinance, type BusinessIdentity } from "./manual-finance.js";
 import {
   withSales, readSales, inferSalesInvoiceRoute, requireLead, orderHistory, digest, maxOutgoingText, salesOrderId, acceptedCurrency, repeatTermsEqual, salesScope, salesText,
   salesOffers, auditOfferVersions, type OfferTerms, type SalesAcceptance, type Reply, type Message, type SalesOutcome, type OrderKey, type Lead,
@@ -68,7 +69,7 @@ export function approvedSalesOrder(input: {
       if (!priorReply || reply.receivedAt <= priorReply.receivedAt || reply.receivedAt < previous.acceptedAt) {
         throw new Error("Choose a fresh buyer reply received after the previous acceptance.");
       }
-      if (history.some(order => (order.inputFingerprint ?? priorFingerprints.get(order.orderId)) === inputFingerprint)) {
+      if (organizationOrders(db, id).some(order => (order.inputFingerprint ?? priorFingerprints.get(order.orderId)) === inputFingerprint)) {
         throw new Error("Use a fresh comparison, not the same approved file pair from a previous order.");
       }
       if (db.prepare("SELECT 1 FROM sales_messages WHERE leadId=? AND state IN ('draft','sending','unconfirmed') AND (repeatOffer IS NOT NULL OR state <> 'draft')").get(id)) {
@@ -84,7 +85,7 @@ export function approvedSalesOrder(input: {
     } else if (terms.offer !== "audit") {
       throw new Error("Start with an audit before offering monitoring.");
     }
-    if (terms.period && history.some(order => order.period === terms.period)) throw new Error("This monitoring month already has an accepted offer.");
+    if (terms.period && organizationOrders(db, id).some(order => order.period === terms.period)) throw new Error("This monitoring month already has an accepted offer.");
     const key = previous ? JSON.stringify([id, replyId]) : id;
     const orderId = salesOrderId(key);
     const agreement = agreementForReply(db, reply, terms, input.currency ?? "USD", version);
@@ -501,7 +502,8 @@ export function salesCustomerReview() {
     return db.prepare<[number], SalesOutcome & { leadId: string; followUpAllowed: number }>(`
     SELECT o.*, s.leadId, CASE WHEN l.stage <> 'declined' AND l.email IS NOT NULL AND
       o.followUpRequestedAt+30*86400000>? AND o.followUpRecipient=l.email AND o.followUpSender=l.consentSender AND
-      NOT EXISTS(SELECT 1 FROM sales_suppressed p WHERE p.email=l.email) THEN 1 ELSE 0 END AS followUpAllowed
+      NOT EXISTS(SELECT 1 FROM sales_suppressed p WHERE p.email=l.email) AND
+      NOT EXISTS(SELECT 1 FROM sales_order_cancellations c WHERE c.orderId=s.orderId) THEN 1 ELSE 0 END AS followUpAllowed
     FROM sales_customer_outcomes o JOIN sales_orders s ON s.orderId=o.orderId
     JOIN sales_leads l ON l.id=s.leadId ORDER BY o.recordedAt, o.rowid`).all(Date.now())
       .map(row => ({ ...row, followUpAllowed: demand.organizationSuppressed(row.leadId) ? 0 : row.followUpAllowed }));
@@ -513,6 +515,12 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
   const kind = input.kind;
   if (kind !== "feedback" && kind !== "correction" && kind !== "resolved") throw new Error("Choose the outcome.");
   const evidence = salesText(input.evidence, "buyer outcome evidence", 1200);
+  const satisfaction = input.satisfaction || null;
+  if (satisfaction !== null && satisfaction !== "satisfied" && satisfaction !== "neutral" && satisfaction !== "dissatisfied") {
+    throw new Error("Choose the buyer's reported satisfaction.");
+  }
+  const reportedSavingsCents = input.reportedSavingsAud == null || input.reportedSavingsAud === ""
+    ? null : audCents(input.reportedSavingsAud, 0);
   const minutes = Number(input.minutes);
   if (!Number.isSafeInteger(minutes) || minutes < 0 || minutes > 1440) throw new Error("Enter actual support minutes.");
   const nextUpdateOn = input.nextUpdateOn ? salesText(input.nextUpdateOn, "next update date", 10) : null;
@@ -557,19 +565,20 @@ export function recordSalesOutcome(orderId: string, input: Record<string, unknow
       throw new Error("Confirm the buyer's request for this follow-up date and mailbox.");
     }
     const entry = { id, orderId, kind, evidence, minutes, nextUpdateOn, followUpPermission, recordedAt: Date.now(),
-      correctionRevision, correctionDeadline, agreementEvidence,
+      correctionRevision, correctionDeadline, agreementEvidence, satisfaction, reportedSavingsCents,
       followUpRequestedAt: timing?.requestedAt ?? null, followUpSender: timing ? lead.consentSender : null,
       followUpRecipient: timing ? lead.email : null };
     db.prepare(`INSERT OR IGNORE INTO sales_customer_outcomes
       (id,orderId,kind,evidence,minutes,nextUpdateOn,followUpPermission,recordedAt,followUpRequestedAt,followUpSender,followUpRecipient,
-        correctionRevision,correctionDeadline,agreementEvidence)
+        correctionRevision,correctionDeadline,agreementEvidence,satisfaction,reportedSavingsCents)
       VALUES (@id,@orderId,@kind,@evidence,@minutes,@nextUpdateOn,@followUpPermission,@recordedAt,@followUpRequestedAt,@followUpSender,@followUpRecipient,
-        @correctionRevision,@correctionDeadline,@agreementEvidence)`).run(entry);
+        @correctionRevision,@correctionDeadline,@agreementEvidence,@satisfaction,@reportedSavingsCents)`).run(entry);
     const saved = db.prepare<[string], SalesOutcome>("SELECT * FROM sales_customer_outcomes WHERE id=?").get(id);
     if (!saved || saved.orderId !== orderId || saved.kind !== kind || saved.evidence !== evidence || saved.minutes !== minutes ||
         saved.followUpRequestedAt !== entry.followUpRequestedAt || saved.nextUpdateOn !== nextUpdateOn || saved.followUpPermission !== followUpPermission ||
         saved.correctionRevision !== correctionRevision || saved.correctionDeadline !== correctionDeadline ||
-        saved.agreementEvidence !== agreementEvidence) throw new Error("This outcome already has different evidence.");
+        saved.agreementEvidence !== agreementEvidence || saved.satisfaction !== satisfaction ||
+        saved.reportedSavingsCents !== reportedSavingsCents) throw new Error("This outcome already has different evidence.");
     return saved;
   }).immediate());
 }
