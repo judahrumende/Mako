@@ -4,9 +4,10 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { privateRead, privateWrite } from "./private-storage.js";
 import { fleetDirectory } from "./fleet-paths.js";
+import { endpoint, remoteCall, remoteCoordinator } from "./host-network.js";
 
 const identityFile = "execution-host.json";
-export type HostIdentity = { coordinator: string; id: string; secret: string; transferKey?: string };
+export type HostIdentity = { coordinator: string; id: string; secret: string; transferKey?: string; directory?: string; device?: string; requiredServices?: string[] };
 export const secret = () => randomBytes(32).toString("hex");
 export const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 export function hostIdentity(): HostIdentity | undefined {
@@ -16,7 +17,7 @@ export function hostIdentity(): HostIdentity | undefined {
     return;
   }
   const identity = JSON.parse(value) as HostIdentity;
-  if (!path.isAbsolute(identity.coordinator) || !/^[a-f0-9-]{36}$/.test(identity.id) ||
+  if (!(path.isAbsolute(identity.coordinator) || remoteCoordinator(identity.coordinator) && !!endpoint(identity.coordinator)) || !/^[a-f0-9-]{36}$/.test(identity.id) ||
       !/^[a-f0-9]{64}$/.test(identity.secret)) throw new Error("Invalid execution host identity.");
   return identity;
 }
@@ -24,14 +25,18 @@ export function saveHost(identity: HostIdentity) {
   privateWrite("execution-host-required", "1");
   privateWrite(identityFile, JSON.stringify(identity));
 }
-export function coordinator(file: string, create = false): Database.Database {
+export function coordinator(file: string, create = false, networkServer = false): Database.Database {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (create && !stat) fs.closeSync(fs.openSync(file, "wx", 0o600));
   const info = fs.lstatSync(file);
   if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
     throw new Error("Execution coordinator must be a private local file.");
   }
-  return new Database(file, { fileMustExist: true, timeout: 0 });
+  const db = new Database(file, { fileMustExist: true, timeout: 0 });
+  if (!networkServer && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='network_only'").get()) {
+    db.close(); throw new Error("This coordinator requires authenticated network access.");
+  }
+  return db;
 }
 export function authenticated(db: Database.Database, identity: HostIdentity) {
   const hash = db.prepare<[string], string>("SELECT secretHash FROM hosts WHERE id=?").pluck().get(identity.id);
@@ -57,6 +62,7 @@ export function hostMayDispatch() {
   try {
     const identity = hostIdentity();
     if (!identity) return false;
+    if (remoteCoordinator(identity.coordinator)) return remoteCall(identity, "check").canDispatch === true;
     const db = coordinator(identity.coordinator);
     try { assertAuthority(db, identity); return true; } finally { db.close(); }
   } catch { return false; }
@@ -67,6 +73,10 @@ export function hostMayDispatch() {
 export function acquireHostAuthority(): () => void {
   const identity = hostIdentity();
   if (!identity) return () => {};
+  if (remoteCoordinator(identity.coordinator)) {
+    const id = remoteCall(identity, "lease");
+    return () => { remoteCall(identity, "release", { id }); };
+  }
   const db = coordinator(identity.coordinator);
   try {
     db.exec("BEGIN DEFERRED");
@@ -80,6 +90,10 @@ export function acquireHostAuthority(): () => void {
 export async function withHostAuthority<T>(action: () => Promise<T>): Promise<T> {
   const identity = hostIdentity();
   if (!identity) return action();
+  if (remoteCoordinator(identity.coordinator)) {
+    const id = remoteCall(identity, "lease");
+    try { return await action(); } finally { remoteCall(identity, "release", { id }); }
+  }
   const db = coordinator(identity.coordinator);
   try {
     db.exec("BEGIN DEFERRED");
@@ -99,6 +113,10 @@ export function reconnectAllowed() { return reconnect.getStore() === true; }
 export async function withHostReconnect<T>(action: () => Promise<T>): Promise<T> {
   const host = hostIdentity();
   if (!host) throw new Error("Pair and restore this host first.");
+  if (remoteCoordinator(host.coordinator)) {
+    remoteCall(host, "requirements");
+    return reconnect.run(true, action);
+  }
   const db = coordinator(host.coordinator);
   try {
     const current = authority(db);
