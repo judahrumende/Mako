@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { chromium, type BrowserContext } from "playwright";
 
 const run = promisify(execFile);
-const image = "archipelago-browser:1.58.2-r2";
+const image = "archipelago-browser:1.58.2-r3";
 const directory = join(dirname(fileURLToPath(import.meta.url)), "isolation");
 const profileName = "archipelago-isolation";
 
@@ -43,7 +43,13 @@ export function browserIsolationMode(): "docker" | "local" {
   return mode;
 }
 
-export async function launchIsolatedBrowser(profile: string): Promise<{
+class EarlyBrowserExit extends Error {}
+
+export function launchIsolatedBrowser(profile: string) {
+  return startContainer(profile, true);
+}
+
+async function startContainer(profile: string, retryEarlyExit: boolean): Promise<{
   context: BrowserContext; close: () => Promise<void>;
 }> {
   const volume = "archipelago-browser-" + createHash("sha256").update(resolve(profile)).digest("hex");
@@ -76,7 +82,7 @@ export async function launchIsolatedBrowser(profile: string): Promise<{
     if (volumes[0]?.Driver !== "local" || Object.keys(volumes[0].Options ?? {}).length ||
       volumes[0].Labels?.["org.archipelago.browser"] !== "1") throw new Error("Unexpected isolated browser volume.");
     // Use the inspected immutable image ID. There are no host bind mounts.
-    containerId = await docker(["run", "--detach", "--rm", "--pull=never", "--name", name,
+    containerId = await docker(["run", "--detach", "--rm", "--pull=never", "--name", name, "--hostname", "archipelago-browser",
       "--network=none", "--read-only", "--init", "--cap-drop=ALL",
       "--security-opt=no-new-privileges", `--security-opt=seccomp=${join(directory, "seccomp.json")}`,
       "--user=pwuser", "--pids-limit=256", "--memory=1g", "--cpus=2", "--shm-size=256m",
@@ -144,7 +150,7 @@ export async function launchIsolatedBrowser(profile: string): Promise<{
         if (/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(value)) endpoint = value;
       } catch {
         const running = await docker(["inspect", "--format", "{{.State.Running}}", containerId]).catch(() => "false");
-        if (running !== "true") throw new Error("Isolated Chromium exited before its sandbox check.");
+        if (running !== "true") throw new EarlyBrowserExit("Isolated Chromium exited before its sandbox check.");
       }
       if (!endpoint) await new Promise(resolve => setTimeout(resolve, 500));
     }
@@ -153,9 +159,21 @@ export async function launchIsolatedBrowser(profile: string): Promise<{
     context = browser.contexts()[0];
     if (!context) { await browser.close(); throw new Error("Missing isolated browser context."); }
     const owned = context;
-    return { context: owned, close: async () => { try { await owned.close().catch(() => {}); } finally { await cleanup(); } } };
+    return { context: owned, close: async () => {
+      try {
+        // Closing a CDP client only disconnects it. Let Chromium flush its profile
+        // and release the profile lock before retiring the container.
+        if (containerId) await docker(["stop", "--time", "7", containerId]);
+      } catch { /* The browser may already have crashed. */ }
+      finally { await browser.close().catch(() => {}); await cleanup(); }
+    } };
   } catch (error) {
     await cleanup();
+    // No browser session or site request exists yet. Repeat every check in a fresh container.
+    if (retryEarlyExit && error instanceof EarlyBrowserExit) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return startContainer(profile, false);
+    }
     throw new Error("Isolated browser unavailable. Check the dedicated Colima profile and run scripts/setup-isolated-browser.sh.", { cause: error });
   }
 }

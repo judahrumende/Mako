@@ -32,5 +32,5 @@ const fs = require("node:fs");
   // A crashed host must not leave an indefinitely running container.
   const watchdog = setTimeout(() => { void context.close().finally(() => process.exit(0)); }, 630000);
   watchdog.unref();
-  context.on("close", () => { clearTimeout(watchdog); process.exit(0); });
+  context.on("close", () => clearTimeout(watchdog));
 })().catch(error => { console.error(error.message); process.exit(1); });

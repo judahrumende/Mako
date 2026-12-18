@@ -229,7 +229,7 @@ async function closeSession(session: Session) {
   current = undefined;
   if (session.timer) clearTimeout(session.timer);
   if (session.watchdog) clearTimeout(session.watchdog);
-  try { await session.context.close(); } finally { try { await session.dispose?.(); } finally { session.release(); } }
+  try { if (session.dispose) await session.dispose(); else await session.context.close(); } finally { session.release(); }
 }
 
 function idle(session: Session) {
