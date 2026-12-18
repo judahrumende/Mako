@@ -32,7 +32,7 @@ function position(db: Database.Database, now: number) {
 // Owner allocation is limited by both eligible earnings and cash remaining
 // after liabilities, reserves, expenses and transfers already debited.
 function distributableOwnerCents(p: ReturnType<typeof position>, mandate: NonNullable<ReturnType<typeof activeMandate>>) {
-  if (!p.budget.configured || !p.capital.reconciled) return 0;
+  if (!p.budget.configured || !p.capital.reconciled || p.payoutState.legacyCents > 0) return 0;
   const owner = p.allocation.ownerCents - p.paid - p.payoutState.pendingCents;
   const cash = p.capital.unrestrictedCashCents - p.payoutState.outgoingCents - p.payoutState.legacyCents -
     p.spent - p.reserved - p.allocation.reserveCents - Math.max(0, mandate.terms.reserveAudCents - p.budget.reserveCents);
