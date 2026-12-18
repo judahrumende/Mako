@@ -11,7 +11,7 @@ import { ownerProgress,recordOwnerReceipt } from "../commerce/owner-progress.js"
 import { withFinance,withFinanceDatabase } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
-import { runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
+import { createDeliveryServer,runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
 import * as sales from "../sales.js";
 import * as mail from "../sales-mail.js";
 
@@ -146,10 +146,21 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const artifact=await preview();
     expect(artifact.status).toBe(200);
     expect((await download(owner)).status).toBe(404);
-    expect((await read()).orders[0].downloadedAt).toBeNull();
+    expect((await read()).orders[0]).toMatchObject({downloadAttempts:0,downloadedAt:null});
     const cost={action:"cost",reference,cents:1000,evidence:"Verified cost for this fixture",approved:true};
     expect((await post(services,cost)).status).toBe(409);
     const accept={action:"accept",reference,approved:true,evidence:"Buyer confirmed the cleaned spreadsheet was accepted by email"};
+    expect((await post(services,accept)).status).toBe(409);
+    // Drop the connection after the entire authorised POST arrives, before
+    // the listener can flush the file. A small response otherwise races abort().
+    const interrupted=createDeliveryServer(buyer);
+    interrupted.once("request",req=>req.once("end",()=>req.socket.destroy()));
+    try{
+      const endpoint="http://127.0.0.1:"+await listen(interrupted)+"/download";
+      await expect(post(endpoint,{token},buyer)).rejects.toThrow();
+    }finally{await stop(interrupted);}
+    expect((await read()).orders[0]).toMatchObject({paid:true,ready:true,downloadAttempts:1,downloadedAt:null,accepted:false});
+    expect((await post(services,cost)).status).toBe(409);
     expect((await post(services,accept)).status).toBe(409);
     const delivered=await download();
     expect(delivered.status).toBe(200);
@@ -157,6 +168,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect(delivered.headers.get("cache-control")).toContain("no-store");
     const contents=await delivered.text();
     expect(contents).toBe(await artifact.text());
+    expect((await read()).orders[0]).toMatchObject({downloadAttempts:2,downloadedAt:expect.any(Number),accepted:false});
     expect(contents.match(/Perth/g)).toHaveLength(1);
     expect((await post(services,accept)).status).toBe(409);
     const result=await action(cost);
@@ -191,6 +203,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await post(services,accept)).status).toBe(409);
     expect(ownerProgress(launch)).toMatchObject({revenueCents:0,profitCents:-1000,paidCents:0});
     expect((await download()).status).toBe(404);
+    expect((await read()).orders[0].downloadAttempts).toBe(2);
     expect((await preview()).status).toBe(409);
     expect((await post(services,cost)).status).toBe(409);
   }finally{

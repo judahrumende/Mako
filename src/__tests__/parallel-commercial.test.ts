@@ -218,7 +218,9 @@ it("isolates two brands from qualification through settlement, delivery and reve
   pay(1,2);
   fulfilServiceOrders();
   tickets.forEach(({reference,token},i)=>{
-    const output=downloadServiceOrder(token).content;
+    const transfer=downloadServiceOrder(token);
+    const output=transfer.file.content;
+    transfer.complete();
     expect(output).toContain(brands[i]);
     expect(output).not.toContain(brands[1-i]);
     recordServiceCost(reference,400+i*100,"Confirmed fixture cost");
@@ -229,7 +231,7 @@ it("isolates two brands from qualification through settlement, delivery and reve
   expect(net()).toEqual([4500,4400]);
   reverseServicePayment({reference:tickets[0].reference,approved:true,reason:"Fixture reversal"});
   expect(()=>downloadServiceOrder(tickets[0].token)).toThrow();
-  expect(downloadServiceOrder(tickets[1].token).content).toContain(brands[1]);
+  expect(downloadServiceOrder(tickets[1].token).file.content).toContain(brands[1]);
   const more=brands.map((b,i)=>add(i+2,b));
   expect((await tick()).parallel).toMatchObject({created:0,assigned:1,drafts:1});
   expect(salesLead(more[0].id).messages).toHaveLength(0);

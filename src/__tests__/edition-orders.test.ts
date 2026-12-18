@@ -91,6 +91,6 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
       orders.push({token:order.token,id:service.id,input:product.input});
     }
     expect([fulfilServiceOrders(),fulfilServiceOrders(),fulfilServiceOrders(),fulfilServiceOrders()]).toEqual([20,20,10,0]);
-    for(const order of orders)expect(downloadServiceOrder(order.token)).toEqual(fulfilService(order.id,order.input));
+    for(const order of orders)expect(downloadServiceOrder(order.token).file).toEqual(fulfilService(order.id,order.input));
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },60000);

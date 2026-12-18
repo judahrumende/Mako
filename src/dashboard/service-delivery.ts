@@ -17,7 +17,7 @@ export function deliveryOrigin(){
   }catch{return null;}
 }
 
-export function sendArtifact(response:ServerResponse,file:ReturnType<typeof downloadServiceOrder>){
+export function sendArtifact(response:ServerResponse,file:ReturnType<typeof downloadServiceOrder>["file"]){
   if(!/^[a-z0-9.-]+$/i.test(file.filename))throw Error("Invalid filename");
   response.writeHead(200,{
     "Cache-Control":"private, no-store","Content-Type":file.mime+"; charset=utf-8",
@@ -72,7 +72,13 @@ export function createDeliveryServer(origin:string){
       }
       if(req.method==="POST" && req.url==="/download" && req.headers.origin===origin){
         const {token}=await readJsonBody(req,256) as {token:string};
-        return sendArtifact(res,downloadServiceOrder(token));
+        const transfer=downloadServiceOrder(token);
+        res.once("finish",()=>{
+          if(res.statusCode!==200)return;
+          try{transfer.complete();}
+          catch{console.warn("Could not confirm service transmission.");}
+        });
+        return sendArtifact(res,transfer.file);
       }
     }catch{ /* Never reveal which token, order or payment check failed. */ }
     res.writeHead(404,{"Cache-Control":"no-store"});res.end("Unavailable");
