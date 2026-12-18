@@ -56,13 +56,13 @@ function conversation(threadId: string) {
   return { account: "sales@example.net", threadId, mode: "all" } as const;
 }
 
-function buyer(name: string, quote = true) {
+function buyer(name: string, quote = true, dueDate = "2027-01-15") {
   const { lead } = addSalesLead({ organization: name, sourceUrl: `https://${name}.example.org`, evidence: "Private referral" });
   const email = `${name}@example.org`;
   qualifySalesLead(lead.id, email, "Requested an offer", { requestedAt: Date.now() }, "sales@example.net");
   let text = "Please send a quote.";
   if (quote) {
-    const draft = defaultSalesDraft(lead.id, "USD", "2027-01-15");
+    const draft = defaultSalesDraft(lead.id, "USD", dueDate);
     claimSalesMail(draft.id, "sales@example.net", true);
     finishSalesMail(draft.id, { id: `quote-${name}`, threadId: `thread-${name}` });
     text = `I accept quote ${draft.id}`;
@@ -1626,4 +1626,55 @@ it("records buyer satisfaction and reported savings separately from receipts", a
   await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({
     collectedCents: 0, refunded: 1, due: 0,
   });
+});
+
+it("rehearses one commercial order through acceptance, restart and reversal using local services", async () => {
+  withFinance(finance => finance.saveBudget({ seedCents: 10000, reserveCents: 1000,
+    reinvestPercent: 25, minimumReturnPercent: 200 }));
+  const dueDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const { lead, email, invoice } = buyer("alpha", true, dueDate);
+  await expect(salesService({ ...invoice, after: "sku,unit_price\nalpha,12\nalpha,13" })).rejects.toThrow();
+  expect(salesLead(lead.id).orderHistory).toHaveLength(0);
+  await salesService(invoice);
+  const [{ orderId }] = salesLead(lead.id).orderHistory;
+  const agreement = await customerRecords({ kind: "customer", leadId: lead.id, email }).order({ leadId: lead.id, orderId });
+  expect(agreement.agreement.text).toContain(`Payment due date: ${dueDate} (UTC).`);
+  await salesService(invoice);
+  expect(salesLead(lead.id).orderHistory).toHaveLength(1);
+  const reports = orderOperations("chief-of-staff");
+  await expect(reports.prepareDelivery(orderId)).rejects.toThrow();
+  const receipt = { statementId: "fixture-bank-receipt", amountCents: 29900, receivedAt: Date.now() - 1 };
+  await expect(reports.settle(orderId, { ...receipt, amountCents: 29800 })).rejects.toThrow();
+  const paid = await reports.settle(orderId, receipt);
+  expect(await reports.settle(orderId, receipt)).toMatchObject({ invoiceId: paid.invoiceId, jobId: paid.jobId });
+  if (!("jobId" in paid) || !paid.jobId) throw new Error("Expected one report Job");
+  expect(workspaceJob("chief-of-staff", paid.jobId)).toMatchObject({
+    state: "succeeded", output: expect.stringContaining("alpha"), attempts: [],
+  });
+  await salesService({ action: "draft-delivery", id: lead.id, orderId });
+  expect(await sendReport(lead.id, "delivery")).toContain("alpha,10.00,12.00,Changed");
+  const acceptance = { action: "accept", id: orderId, customerId: "alpha", approved: true,
+    deliveryCostCents: 200, evidence: "Fixture buyer confirmed the delivered comparison." };
+  growthService(acceptance);
+  growthService(acceptance);
+  const result = () => financePosition().results?.orders.find(row => row.reference === paid.invoiceId);
+  expect(result()).toMatchObject({ accepted: true, contributionCents: null });
+  growthService({ action: "reconcile", approved: true, evidence: "Fixture statement",
+    usdRateCents: null, cashExpensesCents: 200, laborCents: 100, holdsCents: 0, otherCommitmentsCents: 0 });
+  const allocate = (sourceId: string, category: string, target: string, amountCents: number) =>
+    growthService({ action: "allocate-cost", approved: true, sourceId, category, target, amountCents,
+      evidence: "Fixture cost evidence" });
+  allocate("delivery", "cash", paid.invoiceId, 200);
+  allocate("owner-time", "labor", paid.invoiceId, 100);
+  allocate("acquisition", "cash", `acquisition:${paid.invoiceId}`, 0);
+  expect(result()).toMatchObject({ accepted: true, contributionCents: 29600 });
+  const restarted = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    'import { financePosition } from "./src/finance-position.ts"; console.log(JSON.stringify(financePosition().results));'],
+    { encoding: "utf8", env: process.env });
+  expect(JSON.parse(restarted).orders).toContainEqual(expect.objectContaining({
+    reference: paid.invoiceId, accepted: true, contributionCents: 29600,
+  }));
+  await reports.reverse(orderId, "Fixture bank reversal");
+  expect(result()).toMatchObject({ accepted: false, contributionCents: -300 });
+  await expect(reports.prepareDelivery(orderId)).rejects.toThrow();
 });

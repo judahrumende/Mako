@@ -292,10 +292,11 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await expect.poll(() => picker.getAttribute("aria-label")).toContain("OpenAI API · GPT-6 Luna");
     await picker.click();
     await pickerDialog.getByRole("button", { name: "Connect ChatGPT" }).click();
-    await pickerDialog.waitFor();
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    // The outgoing picker can still be visible during the account redirect.
+    // A connected model identifies the returned picker before we inspect its draft.
     const alternate = pickerDialog.getByRole("radio", { name: "GPT-6 Luna · ChatGPT · Default" });
     await alternate.waitFor();
+    await expect.poll(() => composer.inputValue()).toBe("Review the model selection.");
     expect(await pickerDialog.getByRole("radio", { name: "GPT-6.2 Sol · ChatGPT · Default" }).getAttribute("aria-checked")).toBe("true");
     expect(await pickerDialog.getByText(/hidden-fixture/).count()).toBe(0);
     await page.keyboard.press("Escape");
