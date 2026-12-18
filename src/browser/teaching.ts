@@ -1,3 +1,4 @@
+import { writeBrowserGuide } from "./guides.js";
 import { randomUUID } from "node:crypto";
 import { openBrowserRecords, type BrowserScope } from "./records.js";
 
@@ -41,7 +42,7 @@ export function appendTeaching(scope: BrowserScope, id: string, site: string, st
       WHERE id=? AND agentId=? AND jobId=? AND site=? AND state='recording'`).get(id, scope.agentId, scope.jobId, site);
     if (!row) return;
     const steps = JSON.parse(row.steps) as string[];
-    if (steps.length >= 50 || !step || step.length > 200 || steps.at(-1) === step) return;
+    if (steps.length >= 50 || !step || step.length > 200 || step === "Enter the approved value (text omitted)" && steps.at(-1) === step) return;
     steps.push(step);
     db.prepare("UPDATE teaching SET steps=? WHERE id=?").run(JSON.stringify(steps), id);
   }).immediate());
@@ -58,9 +59,7 @@ export function transitionTeaching(scope: BrowserScope, id: string, action: "end
       const steps = JSON.parse(row.steps) as string[];
       if (!row.site || !steps.length || steps.length > 50 || steps.some(s => typeof s !== "string" || s.length > 200))
         throw new Error("Invalid workflow.");
-      db.exec(`CREATE TABLE IF NOT EXISTS browser_guides_v1 (
-        agentId TEXT NOT NULL, site TEXT NOT NULL, steps TEXT NOT NULL, PRIMARY KEY(agentId,site))`);
-      db.prepare("INSERT OR REPLACE INTO browser_guides_v1 VALUES(?,?,?)").run(scope.agentId, row.site, row.steps);
+      writeBrowserGuide(db, scope.agentId, row.site, steps);
     }
     db.prepare("UPDATE teaching SET state=?,endedAt=? WHERE id=?")
       .run(action === "end" ? "proposed" : action === "save" ? "saved" : "discarded", Date.now(), id);

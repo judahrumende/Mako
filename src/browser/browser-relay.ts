@@ -15,9 +15,11 @@ type Runtime = {
 };
 type Owner = { pid: number; token: string };
 type Descriptor = Owner & { port: number; secret: string };
-const lockPath = () => path.join(fleetDirectory(), "browser", "active.lock");
-const readOwner = (): Owner => JSON.parse(fs.readFileSync(path.join(lockPath(), "owner.json"), "utf8"));
-const descriptorPath = () => path.join(lockPath(), "viewer.json");
+const lockPath = () => path.join(fleetDirectory(), "browser");
+const legacyPath = () => path.join(lockPath(), "active.lock");
+const readOwner = (): Owner => JSON.parse(fs.readFileSync(fs.existsSync(legacyPath())
+  ? path.join(legacyPath(), "owner.json") : path.join(lockPath(), "capacity-owner.json"), "utf8"));
+const descriptorPath = () => path.join(fs.existsSync(legacyPath()) ? legacyPath() : lockPath(), "viewer.json");
 
 function sameSecret(actual: string | undefined, expected: string) {
   const a = Buffer.from(actual ?? "");
@@ -68,7 +70,11 @@ export async function startBrowserRelay(scope: { agentId: string; jobId: string 
   const address = server.address();
   if (!address || typeof address === "string") { server.close(); throw new Error("Viewer relay unavailable."); }
   const descriptor: Descriptor = { ...owner, port: address.port, secret };
-  try { fs.writeFileSync(descriptorPath(), JSON.stringify(descriptor), { mode: 0o600, flag: "wx" }); }
+  try {
+    const temporary = descriptorPath() + "." + owner.token;
+    fs.writeFileSync(temporary, JSON.stringify(descriptor), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temporary, descriptorPath());
+  }
   catch (error) { server.close(); throw error; }
   return () => {
     try {

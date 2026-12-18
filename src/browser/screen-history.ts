@@ -1,3 +1,4 @@
+import { readBrowserGuide } from "./guides.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { openBrowserRecords, type BrowserScope } from "./records.js";
@@ -7,11 +8,7 @@ function history<T>(run: (db: Database.Database) => T) {
   const db = openBrowserRecords();
   try {
     db.pragma("secure_delete = ON");
-    db.exec(`CREATE TABLE IF NOT EXISTS browser_guides_v1 (
-      agentId TEXT NOT NULL, site TEXT NOT NULL, steps TEXT NOT NULL,
-      PRIMARY KEY (agentId,site)
-    );
-    CREATE TABLE IF NOT EXISTS screen_captures_v1 (
+    db.exec(`    CREATE TABLE IF NOT EXISTS screen_captures_v1 (
       id TEXT PRIMARY KEY, agentId TEXT NOT NULL, jobId TEXT NOT NULL, at INTEGER NOT NULL, image BLOB NOT NULL
     );`);
     return run(db);
@@ -19,11 +16,7 @@ function history<T>(run: (db: Database.Database) => T) {
 }
 
 export function savedBrowserGuide(agentId: string, site: string): string[] {
-  return history(db => {
-    const row = db.prepare<[string,string],string>("SELECT steps FROM browser_guides_v1 WHERE agentId=? AND site=?")
-      .pluck().get(agentId, site);
-    return row ? JSON.parse(row) : [];
-  });
+  return history(db => readBrowserGuide(db, agentId, site));
 }
 
 export function saveScreenshot(scope: BrowserScope, image: Buffer) {
