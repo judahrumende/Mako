@@ -1,0 +1,262 @@
+/* An ordinal path. Marker positions represent confirmed states, never elapsed time. */
+.ws-job-progress {
+  --marker-offset: 0%;
+  --marker-color: var(--ws-ink);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: .625rem 0 .75rem;
+  border-radius: var(--radius-inputs);
+  background: var(--ws-chart-surface);
+  isolation: isolate;
+}
+.ws-job-progress[data-stage="1"] { --marker-offset: 100%; }
+.ws-job-progress[data-stage="2"] { --marker-offset: 200%; }
+.ws-job-progress[data-tone="success"] { --marker-color: var(--ws-success-ink); }
+.ws-job-progress[data-tone="warn"] { --marker-color: var(--ws-warning-ink); }
+.ws-job-progress[data-tone="error"] { --marker-color: var(--ws-error-ink); }
+.ws-job-progress::before {
+  content: "";
+  position: absolute;
+  inset: 1.25rem calc(100% / 6) auto;
+  height: .1875rem;
+  margin-top: -.09375rem;
+  border-radius: var(--radius-tags);
+  background: var(--ws-chart-track);
+  z-index: -1;
+}
+.ws-job-progress::after {
+  content: "";
+  position: absolute;
+  inset: .84375rem auto auto 0;
+  width: calc(100% / 3);
+  height: .8125rem;
+  background: radial-gradient(circle at center, var(--marker-color) 0 .35rem, transparent .38rem);
+  transform: translateX(var(--marker-offset));
+  transition: transform 190ms cubic-bezier(.2,.8,.2,1);
+  pointer-events: none;
+}
+.ws-job-progress li {
+  color: var(--ws-muted);
+  font-size: var(--text-meta);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.ws-job-progress li::before {
+  content: "";
+  display: block;
+  width: .5625rem;
+  height: .5625rem;
+  margin: .375rem auto .5rem;
+  background: var(--ws-canvas);
+  border: 1px solid var(--ws-control);
+  border-radius: 50%;
+}
+.ws-job-progress [aria-current="step"] { color: var(--marker-color); font-weight: 600; }
+.ws-home-action .ws-job-progress { max-width: 32rem; margin-top: 1rem; }
+.ws-job-status { display: grid; gap: .75rem; min-width: 0; }
+.ws-job-status .ws-actions { margin-top: 0; }
+.ws-job-status .ws-actions:empty, .ws-job-related:empty { display: none; }
+.ws-job-history { background: var(--ws-chart-surface); border-radius: var(--radius-inputs); padding-inline: .75rem; }
+.ws-job-history summary { min-height: 44px; padding-block: .625rem; font-weight: 500; cursor: pointer; }
+.ws-job-history > p { padding-block-end: .75rem; }
+
+.ws-comparison-bar {
+  display: block;
+  position: relative;
+  height: .3125rem;
+  margin-top: .25rem;
+  border-radius: var(--radius-tags);
+  background: var(--ws-chart-track);
+}
+.ws-comparison-bar > span {
+  display: block;
+  width: var(--bar-value);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ws-chart-fill);
+}
+.ws-target-bar { height: .5rem; margin-inline-end: .125rem; }
+.ws-target-bar::after {
+  content: "";
+  position: absolute;
+  top: -.125rem;
+  bottom: -.125rem;
+  inset-inline-start: var(--bar-target);
+  width: .125rem;
+  border-radius: var(--radius-tags);
+  background: var(--ws-ink);
+}
+.ws-supplier-comparison { margin-block: .75rem 1rem; }
+.ws-comparison-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .5rem;
+  margin: 0 0 .75rem;
+}
+.ws-comparison-summary > div { position: relative; padding: .5rem .625rem; border-radius: var(--radius-inputs); background: var(--ws-chart-surface); }
+.ws-price-filter { min-height: 1.5rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; padding: 0; cursor: pointer; }
+.ws-price-filter::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-inputs); }
+.ws-comparison-summary > div:has([aria-pressed="true"]) { background: var(--ws-highlight); color: var(--ws-ink); }
+.ws-price-filter:focus-visible::after { outline: 2px solid var(--ws-ink); }
+.ws-comparison-summary dt { font-size: var(--text-meta); color: var(--ws-muted); }
+.ws-comparison-summary dd { margin: 0; font-size: var(--text-body-lg); color: var(--ws-ink); font-variant-numeric: tabular-nums; }
+.ws-price-details .ar-table tbody th { overflow-wrap: anywhere; }
+.ws-price-details .ar-table td { vertical-align: top; white-space: nowrap; }
+.ws-price-change small { display: block; }
+.ws-price-visual { display: grid; gap: .375rem; padding: 0; list-style: none; margin: .625rem 0; }
+.ws-price-item {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: .5rem .75rem;
+  padding: .75rem;
+  border-radius: var(--radius-inputs);
+  background: var(--ws-chart-surface);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.ws-price-item:has(.ws-price-comparison) { grid-template-columns: minmax(5rem, 1fr) minmax(0, 2fr) auto; }
+.ws-price-pair { display: flex; flex-wrap: wrap; gap: .125rem 1rem; justify-content: space-between; }
+.ws-price-axis { display: block; position: relative; height: .1875rem; margin: .625rem .25rem .25rem; border-radius: var(--radius-tags); background: var(--ws-chart-track); }
+.ws-price-connector { position: absolute; inset-block: 0; inset-inline: min(var(--price-before), var(--price-after)) calc(100% - max(var(--price-before), var(--price-after))); background: var(--ws-chart-fill); }
+.ws-price-marker { position: absolute; top: 50%; width: .625rem; height: .625rem; transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid var(--ws-chart-fill); background: var(--ws-chart-surface); }
+.ws-price-before { left: var(--price-before); }
+.ws-price-after { left: var(--price-after); background: var(--ws-chart-fill); }
+.ws-price-delta { display: grid; justify-items: end; }
+.ws-price-details summary { padding-block: .625rem; cursor: pointer; }
+@media (max-width: 640px) {
+  .ws-price-item:has(.ws-price-comparison) { grid-template-columns: minmax(0, 1fr) auto; }
+  .ws-price-item .ws-price-comparison { grid-area: 2 / 1 / 3 / 3; }
+}
+@media (forced-colors: active) {
+  .ws-job-progress::after { display: none; }
+  .ws-job-progress [aria-current="step"]::before { border: .25rem solid Highlight; }
+  .ws-calendar-trigger[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .ws-comparison-bar > span { border-bottom: .3125rem solid Highlight; }
+  .ws-target-bar::after { border-inline-start: 2px solid CanvasText; }
+  .ws-price-filter[aria-pressed="true"]::after { outline: 1px solid Highlight; }
+  .ws-price-connector { border-top: .1875rem solid CanvasText; }
+  .ws-price-after { border-width: .25rem; }
+}
+
+.ws-setup-track {
+  counter-reset: setup-step;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ws-setup-track li {
+  display: grid;
+  justify-items: start;
+  gap: .375rem;
+  border-top: 1px solid var(--ws-line);
+  padding-top: .5rem;
+  color: var(--ws-muted);
+  font-size: var(--text-meta);
+}
+.ws-setup-track li::before {
+  counter-increment: setup-step;
+  content: counter(setup-step);
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 50%;
+  border: 1px solid var(--ws-control);
+}
+.ws-setup-track li[data-past] { border-color: var(--ws-control); }
+.ws-setup-track [aria-current="step"] { border-color: currentColor; color: var(--ws-ink); font-weight: 600; }
+.ws-setup-track [aria-current="step"]::before { color: var(--ws-canvas); background: var(--ws-ink); border-color: var(--ws-ink); }
+@media (max-width: 640px) {
+  .ws-setup-track li > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+
+.workspace-ui .ws-money-stats { gap: .5rem; }
+.ws-money-stat { min-width: 0; padding: .875rem 1rem; background: var(--ws-chart-surface); border-radius: var(--radius-inputs); }
+.ws-money-stat h2 { font-size: var(--text-body-sm); }
+.ws-money-stat .ws-money-value { margin-block: .375rem; color: var(--ws-ink); overflow-wrap: anywhere; }
+.ws-money-stat .ws-money-value[data-unavailable] { color: var(--ws-muted); }
+.ws-money-stat .ws-comparison-bar { margin-block-start: .75rem; }
+.ws-chart-note { padding-top: .625rem; }
+.ws-overview-period { padding-block-end: .5rem; }
+.ws-finance-records { margin-block-start: 1.5rem; }
+#finance-model-costs:not([hidden]) { display: grid; gap: 1rem; }
+.ws-cost-list { padding: .25rem .875rem; background: var(--ws-chart-surface); border-radius: var(--radius-inputs); }
+.ws-cost-entry { padding-block: .75rem; }
+.ws-cost-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ws-cost-list .ws-comparison-bar { max-width: 40rem; }
+
+.workspace-ui .finance-calendar-card {
+  container: calendar / inline-size;
+  grid-column: 1 / -1;
+  gap: .5rem;
+  padding: clamp(1rem, 2vw, 1.5rem);
+}
+.workspace-ui .finance-calendar-card h2 { display: flex; align-items: center; gap: .35rem; font-size: 1.125rem; }
+.finance-calendar-card h2 .ph { font-size: 1.25rem; }
+.finance-calendar-card > .ar-meta { font-size: 1rem; }
+.finance-calendar-card .calendar-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: center;
+  margin-top: .75rem;
+}
+.finance-calendar-card :is(.finance-weekdays, .finance-calendar-days) {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+  gap: 2px;
+}
+.finance-calendar-card .finance-weekdays { color: var(--ac-muted); font-weight: 550; font-size: .8125rem; margin-bottom: .5rem; }
+.finance-calendar-card .finance-calendar-days { min-height: 17.125rem; }
+.workspace-ui .finance-calendar-card .finance-calendar-day {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: clamp(44px, 4.5cqi, 54px);
+  min-width: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--ac-ink);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.workspace-ui .finance-calendar-day.outside { color: var(--ac-muted); }
+.ws-calendar-number { display: grid; place-items: center; width: 2rem; max-width: 100%; height: 2rem; border-radius: .4rem; }
+.finance-calendar-day[aria-current="date"] .ws-calendar-number { box-shadow: inset 0 0 0 1px var(--ac-muted); font-weight: 600; }
+.finance-calendar-day:hover .ws-calendar-number { background: var(--ac-hover); }
+.finance-calendar-day[aria-pressed="true"] .ws-calendar-number { background: var(--ar-series-0); color: var(--ac-canvas); font-weight: 600; }
+.ws-calendar-marks { position: absolute; bottom: 2px; display: flex; gap: 3px; }
+.ws-calendar-marks span { width: 5px; height: 5px; border-radius: 50%; }
+.ws-calendar-legend { display: grid; justify-items: start; gap: .875rem; }
+.ws-calendar-legend p { display: flex; gap: .65rem; align-items: center; color: var(--ac-body); font-size: .9375rem; margin: 0; }
+.ws-calendar-legend p span { width: .875rem; height: .55rem; border-radius: var(--radius-tags); }
+.ws-calendar-deposit { background: var(--ws-success-ink); }
+.ws-calendar-purchase { background: var(--ws-warning-ink); }
+.ws-calendar-summary { display: grid; gap: .5rem; margin-top: .5rem; }
+.ws-calendar-amount strong { font-size: 1.45rem; font-weight: 550; font-variant-numeric: tabular-nums; }
+.ws-calendar-records:empty { display: none; }
+@container calendar (max-width: 42rem) {
+  .finance-calendar-card .calendar-body { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .finance-calendar-card .finance-weekdays { font-size: .75rem; }
+  .ws-calendar-legend { gap: .5rem; }
+}
+#finance-goals .ws-target-bar { max-width: 25rem; margin-block: .625rem; }
+@media (max-width: 800px) {
+  .workspace-ui .ws-money-stats { grid-template-columns: minmax(0, 1fr); }
+}
+
+.ws-job-status > p { margin: 0; }
+@media (max-width: 1199px) {
+  .ws-home .ws-grid.ws-home-current { grid-template-areas: "primary" "aside" "body"; }
+}

@@ -1,4 +1,4 @@
-export function downloadJob(text, filename = "mako-result.md") {
+export function downloadJob(text, filename = "archipelago-result.md") {
   const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;

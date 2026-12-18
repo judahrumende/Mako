@@ -12,6 +12,27 @@ import {setEtsyLive,etsyStatus,etsyTick,requestEtsy,reviewEtsy} from "../commerc
 import {planCommand} from "../commerce/business-copies.js";
 import {etsyReceipt} from "../commerce/etsy-receipts.js";
 
+// Legacy wildlife campaigns reference a private book package. Keep the
+// compatibility tests independent of a developer's local seller files.
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const {createHash} = await import("node:crypto");
+  const pdf = Buffer.from("%PDF-legacy-fixture");
+  const image = Buffer.from([0xff, 0xd8, 0xff, ...Buffer.from("legacy-image-fixture")]);
+  const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  const manifest = JSON.stringify({sha256:{"etsy.pdf":hash(pdf),"preview.jpg":hash(image)},
+    etsy:{title:"Example wildlife book",description:"Example wildlife book description"}});
+  return {...fs, readFileSync: ((path: Parameters<typeof fs.readFileSync>[0], ...options: unknown[]) => {
+    const name = String(path);
+    if (name.includes("/artifacts/marketplace-book/")) {
+      if (name.endsWith("/etsy.pdf")) return pdf;
+      if (name.endsWith("/preview.jpg")) return image;
+      if (name.endsWith("/listing.json")) return manifest;
+    }
+    return Reflect.apply(fs.readFileSync, fs, [path, ...options]);
+  }) as typeof fs.readFileSync};
+});
+
 let home:string;
 const client={userId:1,shopId:2,keystring:"key",sharedSecret:"secret",redirectUri:"https://example.invalid/auth"};
 const session={...client,accessToken:"1.fixture",refreshToken:"1.offline",expiresAt:Date.now()+3600000};

@@ -74,6 +74,18 @@ for (const file of ["workspace-library.css", "workspace-home.css", "workspace-ow
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
 assets.set("/kit/owner-operating-model.css", { file: "owner-operating-model.css", type: "text/css; charset=utf-8" });
+// Stylesheets imported by the workspace and Agents entry points retain their
+// original cascade order. Serve only the named public assets.
+for (const name of ["shell", "components", "work", "navigation", "guide", "commercial", "interaction", "settings", "roles",
+  "agents-tree", "agents-frame", "agents-inspector", "agents-observation", "agents-conversation", "agents-controls",
+  "checkout-host", "checkout-utilities", "checkout-island"]) {
+  const file = `workspace-${name}.css`;
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
+}
+for (const name of ["directory", "inspector", "observation"]) {
+  const file = `workspace-agent-${name}.js`;
+  assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
+}
 assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
 for (const file of ["cloud.css", "cloud-chat.css", "cloud-setup.css", "cloud-fleet.css", "cloud-work.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });

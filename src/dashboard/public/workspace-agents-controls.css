@@ -1,0 +1,59 @@
+.agents-next-provider { color: var(--ac-muted); font-size: var(--ac-caption); }
+.agents-bot-row .ws-avatar[data-tone="0"], .agents-context-identity .ws-avatar[data-tone="0"] { background: var(--ac-avatar-green); }
+.agents-bot-row .ws-avatar[data-tone="1"], .agents-context-identity .ws-avatar[data-tone="1"] { background: var(--ac-avatar-peach); }
+.agents-bot-row .ws-avatar[data-tone="2"], .agents-context-identity .ws-avatar[data-tone="2"] { background: var(--ac-avatar-violet); }
+.agents-bot-row:not([aria-current]) strong { color: var(--ac-body); font-weight: 400; }
+.agents-work-tab:first-child { min-width: 142px; }
+.agents-work-header { --chief-muted: var(--ac-muted); --chief-ink: var(--ac-ink); }
+.agents-work-header .chief-menu > summary { min-height: 36px; width: 30px; }
+.agents-work-header .chief-menu > summary svg { width: 14px; height: 14px; }
+.agents-context-tabs .ac-tab:focus-visible { outline-offset: -2px; }
+.agents-task-row[aria-current] { background: var(--ac-owner); }
+@media (max-width: 767px) { .agents-work-tab:first-child { min-width: 96px; } }
+
+.workspace-ui .agents-job-action textarea { display: block; max-height: 160px; background: transparent; border: 0; }
+.agents-job-action textarea::placeholder { color: var(--ac-quiet); }
+.agents-job-action-tools { display: flex; align-items: center; gap: 5px; padding-inline-start: 4px; }
+.workspace-ui select.agents-work-mode { min-height: 28px; max-width: 128px; padding: 4px 6px; font-size: var(--ac-caption); color: var(--ac-body); }
+.agents-job-action .ac-send { display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--ac-send-ink); background: var(--ac-send); width: 28px; height: 28px; cursor: pointer; }
+.agents-job-action .ac-send:hover { background: var(--ac-send-hover); }
+.agents-job-action .ac-send:disabled { opacity: .52; cursor: default; }
+.agents-chat-row[aria-current] { background: var(--ac-selected); }
+.agents-chat-row .ar-meta { max-width: none; margin-inline-start: 0; }
+.worker-chat-history { display: grid; gap: 24px; }
+.worker-chat-turn { display: grid; min-width: 0; gap: 6px; }
+.worker-chat-owner { justify-self: end; overflow-wrap: anywhere; }
+.worker-chat-author { color: var(--ac-quiet); font-size: var(--ac-caption); font-weight: 500; }
+.worker-chat-error { color: var(--ac-failed); font-size: var(--ac-caption); overflow-wrap: anywhere; }
+.worker-chat-scroll h2 { font-size: 18px; line-height: 24px; overflow-wrap: anywhere; }
+.worker-chat-scroll :is(p, h2):empty { display: none; }
+.worker-chat-footer { position: relative; }
+.worker-chat-jump-row { position: absolute; inset: auto 0 calc(100% + 8px); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
+.worker-chat-jump-row button { pointer-events: auto; background: var(--ac-surface); }
+.agents-job-action-tools > .agents-next-provider { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: end; }
+.agents-job-action-tools > .ac-send { flex: none; }
+@container (max-width: 460px) {
+  .agents-job-action-tools { flex-wrap: wrap; }
+  .agents-job-action-tools > .agents-next-provider { order: 1; flex-basis: 100%; margin-inline-start: 0; text-align: start; }
+  .agents-job-action-tools > .ac-send { margin-inline-start: auto; }
+}
+@media (pointer: coarse), (max-width: 767px) { .agents-job-action .ac-send { width: 44px; height: 44px; } }
+@media (pointer: coarse), (max-width: 767px) { .workspace-ui select.agents-work-mode { min-height: 44px; } }
+
+.ws-agents-workspace #ws-agent-tree { flex: none; }
+.agents-avatar-wrap { position: relative; display: inline-flex; flex: none; }
+.agents-avatar-badge { position: absolute; inset: auto -2px -2px auto; display: grid; place-items: center; width: 14px; height: 14px; background: var(--ac-avatar-badge); border-radius: 50%; }
+.agents-avatar-badge .ac-mark { width: 8px; height: 8px; border-width: 1.5px; }
+@media (max-width: 767px) {
+  .agents-center { grid-template-rows: var(--ac-touch) minmax(0,1fr); }
+  .agents-work-header .ac-tab, .agents-work-header .chief-menu > summary { min-height: var(--ac-touch); }
+}
+
+.agents-inspector #chief-profile-open { min-height: 26px; width: 24px; padding: 0; flex: none; }
+.agents-inspector #chief-profile-open > span { display: none; }
+.agents-inspector #chief-profile-open .ph { font-size: var(--ac-icon); }
+.agents-work-header #chief-conversations-open { height: 36px; min-height: 36px; width: 28px; }
+.agents-work-header #chief-conversations-open svg { width: 14px; height: 14px; }
+@media (pointer: coarse), (max-width: 767px) {
+  .agents-inspector #chief-profile-open, .agents-work-header #chief-conversations-open { min-height: 44px; width: 44px; }
+}

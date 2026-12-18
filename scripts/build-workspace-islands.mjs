@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkoutStyles, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
+import { checkoutStyles, checkoutStyleParts, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
 
 const outdir = "src/dashboard/public";
 copyFileSync("design-reference/backgrounds/halftone-clouds.png", resolve(outdir, "halftone-clouds.png"));
@@ -34,6 +34,9 @@ for (const name of ["pay", "checkout", "composer", "delete", "background", "noti
   const entry = `scripts/workspace-${name}.tsx`;
   const { outputFiles } = await build({
     entryPoints: [entry],
+    // The isolated checkout dependencies may install their own React peer.
+    // All islands must use the renderer's React instance.
+    alias: { react: resolve("node_modules/react"), "react-dom": resolve("node_modules/react-dom") },
     plugins: name === "background" ? [threeui] : name === "notices" ? [externalSonnerStyles] : [],
     external: name === "background" ? ["./fonts/fragment-mono.woff2"] : [],
     outdir,
@@ -51,5 +54,12 @@ for (const name of ["pay", "checkout", "composer", "delete", "background", "noti
     name === "composer" ? await composerUtilities() : "";
   const scoped = name === "pay" ? "@scope (.pay-root) {\n" + utilities.replace(":root, :host", ":scope") + "\n}" : utilities;
   writeFileSync(js.path, js.contents);
-  writeFileSync(`${outdir}/workspace-${name}.css`, scoped + "\n" + css);
+  if (name === "checkout") {
+    const { host, utilities: checkoutUtilities } = await checkoutStyleParts();
+    writeFileSync(`${outdir}/workspace-checkout-host.css`, host);
+    writeFileSync(`${outdir}/workspace-checkout-utilities.css`, checkoutUtilities);
+    writeFileSync(`${outdir}/workspace-checkout-island.css`, css);
+    writeFileSync(`${outdir}/workspace-checkout.css`,
+      '@import "./workspace-checkout-host.css";\n@import "./workspace-checkout-utilities.css";\n@import "./workspace-checkout-island.css";\n');
+  } else writeFileSync(`${outdir}/workspace-${name}.css`, scoped + "\n" + css);
 }
