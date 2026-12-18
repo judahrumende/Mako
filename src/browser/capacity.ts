@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createServer } from "node:http";
+import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -30,33 +31,58 @@ export async function denyProxy(): Promise<{ address: string; close: () => void 
   return { address: `http://127.0.0.1:${address.port}`, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
+// SQLite holds an OS-backed lock for the entire browser lifetime. Process
+// termination releases it automatically. The durable profile record lets the
+// next owner detect a browser process left behind by a crashed worker.
 export function lockBrowser(profile: string): () => void {
   const dir = path.join(fleetDirectory(), "browser");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = path.join(dir, "active.lock");
-  const token = randomUUID();
-  try { fs.mkdirSync(lock, { mode: 0o700 }); }
-  catch {
-    const reclaim = path.join(dir, "reclaim.lock");
-    try {
-      fs.mkdirSync(reclaim, { mode: 0o700 });
-      try {
-        const owner = JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")) as { pid: number; token: string; profile: string };
-        if (!Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !owner.profile) throw new Error("Unknown browser owner.");
-        let dead = false;
-        try { process.kill(owner.pid, 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === "ESRCH"; }
-        const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
-        if (!dead || processes.includes(owner.profile)) throw new Error("Browser owner is still active.");
-        fs.rmSync(lock, { recursive: true });
-        fs.mkdirSync(lock, { mode: 0o700 });
-      } finally { fs.rmSync(reclaim, { recursive: true, force: true }); }
-    } catch { throw new Error("Browser capacity is reserved. Waiting for the active browser."); }
+  const file = path.join(dir, "capacity.sqlite");
+  const fd = fs.openSync(file, "a", 0o600);
+  fs.closeSync(fd);
+  const db = new Database(file, { timeout: 0 });
+  const ownerFile = path.join(dir, "capacity-owner.json");
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    // A legacy owner can be reclaimed only when its process is gone and
+    // its browser profile is no longer in use. An incomplete legacy record
+    // remains fenced for operator inspection.
+    const legacy = path.join(dir, "active.lock");
+    if (fs.existsSync(legacy)) {
+      const owner = JSON.parse(fs.readFileSync(path.join(legacy, "owner.json"), "utf8")) as { pid: number; profile: string };
+      if (!Number.isSafeInteger(owner.pid) || owner.pid <= 1 || !owner.profile) throw new Error("Unknown legacy owner.");
+      let dead = false;
+      try { process.kill(owner.pid, 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === "ESRCH"; }
+      const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
+      if (!dead || processes.includes(owner.profile) || fs.existsSync(path.join(dir, "reclaim.lock")))
+        throw new Error("Legacy browser owner.");
+      fs.rmSync(legacy, { recursive: true });
+    }
+    if (fs.existsSync(ownerFile)) {
+      const owner = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { profile?: unknown };
+      if (typeof owner.profile !== "string" || !owner.profile) throw new Error("Unknown browser owner.");
+      const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
+      if (processes.includes(owner.profile)) throw new Error("Browser process is still active.");
+    }
+    // The record is durable before the caller can launch a browser. Rename
+    // avoids exposing a partial record after interruption.
+    const temporary = ownerFile + "." + process.pid + ".tmp";
+    const out = fs.openSync(temporary, "w", 0o600);
+    try { fs.writeFileSync(out, JSON.stringify({ pid: process.pid, token: randomUUID(), profile })); fs.fsyncSync(out); }
+    finally { fs.closeSync(out); }
+    fs.renameSync(temporary, ownerFile);
+  } catch {
+    db.close();
+    throw new Error("Browser capacity is reserved. Waiting for the active browser.");
   }
-  fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, token, profile }), { mode: 0o600 });
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     try {
-      const owner = JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8"));
-      if (owner.pid === process.pid && owner.token === token) fs.rmSync(lock, { recursive: true });
-    } catch {}
+      const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
+      if (!processes.includes(profile)) fs.rmSync(ownerFile, { force: true });
+    } catch { /* Retain the profile record if shutdown cannot be confirmed. */ }
+    finally { db.close(); }
   };
 }

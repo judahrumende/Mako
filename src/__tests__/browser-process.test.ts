@@ -67,7 +67,7 @@ it("shows and controls a separately running worker browser through the dashboard
     expect((await fetch(url + "?job=" + view.jobId + "&frame=" + sensitive.generation)).status).toBe(409);
     expect((await fetch(url + "?job=" + view.jobId + "&frame=" + view.generation)).status).toBe(409);
     // The private listener rejects unauthenticated requests and foreign browser origins.
-    const descriptor = JSON.parse(readFileSync(path.join(home, "browser/active.lock/viewer.json"), "utf8"));
+    const descriptor = JSON.parse(readFileSync(path.join(home, "browser/viewer.json"), "utf8"));
     const relay = "http://127.0.0.1:" + descriptor.port + "/viewer";
     const rpc = (body: unknown, headers: Record<string, string> = {}) => fetch(relay, {
       method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),

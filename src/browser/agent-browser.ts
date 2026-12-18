@@ -60,7 +60,10 @@ export function readBrowserView(agentId: string): BrowserView {
   // The dashboard resolves this lock through the private viewer relay.
   // Keep the unavailable state if the owning process cannot be reached.
   try {
-    const owner = JSON.parse(fs.readFileSync(path.join(fleetDirectory(), "browser", "active.lock", "owner.json"), "utf8")) as { pid: number; profile: string };
+    const browser = path.join(fleetDirectory(), "browser");
+    const ownerFile = fs.existsSync(path.join(browser, "active.lock"))
+      ? path.join(browser, "active.lock", "owner.json") : path.join(browser, "capacity-owner.json");
+    const owner = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { pid: number; profile: string };
     if (owner.pid !== process.pid && Number.isSafeInteger(owner.pid) && owner.pid > 1 &&
         owner.profile === path.join(agentDirectory(agentId), "browser-profile")) {
       process.kill(owner.pid, 0);
@@ -285,15 +288,14 @@ export async function browserHeartbeat(scope: BrowserViewScope, client: string):
 
 export async function browserControl(scope: BrowserViewScope, action: BrowserControl, client = "direct-runtime", teachingId?: string): Promise<BrowserView> {
   const session = scoped(scope);
-  let undoClaim: (() => boolean) | undefined;
-  if (action === "takeover") {
-    undoClaim = session.lease.claim(client);
-    session.control = "owner";
-    session.status = "paused";
-    if (session.timer) clearTimeout(session.timer);
-  } else session.lease.renew(client);
   return serial(session, async () => {
     if (current !== session || session.generation !== scope.generation) throw new Error("Browser view changed.");
+    if (action === "takeover") {
+      session.lease.claim(client);
+      session.control = "owner";
+      session.status = "paused";
+      if (session.timer) clearTimeout(session.timer);
+    } else session.lease.renew(client);
     session.lease.require(client);
     const teaching = pendingTeaching(session.scope);
     if (action === "handback") {
@@ -322,12 +324,6 @@ export async function browserControl(scope: BrowserViewScope, action: BrowserCon
         action === "teach-end" ? "Proposed" : action === "teach-save" ? "Saved" : "Discarded");
     }
     return browserView(session);
-  }).catch(error => {
-    if (undoClaim?.() && current === session) {
-      session.control = "waiting";
-      session.status = "paused";
-    }
-    throw error;
   });
 }
 

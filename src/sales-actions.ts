@@ -35,8 +35,8 @@ export function salesActions(lead: PresentedLead, options: Options = {}): SalesA
   const revised = last?.id === lead.consentAfter && lead.replies.some(reply =>
     reply.receivedAt >= (last.sentAt ?? Infinity) && reply.id !== last.replyId);
   const actions: LeadAction[] = [];
-  if (lead.stage === "found" || expired || lead.stage === "qualified" &&
-      (lead.messages.some(message => message.state === "sent") || !lead.consentSender)) actions.push("qualify");
+  if (!options.suppressed && (lead.stage === "found" || expired || lead.stage === "qualified" &&
+      (lead.messages.some(message => message.state === "sent") || !lead.consentSender))) actions.push("qualify");
   if (!bounce && mayDraftQuote(lead, false, Boolean(options.suppressed), now) && (!last || revised)) actions.push("draft");
   if (options.demandEnabled) actions.push("demand-evidence");
   if (lead.stage !== "declined") actions.push("close", "link");
@@ -46,7 +46,7 @@ export function salesActions(lead: PresentedLead, options: Options = {}): SalesA
   const latest = lead.messages.at(-1);
   const freshRequest = latest?.state === "sent" && lead.replies.some(reply =>
     replyIds.includes(reply.id) && reply.receivedAt >= (latest.sentAt ?? Infinity) && reply.id !== latest.replyId);
-  if (lead.stage === "invoiced" && !pending && freshRequest) actions.push("repeat");
+  if (mayDraftQuote(lead, true, Boolean(options.suppressed), now) && !pending && freshRequest) actions.push("repeat");
   if (mayAcceptReply(lead, Boolean(options.suppressed)) && replyIds.length &&
       (!pending || previous.activeTerms !== null)) actions.push("invoice");
   const messages: Record<string, MessageAction[]> = {};

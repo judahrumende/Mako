@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { expect, it } from "vitest";
+import Database from "better-sqlite3";
 
 it("runs a TLS coordinator with separate CLI homes and fences an unreachable host", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-network-"));
@@ -26,6 +27,23 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
       { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: "ignore" });
     cli(source, ["enroll", file]);
     const networkFile = path.join(root, "network-coordinator.db");
+    // A staging failure must leave the source able to operate.
+    expect(() => cli(source, ["prepare-network", file, path.join(root, "missing", "network.db")])).toThrow();
+    expect(JSON.parse(cli(source, ["status"])).canDispatch).toBe(true);
+    cli(source, ["prepare-network", file, networkFile]);
+    // Simulate interruption after the source fence commits and before the
+    // staged image is published. Retrying must resume the same destination.
+    const sourceDb = new Database(file, { readonly: true });
+    const relocation = sourceDb.prepare("SELECT token FROM network_relocation").get() as { token: string };
+    sourceDb.close();
+    fs.renameSync(networkFile, networkFile + ".stage-" + relocation.token);
+    const stagedDb = new Database(networkFile + ".stage-" + relocation.token);
+    stagedDb.exec("CREATE TABLE relocation_pending(enabled INTEGER NOT NULL)");
+    stagedDb.close();
+    // Interrupt publication after linking but before removing the stage.
+    fs.linkSync(networkFile + ".stage-" + relocation.token, networkFile);
+    expect(() => cli(source, ["prepare-network", file, path.join(root, "other.db")])).toThrow();
+    cli(source, ["prepare-network", file, networkFile]);
     cli(source, ["prepare-network", file, networkFile]);
     server = spawn(process.execPath, ["--import", "tsx", "src/index.ts", "host", "serve", networkFile, cert, key, "127.0.0.1", "0"],
       { env, stdio: ["ignore", "pipe", "pipe"] });

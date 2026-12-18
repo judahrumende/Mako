@@ -88,3 +88,30 @@ it("supports a lower tab limit for capacity tests without raising the production
   expect(readBrowserView(scope.agentId).tabs).toHaveLength(2);
   expect(await performBrowserAction(scope, task, () => {}, { action: "tab-new", url: "https://other.example/" })).toContain("limit");
 }, 60000);
+
+it("does not display owner control while an agent navigation is in flight", async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "arch-browser-takeover-"));
+  process.env.ARCHIPELAGO_HOME = home;
+  scope = { agentId: "worker-one", jobId: "takeover-job" };
+  let entered!: () => void, resume!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const transport: BrowserTransport = async () => {
+    entered();
+    await gate;
+    return { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<h1>Example</h1>") };
+  };
+  const task = "Inspect https://example.com/";
+  await browserForJob(scope, task, () => {}, transport);
+  const view = readBrowserView(scope.agentId);
+  const navigation = performBrowserAction(scope, task, () => {}, { action: "navigate", url: "https://example.com/" });
+  await started;
+  const takeover = browserControl({ ...scope, generation: view.generation }, "takeover").catch(error => error as Error);
+  try { expect(readBrowserView(scope.agentId).control).toBe("agent"); }
+  finally { resume(); }
+  await navigation;
+  // Navigation changes the viewer generation, so the stale request is rejected.
+  expect(await takeover).toBeInstanceOf(Error);
+  const refreshed = readBrowserView(scope.agentId);
+  expect((await browserControl({ ...scope, generation: refreshed.generation }, "takeover")).control).toBe("owner");
+}, 60000);
