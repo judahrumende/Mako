@@ -2,6 +2,28 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### [#115](https://github.com/judahrumende/Mako/issues/115) · Commercial strategy review
+
+2026-12-18 · The existing growth service now records local weekly and monthly
+reviews at UTC calendar boundaries. A changed binding constraint can produce a
+new review within the period. Repeated ticks with the same decision reuse its
+identity. Reviews recommend one bounded preparation action with evidence,
+estimated preparation cost, deadline, stop rule, uncertainty and a lower-ranked
+alternative. Current strategy is also available through `growth_status`.
+Reversed receipts, incomplete economics, outstanding obligations, unavailable
+funding, lost-sale evidence and non-positive contribution change the recommendation.
+The review grants no authority for offers, spending or recruitment.
+
+Changed `src/commerce/strategy-review.ts`, `src/commerce/growth-service.ts` and
+`src/__tests__/commercial-strategy.test.ts`. Node 22 passed the four new service
+tests, `pnpm typecheck`, `pnpm build:workspace` and the growth review, growth
+policy, customer records and commercial objectives suites (122 tests).
+The workspace build followed `npm ci --legacy-peer-deps --prefix design-reference/library/react/checkout`.
+Fixture receipts and costs establish local behavior only. Live demand, paid
+delivery and operating profit remain unverified. Historical reversals remain
+visible and require review before expansion. Next unit follows the dependency
+register after local integration and review.
+
 ### [#114](https://github.com/judahrumende/Mako/issues/114) · Ambitious revenue gap
 
 2026-12-18 · Local implementation. Finance Goals shows the fixed AUD 10 million
