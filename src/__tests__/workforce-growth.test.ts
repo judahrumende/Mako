@@ -34,7 +34,7 @@ it("counts stored identities once and separates observed work from readiness", (
     day: 0,
     stage: { day: 0, target: 1, dueAt: launchAt },
     nextStage: { day: 1, target: 25, dueAt: launchAt + 86_400_000 },
-    counts: { stored: 6, active: 1, idle: 1, queued: 1, suspended: 1, unavailable: 2, retired: null },
+    counts: { stored: 6, active: 1, idle: 1, queued: 1, suspended: 1, unavailable: 2, retired: 0 },
     shortfall: 0,
     capacity: {
       observedActive: 1,
@@ -42,8 +42,8 @@ it("counts stored identities once and separates observed work from readiness", (
       reason: "Stored identities do not establish safe live capacity.",
     },
     retirementHistory: {
-      tracked: false,
-      reason: "Retired workforce identities are not recorded.",
+      tracked: true,
+      reason: "Retired identities are retained in the Team history and excluded from current targets.",
     },
   });
   expect(result.shortfallReasons).toContain("1 stored identity is suspended: Fleet automation is paused.");
@@ -57,8 +57,8 @@ it("counts stored identities once and separates observed work from readiness", (
     "1 stored identity is blocked from new work: A required provider connection is missing.",
   );
   expect(result.retirementHistory).toEqual({
-    tracked: false,
-    reason: "Retired workforce identities are not recorded.",
+    tracked: true,
+    reason: "Retired identities are retained in the Team history and excluded from current targets.",
   });
 });
 
@@ -73,7 +73,7 @@ it("uses the approved launch-to-day-26 schedule and reports a numeric gap", () =
   expect(result).toMatchObject({
     day: 26,
     stage: { day: 26, target: 5_000, dueAt: launchAt + 26 * 86_400_000 },
-    counts: { stored: 25, active: 0, idle: 25, queued: 0, suspended: 0, unavailable: 0, retired: null },
+    counts: { stored: 25, active: 0, idle: 25, queued: 0, suspended: 0, unavailable: 0, retired: 0 },
     shortfall: 4_975,
   });
   expect(result.shortfallReasons).toContain(
@@ -108,7 +108,7 @@ it("does not start the schedule without a valid Chief launch timestamp", () => {
     day: null,
     stage: null,
     nextStage: { day: 0, target: 1, dueAt: null },
-    counts: { stored: 1, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 0, retired: null },
+    counts: { stored: 1, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 0, retired: 0 },
     shortfall: null,
   });
   expect(result.shortfallReasons).toContain("The launch date is unavailable, so schedule shortfall cannot be assessed.");
@@ -133,10 +133,10 @@ it("exposes one read-only schedule through the normal fleet roster service", asy
 
   const roster = await getAgentRoster("");
   expect(roster.workforce).toMatchObject({
-    counts: { stored: 1, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 0, retired: null },
+    counts: { stored: 1, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 0, retired: 0 },
     stage: { day: 0, target: 1 },
     capacity: { status: "unverified" },
-    retirementHistory: { tracked: false },
+    retirementHistory: { tracked: true },
   });
   expect(roster.agents.filter(agent => agent.id === "chief-of-staff")).toHaveLength(1);
 });
@@ -192,7 +192,7 @@ it("reports missing state and rebuilds the census after a service restart", asyn
   expect(unavailable.workforce).toMatchObject({
     counts: { stored: 1, active: 0, idle: 0, suspended: 0, unavailable: 1 },
     stage: null,
-    retirementHistory: { tracked: false },
+    retirementHistory: { tracked: true },
   });
   expect(unavailable.workforce.shortfallReasons).toContain(
     "The launch date is unavailable, so schedule shortfall cannot be assessed.",
@@ -248,7 +248,7 @@ it("counts 5,000 stored profile identities without treating them as live capacit
   expect(roster.workforce).toMatchObject({
     day: 26,
     stage: { day: 26, target: 5_000 },
-    counts: { stored: 5_000, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 4_999, retired: null },
+    counts: { stored: 5_000, active: 0, idle: 1, queued: 0, suspended: 0, unavailable: 4_999, retired: 0 },
     shortfall: 0,
     capacity: {
       observedActive: 0,
@@ -259,7 +259,51 @@ it("counts 5,000 stored profile identities without treating them as live capacit
   expect(roster.agents.filter(agent => agent.id === "chief-of-staff")).toHaveLength(1);
   expect(roster.agents.filter(agent => agent.state === "unavailable")).toHaveLength(4_999);
   expect(roster.workforce.retirementHistory).toMatchObject({
-    tracked: false,
-    reason: "Retired workforce identities are not recorded.",
+    tracked: true,
+    reason: "Retired identities are retained in the Team history and excluded from current targets.",
   });
+});
+
+it("excludes retired identities from the current workforce target while preserving history", () => {
+  const result = workforceGrowth({
+    startedAt: launchAt, checkedAt: launchAt + 86_400_000,
+    agents: [agent("chief-of-staff", "idle"), agent("old-worker", "retired"), agent("old-worker", "retired")],
+  });
+  expect(result.counts).toMatchObject({ stored: 2, current: 1, idle: 1, retired: 1 });
+  expect(result.shortfall).toBe(24);
+  expect(result.retirementHistory.tracked).toBe(true);
+});
+
+it("reads retirement and adverse rulings through the roster without dispatching retired Workers", async () => {
+  home = mkdtempSync(path.join(tmpdir(), "workforce-retirement-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  for (const id of ["chief-of-staff", "retired-worker", "review-worker"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Fixture only.", openRouterKey: "fixture-no-network" });
+  }
+  const { default: Database } = await import("better-sqlite3");
+  const db = new Database(path.join(home, "teams.db"));
+  db.exec("CREATE TABLE worker_retirement_cases(workerId TEXT, status TEXT)");
+  const insert = db.prepare("INSERT INTO worker_retirement_cases VALUES (?, ?)");
+  insert.run("retired-worker", "retired");
+  insert.run("review-worker", "adverse");
+  db.close();
+  const roster = await getAgentRoster("");
+  expect(roster.agents.map(row => row.id)).not.toContain("retired-worker");
+  expect(roster.workforce.counts).toMatchObject({ stored: 3, current: 2, retired: 1, suspended: 1, idle: 1 });
+  expect(roster.workforce.shortfallReasons).toContain(
+    "1 stored identity is suspended: New work is stopped pending resolution of an adverse Retention case.",
+  );
+});
+
+it("exercises each disposable stage without authorizing execution from headcount", () => {
+  const milestones = [[0, 1], [1, 25], [3, 100], [5, 250], [7, 500],
+    [10, 1000], [14, 2000], [18, 3000], [22, 4000], [26, 5000]];
+  const identities: WorkforceAgent[] = [agent("chief-of-staff", "idle")];
+  for (const [day, target] of milestones) {
+    while (identities.length < target) identities.push(agent(`fixture-${identities.length}`, "idle"));
+    const result = workforceGrowth({ startedAt: launchAt, checkedAt: launchAt + day * 86_400_000, agents: identities });
+    expect(result.counts).toMatchObject({ current: target, idle: target, active: 0, retired: 0 });
+    expect(result.shortfall).toBe(0);
+    expect(result.capacity.status).toBe("unverified");
+  }
 });

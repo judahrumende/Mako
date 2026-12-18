@@ -509,3 +509,23 @@ subsequent access denial. The worker retirement, performance, quality and
 Team ownership suites passed, along with TypeScript checking. No live
 operation was performed. Obligation transfer is not automated here, so
 outstanding obligations must be settled through their existing workflows.
+
+### #128 · Staged workforce census · 2026-12-18
+
+The Agents Team view reports the launch-to-day-26 targets from the original
+Chief's creation timestamp. It counts each identity once, including Chiefs.
+Current targets exclude retired identities, whose recorded history remains
+visible in the stored total. Active, idle, queued, suspended and unavailable
+states are reported separately. An adverse Retention ruling stops new work
+and is included in the suspension explanation. Missing provider, pause and
+unconfirmed execution evidence remain visible alongside the numeric gap.
+The census does not authorize recruitment or dispatch. Live capacity remains
+unverified and the existing funding, ownership and dispatch gates still apply.
+
+Disposable Node 22 checks exercise each milestone through 5,000 lightweight
+identities, a 5,000-profile roster, restart and missing-state recovery, and
+retirement and adverse rulings through the roster service. Run
+`pnpm exec vitest run src/__tests__/workforce-growth.test.ts src/__tests__/worker-retirement.test.ts src/__tests__/team-ownership.test.ts`,
+`pnpm typecheck` and `pnpm build:workspace`. These checks do not establish
+safe live concurrency, host capacity, funding or a justification to recruit.
+No live dispatch, provider calls or provisioning were performed.

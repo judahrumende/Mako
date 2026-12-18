@@ -1,4 +1,4 @@
-import { activeAgentIds } from "../worker-retirement-state.js";
+import { activeAgentIds, workforceRetirementStatus } from "../worker-retirement-state.js";
 import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
@@ -21,7 +21,7 @@ import { teamDirectory } from "../team-ownership.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { profileIdentity } from "./profile-identity.js";
-import { workforceGrowth } from "../workforce-growth.js";
+import { workforceGrowth, type WorkforceAgent } from "../workforce-growth.js";
 
 export interface AgentSummary {
   id: string;
@@ -270,16 +270,19 @@ export async function getAgentRoster(requested: string) {
     return { ...agent, role: "worker", managerId: directory && (directory.managers.get(row.id) ?? directory.defaultManager) };
   });
   const chiefCreatedAt = roster.find(row => row.id === "chief-of-staff")?.createdAt;
+  const { retired, stopped } = workforceRetirementStatus();
   const workforce = workforceGrowth({
     startedAt: chiefCreatedAt ?? null,
     checkedAt: Date.now(),
-    agents: roster.map(row => ({
+    agents: [...roster.map((row): WorkforceAgent => ({
       id: row.id,
-      state: row.state === "running" || row.state === "paused" || row.state === "queued" || row.state === "idle"
+      state: stopped.has(row.id) && row.state !== "running" ? "paused" as const : row.state === "running" || row.state === "paused" || row.state === "queued" || row.state === "idle"
         ? row.state : "unavailable",
       fresh: row.fresh === true,
-      blockers: row.blockers,
-    })),
+      blockers: stopped.has(row.id) ? [...row.blockers, { kind: "pause" as const, reason: "New work is stopped pending resolution of an adverse Retention case." }] : row.blockers,
+    })), ...[...retired].map(id => ({
+      id, state: "retired" as const, fresh: false, blockers: [],
+    }))],
   });
   return { agents, teamChiefs: directory?.teamChiefs ?? [], teamsUnavailable: !directory, workforce };
 }
