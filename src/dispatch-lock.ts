@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { withHostAuthority } from "./host-authority.js";
+import { withHostAuthority, withHostReconnect } from "./host-authority.js";
 
 const heldWorkerLock = Symbol("held worker lock");
 export type WorkerLease = { readonly [heldWorkerLock]: () => boolean; readonly directory: string };
@@ -22,6 +22,16 @@ export function withSalesLock<T>(directory: string, action: (lease: SalesLease) 
       held = false;
     }
   });
+}
+
+// The isolated reconnect listener holds the same sales lock without granting
+// execution authority. Its callers expose only credential verification.
+export function withReconnectSalesLock<T>(directory: string, action: (lease: SalesLease) => Promise<T>): Promise<T | undefined> {
+  return withDatabaseLock(directory, "sales", "IMMEDIATE", () => withHostReconnect(async () => {
+    let held = true;
+    try { return await action({ [heldSalesLock]: () => held }); }
+    finally { held = false; }
+  }));
 }
 
 export function assertWorkerLease(lease: WorkerLease, database: string): void {

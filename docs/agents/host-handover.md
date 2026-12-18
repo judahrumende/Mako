@@ -29,21 +29,33 @@ private directory. The coordinator must be a new file outside the fleet.
    It does not grant execution.
 5. On the source, run `host transfer`. A lost acknowledgement cannot restore
    source authority. On the verified target home, run `host reconnect` to
-   open the loopback-only AI reconnection page when required, then
-   `host activate`. Required services must show verified connection evidence.
+   open the loopback-only reconnection page. Reconnect the original accounts
+   and keys shown there, then run `host activate`. Required services must show
+   verified connection evidence. ChatGPT checks the signed account identity,
+   Gmail checks the provider mailbox, and API keys are pinned to the original
+   key fingerprint. Business tools retain the original provider user and
+   billing identity and check the recorded inbox where one exists.
    The fleet remains paused until the owner explicitly resumes it.
+   The listener is available only for the verified, unarmed target. A Brave
+   check may incur one provider charge. The Business tools check uses a fixed
+   search within the saved allowance and mandate, and can also check the
+   existing inbox. Reported charges use the normal reservation and
+   reconciliation records.
 6. To cancel before transfer, run `host cancel` on the source. Its pause
    remains in place. After transfer, rollback requires a new invitation and
    another complete quiesce, export, restore and transfer from the current
    host. The old copy never resumes automatically.
 
-The bundle contains private operational history. Store and remove it according
+The bundle contains private operational history and service identity
+fingerprints. Store and remove it according
 to the owner's retention policy. Pairing secrets and provider credentials must
 not be shared in logs. Existing provider credentials are excluded from the
-backup. AI reconnection is supported by the isolated listener. Other configured
-service reconnections, including business tools and legacy mail, require
-additional integration before activation can complete. The gate remains
-closed when their evidence is missing.
+backup. The isolated listener supports AI, Business tools, Brave and Gmail
+reconnection. The gate remains closed when their evidence is missing. A
+failed or interrupted paid verification can leave an unresolved reservation;
+activation then stays blocked until the evidence is reconciled. This local
+implementation has no unarmed recovery interface for an ambiguous paid
+verification. Preserve both homes and the bundle for review.
 
 ## Verification
 
