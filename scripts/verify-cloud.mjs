@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
+import { captureCloudScreenshot } from "./cloud-screenshot.mjs";
 
 const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
 const [label = "after", root = "artifacts/cloud"] = process.argv.slice(2);
@@ -86,7 +87,7 @@ try {
       }));
       results.push({ name, path, width, theme, ...state });
       if (width === 1440 || width === 390 || state.overflow > 1) {
-        await page.screenshot({path:join(out, `${name}-${width}${theme === "light" ? "-light" : ""}.jpg`), quality:85, animations:"disabled"});
+        await captureCloudScreenshot(page, {path:join(out, `${name}-${width}${theme === "light" ? "-light" : ""}.jpg`), quality:85});
       }
       }
     }
@@ -120,7 +121,7 @@ try {
   await wallet.getByRole("button", { name: "Accept", exact: true }).click();
   await wallet.locator("[data-stage=complete]").waitFor();
   assert.match(await wallet.locator(".printer-paper").innerText(), /8210/);
-  await page.screenshot({path:join(out, "receipt.jpg")});
+  await captureCloudScreenshot(page, {path:join(out, "receipt.jpg")});
   assert.deepEqual(mutations, []);
   checkoutOwner.tearingDown = true;
   await page.close();
