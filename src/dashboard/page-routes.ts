@@ -9,23 +9,27 @@ import { send, type RouteContext } from "./dashboard-http.js";
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
-  ["/workspace-live-feed.js", { file: "workspace-live-feed.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-live-preferences.js", { file: "workspace-live-preferences.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-markers.js", { file: "workspace-markers.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-live-fullscreen.js", { file: "workspace-live-fullscreen.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-live-business.js", { file: "workspace-live-business.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-watchlist.js", { file: "workspace-watchlist.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-live-chart.js", { file: "workspace-live-chart.js", type: "text/javascript; charset=utf-8" }],
-  ["/workspace-comparison.js", { file: "workspace-comparison.js", type: "text/javascript; charset=utf-8" }],
+  ["/landing", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
+  ["/landing/", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
+  ["/landing/site.css", { file: "landing/site.css", type: "text/css; charset=utf-8" }],
+  ["/landing/layers.css", { file: "landing/layers.css", type: "text/css; charset=utf-8" }],
+  ["/landing/site.js", { file: "landing/site.js", type: "text/javascript; charset=utf-8" }],
+  ["/fonts/hanken-grotesk.woff2", { file: "fonts/hanken-grotesk.woff2", type: "font/woff2" }],
+  ["/fonts/geist-mono.woff2", { file: "fonts/geist-mono.woff2", type: "font/woff2" }],
+  ["/commercial-operation.js", { file: "commercial-operation.js", type: "text/javascript; charset=utf-8" }],
+  ["/portfolio-lab.js", { file: "portfolio-lab.js", type: "text/javascript; charset=utf-8" }],
+  ["/portfolio-clock.js", { file: "portfolio-clock.js", type: "text/javascript; charset=utf-8" }],
+  ["/portfolio-lab.css", { file: "portfolio-lab.css", type: "text/css; charset=utf-8" }],
+  ["/workspace-rehearsal.js", { file: "workspace-rehearsal.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-rehearsal.css", { file: "workspace-rehearsal.css", type: "text/css; charset=utf-8" }],
   ["/settings/owner-checkout", { file: "workspace-checkout.html", type: "text/html; charset=utf-8" }],
   ["/workspace-connectors.js", { file: "workspace-connectors.js", type: "text/javascript; charset=utf-8" }],
   ["/classic", { file: "home.html", type: "text/html; charset=utf-8" }],
   ["/agents", { file: "agent.html", type: "text/html; charset=utf-8" }],
   ["/run", { file: "run.html", type: "text/html; charset=utf-8" }],
-  ["/work", { file: "work.html", type: "text/html; charset=utf-8" }],
   ["/sandbox-checkout", { file: "sandbox-checkout.html", type: "text/html; charset=utf-8" }],
   ["/sandbox-checkout.js", { file: "sandbox-checkout.js", type: "text/javascript; charset=utf-8" }],
-  ["/work.js", { file: "work.js", type: "text/javascript; charset=utf-8" }],
+  ["/supplier-orders.js", { file: "supplier-orders.js", type: "text/javascript; charset=utf-8" }],
   ["/work.css", { file: "work.css", type: "text/css; charset=utf-8" }],
   ["/run.js", { file: "run.js", type: "text/javascript; charset=utf-8" }],
   ["/job-export.js", { file: "job-export.js", type: "text/javascript; charset=utf-8" }],
@@ -41,10 +45,11 @@ const assets = new Map([
   ["/favicon.svg", { file: "favicon.svg", type: "image/svg+xml" }],
   ["/workspace-icons.svg", { file: "workspace-icons.svg", type: "image/svg+xml" }],
   ["/art/chief-avatar.png", { file: "art/chief-avatar.png", type: "image/png" }],
+  ["/art/penguin.svg", { file: "art/penguin.svg", type: "image/svg+xml" }],
   ["/art/archipelago-sky.jpg", { file: "art/archipelago-sky.jpg", type: "image/jpeg" }],
 ]);
 
-for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers", "command"]) {
+for (const name of ["pay", "checkout", "composer", "delete", "background", "notices", "numbers", "command", "interactions"]) {
   const file = `workspace-${name}`;
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
@@ -59,20 +64,33 @@ for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-
 for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usage.js", "profile-navigation.js", "profile-finance.js", "profile-story.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
-for (const file of ["workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
+for (const file of ["fleet-polish.css", "pay-polish.css", "money-graph.css", "workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
-for (const file of ["workspace-library.js", "workspace-live.js", "workspace-portfolio.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
+for (const file of ["workspace-library.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
-for (const file of ["workspace-library.css", "workspace-live.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
+for (const file of ["workspace-library.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
 assets.set("/kit/owner-operating-model.css", { file: "owner-operating-model.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace.css", { file: "workspace.css", type: "text/css; charset=utf-8" });
+for (const file of ["cloud.css", "cloud-chat.css", "cloud-setup.css", "cloud-fleet.css", "cloud-work.css"]) {
+  assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
+}
+for (const file of ["mako.css", "art/mako-0.svg", "art/mako-coin.svg", "art/mako-2.svg", "mako-stickers.css", "mako-stickers.js", "art/mako-stickers.png", "coast.css", "coast.js", "coast-chart.js", "coast/archipelago.svg",
+  ...["orbit", "drop", "cloud", "peak", "pebble", "berry", "tile"].map(id => `coast/mascots/${id}.svg`),
+  ..."A1 B1 D1 E1 F1 G1 H1 H2 I1 J1 K2 L2 M1 N1 O1 P3 Q1 R3 T1".split(" ").map(id => `coast/mascots/${id}.webp`),
+  ...["desert","field","flock","golden","midnight","paper","ruins","signal","spiral","valley"].map(id => `coast/landscapes/${id}.png`),
+  ...[1,2,3,4,5,6].map(id => `coast/collection/${id}.png`)]) {
+  const type = file.endsWith(".webp") ? "image/webp" : file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : file.endsWith(".svg") ? "image/svg+xml" : "image/png";
+  assets.set("/" + file, { file, type });
+}
+assets.set("/halftone-clouds.png", { file: "halftone-clouds.png", type: "image/png" });
 assets.set("/workspace-theme.css", { file: "workspace-theme.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-agent-cards.css", { file: "workspace-agent-cards.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-run-activity.css", { file: "workspace-run-activity.css", type: "text/css; charset=utf-8" });
+assets.set("/fonts/dm.ttf", { file: "fonts/dm.ttf", type: "font/ttf" });
 assets.set("/fonts/InterVariable.woff2", { file: "fonts/InterVariable.woff2", type: "font/woff2" });
 for (const font of ["InstrumentSans", "IBMPlexMono"]) {
   for (const subset of ["latin", "latin-ext"]) {
@@ -114,6 +132,8 @@ assets.set("/workspace-conversation.js", { file: "workspace-conversation.js", ty
 function workspaceRoute(pathname: string, query: URLSearchParams): {
   section: WorkspaceSection; file: string; module?: string;
 } | undefined {
+  if (pathname === "/portfolio") return { section: "Settings", file: "portfolio-lab.html", module: "portfolio-lab.js" };
+  if (pathname === "/rehearsal") return { section: "Settings", file: "workspace-rehearsal.html", module: "workspace-rehearsal.js" };
   if (pathname === "/chief") return { section: "Chief of Staff", file: "workspace-chief.html", module: "workspace-chief.js" };
   if (pathname === "/agents/new" || pathname === "/agents/new/chief-of-staff")
     return { section: "Agents", file: "workspace-setup.html", module: "workspace-setup.js" };
@@ -128,12 +148,13 @@ function workspaceRoute(pathname: string, query: URLSearchParams): {
     return { section: "Jobs", file: "workspace-walkthrough.html", module: "job-walkthrough.js" };
   if (pathname === "/jobs/new" || pathname === "/run")
     return { section: "Jobs", file: "run.html" };
-  if (pathname === "/work" && query.get("view") === "sales")
-    return { section: "Work", file: "workspace-sales.html", module: "workspace-sales.js" };
-  if (pathname === "/work" || pathname === "/sandbox-checkout")
-    return { section: "Work", file: pathname === "/work" ? "work.html" : "sandbox-checkout.html" };
-  if (pathname === "/live")
-    return { section: "Live", file: "workspace-live.html", module: "workspace-live.js" };
+  if (pathname === "/jobs/sales")
+    return { section: "Jobs", file: "workspace-sales.html", module: "workspace-sales.js" };
+  if (pathname === "/jobs/practice" || pathname === "/jobs/order")
+    return { section: "Jobs", file: "supplier-order.html" };
+  if (pathname === "/sandbox-checkout")
+    return { section: "Jobs", file: "sandbox-checkout.html" };
+  if (pathname === "/pay") return { section: "Pay", file: "workspace-pay.html", module: "workspace-pay.js" };
   if (pathname === "/finance")
     return { section: "Finance", file: "workspace-finance.html", module: "workspace-finance.js" };
   const section = pathname === "/" || pathname === "/workspace" ? "Home" : pathname === "/agents" ? "Agents"
@@ -159,6 +180,21 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
     send(response, 405, "Method not allowed");
     return;
   }
+  // Preserve bookmarked orders, drafts, connector settings and practice returns.
+  if (pathname === "/work") {
+    const query = new URLSearchParams(searchParams);
+    const view = query.get("view");
+    const path = view === "sales" ? "/jobs/sales" : view === "sample" ? "/jobs/practice"
+      : view === "new" || view === "implementation" || ["order", "repeat", "replace", "draft"].some(k => query.has(k))
+        ? "/jobs/order" : "/jobs";
+    if (path !== "/jobs/order") query.delete("view");
+    response.setHeader("Location", path + (query.size ? "?" + query : ""));
+    return send(response, 302, "Open Jobs.");
+  }
+  if (pathname === "/live") {
+    response.setHeader("Location", "/agents");
+    return send(response, 302, "Open agent activity.");
+  }
   const oldProposal = searchParams.get("workerProposal");
   if ((pathname === "/" || pathname === "/classic") && oldProposal && proposalPagePattern.test(`/inbox/worker-proposals/${oldProposal}`)) {
     response.setHeader("Location", `/inbox/worker-proposals/${oldProposal}`);
@@ -168,11 +204,14 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
   if (page) {
     try {
       let html = await readFile(resolve(publicDirectory, page.file), "utf8");
+      if (page.file === "workspace-view.html") {
+        html = html.replace(">Workspace</h1>", `>${page.section}</h1>`);
+      }
       if (page.file === "workspace-agents.html") {
         const chief = await readFile(resolve(publicDirectory, "workspace-chief.html"), "utf8");
         html += `<template id="agents-chief-template">${chief}</template>`;
       }
-      const guided = page.file === "workspace-setup.html" || (pathname === "/work" && searchParams.get("view") === "sample");
+      const guided = page.file === "workspace-setup.html" || pathname === "/jobs/practice";
       const nonce = randomBytes(18).toString("base64");
       const document = page.module
         ? workspacePage(page.section, html, page.module, guided)
@@ -197,14 +236,16 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
     const content = await readFile(resolve(publicDirectory, asset.file));
     if (pathname === "/settings/owner-checkout") {
       const nonce = randomBytes(18).toString("base64");
-      const html = content.toString("utf8").replace("<main ", `<main nonce="${nonce}" `);
+      const html = existingWorkspacePage("Settings", content.toString("utf8")).replace("<main ", `<main nonce="${nonce}" id="main-content" tabindex="-1" `);
       return send(response, 200, html, asset.type, nonce);
     }
     if (pathname === "/classic") {
-      const html = content.toString("utf8").replace("</head>", '<script src="/workspace-theme.js"></script><link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace-controls.css"></head>');
+      const html = existingWorkspacePage("Home", content.toString("utf8"));
       return send(response, 200, html, asset.type);
     }
-    send(response, 200, content, asset.type);
+    // Only the explicit public asset map may be reused between navigations.
+    const reusable = /^(?:text\/(?:css|javascript)|font\/|image\/)/.test(asset.type);
+    send(response, 200, content, asset.type, undefined, reusable);
   } catch {
     send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");
   }

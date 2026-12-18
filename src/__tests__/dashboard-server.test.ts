@@ -71,6 +71,10 @@ describe("local agent dashboard server", () => {
     expect(html).toContain('aria-label="Main navigation"');
     expect(html).toContain("/workspace-pages.js");
     expect(html).not.toContain("Cloud office");
+    expect(html).not.toContain('href="/live"');
+    const legacy = await fetch(origin + "/live?business=alpha", { redirect: "manual" });
+    expect(legacy.status).toBe(302);
+    expect(legacy.headers.get("location")).toBe("/agents");
 
     const directory = await fetch(`${origin}/agents`, { redirect: "manual" });
     expect(directory.status).toBe(200);

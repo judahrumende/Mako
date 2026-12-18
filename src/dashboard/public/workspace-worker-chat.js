@@ -1,10 +1,10 @@
-import { agentAvatar, el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
+import { agentPath, agentAvatar, el, link, button, jobPath, localTime, saveAgentJobDraft } from "./workspace-ui.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
 import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { renderConversationAnswer } from "./job-export.js";
-import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
+import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 
 const meta = value => el("p", "agents-meta", value);
 
@@ -30,7 +30,8 @@ export function mountWorkerChat(stage, agent, changed) {
   loadEarlier.hidden = true;
   scroll.append(loadEarlier, history);
   const editor = el("textarea");
-  editor.rows = 2; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
+  const fitEditor = fitConversationEditor(editor);
+  editor.rows = 1; editor.maxLength = 4000; editor.placeholder = `Message ${agent.name}…`;
   editor.setAttribute("aria-label", `Message ${agent.name}`);
   const mode = el("select", "agents-work-mode");
   mode.setAttribute("aria-label", "Conversation work mode");
@@ -41,7 +42,7 @@ export function mountWorkerChat(stage, agent, changed) {
   let textModel = "Text reply · Model unavailable", workModel = "Authorized work · Model unavailable";
   if (subscriptionFirst) {
     mode.value = "text";
-    mode.title = "Authorized work requires the capped OpenAI API backup.";
+    mode.title = "Authorized work requires the capped OpenAI API.";
   }
   const review = button("Review as job", () => {
     saveAgentJobDraft(agent.id, editor.value);
@@ -62,22 +63,41 @@ export function mountWorkerChat(stage, agent, changed) {
     syncScrollEdge();
   }, "ac-button");
   jump.hidden = true;
-  const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, recoverLink, form, feedback);
+  const path = agentPath(agent.id);
+  const connect = link("Connect AI to send messages", path + (path.includes("?") ? "&" : "?") + "tab=settings#providers", "ws-link chat-connect-link");
+  connect.hidden = true;
+  const footer = el("div", "agents-run-footer worker-chat-footer", el("div", "worker-chat-jump-row", jump), failure, retry, recoverLink, form, connect, feedback);
   stage.append(scroll, footer);
   const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  let followsLatest = true;
+  let height = scroll.clientHeight;
   function syncScrollEdge() {
-    const hide = !turns.size || nearEnd();
+    height = scroll.clientHeight;
+    followsLatest = nearEnd();
+    const hide = !turns.size || followsLatest;
     if (hide && document.activeElement === jump) scroll.focus({ preventScroll: true });
     jump.hidden = hide;
   }
-  scroll.addEventListener("scroll", syncScrollEdge, { passive: true });
-  new ResizeObserver(syncScrollEdge).observe(scroll);
+  scroll.addEventListener("scroll", () => {
+    if (height === scroll.clientHeight) syncScrollEdge();
+  }, { passive: true });
+  scroll.addEventListener("toggle", syncScrollEdge, true);
+  scroll.addEventListener("transitionend", event => {
+    if (event.pseudoElement === "::details-content") syncScrollEdge();
+  });
+  new ResizeObserver(() => {
+    if (followsLatest && turns.size) scroll.scrollTop = scroll.scrollHeight;
+    syncScrollEdge();
+  }).observe(scroll);
   const restorePosition = trackProfileReturn(agent.id, controller, scroll, turns, syncScrollEdge);
 
   const selectionUrl = selection => conversationUrl(location.href, selection);
 
   function restoreDraft() {
-    if (editor.value !== thread.draft) editor.value = thread.draft;
+    if (editor.value !== thread.draft) {
+      editor.value = thread.draft;
+      fitEditor();
+    }
   }
 
   function syncComposer() {
@@ -100,66 +120,74 @@ export function mountWorkerChat(stage, agent, changed) {
     retry.disabled = !eligibility.retryAllowed;
     recoverLink.hidden = !recoveryNotice.linkSelection;
     if (recoveryNotice.linkSelection) recoverLink.href = selectionUrl(recoveryNotice.linkSelection);
+    connect.hidden = !list || stale || list.canSend !== false || Boolean(conversation?.archived || recoveryNotice.message);
     feedback.textContent = recoveryNotice.message || (!list ? "Conversation status unavailable." : stale ? "Current conversation status unavailable."
-      : !list.canSend ? "Connect an inference provider before sending." : conversation?.archived ? "This chat is archived."
+      : conversation?.archived ? "This chat is archived." : !list.canSend ? ""
       : list.paused ? "Agent paused or needs review. Messages will wait for dispatch."
       : awaiting ? "Checking the saved message…" : active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Wait for the current response."
-      : blockedWork ? subscriptionFirst ? "Connect the capped OpenAI API backup in Settings or choose Text reply."
+      : blockedWork ? subscriptionFirst ? "Connect the capped OpenAI API in Settings or choose Text reply."
         : "Approve a request spending ceiling and connect the provider, or choose Text reply."
-      : mode.value === "files" ? subscriptionFirst ? "Authorized work uses the capped OpenAI API backup · Approved limits apply." : "Workspace files, research and authorized Gmail · Approved limits apply."
-      : subscriptionFirst && !canAuthorize ? "Text reply · Connect the capped API backup in Settings for authorized work."
-      : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here. Review as job for the manual launcher.");
+      : mode.value === "files" ? subscriptionFirst ? "Authorized work uses the capped OpenAI API · Approved limits apply." : "Workspace files, research and authorized Gmail · Approved limits apply."
+      : subscriptionFirst && !canAuthorize ? "Text reply · Connect the OpenAI API in Settings for authorized work."
+      : automatic ? "Auto-select chat" : "");
     const message = thread.composerError;
     if (failure.textContent !== message) failure.textContent = message;
     failure.hidden = !message;
     loadEarlier.disabled = thread.loading;
   }
 
-  function renderHistory() {
+  function renderHistory(arrivingId) {
     const { conversation, cursor } = thread;
     const { id: chatId, automatic } = thread.selection;
     const stale = listUnavailable || Boolean(thread.historyError);
     const messages = conversation?.messages ?? [];
     const follow = nearEnd() && !thread.loadingEarlier;
-    const top = scroll.getBoundingClientRect().top;
-    const anchor = !follow && [...history.children].find(node => node.getBoundingClientRect().bottom > top);
-    const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+    const restore = follow ? null : readingPosition(scroll);
     heading.textContent = conversation?.title || (chatId ? "Opening conversation…" : `Chat with ${agent.name}`);
+    heading.hidden = messages.length > 0 || (!conversation?.title && !chatId);
+    identity.hidden = messages.length > 0;
     const relatedId = conversation?.workSession?.relatedConversationId;
     relatedChat.hidden = !relatedId;
     if (relatedId) relatedChat.href = `/agents?bot=${encodeURIComponent(agent.id)}&chat=${encodeURIComponent(relatedId)}`;
     notice.textContent = stale ? (conversation ? "Last confirmed messages. Refresh unavailable." : "Conversation unavailable. Retrying…")
-      : !messages.length && !chatId ? `Send a message to ${agent.name}. ${automatic ? "Related work stays together." : "Replies stay in this conversation."}` : "";
+      : "";
     loadEarlier.hidden = !cursor;
     for (const message of messages) {
       let turn = turns.get(message.id);
       if (!turn) {
-        const activity = createRunActivity(`${agent.id}/${message.jobId}`);
+        const activity = createRunActivity(`${agent.id}/${message.jobId}`, { conversation: true });
         const answer = el("div", "agents-job-answer ac-prose");
         const error = el("p", "worker-chat-error");
         const recovery = link("", "#", "ws-link"); recovery.hidden = true;
         const provisional = meta("");
         const sourceNotice = el("div", "agents-meta");
         sourceNotice.hidden = true;
-        const author = link(agent.name, identity.href, "worker-chat-author");
+        const author = link(agentAvatar(agent), identity.href, "worker-chat-author");
+        author.append(el("span", "", agent.name));
         author.dataset.profileKey = message.id;
         author.title = "View profile";
         const owner = chatMessage(message.text, true);
+        owner.dataset.cloud = "owner";
         owner.classList.add("worker-chat-owner");
+        const received = el("div", "worker-chat-received", provisional, answer);
+        const header = createReplyHeader(author, activity, received, answer);
         const node = el("article", "worker-chat-turn",
           meta(`${message.sender ?? "Sender unavailable"} · ${localTime(message.createdAt)}`), owner,
           message.delegation ? link("View originating Chief conversation", `/chief?chat=${encodeURIComponent(message.delegation.originConversationId)}`, "ws-link") : null,
           message.delegation?.originJobId ? link("View originating assignment job", jobPath("chief-of-staff", message.delegation.originJobId), "ws-link") : null,
-          author, activity.element, provisional, answer, sourceNotice, error, recovery);
+          activity.element, header.element, received, sourceNotice, error, recovery);
         node.setAttribute("aria-label", "Message and response");
         history.append(node);
-        turn = { node, activity, answer, error, recovery, provisional, sourceNotice, output: null };
+        turn = { node, owner, activity, header, received, answer, error, recovery, provisional, sourceNotice, output: null };
         turns.set(message.id, turn);
       }
       const presentation = executionPresentation(message, { stale, paused: list?.paused });
       turn.activity.update({ ...presentation,
         outputLink: message.jobExists ? { label: "View job record", href: jobPath(agent.id, message.jobId) } : undefined });
+      turn.received.hidden = !presentation.result.text;
+      turn.header.update(presentation);
       renderConversationAnswer(turn, presentation.result.text, message.sources);
+      presentTurn(turn, message.id === arrivingId, follow);
       const notices = presentation.notices;
       const noticeSignature = JSON.stringify(notices);
       if (turn.sourceNotice.dataset.signature !== noticeSignature) {
@@ -181,7 +209,7 @@ export function mountWorkerChat(stage, agent, changed) {
       if (history.children[index] !== node) history.insertBefore(node, history.children[index] ?? null);
     }
     if (follow) scroll.scrollTop = scroll.scrollHeight;
-    else if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - top - offset;
+    else restore?.();
     syncScrollEdge();
   }
 
@@ -195,18 +223,18 @@ export function mountWorkerChat(stage, agent, changed) {
     await restorePosition?.();
   }
 
-  function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
+  function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged, arrivingId }) {
     if (event === "selection") {
       turns.clear(); history.replaceChildren();
       window.history.replaceState(null, "", selectionUrl(thread.selection));
       identity.href = profileUrl(agent.id, true);
     }
     if (draftChanged) restoreDraft();
-    if (historyChanged) renderHistory();
+    if (historyChanged) renderHistory(arrivingId);
     syncComposer();
     if (["selection", "accepted", "settled"].includes(event)) changed();
   }
-  editor.addEventListener("input", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
+  editor.addEventListener("input", () => { fitEditor(); controller.saveDraft(editor.value, mode.value); syncComposer(); });
   mode.addEventListener("change", () => { controller.saveDraft(editor.value, mode.value); syncComposer(); });
   form.addEventListener("submit", event => {
     event.preventDefault();

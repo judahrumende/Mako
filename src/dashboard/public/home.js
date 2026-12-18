@@ -119,7 +119,7 @@ async function checkOfficeSave() {
       $("#office-task-items").querySelector("button, input")?.focus();
     } else paintOfficeSave("The save is still unconfirmed. Check again or open this agent.");
   } catch {
-    if (taskAgent?.id === id) paintOfficeSave("Couldn’t check the save. Try again when Archipelago is back.");
+    if (taskAgent?.id === id) paintOfficeSave("Couldn’t check the save. Try again when Mako is back.");
   } finally {
     button.disabled = false;
   }

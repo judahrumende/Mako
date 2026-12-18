@@ -9,6 +9,34 @@ import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/rehearsal") {
+    if (request.method !== "POST" || !sameLocalOrigin(request)) return sendJson(response, 403, { error: "Local practice only." });
+    try {
+      const { rehearse } = await import("../commerce/rehearsal.js");
+      return sendJson(response, 200, rehearse(await readJsonBody(request, 512)));
+    } catch {
+      return sendJson(response, 400, { error: "Unable to replay this practice order. Restart the rehearsal." });
+    }
+  }
+  if (pathname === "/api/pay-wallet") {
+    if (!localReadOrMutation(request) || !["GET","POST"].includes(request.method ?? "")) return sendJson(response, 403, {error:"Local access only."});
+    try {
+      const { walletOverview, updateWallet } = await import("./pay-wallet.js");
+      if (request.method === "GET") return sendJson(response, 200, walletOverview());
+      const body = await readJsonBody(request, 2048);
+      if (!body || typeof body !== "object" || Array.isArray(body)) return sendJson(response, 400, {error:"Invalid transfer."});
+      const fields = body as Record<string, unknown>;
+      if (["setup-card", "fund-card", "check-card"].includes(String(fields.kind))) {
+        const { checkout } = await import("./pay-hosted.js");
+        return sendJson(response, 200, await checkout(fields, "http://" + request.headers.host));
+      }
+      return sendJson(response, 200, updateWallet(fields));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const known = /^(Enter |Check |Add funds |Balance changed|That deposit|Confirm |Review |This reference)/.test(message);
+      return sendJson(response, known ? 400 : 503, { error: known ? message : "Wallet unavailable. Check your receipts before retrying." });
+    }
+  }
   if (pathname === "/api/live/feed" && request.method === "GET") {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
     try { return sendJson(response, 200, liveFeed(searchParams.get("agent"))); }

@@ -1,4 +1,5 @@
-import { comparisonBar, el } from "./workspace-ui.js";
+import { metricText } from "./workspace-dom.js";
+import { comparisonBar, el, get } from "./workspace-ui.js";
 import { action, disclosure, grow, label, meta, row } from "./workspace-library.js";
 
 const list = document.querySelector("#revenue-milestones");
@@ -46,7 +47,7 @@ function showGoal(goal, complete) {
     detail.replaceChildren(heading);
     return;
   }
-  const metric = (name, value) => el("div", "", meta(name), el("strong", "", value));
+  const metric = (name, value) => el("div", "", meta(name), el("strong", "", metricText(value)));
   const values = el("div", "goal-values",
     metric("Confirmed receipts", amount(collectedAud)),
     metric("Remaining to target", confirmed ? amount(Math.max(0, targetAud - collectedAud)) : "Unavailable"),
@@ -112,9 +113,7 @@ function renderTimeline({ milestones, historyComplete }) {
 export async function loadRevenueGoals() {
   const version = ++request;
   try {
-    const response = await fetch("/api/revenue-goals", { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw new Error("Could not load revenue goals.");
-    const data = await response.json();
+    const data = await get("/api/revenue-goals");
     if (version !== request) return;
     if (!data.milestones.length) throw new Error("Missing goals");
     renderTimeline(data);

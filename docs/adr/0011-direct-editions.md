@@ -1,0 +1,7 @@
+# Release bounded editions through the existing commercial scheduler
+
+Extend ADRs 0009 and 0010. The seller can grant direct publication for one exact collection after reviewing the selected prices, edition summaries and verified files. Bind the grant to the commercial revision, service selection version, seller and catalogue hashes. The private grant is outside fleet backups. Keep fixed public content separate from personalised files and branded trials.
+
+Release one trial per selected product. Further releases use service-level evidence excluding named copies. Qualified demand permits a second trial after 48 hours. Verified positive contribution permits another release after 24 hours. Existing negative ranking blocks public promotion. This is a distribution decision, with no increase in commercial authority, borrowing or advertising expense. Direct costs do not establish total profit after overhead.
+
+One durable key per approval, service and index prevents replay. Discovery, RSS, sitemap, quotation, buyer acceptance and paid fulfilment refer to the same edition. Store exact quote inputs and verify the rendered output before release. Model proposals stay private with one pending draft per template. Approval appends a new index without modifying earlier orders. The seller controls all external campaigns independently. A matching Etsy stock allocation and fee approval never authorise a different product. KDP submission remains with the account holder.

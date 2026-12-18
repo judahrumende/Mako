@@ -155,8 +155,66 @@ function createSubagentCard(runKey, id) {
   return { card, update };
 }
 
-export function createRunActivity(runKey, { defaultOpen = false } = {}) {
-  const dense = document.body.classList.contains("ws-agents-workspace");
+// TaskRowsPlan and TaskRows share the transcript's disclosure. Reconcile by
+// observation identity so polling doesn't close a row or move keyboard focus.
+function updateTaskRows(list, events, state, ownerResolved) {
+  const current = ["running", "streaming"].includes(state)
+    ? events.findLastIndex(event => event.observation && !event.stale) : -1;
+  const previous = new Map([...list.children].map(row => [row.dataset.key, row]));
+  const counts = new Map();
+  events.forEach((event, index) => {
+    const identity = JSON.stringify([event.at, event.evidenceCategory, event.label, event.subagentId]);
+    const count = counts.get(identity) ?? 0;
+    counts.set(identity, count + 1);
+    const key = identity + count;
+    const finish = event.boundary === "finish";
+    const tone = event.stale ? "stale"
+      : event.status === "Failed" || event.detail === "Request rejected" || (finish && state === "failed") ? "failed"
+      : event.kind === "warning" || (finish && state === "needs_review") ? "waiting"
+      : index === current ? "running"
+      : event.kind === "result" || event.status === "Completed" || (finish && state === "succeeded" && !ownerResolved) ? "done"
+      : "recorded";
+    const status = [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ") ||
+      ({ done: "Completed", failed: "Failed", running: "Running", waiting: finish ? "Review" : "Warning" }[tone] ?? "");
+    let row = previous.get(key);
+    if (!row) {
+      const time = el("time");
+      const date = event.at == null ? null : new Date(event.at);
+      if (date && Number.isFinite(date.getTime())) {
+        time.dateTime = date.toISOString();
+        time.textContent = clock.format(date);
+      } else time.textContent = "Time unknown";
+      const mark = el("span", "task-mark");
+      mark.setAttribute("aria-hidden", "true");
+      const summary = el("summary", "task-line", mark, el("span", "task-title", event.label),
+        el("span", "task-pill"), icon("next", "task-arrow"));
+      const detail = el("div", "task-detail", el("span"), time);
+      row = el("li", "task-row", el("details", "", summary, detail));
+      row.dataset.key = key;
+      row.style.animationDelay = Math.min(index, 4) * 80 + "ms";
+    }
+    previous.delete(key);
+    if (row.dataset.tone !== tone) {
+      row.dataset.tone = tone;
+      const mark = row.querySelector(".task-mark");
+      if (tone === "done" || tone === "failed") mark.replaceChildren(icon(tone === "done" ? "check" : "alert"));
+      else mark.textContent = tone === "waiting" ? "!" : String(index + 1);
+    } else if (tone === "recorded" || tone === "running" || tone === "stale") {
+      row.querySelector(".task-mark").textContent = String(index + 1);
+    }
+    if (index === current) row.setAttribute("aria-current", "step");
+    else row.removeAttribute("aria-current");
+    const pill = row.querySelector(".task-pill");
+    pill.textContent = status;
+    pill.hidden = !status;
+    row.querySelector(".task-detail span").textContent = event.detail ?? "";
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+  });
+  for (const row of previous.values()) row.remove();
+}
+
+export function createRunActivity(runKey, { defaultOpen = false, conversation = false } = {}) {
+  const dense = !conversation && document.body.classList.contains("ws-agents-workspace");
   const root = el("div", "ws-run-activity");
   const leading = icon("activity", "ws-run-icon");
   const runningMark = el("span", "ac-status", el("span", "ac-mark ac-spinner"));
@@ -182,11 +240,25 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
   const output = link("", "#", dense ? "ac-chip" : "button button-quiet");
   body.append(summarySection, activitySection, attemptsSection, output);
   const disclosure = el("details", "ws-run-disclosure", toggle, body);
+  if (conversation) root.classList.add("chat-tasks");
+  let manual = false;
   if (runKey) {
     const key = `archipelago.run-activity:${runKey}`;
-    try { disclosure.open = (sessionStorage.getItem(key) ?? (defaultOpen ? "open" : "closed")) === "open"; }
+    try {
+      const saved = sessionStorage.getItem(key);
+      manual = saved !== null;
+      disclosure.open = manual ? saved === "open" : defaultOpen;
+    }
     catch { disclosure.open = defaultOpen; }
+    toggle.addEventListener("click", () => { manual = true; });
+    if (conversation) timeline.addEventListener("click", event => {
+      if (event.target.closest(".task-line")) {
+        manual = true;
+        try { sessionStorage.setItem(key, "open"); } catch {}
+      }
+    });
     disclosure.addEventListener("toggle", () => {
+      if (conversation && !manual) return;
       try { sessionStorage.setItem(key, disclosure.open ? "open" : "closed"); } catch {}
     });
   }
@@ -194,8 +266,6 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
   const childCards = new Map();
   root.append(flatEvents, plain, disclosure, children);
   let rendered;
-  let waitTimer;
-  let waiting = false;
 
   function update({ state, label, events = [], waiting: nextWaiting = false, publicSummary, outputLink,
     startedAt, finishedAt, lastObservedAt, attempts = [], staleEvidence = [], subagents = [], subagentsStale = false, ownerResolved = false }) {
@@ -228,7 +298,7 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
     if (title.parentElement !== container) container.prepend(leading, runningMark, title, meta, dots);
     const running = ["running", "streaming"].includes(state) && !nextWaiting && label !== "Current activity unavailable";
     runningMark.hidden = !running;
-    leading.hidden = running;
+    leading.toggleAttribute("hidden", running);
     leading.firstElementChild.setAttribute("href", `/workspace-icons.svg#${states[state] ?? "activity"}`);
     title.textContent = dense && duration && !ownerResolved ? `${state === "succeeded" ? "Worked for" : state === "unconfirmed" ? "Last observed work" : label + " ·"} ${duration}` : label;
     title.title = label;
@@ -238,12 +308,7 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
       plain.tabIndex = -1;
       plain.focus({ preventScroll: true });
     }
-    if (waiting !== nextWaiting) {
-      waiting = nextWaiting;
-      clearTimeout(waitTimer);
-      dots.hidden = true;
-      if (waiting) waitTimer = setTimeout(() => { dots.hidden = false; }, 180);
-    }
+    dots.hidden = !nextWaiting;
     summarySection.hidden = !publicSummary;
     summarySection.lastElementChild.textContent = publicSummary ?? "";
     activitySection.hidden = !events.length;
@@ -253,14 +318,24 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
       output.textContent = outputLink.label;
       output.href = outputLink.href;
     }
-    const signature = JSON.stringify([events, attempts, staleEvidence]);
+    if (conversation) {
+      activitySection.classList.toggle("cloud-plan", events.length > 1);
+      if (!manual && !body.contains(document.activeElement)) {
+        disclosure.open = events.length > 0 && (running || state === "needs_review" || state === "failed");
+      }
+      if (duration && events.length) meta.textContent += " · " + duration;
+    }
+    const signature = JSON.stringify([events, attempts, staleEvidence, state, ownerResolved]);
     if (signature === rendered) return;
     rendered = signature;
-    timeline.replaceChildren(...events.map(event => {
+    if (conversation) updateTaskRows(timeline, events, state, ownerResolved);
+    else timeline.replaceChildren(...events.map(event => {
       const timestamp = event.at == null ? null : new Date(event.at);
       const time = el("time", "", timestamp && Number.isFinite(timestamp.getTime()) ? clock.format(timestamp) : "Time unknown");
       if (timestamp && Number.isFinite(timestamp.getTime())) time.dateTime = timestamp.toISOString();
-      return el("li", "", time, icon(eventIcons[event.kind] ?? "activity", "ws-run-event-icon"),
+      const completed = !event.stale && (event.kind === "result" || event.status === "Completed" ||
+        event.boundary === "finish" && state === "succeeded" && !ownerResolved);
+      return el("li", completed ? "ws-run-completed" : "", time, icon(completed ? "check" : eventIcons[event.kind] ?? "activity", "ws-run-event-icon"),
         el("div", "ws-run-event-text", el("span", "", event.label), event.detail ? el("p", "", event.detail) : null),
         event.status || event.stale ? el("span", "ws-run-event-state", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null);
     }));
@@ -271,6 +346,8 @@ export function createRunActivity(runKey, { defaultOpen = false } = {}) {
         event.detail ? el("small", "", event.detail) : null,
         event.status || event.stale ? el("small", "", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null,
         outputLink && event.boundary === "finish" ? link("Job record", outputLink.href, "ac-chip") : null)));
+    }
+    if (dense || conversation) {
       attemptsSection.hidden = !attempts.length;
       attemptsSection.replaceChildren(...attempts.map(attempt => el("div", "ws-run-flat-event",
         runnerMark(attempt.runner ?? attempt.provider), el("span", "", providerLabel(attempt.runner ?? attempt.provider)),

@@ -44,6 +44,26 @@ it("launches a single real Chief after inline capped API setup and recovers a lo
     await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
     await page.goto(`${origin}/agents/new/chief-of-staff`);
     await page.getByRole("heading", { name: "Connect your AI" }).waitFor();
+    for (const theme of ["light", "dark"]) {
+      const contrast = await page.evaluate(theme => {
+        document.documentElement.dataset.theme = theme;
+        function luminance(rgb: string) {
+          const [r, g, b] = rgb.match(/[0-9.]+/g)!.map(value => {
+            const channel = Number(value) / 255;
+            return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+        const panel = document.querySelector(".owner-setup-content")!;
+        const background = luminance(getComputedStyle(panel).backgroundColor);
+        return Array.from(panel.querySelectorAll('[data-owner-page="connect"] :is(h2,h3,summary,a)'), element => {
+          const ink = luminance(getComputedStyle(element).color);
+          return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
+        });
+      }, theme);
+      expect(contrast.length).toBeGreaterThanOrEqual(5);
+      expect(Math.min(...contrast)).toBeGreaterThanOrEqual(4.5);
+    }
     expect(await page.locator(".owner-setup-stages li").allTextContents()).toEqual(["Connect", "Invest", "Enable", "Launch"]);
     expect(await page.getByText("Connected as owner@example.test", { exact: false }).isVisible()).toBe(true);
     await page.getByRole("button", { name: "Continue to invest" }).click();
@@ -126,9 +146,9 @@ it("launches a single real Chief after inline capped API setup and recovers a lo
       expect(response.status()).toBe(201);
       await route.abort();
     });
-    await page.getByRole("button", { name: "Launch Archipelago" }).click();
+    await page.getByRole("button", { name: "Launch Mako" }).click();
     await page.getByRole("button", { name: "Check creation" }).waitFor();
-    expect(await page.getByRole("button", { name: "Launch Archipelago" }).isDisabled()).toBe(true);
+    expect(await page.getByRole("button", { name: "Launch Mako" }).isDisabled()).toBe(true);
     await page.getByRole("button", { name: "Check creation" }).click();
     await page.waitForURL(`${origin}/chief?launch=1`);
     expect(launchRequests).toBe(1);

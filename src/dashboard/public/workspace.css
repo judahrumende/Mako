@@ -946,17 +946,47 @@ body.workspace-ui.ws-guided { margin: 0; }
 }
 .workspace-ui .button:not(.button-primary,.button-quiet):hover:not(:disabled,[aria-disabled="true"]) { background: var(--hover); }
 .workspace-ui .button:not(:disabled,[aria-disabled="true"]):active { transition-duration: var(--motion-press); }
-.ws-icon-control:active:not(:disabled) svg { transform: scale(.94); transition: transform var(--motion-press) var(--ease-standard); }
+.ws-icon-control:active:not(:disabled,:focus-visible) svg { transform: scale(.96); transition: transform var(--motion-press) var(--ease-standard); }
 .ws-icon-control svg { transition: transform var(--motion-fast) var(--ease-out); }
 .ws-icon-control[aria-expanded="true"], .ws-icon-control[aria-pressed="true"] { background: var(--selected); color: var(--icon-active); }
-.ws-sidebar-drawer[open] { animation: ws-drawer-enter var(--motion-panel) var(--ease-out) both; }
-.ws-sidebar-drawer[open]::backdrop { animation: ws-scrim-enter var(--motion-ui) var(--ease-out) both; }
-.ws-search[open] { animation: ws-popover-enter var(--motion-ui) var(--ease-out) both; }
-@keyframes ws-drawer-enter { from { opacity: 0; transform: translateX(calc(-1 * var(--travel-panel))); } to { opacity: 1; transform: none; } }
-@keyframes ws-scrim-enter { from { opacity: 0; } to { opacity: 1; } }
-@keyframes ws-popover-enter { from { opacity: 0; transform: translateY(var(--travel-popover)); } to { opacity: 1; transform: none; } }
+dialog[data-edge] {
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior: contain;
+  --panel-direction: 1;
+}
+dialog[data-edge="left"] { --panel-direction: -1; }
+dialog[data-edge]::backdrop { opacity: var(--swipe-scrim, 1); }
+dialog[data-edge]:not([open]), dialog[data-edge]:not([open])::backdrop { pointer-events: none; interactivity: inert; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-panel-motion] dialog[data-edge]:not([data-swiping]) {
+    transition: opacity var(--motion-ui) var(--ease-out), transform var(--motion-panel) var(--ease-drawer),
+      display var(--motion-ui) allow-discrete, overlay var(--motion-ui) allow-discrete;
+  }
+  [data-panel-motion] dialog[data-edge]:not([data-swiping])::backdrop {
+    transition: opacity var(--motion-ui) var(--ease-out), display var(--motion-ui) allow-discrete, overlay var(--motion-ui) allow-discrete;
+  }
+  [data-panel-motion] dialog[data-edge]:not([open]) {
+    opacity: 0;
+    transform: translateX(calc(var(--panel-direction) * 12px));
+    transition-duration: var(--motion-ui);
+  }
+  [data-panel-motion] dialog[data-edge][data-swiped]:not([open]) {
+    transform: translateX(calc(var(--panel-direction) * (100% + 16px)));
+  }
+  [data-panel-motion] dialog[data-edge]:not([open])::backdrop { opacity: 0; }
+  [data-panel-motion] #ws-sidebar-slot > .ws-sidebar { transition: opacity var(--motion-result) var(--ease-out); }
+  .ws-rail-tooltip:not([data-instant]) { transition: opacity var(--motion-fast) var(--ease-out); }
+  @starting-style {
+    [data-panel-motion] dialog[data-edge][open] {
+      opacity: 0;
+      transform: translateX(calc(var(--panel-direction) * var(--travel-panel)));
+    }
+    [data-panel-motion] dialog[data-edge][open]::backdrop,
+    [data-panel-motion] #ws-sidebar-slot > .ws-sidebar,
+    .ws-rail-tooltip:not([data-instant]) { opacity: 0; }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ws-sidebar-drawer[open], .ws-sidebar-drawer[open]::backdrop, .ws-search[open] { animation: none; }
   .ws-icon-control:active:not(:disabled) svg { transform: none; }
 }
 
@@ -989,4 +1019,22 @@ body.workspace-ui { letter-spacing: var(--ac-heading-track); line-height: var(--
 .workspace-ui .ws-status[data-tone=warn] { color: var(--ac-attention); }
 @media (pointer: coarse), (max-width: 767px) {
   .workspace-ui .button, .workspace-ui :is(input:not([type=checkbox],[type=radio]),select) { min-height: var(--ac-touch); }
+}
+
+/* Keep the outgoing frame over the live destination only during bootstrap.
+   No crossfade. Release immediately on readiness, with a slow-network cap. */
+@view-transition { navigation: auto; }
+::view-transition-group(root),
+::view-transition-new(root),
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html:has(#workspace-view[aria-busy="true"], #finance-overview [aria-busy="true"], [data-screen-starting])::view-transition-old(root) {
+  z-index: 1;
+  animation: retain-screen 240ms steps(1, end);
+}
+@keyframes retain-screen {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }

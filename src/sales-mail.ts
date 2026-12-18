@@ -7,7 +7,7 @@ const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
 const tokenUrl = "https://oauth2.googleapis.com/token";
 export type MailSignInDestination = "sales" | "setup";
 const destinations = {
-  sales: "/work?view=sales#gmail-connection",
+  sales: "/jobs/sales#gmail-connection",
   setup: "/agents/new/chief-of-staff",
 };
 const maxText = 24_000;

@@ -1,11 +1,59 @@
+#setup-layout:has(#owner-setup-form) {
+  grid-template-rows: auto 1fr;
+}
+
+#setup-stages.owner-setup-stages li {
+  font-weight: 500;
+}
+
+#owner-setup-form {
+  align-self: stretch;
+}
+
 .workspace-ui #owner-setup-form .owner-setup-content {
   width: min(100%, 43rem);
   max-width: none;
   padding-top: clamp(1.25rem, 5vh, 3rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto;
+  justify-items: start;
+  align-content: start;
+  position: relative;
+  overflow: clip;
 }
 
 #owner-setup-form .setup-page {
+  justify-self: stretch;
   gap: 1rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #owner-setup-form[data-direction="forward"] { --step-offset: 12px; }
+  #owner-setup-form[data-direction="back"] { --step-offset: -12px; }
+
+  #owner-setup-form:is([data-direction="forward"], [data-direction="back"]) .setup-page:not([hidden]) {
+    transition: transform var(--motion-panel) var(--ease-out), opacity var(--motion-ui) var(--ease-out);
+
+    @starting-style {
+      transform: translateX(var(--step-offset));
+      opacity: 0;
+    }
+  }
+
+  #owner-setup-form .setup-page[data-leaving] {
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2;
+    inset: 0 0 auto;
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--step-offset)));
+    transition: transform var(--motion-ui) var(--ease-out), opacity var(--motion-fast) var(--ease-out),
+      display var(--motion-ui) allow-discrete;
+  }
+}
+
+#owner-setup-form[data-direction="instant"] progress::-webkit-progress-value {
+  transition: none;
 }
 
 #owner-setup-form .setup-page > p {

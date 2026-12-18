@@ -245,7 +245,7 @@ export function delegationRecovery(workerId: string, reason: string, conversatio
   if (conversationId && /revision limit|no longer the latest/i.test(reason)) {
     return { label: "Review Worker conversation", href: `/agents?bot=${encodeURIComponent(workerId)}&chat=${encodeURIComponent(conversationId)}` };
   }
-  if (/report order|payment settlement|funded assignment/i.test(reason)) return { label: "Review work", href: "/work" };
+  if (/report order|payment settlement|funded assignment/i.test(reason)) return { label: "Review orders", href: "/jobs?orders=1" };
   if (/fleet is paused/i.test(reason)) return { label: "Open fleet settings", href: "/settings" };
   if (/chief of staff or fleet/i.test(reason)) return { label: "Review Chief jobs", href: "/agents/chief-of-staff?tab=jobs#reviews" };
   if (/connect the capped openai api backup/i.test(reason)) return { label: "Open connection settings", href: "/settings#connections" };
@@ -282,7 +282,7 @@ function enqueueDelegationResult(db: Database.Database, delegation: DelegationRe
   // The result notification and its bounded follow-up job are committed in the Chief's database together.
   persistConversationTurn(db, chief, {
     id, conversationId, text: message, prompt, createdAt: Date.now(), delegationId: delegation.id,
-    sender: ownerResolved || output === null ? "Archipelago" : workerName,
+    sender: ownerResolved || output === null ? "Mako" : workerName,
   }, { kind: "linked", workMode: "files" });
 }
 

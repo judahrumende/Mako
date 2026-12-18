@@ -1,3 +1,5 @@
+import { metricText } from "./workspace-dom.js";
+import { watchVisible, get } from "./workspace-ui.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { action as button, disclosure, field as inputField, label, row as inline, status as badge } from "./workspace-library.js";
 
@@ -37,7 +39,8 @@ function control(label, action, primary = false) {
 }
 
 async function request(payload) {
-  const response = await fetch(endpoint, payload && {
+  if (!payload) return get(endpoint);
+  const response = await fetch(endpoint, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   });
   const result = await response.json();
@@ -97,7 +100,7 @@ function purchaseRow(row, budget) {
   const labels = { pending: "Needs approval", approved: "Reserved", paid: "Paid", declined: "Closed" };
   const ratio = row.expectedRevenueCents / row.amountCents;
   const tones = { pending: "attention", approved: "waiting", paid: "success", declined: "neutral" };
-  article.append(element("h4", row.merchant), inline(label(money(row.actualCents ?? row.amountCents)), badge(labels[row.status], tones[row.status])),
+  article.append(element("h4", row.merchant), inline(label(metricText(money(row.actualCents ?? row.amountCents))), badge(labels[row.status], tones[row.status])),
     element("p", row.reason), element("p", `Agent estimate: ${money(row.expectedRevenueCents)} in new receipts (${ratio.toFixed(2)}× cost).`));
   if (row.status === "paid" && row.actualCents !== row.amountCents) {
     article.append(element("p", `Approved estimate: ${money(row.amountCents)}. The budget uses the actual payment.`));
@@ -192,7 +195,7 @@ function invoiceRow(invoice) {
     const form = element("form");
     const checkbox = formField("Remove this deposit from recorded revenue", "confirmed", { type: "checkbox" });
     checkbox.className = "payment-check";
-    form.append(element("p", "Use this after a full refund in Westpac or a mistaken confirmation. This action does not move money or undo work."),
+    form.append(element("p", "Only for full Westpac refunds or mistaken confirmations. Reversing a record won’t move money or undo work."),
       formField("Reason for reversal", "reason", { maxLength: 500 }), checkbox, control("Reverse recorded deposit", null));
     onForm(form, "reverse", "Deposit reversed. Available budget updated.", values =>
       ({ ...values, id: invoice.id, confirmed: values.confirmed === "on" }));
@@ -201,22 +204,36 @@ function invoiceRow(invoice) {
   return details;
 }
 
-async function load() {
+let paymentRevision = 0;
+let recordsKey;
+async function load(background = false) {
+  const revision = ++paymentRevision;
   const { bank, budget, orders, purchases } = await request();
-  const bankForm = $("#payment-bank-form").elements;
-  bankForm.name.value = bank?.name ?? "";
-  bankForm.bsb.value = bank?.bsb ?? "";
-  bankForm.accountNumber.value = bank?.accountNumber ?? "";
-  const budgetForm = $("#payment-budget-form").elements;
-  budgetForm.seed.value = (budget.seedCents / 100).toFixed(2);
-  budgetForm.reserve.value = (budget.reserveCents / 100).toFixed(2);
-  budgetForm.reinvestPercent.value = budget.reinvestPercent;
-  budgetForm.minimumReturnPercent.value = budget.minimumReturnPercent;
-  $("#purchase-budget").textContent = budget.revenueCents === null
-    ? "Available funds could not be checked because payment records are incomplete."
-    : `${money(budget.availableCents)} available fleet-wide. ` +
-      (budget.reserveShortfallCents ? `Cash is ${money(budget.reserveShortfallCents)} below the reserve.`
-        : `${money(budget.reserveCents)} protected.`);
+  if (revision !== paymentRevision || (background && saving)) return;
+  const key = JSON.stringify([budget, orders, purchases]);
+  if (background && (recordsKey === key || document.querySelector("#purchase-rows :focus, #invoice-rows :focus, #invoice-rows details[open], #purchase-rows details[open]"))) return;
+  recordsKey = key;
+  if (!background) {
+    const bankForm = $("#payment-bank-form").elements;
+    bankForm.name.value = bank?.name ?? "";
+    bankForm.bsb.value = bank?.bsb ?? "";
+    bankForm.accountNumber.value = bank?.accountNumber ?? "";
+    const budgetForm = $("#payment-budget-form").elements;
+    budgetForm.seed.value = (budget.seedCents / 100).toFixed(2);
+    budgetForm.reserve.value = (budget.reserveCents / 100).toFixed(2);
+    budgetForm.reinvestPercent.value = budget.reinvestPercent;
+    budgetForm.minimumReturnPercent.value = budget.minimumReturnPercent;
+  }
+  const funds = $("#purchase-budget");
+  if (budget.revenueCents === null) {
+    funds.textContent = "Available funds could not be checked because payment records are incomplete.";
+  } else {
+    const [available, reserve] = funds.querySelectorAll(".ws-number");
+    funds.replaceChildren(metricText(money(budget.availableCents), available), " available fleet-wide. ",
+      budget.reserveShortfallCents ? "Cash is " : "",
+      metricText(money(budget.reserveShortfallCents || budget.reserveCents), reserve),
+      budget.reserveShortfallCents ? " below the reserve." : " protected.");
+  }
   const ranked = [...purchases].sort((a, b) => {
     const priority = { approved: 0, pending: 1, paid: 2, declined: 2 };
     return priority[a.status] - priority[b.status] ||
@@ -225,7 +242,7 @@ async function load() {
   $("#purchase-rows").replaceChildren(...(ranked.length ? ranked.map(row => purchaseRow(row, budget)) : [element("p", "No purchase requests yet.")]));
   const purchase = new URLSearchParams(location.search).get("purchase");
   const selected = $("#purchase-rows").children[ranked.findIndex(row => row.id === purchase)];
-  if (selected) {
+  if (selected && !background) {
     selected.tabIndex = -1;
     selected.focus();
   }
@@ -242,4 +259,12 @@ if (status && (agent || location.pathname === "/finance")) {
   onForm($("#payment-invoice-form"), "issue", "Invoice created. Open it to copy the payment instructions.", values =>
     ({ ...values, id: draftId, optedIn: values.optedIn === "on" }));
   void load().catch(error => { status.textContent = error.message; });
+  watchVisible(async () => {
+    if (saving || status.textContent === "Loading payment records…") return;
+    const unavailable = "Payment refresh unavailable. Showing last confirmed records.";
+    try {
+      await load(true);
+      if (status.textContent === unavailable) status.textContent = "";
+    } catch { if (!status.textContent) status.textContent = unavailable; }
+  });
 }

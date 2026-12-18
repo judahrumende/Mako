@@ -114,7 +114,8 @@ it("keeps recorded run activity and interrupted provisional text while only expo
     await page.getByRole("heading", { name: "Result", exact: true }).waitFor();
     expect(await page.locator(".job-draft").textContent()).toBe(completed);
     expect(await activity.evaluate(node => (node as HTMLDetailsElement).open)).toBe(true);
-    expect(await task.evaluate(node => (node.parentElement as HTMLDetailsElement).open)).toBe(true);
+    expect(await task.getAttribute("aria-expanded")).toBe("true");
+    expect(await page.locator("pre.ws-instructions").isVisible()).toBe(true);
     expect(await summary.evaluate(node => document.activeElement === node)).toBe(true);
     expect(await page.getByRole("button", { name: "Copy result" }).isVisible()).toBe(true);
     const downloading = page.waitForEvent("download");

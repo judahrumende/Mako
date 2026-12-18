@@ -6,7 +6,7 @@ import { createBrowserFixture, sendChatCompletion } from "./verification-fixture
 const fixture = await createBrowserFixture({ prefix: "archipelago-owner-agents-", allowPaid: "1", openRouterKeyProbe: true });
 const requestReceived = Promise.withResolvers();
 const release = Promise.withResolvers();
-const destinations = ["Home", "Live", "Chief of Staff", "Agents", "Finance", "Settings"];
+const destinations = ["Home", "Chief chat", "Chief of Staff", "Finance"];
 let page;
 let jobUrl;
 try {
@@ -100,7 +100,7 @@ try {
   await page.getByRole("heading", { level: 1, name: "Supplier Scout" }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Run a job", exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Verified empty/unavailable fleets, five destinations, hierarchy, recorded activity and performance, responsive drawers and legacy conversation/run links.");
+  console.log("Verified empty/unavailable fleets, four main destinations, hierarchy, recorded activity and performance, responsive drawers and legacy conversation/run links.");
 } catch (error) {
   console.error(await page?.locator("main").innerText());
   if (jobUrl) console.error(await (await fetch(jobUrl)).text());

@@ -84,7 +84,7 @@ export function businessWatchlist({ from, now = Date.now() }: Omit<Period, "agen
     const { createdAt, ...profile } = workerProfile(agentId);
     return { agentId, ...profile, ...summary(entries, workerOpening(ledger, entries, createdAt, now)) };
   });
-  return { from, checkedAt: now, rows: [{ agentId: null, name: "All businesses", ...summary(ledger.ordered, ledger.opening) }, ...workers] };
+  return { from, checkedAt: now, rows: [{ agentId: null, name: "All agents", ...summary(ledger.ordered, ledger.opening) }, ...workers] };
 }
 
 export function trackedFunds({ from, now = Date.now(), agentId = null }: Period, ledger = financeHistory(now)) {

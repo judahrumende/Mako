@@ -28,9 +28,9 @@ export function mountComparison(single, bindInspection) {
   const view = { cursor, vertical: el("div", "live-vertical"), readout: el("span", "live-readout") };
   const chart = el("div", "live-plot", graph, cursor, view.vertical, scale, view.readout);
   const values = chartValues();
-  const panel = stack(label("Funds performance comparison"), scope, meta(`Choose up to ${strokes.length} businesses.`),
+  const panel = stack(label("Funds performance comparison"), scope, meta(`Choose up to ${strokes.length} agents.`),
     choices, legend, status, chart, axis, values.panel,
-    meta("Each percentage uses that Business’s positive opening funds. Deposits and withdrawals don’t count. Worker funds track net payments and expenses since creation, not allocations."));
+    meta("Each percentage uses that agent’s positive opening funds. Deposits and withdrawals don’t count. Worker funds track net payments and expenses since creation, not allocations."));
   let data;
   let period;
   let stale = false;
@@ -60,7 +60,7 @@ export function mountComparison(single, bindInspection) {
   }
 
   function show(active) {
-    button.textContent = active ? "Exit comparison" : "Compare businesses";
+    button.textContent = active ? "Exit comparison" : "Compare agents";
     button.setAttribute("aria-expanded", String(active));
     panel.hidden = !active;
     single.hidden = active;

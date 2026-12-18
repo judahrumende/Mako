@@ -9,7 +9,16 @@ Retain spending limits, permissions, settlement gates and duplicate-safe recover
 For onboarding, Home, navigation, agent observation or fleet pause changes, read
 `AUTOPILOT-OWNER-EXPERIENCE.md`, the approved owner experience contract.
 
-## Workspace redesign (2026-12-06)
+## Cloud UI (2026-12-12)
+
+Follow [ANIMATION.md](ANIMATION.md) for dashboard and library motion, interruption and recording checks.
+
+`design-reference/cloud-library/` supersedes earlier visual guidance. Read its
+README and inspect the running reference. Use `src/dashboard/public/cloud.css`
+for shared roles and `cloud-{chat,setup,fleet,work}.css` for route adaptations.
+Keep the original halftone artwork, shared `--chat-glass` on all conversation
+surfaces and `.cloud-plan` only for real progress. Run the disposable matrix
+with `node --import tsx scripts/verify-cloud.mjs` and `PLAYWRIGHT_ENGINE=webkit`.
 
 Reuse `design-reference/library/` components first. Read its README and
 `docs/design-system-implementation.md` before dashboard edits. Use the actual
@@ -38,9 +47,9 @@ real behavior.
 - Use the kit's generated `--ac-*` tokens and the shared role mapping in
   `workspace-theme.css`, Geist, the SF Mono fallback stack, and neutral
   primary controls. `workspace-theme.js` resolves the saved System, Light,
-  or Dark preference before paint and defaults to Dark. Desktop: 272 px
-  expanded sidebar at 1100 px and above, 64 px collapsed rail at 768 px and
-  above, and a drawer below 768 px. Preserve keyboard focus and scroll.
+  or Dark preference before paint and defaults to Dark. Default to the 68 px
+  rail, 54 px at 800 px and drawer at 650 px. Dock shortcuts from 1100 px.
+  Preserve keyboard focus and the scrolling body position.
 - `workspace-pages.js` renders Home, Jobs, Inbox, Settings and Help and
   mounts `workspace-agents.js` at `/agents`. The Agents route observes the
   fleet; retain existing scoped conversation and review links. The inspector
@@ -240,6 +249,8 @@ real behavior.
   frontend baseline. Preserve existing working-tree changes.
 
 ## Agent skills
+
+For commercial build units, start with [Execution rules and progress](plans/commercial-progress.md#execution-rules).
 
 ### Issue tracker
 

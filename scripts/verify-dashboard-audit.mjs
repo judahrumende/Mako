@@ -89,7 +89,7 @@ try {
   await still.waitFor();
   assert.equal(await still.locator(".aj-result").getAttribute("data-open"), "true");
   await page.locator("main").getByRole("link", { name: "Try a practice job" }).click();
-  await page.waitForURL("**/work?view=sample");
+  await page.waitForURL("**/jobs/practice");
   await page.getByRole("button", { name: "Use these files" }).click();
   await page.getByRole("button", { name: "Compare prices" }).click();
   await page.getByText("ABC-1", { exact: true }).waitFor();
@@ -124,7 +124,7 @@ try {
   await page.mouse.move(0, 0);
   await page.mouse.up();
   await visit("/jobs/new?mode=demo", "Compare two example files");
-  await page.waitForURL("**/work?view=sample");
+  await page.waitForURL("**/jobs/practice");
   assert.equal(providerCalls, 0);
   assert.deepEqual((await (await fetch(origin + "/api/agents")).json()).agents, []);
   await capture("sample-job-result");
@@ -257,7 +257,7 @@ try {
     for (const [name, route, title] of [
       ["home", "/workspace", "Home"], ["chief", "/chief?new=1", "What can I help with?"], ["agents", "/agents", "Agents"], ["agent", "/agents/chief-of-staff", "Chief of Staff"],
       ["jobs", "/jobs", "Jobs"], ["setup", "/agents/new", "Create agent"],
-      ["work", "/work", "Supplier price audits"], ["finance", "/finance", "Finance"],
+      ["orders", "/jobs?orders=1", "Jobs"], ["finance", "/finance", "Finance"],
       ["settings", "/settings", "Settings"],
     ]) {
       await visit(route, title);
@@ -305,7 +305,8 @@ try {
   const systemTheme = page.getByRole("radio", { name: "System", exact: true });
   await darkTheme.check();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(13, 15, 19)");
+  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /halftone-clouds\.png/);
+  const darkField = await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--cloud-field"));
   await page.reload();
   await darkTheme.waitFor();
   assert.equal(await darkTheme.isChecked(), true);
@@ -316,7 +317,8 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(250, 250, 250)");
+  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /halftone-clouds\.png/);
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--cloud-field")), darkField);
   const refreshSettings = page.getByRole("button", { name: "Check again" });
   await refreshSettings.focus();
   await page.keyboard.press("Enter");
@@ -368,6 +370,7 @@ try {
   assert.equal(await page.locator(".ws-job-status > p.ws-muted").textContent(), "Review the result before using it.");
   await capture("job-finished-desktop");
   const shortcutPanel = page.locator("#ws-sidebar");
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
   const pinnedJob = shortcutPanel.getByRole("button", { name: /Pin Write a short plan/ });
   await pinnedJob.click();
   await shortcutPanel.getByRole("button", { name: /Unpin Write a short plan/ }).waitFor();
@@ -502,23 +505,29 @@ try {
   const chiefGeometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const header = rect(".chief-header"), rail = rect(".ws-rail"), sidebar = rect("#ws-sidebar");
-    const card = rect("#chief-card"), composer = rect("#chief-composer");
+    const composer = rect("#chief-composer");
     return { toolbarLeft: header.left, toolbarHeight: header.height, railWidth: rail.width, sidebarWidth: sidebar.width,
-      cardLeft: card.left, cardWidth: card.width, composerRight: composer.right, composerWidth: composer.width,
-      composerHeight: composer.height, avatarWidth: rect("#chief-card-avatar").width,
-      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer")).borderRadius) };
+      composerCenter: composer.left + composer.width / 2, composerWidth: composer.width,
+      composerHeight: composer.height,
+      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer .mp-composer")).borderRadius) };
   });
-  assert.equal(chiefGeometry.toolbarLeft, 272);
-  assert.equal(chiefGeometry.toolbarHeight, 36);
-  assert.equal(chiefGeometry.sidebarWidth, 272);
-  assert.equal(chiefGeometry.railWidth, 0);
-  assert.equal(chiefGeometry.cardWidth, 392);
-  assert.equal(chiefGeometry.avatarWidth, 36);
-  assert.ok(Math.abs(chiefGeometry.composerWidth - 744) <= 1);
-  assert.ok(chiefGeometry.cardLeft >= chiefGeometry.composerRight);
+  assert.equal(chiefGeometry.toolbarLeft, 68);
+  assert.ok(chiefGeometry.toolbarHeight >= 44);
+  assert.equal(chiefGeometry.sidebarWidth, 0);
+  assert.equal(chiefGeometry.railWidth, 68);
+  assert.equal(await page.locator("#chief-card").isVisible(), false);
+  await page.locator('#chief-welcome-avatar img[src="/art/penguin.svg"]').evaluate(img => img.decode());
+  assert.ok(Math.abs(chiefGeometry.composerCenter - (desktop.width + 68 - 4) / 2) <= 1);
+  assert.ok(Math.abs(chiefGeometry.composerWidth - 700) <= 1, JSON.stringify(chiefGeometry));
   assert.ok(chiefGeometry.composerHeight >= 80);
-  assert.equal(chiefGeometry.composerRadius, 14);
+  assert.equal(chiefGeometry.composerRadius, 23);
   await page.getByLabel("Message your Chief of Staff").fill("Summarize today's work.");
+  await page.locator("#chief-card-open").click();
+  await page.locator("#chief-card").waitFor();
+  assert.equal((await page.locator("#chief-card").boundingBox()).width, 368);
+  await page.locator("#chief-card-close").click();
+  assert.equal(await page.locator("#chief-card-open").getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator("#chief-message").inputValue(), "Summarize today's work.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await Promise.race([chatIncoming.promise, new Promise((_, reject) => {
     setTimeout(() => reject(new Error("Fixture did not receive the Chief message.")), 7500).unref();
@@ -526,6 +535,18 @@ try {
   const thinking = page.locator("#chief-history .ws-run-disclosure > summary").filter({ hasText: /Waiting for response/ });
   await thinking.waitFor();
   await page.locator(".ws-waiting-dots").waitFor();
+  const checkGlass = async role => {
+    const surface = page.locator(`[data-cloud="${role}"]:visible`).first();
+    await surface.waitFor();
+    const style = await surface.evaluate(el => {
+      const css = getComputedStyle(el);
+      return [css.backgroundColor, css.backdropFilter || css.webkitBackdropFilter, css.boxShadow];
+    });
+    assert.equal(style[0], "rgba(97, 101, 93, 0.52)", role);
+    assert.match(style[1], /blur\(20px\) saturate\((0.82|82%)\)/);
+    assert.notEqual(style[2], "none");
+  };
+  for (const role of ["owner", "pending", "composer"]) await checkGlass(role);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   assert.equal(await thinking.locator(".ws-waiting-dots i").first().evaluate(el => getComputedStyle(el).animationName), "none");
   await thinking.click();
@@ -546,7 +567,9 @@ try {
     const style = getComputedStyle(element);
     return { font: parseFloat(style.fontSize), leading: parseFloat(style.lineHeight) };
   });
-  assert.ok(answerType.font >= 13.5 && answerType.font <= 14.5);
+  await checkGlass("answer");
+  await capture("cloud-chat");
+  assert.equal(answerType.font, 15);
   assert.ok(answerType.leading >= 22 && answerType.leading <= 24);
   await page.locator("#chief-activity-open").click();
   await page.locator("#chief-activity-dialog[open]").waitFor();
@@ -566,7 +589,6 @@ try {
     && document.activeElement === document.querySelector("#chief-conversation-menu summary"));
   await page.setViewportSize(desktop);
   await page.locator("#chief-card-open").click();
-  await page.locator("#chief-card-open").click();
   await page.locator("#chief-card-edit").click();
   await page.getByLabel("Display name").fill("Alex");
   await page.setViewportSize(phone);
@@ -581,7 +603,7 @@ try {
   await page.locator("#chief-card-edit").click();
   await page.getByLabel("Display name").fill("Alex");
   await page.getByRole("button", { name: "Coral avatar", exact: true }).click();
-  await page.locator("#chief-avatar-preview img").waitFor();
+  await page.locator('#chief-avatar-preview img[src^="data:image/png;base64,"]').waitFor();
   const coralAvatar = await page.locator("#chief-avatar-preview img").getAttribute("src");
   assert.match(coralAvatar, /^data:image\/png;base64,/);
   await page.getByRole("button", { name: "Save profile" }).click();

@@ -53,7 +53,7 @@ async function main(args: string[]): Promise<void> {
   }
   if (command === "revenue") {
     if (id === "--help") {
-      console.log("Usage: archipelago revenue [--agent ID]. Manage invoices with the orders command.");
+      console.log("Usage: mako revenue [--agent ID]. Manage invoices with the orders command.");
       return;
     }
     const { withFinance } = await import("./manual-finance.js");
@@ -178,42 +178,42 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   if (command === "--version" || command === "-v") {
-    console.log(`Archipelago v${version}`);
+    console.log(`Mako v${version}`);
     return;
   }
-  if (command && command !== "--help" && command !== "-h") throw new Error("See archipelago --help.");
+  if (command && command !== "--help" && command !== "-h") throw new Error("See mako --help.");
   const { ordersUsage } = await import("./order-operations.js");
   const { pilotUsage } = await import("./commercial-pilot-cli.js");
-  console.log(`Archipelago v${version} (${OPENROUTER_MODEL})
+  console.log(`Mako v${version} (${OPENROUTER_MODEL})
 
-  archipelago init ID INSTRUCTIONS [--from STATE_DB]
-  archipelago enqueue ID PROMPT [--at ISO_TIME]
-  archipelago message ID TEXT
-  archipelago jobs ID
-  archipelago job ID JOB
-  archipelago schedule ID TASK INTERVAL_MINUTES PROMPT
-  archipelago schedules ID
-  archipelago schedule-stop ID TASK
-  archipelago skills ID [TASK VERSION|off]
-  archipelago unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set
-  archipelago unattended ID DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS --provider-limits-set
-  archipelago unattended ID off
-  archipelago fleet-pause | fleet-resume
-  archipelago list
-  archipelago inspect ID
-  archipelago spend ID
-  archipelago pause ID
-  archipelago resume ID
-  archipelago review ID JOB succeeded|failed
-  archipelago reconcile-usage ID ATTEMPT COST_NANOS
-  archipelago work ID
-  archipelago supervise [--once]
-  archipelago revenue [--agent ID] --help
-  archipelago ${ordersUsage}
-  archipelago ${pilotUsage}`);
+  mako init ID INSTRUCTIONS [--from STATE_DB]
+  mako enqueue ID PROMPT [--at ISO_TIME]
+  mako message ID TEXT
+  mako jobs ID
+  mako job ID JOB
+  mako schedule ID TASK INTERVAL_MINUTES PROMPT
+  mako schedules ID
+  mako schedule-stop ID TASK
+  mako skills ID [TASK VERSION|off]
+  mako unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set
+  mako unattended ID DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS --provider-limits-set
+  mako unattended ID off
+  mako fleet-pause | fleet-resume
+  mako list
+  mako inspect ID
+  mako spend ID
+  mako pause ID
+  mako resume ID
+  mako review ID JOB succeeded|failed
+  mako reconcile-usage ID ATTEMPT COST_NANOS
+  mako work ID
+  mako supervise [--once]
+  mako revenue [--agent ID] --help
+  mako ${ordersUsage}
+  mako ${pilotUsage}`);
 }
 
 main(process.argv.slice(2)).catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Archipelago failed.");
+  console.error(error instanceof Error ? error.message : "Mako failed.");
   process.exitCode = 1;
 });

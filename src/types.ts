@@ -1,5 +1,5 @@
 /**
- * Archipelago runtime types
+ * Mako runtime types
  *
  * All shared interfaces for the sovereign AI agent runtime.
  */

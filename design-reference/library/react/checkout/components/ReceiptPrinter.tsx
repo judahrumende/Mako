@@ -32,7 +32,9 @@ export type ReceiptPrinterRootProps = Omit<
 export type ReceiptPrinterMachineProps = ComponentPropsWithoutRef<"div">;
 export type ReceiptPrinterHeaderProps = ComponentPropsWithoutRef<"div">;
 export type ReceiptPrinterScreenProps = ComponentPropsWithoutRef<"div">;
-export type ReceiptPrinterOutputProps = ComponentPropsWithoutRef<"div">;
+export type ReceiptPrinterOutputProps = ComponentPropsWithoutRef<"div"> & {
+  onFeedComplete?: () => void;
+};
 export type ReceiptPrinterPaperProps = ComponentPropsWithoutRef<"article">;
 
 export type ReceiptPrinterStatusProps = Omit<
@@ -332,6 +334,7 @@ function ReceiptPrinterPaper({
 function ReceiptPrinterOutput({
   children,
   className,
+  onFeedComplete,
   ...props
 }: ReceiptPrinterOutputProps) {
   const { animate, feedMotion, shouldMove, stage } = useReceiptPrinter(
@@ -344,7 +347,7 @@ function ReceiptPrinterOutput({
   return (
     <div
       className={cn(
-        "relative z-50 -mt-4 h-[32rem] w-[calc(80%+3rem)] max-w-full overflow-hidden px-6",
+        "relative z-50 -mt-4 min-h-[32rem] w-[calc(80%+3.5rem)] max-w-full overflow-hidden px-7 pb-8",
         className,
       )}
       {...props}
@@ -352,7 +355,7 @@ function ReceiptPrinterOutput({
       {isReceiptVisible ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 -top-1 z-20 h-2 bg-grayscale-12/75 blur-[6px] dark:bg-grayscale-1/75"
+          className="pointer-events-none absolute inset-x-7 -top-1 z-20 h-2 bg-grayscale-12/75 blur-[6px] dark:bg-grayscale-1/75"
         />
       ) : null}
 
@@ -370,7 +373,12 @@ function ReceiptPrinterOutput({
         }}
         aria-hidden={stage !== "complete"}
         className="relative isolate before:pointer-events-none before:absolute before:inset-x-3 before:top-3 before:bottom-4 before:z-0 before:rounded-sm before:shadow-[0_8px_24px_color-mix(in_oklab,var(--color-grayscale-12)_24%,transparent)] before:content-[''] after:pointer-events-none after:absolute after:right-[8%] after:bottom-0 after:left-[8%] after:z-0 after:h-3 after:translate-y-1.5 after:rounded-full after:bg-grayscale-12/10 after:blur-lg after:content-[''] dark:before:shadow-[0_8px_24px_color-mix(in_oklab,var(--color-grayscale-1)_20%,transparent)] dark:after:bg-grayscale-1/10"
-        initial={false}
+        initial={
+          stage === "printing" && shouldMove
+            ? { transform: printingTransformKeyframes[0], opacity: 1 }
+            : false
+        }
+        onAnimationComplete={stage === "printing" ? onFeedComplete : undefined}
         transition={{
           opacity: { duration: animate ? 0.16 : 0, ease: easeOut },
           transform: {

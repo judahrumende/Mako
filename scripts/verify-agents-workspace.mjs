@@ -228,7 +228,7 @@ try {
   assert.equal(await page.getByRole("button", { name: "Start job" }).isVisible(), true);
   await capture("agents-worker-review");
   await page.setViewportSize({ width: 1440, height: 900 });
-  for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/work", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/work?view=sample", "/classic"]) {
+  for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/jobs?orders=1", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/jobs/practice", "/classic"]) {
     await page.goto(origin + route);
     await page.evaluate(() => document.fonts.ready);
     const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));

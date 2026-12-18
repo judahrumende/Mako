@@ -81,6 +81,7 @@ for (const engine of [chromium, webkit]) {
     await button("Next card").click();
     const card = page.getByRole("button",{name:/^Pay with .*8210$/});
     await card.click();
+    await button("Accept").click();
     for(const stage of ["processing","printing","complete"]) await page.locator(`[data-stage=${stage}]`).waitFor();
     assert.match(await page.locator(".printer-paper").innerText(),/8210/);
     capturing = true;
@@ -91,6 +92,7 @@ for (const engine of [chromium, webkit]) {
     await page.setViewportSize({width:320,height:480});
     await button("Next card").waitFor();
     await page.getByRole("button",{name:/^Pay with /}).click();
+    await button("Accept").click();
     await page.locator("[data-stage=complete]").waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
     assert.deepEqual(errors,[]);

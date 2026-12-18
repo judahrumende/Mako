@@ -1,3 +1,4 @@
+import { metricText } from "./workspace-dom.js";
 import { agentAvatar, agentPath, agentStatus, el, get, link, localTime, workspaceIcon } from "./workspace-ui.js";
 import { renderInsights } from "./profile-finance.js";
 import { editIdentity } from "./profile-identity.js";
@@ -21,7 +22,7 @@ node("edit").addEventListener("click", () => editIdentity(current, saved => {
 }));
 
 function showIdentity(agent) {
-  document.title = `${agent.name} · Profile · Archipelago`;
+  document.title = `${agent.name} · Profile · Mako`;
   node("identity").replaceChildren(agentAvatar(agent, agent.avatar),
     el("h1", "", agent.name), identityRow(meta(agent.fleet ? "Chief of Staff" : "Worker"), agentStatus(agent)));
 }
@@ -48,10 +49,10 @@ function showWorkers(workers) {
 
 function showFleet({ workers, paused, dispatch, decisions }) {
   node("pause").textContent = paused === null ? "Unknown" : paused ? "Paused" : "On";
-  node("count").textContent = workers.length;
+  metricText(workers.length, node("count"));
   const incomplete = !decisions || decisions.unavailable.length > 0;
   const rows = decisions?.rows ?? [];
-  node("pending").textContent = incomplete ? "Unknown" : rows.length;
+  metricText(incomplete ? "Unknown" : rows.length, node("pending"));
   node("dispatch").textContent = [
     !paused && ({ manual: "Manual dispatch only.", paused: "Dispatch paused.", unknown: "Dispatch status unavailable." }[dispatch ?? "unknown"]),
     incomplete && "Some decisions are unavailable.",
@@ -121,7 +122,10 @@ function render(data) {
   if (!current || JSON.stringify(data.usage) !== JSON.stringify(current.usage)) {
     renderUsage(node("stats"), node("chart"), data.usage);
   }
-  renderInsights(node("insights"), data.finance, data.fleet?.workers.length ?? null);
+  if (!current || current.fleet?.workers.length !== data.fleet?.workers.length ||
+      JSON.stringify(data.finance) !== JSON.stringify(current.finance)) {
+    renderInsights(node("insights"), data.finance, data.fleet?.workers.length ?? null);
+  }
   data.notice = missing.size ? `Last confirmed values shown: ${[...missing].join(", ")}.` : "";
   node("notice").textContent = data.notice;
   current = data;
@@ -138,7 +142,7 @@ async function refresh() {
     if ([403, 404].includes(error.status)) {
       current = null;
       body.hidden = true;
-      document.title = "Profile unavailable · Archipelago";
+      document.title = "Profile unavailable · Mako";
       document.querySelector(".identity-editor")?.close();
       node("notice").textContent = "This agent is unavailable.";
       return;
@@ -157,7 +161,7 @@ async function refresh() {
       : "Couldn’t load the profile. Retrying…";
   }
   clearTimeout(timer);
-  timer = setTimeout(refresh, 15000);
+  timer = setTimeout(refresh, 2500);
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {

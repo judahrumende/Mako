@@ -38,7 +38,7 @@ try {
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       page.setDefaultTimeout(6000);
-      const scope = width === 320 ? "alpha" : "All businesses";
+      const scope = width === 320 ? "alpha" : "All agents";
       const url = origin + "/live" + (width === 320 ? "?business=alpha" : "");
       await page.goto(url);
       const main = page.getByRole("main");
@@ -47,7 +47,7 @@ try {
       await values.press("Enter");
       await main.getByRole("table", { name: /Tracked funds/ }).getByText(width === 320 ? /AUD\s*110.00/ : /AUD\s*1,160.00/).first().waitFor();
       await values.press("Enter");
-      await button("Compare businesses").press("Enter");
+      await button("Compare agents").press("Enter");
       await main.getByText(`Totals, Working now and activity feed: ${scope}`).waitFor();
       const choice = name => main.getByRole("checkbox", { name, exact: true });
       await choice("alpha").check();
@@ -86,7 +86,7 @@ try {
       await button("Exit comparison").press("Enter");
       assert.equal(page.url(), url);
       await main.getByRole("slider", { name: /Tracked funds · 1H/ }).waitFor();
-      assert.equal(await button("Compare businesses").evaluate(node => document.activeElement === node), true);
+      assert.equal(await button("Compare agents").evaluate(node => document.activeElement === node), true);
       assert.deepEqual(errors, []);
       await context.close();
     }

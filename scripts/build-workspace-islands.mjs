@@ -1,9 +1,10 @@
 import { build } from "esbuild";
-import { readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkoutStyles, composerUtilities } from "../design-reference/library/checkout-styles.mjs";
 
 const outdir = "src/dashboard/public";
+copyFileSync("design-reference/backgrounds/halftone-clouds.png", resolve(outdir, "halftone-clouds.png"));
 const threeui = {
   name: "threeui-registered-source",
   setup(builder) {
@@ -29,7 +30,7 @@ const externalSonnerStyles = {
   },
 };
 
-for (const name of ["checkout", "composer", "delete", "background", "notices", "numbers", "command"]) {
+for (const name of ["pay", "checkout", "composer", "delete", "background", "notices", "numbers", "command", "interactions"]) {
   const entry = `scripts/workspace-${name}.tsx`;
   const { outputFiles } = await build({
     entryPoints: [entry],
@@ -46,8 +47,9 @@ for (const name of ["checkout", "composer", "delete", "background", "notices", "
   });
   const js = outputFiles.find(file => file.path.endsWith(".js"));
   const css = outputFiles.find(file => file.path.endsWith(".css"))?.text || "";
-  const utilities = name === "checkout" ? await checkoutStyles() :
+  const utilities = ["checkout", "pay"].includes(name) ? await checkoutStyles() :
     name === "composer" ? await composerUtilities() : "";
+  const scoped = name === "pay" ? "@scope (.pay-root) {\n" + utilities.replace(":root, :host", ":scope") + "\n}" : utilities;
   writeFileSync(js.path, js.contents);
-  writeFileSync(`${outdir}/workspace-${name}.css`, utilities + "\n" + css);
+  writeFileSync(`${outdir}/workspace-${name}.css`, scoped + "\n" + css);
 }

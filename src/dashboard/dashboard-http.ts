@@ -19,11 +19,12 @@ export function send(
   body: string | Buffer,
   contentType = "text/plain; charset=utf-8",
   styleNonce?: string,
+  staticAsset = false,
 ): void {
   const styles = styleNonce ? `'self' 'nonce-${styleNonce}'` : "'self'";
   response.writeHead(status, {
     "Content-Type": contentType,
-    "Cache-Control": "no-store",
+    "Cache-Control": staticAsset ? "private, max-age=60, must-revalidate" : "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": `default-src 'self'; style-src ${styles}; script-src 'self'; img-src 'self' data: https://artificialanalysis.ai/img/logos/; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,

@@ -1,0 +1,255 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type Database from "better-sqlite3";
+import { fleetDirectory } from "../fleet-paths.js";
+import { privateRead } from "../inference/chatgpt-session.js";
+import { growthAccounting } from "../growth-accounting.js";
+import { readFinanceDatabase, readFinancePayments, withFinanceDatabase } from "../manual-finance.js";
+import { bankPayment } from "../order-operations.js";
+import { readSales, requireLead, withSales } from "../sales-store.js";
+import { demandStore } from "../sales-demand.js";
+import { commercialEnabled } from "./commercial-mandate.js";
+import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
+import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
+import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
+
+const chief = "chief-of-staff";
+const keyFile = "service-delivery.key";
+const digest = (text:string) => createHash("sha256").update(text).digest("hex");
+const price = (cents:number) => "AUD $" + (cents / 100).toFixed(2);
+type Order = {
+  reference:string; leadId:string; replyId:string; experimentId:number; serviceId:string;
+  priceCents:number; issuedAt:number; gstCents:number; downloadedAt:number|null;
+};
+export type ServiceStatus = Order & { paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
+type RecordRow = Order & {
+  input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
+  scope:string; messageId:string; review:number;
+};
+export type ServiceRequest = {
+  leadId:string; replyId:string; experimentId:number; serviceId:string;
+  input:string; approved:boolean; inputApproved:boolean;
+};
+
+function schema(db:Database.Database){
+  demandStore(db);
+  serviceQuoteSchema(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS service_orders(
+    reference TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id),
+    replyId TEXT UNIQUE NOT NULL REFERENCES sales_replies(id), experimentId INTEGER NOT NULL REFERENCES demand_experiments(id),
+    messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
+    priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
+    scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
+  )`);
+}
+
+function secret(create:boolean){
+  let key = privateRead(keyFile);
+  if(key===undefined && create){
+    try { writeFileSync(join(fleetDirectory(),keyFile),randomBytes(32).toString("hex"),{mode:0o600,flag:"wx",flush:true}); }
+    catch(error){ if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error; }
+    key=privateRead(keyFile);
+  }
+  if(!key || !/^[a-f0-9]{64}$/.test(key))throw Error("Service delivery key unavailable.");
+  return key;
+}
+function ticket(row:RecordRow,create:boolean){
+  const signature=createHmac("sha256",secret(create))
+    .update(JSON.stringify([row.reference,row.fingerprint,row.replyId,row.serviceId,row.priceCents])).digest("base64url");
+  return {reference:row.reference,priceCents:row.priceCents,invoice:row.invoice,token:row.reference+"."+signature};
+}
+function lookup(db:Database.Database,reference:string){
+  const row=db.prepare<[string],RecordRow>("SELECT * FROM service_orders WHERE reference=?").get(reference);
+  if(!row)throw Error("Unknown service order.");
+  return row;
+}
+
+export function serviceInvoice(reference:string){
+  const row=readSales(db=>lookup(db,reference));
+  if(!row)throw Error("Unknown service order.");
+  return ticket(row,true);
+}
+
+export function issueServiceOrder(req:ServiceRequest){
+  if(!commercialEnabled() || req.approved!==true || req.inputApproved!==true ||
+      !Number.isSafeInteger(req.experimentId) || typeof req.input!=="string" || Buffer.byteLength(req.input)>65536)
+    throw Error("Confirm the exact accepted terms and authorised input.");
+
+  return withFinanceDatabase((financeDb,f)=>financeDb.transaction(()=>withSales(db=>db.transaction(()=>{
+    schema(db);
+    const saved=db.prepare<[string],RecordRow>("SELECT * FROM service_orders WHERE replyId=?").get(req.replyId);
+    if(saved){
+      const edition=quotedEdition(db,saved.messageId);
+      const fingerprint=digest(edition&&req.input===""?edition.input:req.input);
+      if(saved.leadId!==req.leadId || saved.serviceId!==req.serviceId ||
+         saved.experimentId!==req.experimentId || saved.fingerprint!==fingerprint)throw Error("Accepted terms or files changed.");
+      return ticket(saved,true);
+    }
+    const lead=requireLead(db,req.leadId);
+    const service=services.find(s=>s.id===req.serviceId);
+    const identity=f.businessIdentity(), bank=f.bank();
+    if(!identity || !bank || !service || !approvedServiceIds().includes(service.id))throw Error("Check seller, bank and service.");
+    const issuedAt=Date.now();
+    const match=db.prepare<[string,string,number,string,number],{
+      messageId:string; body:string; text:string; from:string; receivedAt:number; sentAt:number; expiresAt:number;
+    }>(`SELECT q.messageId,m.body,r.text,r."from",r.receivedAt,m.sentAt,q.expiresAt
+      FROM sales_replies r JOIN sales_messages m ON m.leadId=r.leadId
+      JOIN service_quotes q ON q.messageId=m.id
+      JOIN demand_parallel_leads a ON a.leadId=r.leadId AND a.experimentId=q.experimentId
+      JOIN demand_experiments t ON t.id=a.experimentId AND t.serviceId=q.serviceId
+      WHERE r.id=? AND r.leadId=? AND q.experimentId=? AND q.serviceId=? AND q.priceCents=?
+        AND m.state='sent' AND m.kind='quote' AND r.receivedAt>=m.sentAt AND r.receivedAt<=q.expiresAt
+        AND NOT EXISTS(SELECT 1 FROM sales_orders o WHERE o.replyId=r.id)
+        AND NOT EXISTS(SELECT 1 FROM sales_replies newer WHERE newer.leadId=r.leadId AND newer.receivedAt>r.receivedAt)
+      ORDER BY m.sentAt DESC LIMIT 1`).get(req.replyId,lead.id,req.experimentId,service.id,service.priceCents);
+    const edition=match && quotedEdition(db,match.messageId);
+    const line=acceptanceLine(req.serviceId,service.priceCents,edition);
+    if(lead.stage!=="qualified" || !lead.email || !lead.consentAt || !match || match.receivedAt>issuedAt ||
+       !match.body.includes(service.scope) || !match.body.split(/\r?\n/).includes(line) ||
+       match.from.toLowerCase()!==lead.email.toLowerCase() || demandStore(db).organizationSuppressed(lead.id) ||
+       match.text.split(/\r?\n/,1)[0].trim()!==line)
+      throw Error("A matching buyer reply accepting the exact sent quote is required.");
+    if(edition){
+      if(req.input!=="" && req.input!==edition.input)throw Error("The buyer accepted a fixed edition.");
+      checkEditionOutput(service.id,edition);
+    }
+    const input=edition?.input??req.input;
+    const fingerprint=digest(input);
+    validateServiceInput(service.id,input);
+    const reference="SV"+randomBytes(7).toString("hex").toUpperCase();
+    const taxable=identity.gst==="registered-taxable";
+    const gstCents=taxable?Math.round(service.priceCents/11):0;
+    const invoice=[
+      (taxable?"Tax invoice ":"Invoice ")+reference,identity.name,"ABN "+identity.abn,identity.contact,
+      "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
+      ...(edition?[edition.title,edition.summary,line]:[]),
+      "Total "+price(service.priceCents),taxable?"GST included "+price(gstCents):"No GST charged.","",
+      "Bank: Westpac","Account name: "+bank.name,"BSB: "+bank.bsb,"Account: "+bank.accountNumber,"Reference: "+reference,
+    ].join("\n");
+    db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
+      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,service.priceCents,
+        issuedAt,gstCents,service.scope,input,fingerprint,invoice);
+    return ticket(lookup(db,reference),true);
+  }).immediate())).immediate());
+}
+
+export function serviceOrders():ServiceStatus[]{
+  const rows=readSales(db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_orders'").get()
+    ? db.prepare<[],Order & {ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
+      priceCents,issuedAt,gstCents,downloadedAt,review,output IS NOT NULL AS ready FROM service_orders ORDER BY issuedAt,reference`).all()
+    : [])??[];
+  if(!rows.length)return [];
+  const payments=readFinancePayments(f=>({
+    amounts:new Map(f.orderPayments(chief).filter(p=>p.rail==="bank").map(p=>[p.reference,p.amountCents])),
+    reversed:f.orderReversals(chief)
+  }));
+  const accepted=readFinanceDatabase(db=>new Set(db.prepare<[],{reference:string}>(
+    "SELECT reference FROM growth_acceptances WHERE reference LIKE 'SV%'").all().map(row=>row.reference)));
+  return rows.map(row=>{
+    const paid=payments?.amounts.get(row.reference)===row.priceCents;
+    return {...row,paid,accepted:paid && !!accepted?.has(row.reference),reversed:payments?.reversed.has(row.reference)??false,ready:paid && !!row.ready,review:!!row.review};
+  });
+}
+
+function paymentAction(reference:string,approved:boolean,action:(order:RecordRow)=>void){
+  if(approved!==true)throw Error("Confirm the exact bank statement.");
+  const order=readSales(db=>lookup(db,reference));
+  if(!order)throw Error("Unknown service order.");
+  action(order);
+  return serviceOrders().find(o=>o.reference===reference)!;
+}
+export function confirmServicePayment(req:{reference:string;statementId:string;amountAud:string;date:string;approved:boolean}){
+  return paymentAction(req.reference,req.approved,row=>{
+    const payment=bankPayment(req.statementId,req.amountAud,req.date);
+    const localDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(row.issuedAt);
+    if(payment.amountCents!==row.priceCents || req.date<localDate)throw Error("Match the exact service invoice amount and date.");
+    withFinanceDatabase((_,f)=>f.confirm({...payment,agent:chief,reference:req.reference}));
+  });
+}
+export function reverseServicePayment(req:{reference:string;reason:string;approved:boolean}){
+  return paymentAction(req.reference,req.approved,()=>withFinanceDatabase((_,f)=>f.reverse(req.reference,chief,req.reason)));
+}
+
+// Recheck exact bank evidence under the finance write lock at generation and
+// every release. Completed files remain immutable across catalogue revisions.
+function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordRow,financeDb:Database.Database)=>T){
+  return withFinanceDatabase((fd,f)=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
+    const row=lookup(db,reference);
+    if(!f.exactPayment({reference,agent:chief,amountCents:row.priceCents,rail:"bank"}))
+      throw Error("Active service payment required.");
+    return action(db,row,fd);
+  }).immediate())).immediate());
+}
+// The owner attests to separate post-delivery evidence. Neither the original
+// quote reply nor a successful download alone constitutes customer acceptance.
+export function acceptServiceDelivery(req:{reference:string;evidence:string;approved:boolean}){
+  if(req.approved!==true || typeof req.evidence!=="string" || !req.evidence.trim() || req.evidence.length>1000)
+    throw Error("Confirm the customer's acceptance of the delivered file.");
+  paidResult(req.reference,(db,row,financeDb)=>{
+    const now=Date.now();
+    if(!row.downloadedAt || row.downloadedAt>now || row.review || !row.output || digest(row.output)!==row.checksum)
+      throw Error("A verified buyer download is required.");
+    const evidence=req.evidence.trim();
+    const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
+    if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
+      throw Error("Record separate evidence for delivery acceptance.");
+    const deliveryCostCents=serviceCosts().get(row.reference);
+    if(deliveryCostCents===undefined || !Number.isSafeInteger(deliveryCostCents) || deliveryCostCents<0)
+      throw Error("Confirm actual delivery costs first.");
+    growthAccounting(financeDb).accept({
+      reference:row.reference,customerId:demandStore(db).organization(row.leadId),
+      kind:"product",period:null,evidence,deliveryCostCents,acceptedAt:now,gstCents:row.gstCents
+    },now);
+  });
+}
+export function fulfilServiceOrders(limit=20){
+  if(!commercialEnabled() || !Number.isSafeInteger(limit) || limit<=0)return 0;
+  const due=serviceOrders().filter(o=>o.paid&&!o.ready&&!o.review).slice(0,Math.min(limit,20));
+  let count=0;
+  for(const order of due){
+    if(!commercialEnabled())break;
+    count+=paidResult(order.reference,(db,row)=>{
+      if(row.output!==null || row.review)return 0;
+      try{
+        const service=services.find(s=>s.id===row.serviceId);
+        if(!service || service.scope!==row.scope || digest(row.input)!==row.fingerprint)throw Error("Changed scope or input.");
+        const output=fulfilService(row.serviceId,row.input);
+        if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
+        serviceQuoteSchema(db);
+        const edition=quotedEdition(db,row.messageId);
+        if(edition){
+          if(edition.input!==row.input || !row.invoice.split("\n").includes(acceptanceLine(row.serviceId,row.priceCents,edition)))
+            throw Error("Edition mismatch.");
+          checkEditionOutput(row.serviceId,edition,output);
+        }
+        const json=JSON.stringify(output);
+        db.prepare("UPDATE service_orders SET output=?,checksum=? WHERE reference=?").run(json,digest(json),row.reference);
+        return 1;
+      }catch{
+        db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(row.reference);
+        return 0;
+      }
+    });
+  }
+  return count;
+}
+function release(token:string,buyer:boolean):ReturnType<typeof fulfilService>{
+  if(typeof token!=="string" || !/^SV[0-9A-F]{14}\.[a-zA-Z0-9_-]{43}$/.test(token))throw Error("Invalid delivery token.");
+  const reference=token.slice(0,16);
+  const candidate=readSales(db=>lookup(db,reference));
+  if(!candidate || !timingSafeEqual(Buffer.from(ticket(candidate,false).token),Buffer.from(token)))
+    throw Error("Invalid delivery token.");
+  return paidResult(reference,(db,row)=>{
+    if(!row.output || digest(row.output)!==row.checksum || row.review || ticket(row,false).token!==token)
+      throw Error("Verified service output unavailable.");
+    const artifact=JSON.parse(row.output);
+    if(buyer)db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?) WHERE reference=?").run(Date.now(),reference);
+    return artifact;
+  });
+}
+
+export function previewServiceOrder(token:string){return release(token,false);}
+export function downloadServiceOrder(token:string){return release(token,true);}

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
+import { profileIdentity } from "./profile-identity.js";
 export { saveChiefProfile } from "./profile-identity.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { JobStore } from "../state/jobs.js";
@@ -32,7 +33,7 @@ function withChief<T>(action: (db: Database.Database) => T): T {
 
 function profile(): Profile {
   const config = loadAgent(agentDirectory(chief));
-  return { name: config.name, avatar: "initials", description: "", preference: "", ...config.chiefProfile };
+  return { ...profileIdentity(config), description: "", preference: "", ...config.chiefProfile };
 }
 
 export function chiefProfile() { return profile(); }
@@ -66,7 +67,7 @@ export function workspaceOwnerDecisions({ agentId, jobIds, finance }: {
   if ((!agentId || agentId === chief) && jobIds === undefined) try {
     const decisions = salesDecisions(-1).pending;
     rows.push(...decisions.map(item => ({
-      id: item.id, title: item.organization, href: `/work?view=sales&lead=${encodeURIComponent(item.id)}`, action: item.reason, kind: "sales" as const,
+      id: item.id, title: item.organization, href: `/jobs/sales?lead=${encodeURIComponent(item.id)}`, action: item.reason, kind: "sales" as const,
     })));
   } catch { unavailable.push("sales"); }
   try {

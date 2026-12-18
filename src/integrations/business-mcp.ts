@@ -128,7 +128,7 @@ async function withSession<T>(
   saved: Connection,
   run: (client: Client, tools: Map<BusinessMcpTool, Tool>) => Promise<T>,
 ): Promise<T> {
-  const client = new Client({ name: "Archipelago", version: "1.0.0" });
+  const client = new Client({ name: "Mako", version: "1.0.0" });
   const deadline = AbortSignal.timeout(timeout);
   const transport = new StreamableHTTPClientTransport(trustedUrl(saved.url), {
     requestInit: { headers: { "x-api-key": saved.key }, redirect: "error" },

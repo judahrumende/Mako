@@ -5,6 +5,7 @@ import { card, meta, status as reviewStatus } from "./workspace-library.js";
 import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, row, rowList, setCurrent } from "./workspace-ui.js";
 import { agentCardSection, agentJobRow, agentRole, agentScope, dispatchLabel } from "./workspace-agent-cards.js";
 
+import {horizon} from "./coast.js";
 const id = agentIdFromLocation();
 const params = new URLSearchParams(location.search);
 const tabs = [
@@ -60,7 +61,7 @@ if (id) {
   const scope = el("p", "ws-meta");
   const dispatch = el("p", "ws-meta");
   const actions = el("div", "ws-actions");
-  header.append(el("div", "ws-agent-profile",
+  header.append(el("div", "ws-agent-profile cloud-glass coast-banner",horizon(),
     el("div", "ws-agent-profile-identity", avatar, el("div", "", link(title, profileUrl(id), ""), state, role, activity)),
     el("div", "ws-agent-profile-meta", scope, dispatch), actions));
   const justCreated = params.get("created") === "1";
@@ -120,7 +121,7 @@ if (id) {
     const jobRow = job => agentJobRow(id, job);
     const output = outputs[0]?.output.trim().split(/\r?\n/u).filter(Boolean).slice(0, 3).join(" ").slice(0, 320);
     const notice = setupNeeded || needsFirstCheck
-      ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small", el("h2", "", setupNeeded ? "Connection required" : "Check the connection"),
+      ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small cloud-glass", el("h2", "", setupNeeded ? "Connection required" : "Check the connection"),
         el("p", "", `${providerName} ${setupNeeded ? "needs setup before this agent can use it." : "is configured but has not been checked."}`),
         link("Manage connection", `${path("settings")}#providers`)) : null;
     const overview = el("div", "ws-agent-overview-cards",

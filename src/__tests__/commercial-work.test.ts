@@ -18,7 +18,7 @@ async function chooseFiles(page: Page, newPrices = after) {
   await page.locator('[name="approvedFiles"]').check();
 }
 
-it("runs an offline sample and a manually paid audit with a linked repeat through Work", async () => {
+it("runs an offline sample and a manually paid audit with a linked repeat through Jobs", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-commercial-work-"));
   const oldHome = process.env.ARCHIPELAGO_HOME;
   process.env.ARCHIPELAGO_HOME = home;
@@ -36,7 +36,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       page.setDefaultTimeout(5000);
       await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
-      await page.goto(`${origin}/work?view=sample`);
+      await page.goto(`${origin}/jobs/practice`);
       await page.getByRole("button", { name: "Use these files" }).click();
       await page.getByRole("button", { name: "Compare prices" }).click();
       await page.getByRole("heading", { name: "What changed" }).waitFor();
@@ -63,7 +63,8 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const launchStartedAt = (await launch.json()).startedAt;
       await page.getByRole("button", { name: "Menu", exact: true }).click();
       expect((await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link").allTextContents()).map(item => item.trim()))
-        .toEqual(["Home", "Live", "Chief of Staff", "Agents", "Finance", "Settings"]);
+        .toEqual(["Home", "Chief chat", "Agents", "Finance"]);
+      expect(await page.locator(".ws-profile-card a").getAttribute("href")).toBe("/settings");
       await page.goto(`${origin}/work`);
       await page.goto(`${origin}/sandbox-checkout`);
       const opened = page.waitForResponse(reply => reply.url() === `${origin}/api/sandbox-checkout`);
@@ -74,6 +75,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
         body: JSON.stringify({ action, id: practiceId }),
       });
       expect((await practice("report")).status).toBe(400);
+      await page.getByRole("button", { name: "Tap or drag card to review" }).click();
       await page.getByRole("button", { name: "Simulate successful payment" }).click();
       await page.getByRole("heading", { name: "Report delivered" }).waitFor();
       expect((await practice("pay")).ok).toBe(true);
@@ -83,7 +85,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const usdGoals = async () => (await fetch(`${origin}/api/usd-revenue-goals`)).json();
       expect((await usdGoals()).milestones[0].collectedCents).toBe(0);
       expect((await (await fetch(`${origin}/api/work`)).json()).orders).toEqual([]);
-      await page.goto(`${origin}/work?view=sample`);
+      await page.goto(`${origin}/jobs/practice`);
       await page.getByRole("button", { name: "Use these files" }).click();
       await page.getByRole("button", { name: "Compare prices" }).click();
       await page.getByRole("link", { name: "Start a real audit" }).click();
@@ -95,7 +97,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await chooseFiles(page);
       await page.getByRole("button", { name: "Review quote" }).click();
       await page.getByRole("button", { name: "Save quote" }).click();
-      await page.getByRole("heading", { name: "Work for Fixture Buyer" }).waitFor();
+      await page.getByRole("heading", { name: "Order for Fixture Buyer" }).waitFor();
       const id = new URL(page.url()).searchParams.get("order");
       expect(id).toMatch(/^work-/);
       expect((await api({ kind: "prepare", id })).status).toBe(400);
@@ -162,7 +164,7 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await chooseFiles(page, after.replace("12.50", "13.00"));
       await page.getByRole("button", { name: "Review quote" }).click();
       await page.getByRole("button", { name: "Save quote" }).click();
-      await page.getByRole("heading", { name: "Work for Fixture Buyer" }).waitFor();
+      await page.getByRole("heading", { name: "Order for Fixture Buyer" }).waitFor();
       const repeat = new URL(page.url()).searchParams.get("order");
       expect(repeat).not.toBe(id);
       expect((await api({ kind: "prepare", id: repeat })).status).toBe(400);
@@ -173,22 +175,22 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await chooseFiles(page, after.replace("12.50", "13.50"));
       await page.getByRole("button", { name: "Review quote" }).click();
       await page.getByRole("button", { name: "Save quote" }).click();
-      await page.getByRole("heading", { name: "Work for Fixture Buyer" }).waitFor();
+      await page.getByRole("heading", { name: "Order for Fixture Buyer" }).waitFor();
       const replacement = new URL(page.url()).searchParams.get("order");
       expect(replacement).not.toBe(repeat);
-      await page.goto(`${origin}/work?order=${repeat}`);
+      await page.goto(`${origin}/jobs/order?order=${repeat}`);
       await page.getByRole("link", { name: "Open replacement quote" }).waitFor();
       expect((await record({ kind: "reversal", ref: "fixture-account:reversal", cents: 1000 })).ok).toBe(true);
       expect((await record({ kind: "reversal", ref: "fixture-account:another-reversal", cents: 28900 })).ok).toBe(true);
       expect((await api({ kind: "prepare", id })).status).toBe(400);
 
-      await page.getByRole("link", { name: "Back to work" }).click();
-      await page.getByRole("link", { name: "Start a funded implementation" }).click();
+      await page.getByRole("link", { name: "Back to orders" }).click();
+      await page.getByRole("link", { name: "Funded implementation" }).click();
       await page.getByLabel("Buyer name or reference").fill("Fixture Implementation");
       await page.getByLabel("Supplier or export mapping name").fill("net-suite-fixture");
       await page.getByRole("button", { name: "Review milestone" }).click();
       await page.getByRole("button", { name: "Save milestone" }).click();
-      await page.getByRole("heading", { name: "Work for Fixture Implementation" }).waitFor();
+      await page.getByRole("heading", { name: "Order for Fixture Implementation" }).waitFor();
       const milestone = new URL(page.url()).searchParams.get("order");
       expect((await api({ kind: "prepare", id: milestone, before, after, approvedFiles: true })).status).toBe(400);
       await page.getByLabel("Workroom and milestone reference").fill("fixture-workroom:milestone");
@@ -203,6 +205,19 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       await page.getByLabel("Date and time received (local time)").fill(await localTimestamp());
       await submit("Confirm released payment");
       await page.getByText(/Net cash USD\s750\.00/).waitFor();
+
+      await page.goto(origin + "/workspace?theme=light");
+      const recent = page.locator(".recent-orders");
+      const newest = recent.locator("tbody tr").first();
+      await newest.waitFor({ timeout: 4000 });
+      expect(await newest.innerText()).toContain("Fixture Implementation");
+      expect(await newest.locator("td").nth(2).innerText()).toBe("1");
+      expect(await newest.locator("a").getAttribute("href")).toBe("/jobs/order?order=" + milestone);
+      await recent.getByRole("button", { name: "Amount" }).click();
+      expect(await recent.locator("th[aria-sort]").getAttribute("aria-sort")).toBe("ascending");
+      await recent.locator("a[href$='" + milestone + "']").click();
+      await page.getByRole("heading", { name: "Order for Fixture Implementation" }).waitFor();
+      expect(await page.locator("html").getAttribute("data-theme")).toBe("light");
     } finally {
       await browser.close();
     }

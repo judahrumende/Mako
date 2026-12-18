@@ -32,7 +32,7 @@ export type Message = MessageFields & MessagePurpose;
 type LegacyMessage = MessageFields & { kind: Message["kind"] | null; orderId: string | null; repeatOffer: string | null };
 export type Reply = { id: string; leadId: string; from: string; text: string; receivedAt: number };
 export type Inbound = BusinessInbound & { account: string };
-export type SalesLead = Lead & { messages: Message[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
+export type SalesLead = Lead & { serviceId?: string | null; messages: Message[]; replies: Reply[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
 export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
   evidence: string; minutes: number; nextUpdateOn: string | null; followUpPermission: string | null; recordedAt: number;
@@ -289,8 +289,16 @@ export function requireLead(db: Database.Database, id: string): Lead {
 }
 
 export function leadView(db: Database.Database, lead: Lead): SalesLead {
+  // Older fleets can load the pipeline before demandStore installs the service column.
+  // A null service denotes an assigned audit, an absent assignment follows the manual test.
+  const assignment = db.prepare("SELECT 1 FROM pragma_table_info('demand_experiments') WHERE name='serviceId'").get()
+    ? db.prepare<[string], { serviceId: string | null }>(`
+        SELECT e.serviceId FROM demand_parallel_leads p
+        JOIN demand_experiments e ON e.id=p.experimentId WHERE p.leadId=?
+      `).get(lead.id)
+    : undefined;
   return {
-    ...lead,
+    ...lead, ...assignment,
     messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id),
     replies: db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt, rowid").all(lead.id),
     enquiry: db.prepare<[string], Inbound>("SELECT id,account,threadId,\"from\",subject,text,receivedAt FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id) ?? null,

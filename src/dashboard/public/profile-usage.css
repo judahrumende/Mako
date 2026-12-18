@@ -57,7 +57,7 @@
   cursor: pointer;
   padding: .375rem;
 }
-.pu-view[aria-pressed="true"] { color: var(--ac-ink); font-weight: 550; }
+.pu-view[aria-checked="true"] { color: var(--ac-ink); font-weight: 550; }
 .pu-view:hover { text-decoration: underline; text-underline-offset: .25rem; }
 .pu-scroll {
   overflow-x: auto;
@@ -86,10 +86,10 @@
   border-radius: 3px;
   background: var(--fill);
 }
-.pu-1, .pu-key .pu-1 { --fill: color-mix(in srgb, var(--activity-blue) 30%, var(--canvas)); }
-.pu-2, .pu-key .pu-2 { --fill: color-mix(in srgb, var(--activity-blue) 55%, var(--canvas)); }
-.pu-3, .pu-key .pu-3 { --fill: color-mix(in srgb, var(--activity-blue) 80%, var(--canvas)); }
-.pu-4, .pu-key .pu-4 { --fill: var(--activity-blue); }
+.pu-1, .pu-key .pu-1 { --fill: color-mix(in srgb, var(--mako-plot) 30%, var(--canvas)); }
+.pu-2, .pu-key .pu-2 { --fill: color-mix(in srgb, var(--mako-plot) 55%, var(--canvas)); }
+.pu-3, .pu-key .pu-3 { --fill: color-mix(in srgb, var(--mako-plot) 80%, var(--canvas)); }
+.pu-4, .pu-key .pu-4 { --fill: var(--mako-plot); }
 .pu-grid .pu-cell {
   appearance: none;
   border: none;

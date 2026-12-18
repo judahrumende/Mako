@@ -1,4 +1,4 @@
-import { get, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
+import { get, liveInterval, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
 
 export function confirmedRunning(job) {
   return job.state === "running" && job.fresh === true;
@@ -70,7 +70,7 @@ function retainOverview(previous, current) {
 function scheduleOverview() {
   clearTimeout(timer);
   if (document.hidden || suspended || reading || !overviewConsumers.size) return;
-  const delay = Math.min(...[...overviewConsumers.values()].map(interval => interval(observation)));
+  const delay = Math.min(liveInterval, ...[...overviewConsumers.values()].map(interval => interval(observation)));
   timer = setTimeout(refreshChiefOverview, delay);
 }
 

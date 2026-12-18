@@ -1,5 +1,5 @@
 const start = ["Run the setup check", "This checks the project again without starting an agent.", "", "./scripts/archipelago.sh doctor"];
-const reopen = ["Open Archipelago again", "Double-click Start Archipelago.command in Finder. If the same message returns, this step did not fix it."];
+const reopen = ["Open Mako again", "Double-click Start Mako.command in Finder. If the same message returns, this step did not fix it."];
 const node = ["Install Node.js 22", "Choose version 22 and download the macOS installer.", "https://nodejs.org/en/download"];
 const guides = {
   "node-missing": ["Node.js is missing", node, reopen],
@@ -8,12 +8,12 @@ const guides = {
   manager: ["The package manager could not start", ["Install the project’s pnpm version", "Read the pnpm installation guide, then install the version listed in package.json.", "https://pnpm.io/installation"], reopen],
   dependencies: ["App dependencies are missing", reopen],
   install: ["Dependencies could not install", ["Check your connection", "Open the package registry in your browser. If it won’t load, reconnect first.", "https://registry.npmjs.org/"], ["Check free disk space", "Open System Settings, then General → Storage. Make some space if your disk is nearly full."], reopen],
-  build: ["Archipelago could not build", start, ["Try the build again", "Run this in Terminal from the project folder. If it fails again, share the first build error with the maintainer.", "", "./scripts/archipelago.sh"]],
+  build: ["Mako could not build", start, ["Try the build again", "Run this in Terminal from the project folder. If it fails again, share the first build error with the maintainer.", "", "./scripts/archipelago.sh"]],
   database: ["The local database could not start", ["Repair the database dependency", "Run this from the project folder using Node.js 22. This rebuilds the dependency, not your data.", "", "./scripts/archipelago.sh repair-database"], start, reopen],
-  storage: ["Archipelago cannot use its data folder", ["Check the data folder", "In Finder, check available space and your user’s Read & Write access. If you set ARCHIPELAGO_HOME, check that it points to a real folder. Don’t delete existing data."], start, reopen],
+  storage: ["Mako cannot use its data folder", ["Check the data folder", "In Finder, check available space and your user’s Read & Write access. If you set ARCHIPELAGO_HOME, check that it points to a real folder. Don’t delete existing data."], start, reopen],
   "port-invalid": ["The dashboard port is invalid", ["Use the default port", "Run this from the project folder to start without a port override.", "", "env -u PORT ./scripts/archipelago.sh dashboard"]],
-  "port-busy": ["The dashboard port is busy", ["Check for an open dashboard", "If Archipelago is already open, use that tab. Otherwise go to the next step."], ["Try another port", "Run this from the project folder, then open the address it prints.", "", "PORT=4174 ./scripts/archipelago.sh dashboard"]],
-  startup: ["Archipelago did not start", start, ["Share the setup error", "If the check still fails, share the short error code and what step stopped. Don’t send API keys."]],
+  "port-busy": ["The dashboard port is busy", ["Check for an open dashboard", "If Mako is already open, use that tab. Otherwise go to the next step."], ["Try another port", "Run this from the project folder, then open the address it prints.", "", "PORT=4174 ./scripts/archipelago.sh dashboard"]],
+  startup: ["Mako did not start", start, ["Share the setup error", "If the check still fails, share the short error code and what step stopped. Don’t send API keys."]],
 };
 
 const $ = id => document.getElementById(id);

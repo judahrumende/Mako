@@ -1,3 +1,4 @@
+import { metricText } from "./workspace-dom.js";
 import { button, el } from "./workspace-ui.js";
 
 const dayMs = 86_400_000;
@@ -8,7 +9,7 @@ const dateLabel = date => calendar.format(Date.parse(date));
 const count = (value, partial) => partial && !value ? "Unavailable" : number.format(value);
 
 function statistics(usage) {
-  const metric = (label, value, note) => el("div", "", el("dt", "", label), el("dd", "", value), note && el("dd", "pu-note", note));
+  const metric = (label, value, note) => el("div", "", el("dt", "", label), el("dd", "", metricText(value)), note && el("dd", "pu-note", note));
   const peak = usage?.peak;
   return el("div", "pu-summary",
     el("dl", "pu-stats",
@@ -82,14 +83,18 @@ function breakdown(point) {
 
 function mount(chart) {
   let mode = "Daily";
-  const views = ["Daily", "Weekly", "Cumulative"].map(label => button(label, () => {
-    if (mode === label) return;
-    mode = label;
+  const views = ["Daily", "Weekly", "Cumulative"].map(label => {
+    const item = el("ui-segmented-control-item", "pu-view", label);
+    item.setAttribute("value", label);
+    return item;
+  });
+  const controls = el("ui-segmented-control", "pu-views", ...views);
+  controls.setAttribute("default-value", mode);
+  controls.addEventListener("valuechange", event => {
+    mode = event.detail.value;
     detail.hidePopover();
     draw(usage, true);
-  }, "pu-view"));
-  const controls = el("div", "pu-views", ...views);
-  controls.setAttribute("role", "group");
+  });
   controls.setAttribute("aria-label", "Token activity view");
   const header = el("div", "pu-header", el("h2", "", "Token activity"), controls);
   const grid = el("div", "pu-grid");
@@ -151,10 +156,7 @@ function mount(chart) {
 
   function draw(data, reset = false) {
     usage = data;
-    for (const view of views) {
-      view.disabled = !usage;
-      view.setAttribute("aria-pressed", String(mode === view.textContent));
-    }
+    controls.toggleAttribute("disabled", !usage);
     if (!usage) {
       detail.hidePopover();
       scroll.hidden = legend.hidden = true;

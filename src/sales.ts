@@ -1,3 +1,9 @@
+import {brandForTrial} from "./commerce/business-copies.js";
+import { serviceQuote, serviceQuoteSchema, checkServiceQuote, requestedEdition } from "./commerce/service-quotes.js";
+import { approvedServiceIds } from "./commerce/service-mandate.js";
+import { matchService, discoveryQuery, rankServices, serviceSignals } from "./commerce/service-discovery.js";
+import { commercialEnabled } from "./commerce/commercial-mandate.js";
+import { leadDemand } from "./sales-lead-scope.js";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -128,51 +134,120 @@ export function closeSalesLead(id: string) {
 
 export function draftSalesMail(id: string, subject: unknown, body: unknown, repeatOffer?: OfferTerms & { currency?: CatalogCurrency },
   quote?: { currency: CatalogCurrency; version: AuditVersion; expiresAt: number }) {
+  return withSales(db => db.transaction(() => insertDraft(db, id, subject, body, repeatOffer, quote)).immediate());
+}
+
+function insertDraft(db: Database.Database, id: string, subject: unknown, body: unknown, repeatOffer?: OfferTerms & { currency?: CatalogCurrency },
+  quote?: { currency: CatalogCurrency; version: AuditVersion; expiresAt: number }, fixedService?:string) {
   const title = salesText(subject, "a subject", 150);
   const content = salesText(body, "the message", 3000);
-    if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
-  return withSales(db => db.transaction(() => {
-    const lead = requireLead(db, id);
-    if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
-        !lead.email || !lead.consentAt || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
-      throw new Error("Confirm the recipient's permission before drafting a message.");
+  if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
+  const lead = requireLead(db, id);
+  if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
+      !lead.email || !lead.consentAt || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
+    throw new Error("Confirm the recipient's permission before drafting a message.");
+  }
+  if (!repeatOffer && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
+  if (!repeatOffer) {
+    const { demand, parallel } = leadDemand(db, id, true);
+    const target=demand.current()?.serviceId;
+    if(!target && !fixedService && !parallel && approvedServiceIds().length){
+      const inbound=db.prepare<[string],Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC,rowid DESC LIMIT 1").get(id);
+      const request=inbound ? inbound.subject+" "+inbound.text : lead.evidence;
+      if(matchService(request,approvedServiceIds()))throw Error("Wait for the matching service trial.");
     }
-    if (!repeatOffer && !liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
-    if (repeatOffer?.period && db.prepare("SELECT 1 FROM sales_orders WHERE leadId=? AND period=?").get(id, repeatOffer.period)) {
-      throw new Error("This monitoring month already has an accepted offer.");
+    if (target && target!==fixedService)
+      throw Error("Use the exact service quote for this lead.");
+    if (parallel && quote && quote.version !== demand.requireActive().offerVersion)
+      throw new Error("The approved demand test changed. Refresh the draft.");
+  }
+  if (repeatOffer?.period && db.prepare("SELECT 1 FROM sales_orders WHERE leadId=? AND period=?").get(id, repeatOffer.period)) {
+    throw new Error("This monitoring month already has an accepted offer.");
+  }
+  const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
+  const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
+  const repeatTerms = repeatOffer ? JSON.stringify(repeatOffer) : null;
+  if (repeatOffer) {
+    if (latest?.repeatOffer && latest.replyId === reply?.id && repeatTermsEqual(latest.repeatOffer, repeatOffer, repeatOffer.currency ?? "USD")) return latest;
+    const prior = orderHistory(db, id).at(-1);
+    const priorReply = prior && db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE id=?").get(prior.replyId);
+    if (!prior || prior.issuedAt === null || !priorReply || !reply || reply.receivedAt <= priorReply.receivedAt ||
+        reply.receivedAt < prior.acceptedAt) {
+      throw new Error("Wait for a fresh buyer request before drafting a repeat offer.");
     }
-    const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
-    const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(id);
-    const repeatTerms = repeatOffer ? JSON.stringify(repeatOffer) : null;
-    if (repeatOffer) {
-      if (latest?.repeatOffer && latest.replyId === reply?.id && repeatTermsEqual(latest.repeatOffer, repeatOffer, repeatOffer.currency ?? "USD")) return latest;
-      const prior = orderHistory(db, id).at(-1);
-      const priorReply = prior && db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE id=?").get(prior.replyId);
-      if (!prior || prior.issuedAt === null || !priorReply || !reply || reply.receivedAt <= priorReply.receivedAt ||
-          reply.receivedAt < prior.acceptedAt) {
-        throw new Error("Wait for a fresh buyer request before drafting a repeat offer.");
-      }
-    }
-    if (latest?.state === "draft") throw new Error("Review the existing draft first.");
-    if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
-      throw new Error("Wait for a new reply before preparing a follow-up.");
-    }
-    const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
-    const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
-    const priorSubject = latest?.subject ?? enquiry?.subject;
-    const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
-    db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
-      .run(messageId, id, threadSubject, content, Date.now(), reply?.id ?? enquiry?.id ?? null, repeatTerms,
-        repeatOffer ? "repeat" : "quote", quote?.currency ?? repeatOffer?.currency ?? null, quote?.version ?? null, quote?.expiresAt ?? null);
-    return { id: messageId, leadId: id, subject: threadSubject, body: content };
-  }).immediate());
+  }
+  if (latest?.state === "draft") throw new Error("Review the existing draft first.");
+  if (latest && (latest.state !== "sent" || !reply || reply.receivedAt < (latest.sentAt ?? Infinity) || reply.id === latest.replyId)) {
+    throw new Error("Wait for a new reply before preparing a follow-up.");
+  }
+  const messageId = `mail-${digest(`${id}:${reply?.id ?? "introduction"}`)}`;
+  const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
+  const priorSubject = latest?.subject ?? enquiry?.subject;
+  const threadSubject = priorSubject ? priorSubject.startsWith("Re: ") ? priorSubject : `Re: ${priorSubject}` : title;
+  db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,repeatOffer,kind,quoteCurrency,quoteVersion,quoteExpiresAt) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
+    .run(messageId, id, threadSubject, content, Date.now(), reply?.id ?? enquiry?.id ?? null, repeatTerms,
+      repeatOffer ? "repeat" : "quote", quote?.currency ?? repeatOffer?.currency ?? null, quote?.version ?? null, quote?.expiresAt ?? null);
+  return { id: messageId, leadId: id, subject: threadSubject, body: content };
 }
 
 export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
-  const { lead, version } = withSales(db => ({ lead: requireLead(db, id), version: demandStore(db).current()?.offerVersion ?? "standard" }));
+  return withSales(db => db.transaction(() => insertDefaultDraft(db, id, currency)).immediate());
+}
+
+function insertDefaultDraft(db: Database.Database, id: string, currency: CatalogCurrency) {
+  const lead = requireLead(db, id);
+  const trial=leadDemand(db,id).demand.current();
+  if(trial?.serviceId){
+    const expiry=Date.parse(new Date(Date.now()+14*86400000).toISOString().slice(0,10))+86400000-1;
+    const edition=requestedEdition(db,id,trial.serviceId);
+    const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id),edition);
+    serviceQuoteSchema(db);
+    const draft=insertDraft(db,id,offer.subject,offer.body,undefined,undefined,trial.serviceId);
+    db.prepare("INSERT INTO service_quotes(messageId,experimentId,serviceId,priceCents,expiresAt) VALUES(?,?,?,?,?)")
+      .run(draft.id,trial.id,trial.serviceId,offer.priceCents,expiry);
+    if(edition)db.prepare("INSERT INTO service_edition_quotes(messageId,editionIndex,title,summary,input,checksum) VALUES(?,?,?,?,?,?)")
+      .run(draft.id,edition.editionIndex,edition.title,edition.summary,edition.input,edition.checksum);
+    db.prepare("UPDATE sales_messages SET quoteExpiresAt=? WHERE id=?").run(expiry,draft.id);
+    return draft;
+  }
+  const version = trial?.offerVersion ?? "standard";
   const expiresOn = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
-  return draftSalesMail(id, "Supplier price-change audit", `Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, undefined,
+  const brand=trial && brandForTrial(db,trial.id);
+  return insertDraft(db, id, "Supplier price-change audit", `${brand?brand+"\n\n":""}Hello,\n\nThanks for your permission to get in touch with ${lead.organization}. We offer a fixed-scope supplier price-change audit for AUD $${auditOfferVersions[version].amountAud}. ${salesScope("audit", currency, version)}\nQuote valid until ${expiresOn} (UTC).\n\nWould you like to discuss whether this would be useful for your purchasing team? There is no obligation. If you prefer not to hear from us, please reply and we will stop.`, undefined,
     { currency, version, expiresAt: Date.parse(expiresOn) + 86_400_000 - 1 });
+}
+
+// The Chief prepares only an initial draft. An owner still approves the exact
+// message and recipient. Rotate past blocked leads to avoid starving later ones.
+export function prepareParallelDrafts(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || !commercialEnabled()) return 0;
+  return withSales(db => db.transaction(() => {
+    demandStore(db);
+    db.exec(`CREATE TABLE IF NOT EXISTS parallel_draft_cursor (id INTEGER PRIMARY KEY, lastLead TEXT);
+      CREATE INDEX IF NOT EXISTS parallel_messages ON sales_messages(leadId);
+      CREATE INDEX IF NOT EXISTS parallel_conversations ON demand_observations(leadId,experimentId,kind,recordedAt);`);
+    const leads = db.prepare<[number, number], {id:string}>(`
+      SELECT l.id FROM demand_parallel_leads p JOIN sales_leads l ON l.id=p.leadId
+      JOIN demand_experiments t ON t.id=p.experimentId
+      WHERE t.automatic=1 AND t.closedAt IS NULL AND l.stage='qualified' AND l.consentAt IS NOT NULL
+        AND COALESCE(l.consentExpiresAt,l.consentAt+2592000000)>?
+        AND EXISTS(SELECT 1 FROM demand_observations o WHERE o.leadId=l.id AND o.experimentId=p.experimentId AND o.kind='conversation')
+        AND NOT EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=l.id)
+      ORDER BY l.id<=COALESCE((SELECT lastLead FROM parallel_draft_cursor WHERE id=1),''),l.id LIMIT ?
+    `).all(Date.now(), Math.min(limit, 20));
+    let drafted = 0;
+    for (const lead of leads) {
+      try {
+        insertDefaultDraft(db, lead.id, "USD");
+        drafted++;
+      } catch (error) {
+        if (error instanceof Database.SqliteError) throw error;
+        // A stopped experiment, withdrawn permission or closed lead stays blocked.
+      }
+    }
+    if (leads.length) db.prepare("INSERT OR REPLACE INTO parallel_draft_cursor VALUES (1,?)").run(leads.at(-1)!.id);
+    return drafted;
+  }).immediate());
 }
 
 export function repeatSalesDraft(id: string, terms: OfferTerms, currency: CatalogCurrency = "USD") {
@@ -195,16 +270,26 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
-      const demand = demandStore(db);
+      const { demand, parallel } = leadDemand(db, lead.id, true);
       if (demand.organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
       const test = demand.current();
       if (test?.blocker) throw new Error(test.blocker);
       const business = businessSalesStatus();
+      // An approved digital quote may use the parent's single shared
+      // allowance. Never create or multiply a per-trial budget.
+      const parent=test?.serviceId && parallel ? demandStore(db).current() : null;
+      const ceiling=parent && parent.id===test?.parentId && !parent.blocker
+        ? parent.businessCeilingMills : test?.businessCeilingMills ?? 0;
       if (test && business.connected && account === business.email &&
-          business.reservedMills + business.costs.send > test.businessCeilingMills) {
+          business.reservedMills + business.costs.send > ceiling) {
         throw new Error("The approved test's business tool allowance is exhausted.");
       }
-      if (qualifiedQuote) {
+      if (parallel && message.quoteVersion !== null && !qualifiedQuote)
+        throw new Error("Confirm the exact qualified quote before sending.");
+      if(test?.serviceId){
+        if(!parallel)throw Error("Select an assigned service opportunity.");
+        checkServiceQuote(db,message,test.id,test.serviceId);
+      }else if (qualifiedQuote) {
         const version = test?.offerVersion ?? "standard";
         const scope = salesScope("audit", currency, version);
         const offer = auditOfferVersions[version];
@@ -350,7 +435,8 @@ export function finishSalesMail(id: string, receipt?: { id: string; threadId: st
     if (receipt) db.prepare("UPDATE sales_messages SET state = 'sent', providerId = ?, threadId = ?, sentAt = COALESCE(sentAt, ?) WHERE id = ? AND state IN ('sending','unconfirmed')")
       .run(receipt.id, receipt.threadId, Date.now(), id);
     else db.prepare("UPDATE sales_messages SET state = 'unconfirmed' WHERE id = ? AND state = 'sending'").run(id);
-    demandStore(db).closeIfBlocked();
+    const message = db.prepare<[string], {leadId: string}>("SELECT leadId FROM sales_messages WHERE id=?").get(id);
+    if (message) leadDemand(db, message.leadId).demand.closeIfBlocked();
   }).immediate());
 }
 
@@ -430,8 +516,14 @@ export function restartSalesDemandTest(input: Record<string, unknown>) {
     }
   }
   const offerVersion = auditVersion(input.offerVersion);
-  return withSales(db => db.transaction(() => demandStore(db).start({ hypothesis: next, market, channel, timeLimitMinutes, businessCeilingMills,
-    offerVersion, lossLimitCents, usdRateCents, fxEvidence })).immediate());
+  return withSales(db => db.transaction(() => {
+    const store=demandStore(db);
+    const digital=input.serviceOnly===true;
+    if(digital && (!approvedServiceIds().length || offerVersion!=="standard"))
+      throw Error("Select digital services before approving this test.");
+    return store.start({ serviceOnly:digital, hypothesis: next, market, channel, timeLimitMinutes, businessCeilingMills,
+      offerVersion, lossLimitCents, usdRateCents, fxEvidence });
+  }).immediate());
 }
 
 export function salesDemandHistory() {
@@ -457,7 +549,14 @@ export function salesOrganizationIds() {
 export function recordDemandEvidence(input: Record<string, unknown>) {
   if (input.approved !== true) throw new Error("Confirm the actual observation and its source.");
   return withSales(db => db.transaction(() => {
-    const demand = demandStore(db);
+    const leadId = input.leadId ? salesText(input.leadId, "lead ID", 80) : null;
+    if (leadId) requireLead(db, leadId);
+    const experiment = input.experimentId;
+    if (experiment !== undefined && (!Number.isSafeInteger(experiment) || Number(experiment) < 1))
+      throw new Error("Choose a valid demand test.");
+    const demand = leadId ? leadDemand(db, leadId).demand : demandStore(db, experiment as number | undefined);
+    if (experiment !== undefined && demand.current()?.id !== experiment)
+      throw new Error("The chosen experiment does not match this lead.");
     if (input.action === "close-demand-test") return demand.close(salesText(input.evidence, "reason for closing", 600));
     const evidence = salesText(input.evidence, "observed evidence", 1200);
     if (input.action === "record-demand-time") {
@@ -466,8 +565,6 @@ export function recordDemandEvidence(input: Record<string, unknown>) {
       const id = salesText(input.requestId, "time record ID", 100);
       return demand.recordTime(id, minutes, evidence);
     }
-    const leadId = input.leadId ? salesText(input.leadId, "lead ID", 80) : null;
-    if (leadId) requireLead(db, leadId);
     if (input.action === "link-demand-organization") {
       if (!leadId) throw new Error("Choose a lead.");
       const other = salesText(input.organizationId, "organization lead ID", 80);
@@ -554,8 +651,11 @@ export async function discoverSalesLeads(lease: SalesLease) {
   const selected = business.connected ? business : braveSearchSettings();
   if (!selected?.enabled) return { added: 0, skipped: true };
   const day = new Date().toISOString().slice(0, 10);
+  const ids = commercialEnabled() ? approvedServiceIds() : [];
+  const ranks = ids.length ? rankServices(ids, serviceSignals(ids)) : [];
   const claimed = withSales(db => db.transaction(() => {
     demandStore(db).closeIfBlocked();
+    if (demandTest(db)?.serviceId && !ranks.some(r=>r.score>=0)) return 0;
     const test = demandTest(db);
     if (!test || test.blocker) return 0;
     if (business.connected && business.reservedMills + business.costs.search > test.businessCeilingMills) return 0;
@@ -572,7 +672,10 @@ export async function discoverSalesLeads(lease: SalesLease) {
       "buyer-requests": "request for quote supplier spreadsheet price list reconciliation data comparison work",
       inbound: "supplier price list comparison alternatives inventory data quality",
     };
-    const query = `${test.market} ${queries[test.channel]}`;
+    // One shared daily claim and the existing allowance cover every service.
+    // Only public template words enter search, never the matched buyer text.
+    const discovery = discoveryQuery(test.channel, day, ranks);
+    const query = `${test.market} ${discovery ?? queries[test.channel]}`;
     const results = business.connected ? await searchBusiness(lease, query) : await searchBraveForSales(lease, query);
     for (const result of results) {
       if (!result || typeof result !== "object" || !("url" in result)) continue;
@@ -585,7 +688,7 @@ export async function discoverSalesLeads(lease: SalesLease) {
             .run(day, sourceUrl, title, snippet));
         } catch { /* Source preview storage must not change the recorded discovery result. */ }
         if (!("title" in result) || !("description" in result)) continue;
-        const evidence = salesText(result.description, "source evidence", 1200);
+        const evidence = salesText(discovery ? (title + " " + snippet).slice(0,1200) : result.description, "source evidence", 1200);
         withSales(db => demandStore(db).observe({ id: digest(JSON.stringify([test.id, sourceUrl, evidence])), kind: "research", leadId: null, sourceUrl, evidence,
           details: JSON.stringify({ type: test.channel === "partners" ? "partner" : test.channel === "inbound" ? "competitor" : "market", verified: false }) }));
         if (test.channel === "introductions") addSalesLead({ organization: result.title, sourceUrl, evidence });
@@ -630,7 +733,20 @@ export function queueSalesReview(key: string, prompt: string, verifiedOutput?: s
     const db = createDatabase(stateFile(directory));
     try {
       const jobId = `sales-${digest(key)}`;
-      if (leadId) withSales(sales => demandStore(sales).linkJob(jobId, leadId));
+      // A matched digital enquiry runs locally. Do not queue a second
+      // paid job to draft a competing offer or answer its acceptance.
+      if(leadId && verifiedOutput===undefined){
+        const ids=approvedServiceIds();
+        if(ids.length){
+          const lead=salesLead(leadId);
+          const request=lead.enquiry ? lead.enquiry.subject+" "+lead.enquiry.text : lead.evidence;
+          if(lead.serviceId || matchService(request,ids))return;
+        }
+      }
+      if (leadId) withSales(sales => sales.transaction(() => {
+        const { demand } = leadDemand(sales, leadId, verifiedOutput === undefined);
+        demand.linkJob(jobId, leadId);
+      }).immediate());
       new JobStore(db.raw, false).enqueueOnce(jobId, prompt, verifiedOutput);
     }
     finally { db.close(); }

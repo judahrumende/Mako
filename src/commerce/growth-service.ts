@@ -9,6 +9,8 @@ import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources
 import { evaluateGrowth } from "../growth-policy.js";
 import { createGrowthPilotStore, growthPilotCatalog } from "../growth-pilots.js";
 import { queueSalesReview, salesOrderHistory, salesSearchStatus, salesText, salesCustomerReview, salesDemandAttribution, salesDemandHistory, salesTaxEvidence, salesOrganizationIds, salesDemandJobs } from "../sales.js";
+import { demandStore } from "../sales-demand.js";
+import { withSales } from "../sales-store.js";
 import { bankPayment } from "../order-operations.js";
 import { exactPayment } from "../payment-evidence.js";
 
@@ -374,7 +376,12 @@ export function growthService(payload?: unknown) {
       if (category !== "cash" && category !== "labor") throw new Error("Choose cash expense or economic labor.");
       const target = salesText(input.target, "order invoice or experiment reference", 100);
       if (!orders.some(order => order.invoiceId === target) &&
-          !salesDemandHistory().some(test => `test:${test.id}` === target)) throw new Error("Choose an existing order or experiment.");
+          !(/^test:[1-9]\d*$/.test(target) && withSales(sales => {
+            demandStore(sales);
+            return sales.prepare("SELECT 1 FROM demand_experiments WHERE id=? AND 'test:' || id=?").get(target.slice(5), target);
+          }))) {
+        throw new Error("Choose an existing order or experiment.");
+      }
       const sourceId = salesText(input.sourceId, "unique expense or time source ID", 128).toUpperCase();
       if (sourceId.startsWith("PROVIDER:")) {
         const charge = source?.usage.flatMap(agent => agent.charges.filter(charge =>

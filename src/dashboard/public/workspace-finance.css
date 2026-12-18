@@ -95,3 +95,18 @@
   .ws-growth-stages li > .ws-meta { grid-column: 2; }
   .ws-growth-stage-mark { height: .375rem; }
 }
+
+:root.ac-scope[data-theme] body.workspace-ui .ws-receipt-plot .daily-receipt.ws-receipt-picker {
+  position: static;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  opacity: 1;
+  width: fit-content;
+  margin: .75rem auto 0;
+  padding: 0;
+  color: var(--cloud-ink);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.daily-receipt:focus-within { outline: 2px solid var(--coast-blue); outline-offset: 4px; }

@@ -1,38 +1,121 @@
-# Archipelago
+# Mako
 
-Archipelago is a private local workspace for a fleet of agents that seeks to earn revenue on behalf of its owner.
+Mako is personal software for one Owner. Its fleet of agents seeks to earn revenue on the Owner’s behalf.
 
 ## Language
 
 **Owner**:
 The person on whose behalf the fleet operates and who establishes its authority. The **Chief of Staff** handles routine operations.
 
+**Owner account**:
+The identity an **Owner** uses to access Mako across devices.
+
+**Workspace**:
+A private environment belonging to one **Owner account**, with its own **Chief of Staff**, fleet, credentials, records and budget. Several **Businesses** can operate within one Workspace.
+
+**Cloud upgrade**:
+An **Owner decision** to move fleet operations from the Owner's computer to hosting managed by Mako at a disclosed recurring cost.
+
+**Hosting coverage**:
+The number of months of hosting that settled earnings can fund after expenses, outstanding commitments, reserves and required **Owner** payouts. Owner deposits do not count as earnings.
+
+**Hosting shortfall limit**:
+The maximum total amount the **Owner** allows Mako to draw automatically from personal funds each month to cover hosting costs left unpaid by business funds.
+
+**Remote access**:
+The **Owner**'s ability to observe and control their fleet from another device while the computer or hosted service running it is online.
+
+**Operating mandate**:
+The activities, permissions and limits the **Owner** confirms at setup for the whole fleet. Adding a **Team** does not expand that authority.
+
 **Chief of Staff**:
-The agent responsible for operating the fleet on behalf of the **Owner**, coordinating and assigning work to **Workers**.
+The single coordinator reporting to the **Owner**. The Chief directs **Managers**, compares outcomes and allocates the shared budget within the **Operating mandate**.
+_Avoid_: Principal Chief of Staff, team Chief
+
+**Manager**:
+The single lead responsible for one **Business** and its **Team**. The Manager directs its **Agents** and answers to the **Chief of Staff**.
+
+**Agent**:
+A permanent specialist who works with other Agents on the same **Business** under one **Manager**.
+_Avoid_: Worker
+
+**Team**:
+The **Manager** and the **Agents** working on one **Business**. Each Agent belongs to exactly one Team.
+
+**Judge**:
+An independent reviewer of competing resource requests. The Judge compares the evidence and selects a proposal or declines all of them within the **Operating mandate**. A decision does not grant payment authority.
+
+**Manager handover**:
+The transfer of one **Team**'s responsibilities, operating knowledge and outstanding commitments to its next **Manager**. A handover conveys no permission to repeat actions.
+
+**Retention case**:
+A **Manager**'s evidence for keeping or reassigning an **Agent** proposed for **Retirement**. The **Chief of Staff** decides the case.
+
+**Retirement**:
+Permanent removal of an agent from the operating fleet after its responsibilities have been settled or transferred. Its history remains available for accountability.
 
 **Autopilot**:
 The fleet's ongoing effort to earn revenue under the authority established by the **Owner**, with routine operations handled by the **Chief of Staff** and exceptions requiring an **Owner decision** surfaced to the owner.
 
+**Unattended operation**:
+An operating mode in which the **Owner** completes setup once and no subsequent **Owner** action is required to acquire a customer, fulfil an accepted order, reconcile payment or handle exceptions within the agreed scope. Observation and intervention are optional. A workflow that waits for the **Owner** is not unattended.
+
 **Autopilot pause**:
 A fleet-wide suspension of new work that leaves the status of work already in progress independently observable.
 
-**Worker**:
-An independent agent responsible for its own **Business**. It reports to the **Chief of Staff** and has its own conversations, memory, and workspace.
+**Emergency lockdown**:
+An **Owner** security action that blocks new fleet work, purchases, outbound communications and agent credential use, revokes other Owner sessions and preserves evidence for review.
+
+**Opportunity**:
+A candidate offer with a proposed buyer, price, route to market and expected costs. Researching one does not establish a trading **Business**.
+
+**Parallel trial**:
+A distinct buyer need evaluated under an approved **Operating mandate**. The trial owns its assigned leads, observations, quotes, orders and measured effort. A trial reserves a portfolio place without establishing a trading **Business** or granting a new allowance.
+
+**Connectivity pause**:
+A suspension of online work during an outage. Eligible offline work may continue. When connectivity returns, eligible online work resumes automatically after checks for other pauses, permissions, funds and unresolved outcomes.
 
 **Business**:
-An operation owned by one **Worker**, with revenue, expenses, and performance attributed to that worker.
+An operation run by one **Manager** and one **Team** for the **Owner**, with its own attributed revenue, costs and commitments.
+
+**Business template**:
+A reusable operating plan for one offer. It describes production, quality checks, alternative tests and stopping rules. A template conveys no sales or spending authority.
+
+**Business copy**:
+A private, uniquely branded snapshot of a **Business template**. A copy can bind to at most one eligible trial. Separate copies share no buyer assignments or order references, even when they use the same template.
 
 **Business model**:
 How a **Business** expects to earn revenue: what it sells, who pays, and how it charges.
 
+**Commercial launch**:
+The first time the portfolio opens for real orders after the **Owner** can legitimately accept payment and deliver the offer. It sets the shared start of the payout deadlines.
+
+**Supplier audit**:
+A comparison of two approved price lists for one supplier, in the same currency and comparable units. It identifies changed, added and removed items without claiming actual savings.
+
+**Quote acceptance**:
+The buyer's agreement to the exact scope and price. It establishes neither payment nor acceptance of the finished work.
+
+**Delivery acceptance**:
+The buyer's explicit confirmation that the delivered work meets the agreed scope. Sending a report or receiving no complaint does not establish acceptance.
+
+**Independent paying customer**:
+An external organisation paying on its own behalf without an **Owner** subsidy. Multiple contacts or orders from the same organisation count once.
+
+**Accepted sale**:
+An order for an **Independent paying customer** with **Quote acceptance**, active matching settlement, verified delivery and **Delivery acceptance**. A refund or reversal disqualifies the sale without erasing its history.
+
+**Order contribution**:
+The amount an order earns after attributable costs, including acquisition, delivery and **Owner** time. It is unknown when required costs or conversions are missing and is distinct from **Profit**.
+
 **Delegation**:
-An assignment from the **Chief of Staff** to a **Worker**, subject to the worker's permissions and spending limits.
+An assignment from the **Chief of Staff** to a **Manager**, or from a **Manager** to an **Agent**, constrained by the recipient's permissions and the shared limits.
 
 **Delegation lineage**:
 The recorded relationship between a **Delegation**, its linked revisions and direct owner instructions. Each turn retains its own identity and observed outcome, linked to the original **Conversation**.
 
 **Subagent**:
-A temporary helper spawned by the **Chief of Staff** or a **Worker** for a specific task. It inherits its parent's permissions and spending limits; its work and costs belong to its parent.
+A temporary helper spawned by the **Chief of Staff**, a **Manager** or an **Agent** for a specific task. It inherits its parent's permissions and spending limits; its work and costs belong to its parent.
 
 **Subagent result collection**:
 The handoff of a **Subagent**'s recorded outcome to its parent **Job**. A completed Subagent does not establish that the parent has received or incorporated the result.
@@ -73,6 +156,27 @@ A record of information discovered, accessed, or referenced during work, with ev
 **Connector**:
 An authorized connection to an external service available to an agent, with a defined access scope and recorded usage.
 
+**Credential vault**:
+The private collection of business credentials for one **Workspace**. Each credential retains its permitted uses and any restrictions on which agent may use it.
+
+**External account**:
+An identity used with a service outside Mako. An **External account** created by a permanent agent belongs to that agent, including when the **Owner** manages its credentials.
+
+**Agent browser**:
+A private place where a **Chief of Staff**, **Manager** or **Agent** uses websites for its **Jobs**. Its sign-ins remain separate from the **Owner** and other agents.
+
+**Agent screen**:
+The **Owner**'s view of the current tab in an **Agent browser**. Watching or closing the view leaves work running.
+
+**Browser takeover**:
+A temporary transfer of control of an **Agent browser** to the **Owner**. The agent waits until the Owner hands control back.
+
+**Agent inbox**:
+A dedicated external email address and mailbox belonging to one **Chief of Staff**, **Manager** or **Agent**. Its use for account registration does not expand the agent's permission to send messages.
+
+**Browser checkpoint**:
+The last verified step of a **Job** in an **Agent browser**. A later attempted action may still have an unknown outcome.
+
 **Shared mailbox**:
 A connected Gmail account available to the fleet. Each active email thread has a responsible agent to prevent conflicting replies.
 
@@ -82,8 +186,21 @@ An actual file within an agent's workspace, distinct from a text response or a j
 **Owner decision**:
 An action that requires the owner's approval before an agent can proceed.
 
+**Investment budget**:
+The portion of eligible funds the **Owner** authorizes the **Chief of Staff** to invest in permitted business tools under agreed limits.
+
+**Investment proposal**:
+A request for an **Owner decision** on an investment outside existing authority. It identifies the expected benefit, supporting evidence, funding gap, potential loss and conditions for stopping.
+
 **Approved model spending policy**:
 The owner's authorization of an agent's model usage and applicable monetary spending limits. Subscription allowances, reserved paid requests, estimated charges, and confirmed charges are distinct facts.
+
+**Budget card**:
+The **Owner**'s way to confirm a **Budget allocation**. It has no authority to charge a bank card or pay a supplier.
+
+**Budget allocation**:
+An amount the **Owner** assigns from funds already set aside to the shared operating budget managed by the **Chief of Staff**. This leaves the **Approved model spending policy** unchanged.
+_Avoid_: Paying the Chief, bank transfer
 
 **Confirmed revenue**:
 Customer receipts with verified settlement that have not been reversed.
@@ -96,3 +213,33 @@ The change in **Tracked funds** over a period, excluding the effect of deposits 
 
 **Profit**:
 Revenue less applicable expenses on a reconciled accounting and currency basis. It is unknown when required evidence is missing.
+
+**Owner payout minimum**:
+The amount the **Owner** must receive from earnings by a specified deadline before surplus earnings can be reinvested. A revenue goal, cash set aside and a completed payout are distinct.
+
+**Verified Owner payout**:
+Earnings confirmed received by the **Owner**, counted once across all **Businesses** and cumulative deadlines. A deposit, customer invoice or earmarked allocation alone cannot establish receipt.
+
+**Calculated Owner payout**:
+The amount allocated to the **Owner** before deducting new operating expenses, including the outstanding **Owner payout minimum** and the Owner's share of eligible surplus. Only verified payments count towards a payout milestone.
+
+**Operating shortfall**:
+The portion of a necessary expense that available authorised operating funds cannot cover. A request to cover it is an **Owner decision**.
+
+**Digital service**:
+A fixed offer the Chief can match to buyer needs across industries. Each approved version defines the price, authorised input, output and verification method.
+
+**Buyer download**:
+A request for the verified result using the private delivery link while settlement is active. Customer acceptance requires separate evidence.
+
+**Direct download offer**:
+An exact, versioned digital product that the seller may approve for a single purchase through Mako. Its scope, price, input format and file generator determine what the buyer receives. Approval covers only that offer.
+
+**Marketplace receipt**
+An observed platform order matched to the approved seller, listing, quantity and amount. It is separate from cleared bank funds, buyer acceptance and an Owner payout.
+
+**Direct edition**
+A fixed version of a download with its own title, description, generator input and verified output. It inherits the approved service price. A release makes a quote request available on the buyer site. Only a cleared order permits delivery.
+
+**Edition draft**
+An unpublished proposed successor to a direct edition. The seller must inspect and approve new content before the scheduler can release it.

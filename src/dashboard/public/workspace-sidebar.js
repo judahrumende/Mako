@@ -1,7 +1,7 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
 import { mountCommand } from "./workspace-command.js";
-import { agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, primary, readPendingRun, workspaceIcon as svgIcon } from "./workspace-ui.js";
-import { observeChiefOverview, observeWorking, teamStatus, workingLabel } from "./workspace-activity.js";
+import { agentAvatar, agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, primary, readPendingRun, workspaceIcon as svgIcon } from "./workspace-ui.js";
+import { observeChiefOverview, teamStatus } from "./workspace-activity.js";
 
 const storageKey = "archipelago.sidebar.records.v1";
 const agentPattern = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -66,13 +66,12 @@ export function initializeSidebar(sidebar) {
   const container = $("ws-shortcuts");
   const primaryAction = $("ws-primary-action");
   const chiefContainer = $("ws-chief-shortcuts");
-  const agentWorkspace = Boolean($("ws-agent-tree"));
+
   const search = $("ws-search");
   const showCommand = mountCommand($("ws-command"), updateSearch, navigate);
   $("ws-search-shortcut").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
-  const destinations = [...$("ws-rail").querySelectorAll("a[data-label]")]
+  const destinations = [...$("ws-rail").querySelectorAll(".ws-navigation a[data-label]"), ...sidebar.querySelectorAll(".ws-record-links a")]
     .map(anchor => ({ title: anchor.dataset.label, href: anchor.getAttribute("href") }));
-  const live = destinations.find(item => item.href === "/live");
   let saved = readSaved();
   let agents = null;
   let attention = [];
@@ -191,7 +190,7 @@ export function initializeSidebar(sidebar) {
       mainAction.dataset.focus = "new-action";
     }
     primaryAction.replaceChildren(...(mainAction ? [el("div", "ws-panel-actions", mainAction,
-      needsSetup && !pendingRun ? el("p", "ws-meta ws-panel-text", noAgentsMessage) : null)] : []));
+      needsSetup && !pendingRun && !document.body.classList.contains("ws-home") ? el("p", "ws-meta ws-panel-text", noAgentsMessage) : null)] : []));
 
     const agentEntries = [...(agents ?? [])].sort((a, b) =>
       Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff")
@@ -200,13 +199,16 @@ export function initializeSidebar(sidebar) {
       || a.name.localeCompare(b.name));
     const priorityAgents = agentEntries.filter(agent =>
       agent.id === "chief-of-staff" || agent.id === currentAgent || saved.agents.includes(agent.id));
-    const displayedAgents = agentWorkspace ? []
+    const displayedAgents = document.body.classList.contains("ws-agents-workspace") ? []
       : location.pathname === "/chief" && chiefOverview?.profile ? agentEntries.filter(agent => agent.id !== "chief-of-staff") : agentEntries;
     const agentRows = displayedAgents.slice(0, Math.max(visibleLimit, priorityAgents.length)).map(agent => {
       const status = agentStatus(agent);
-      return el("li", "ws-panel-row", itemLink(agent.name, agentPath(agent.id),
-        status.textContent === "Ready" ? "" : status.textContent, agent.id === currentAgent, status.dataset.tone),
-      pinControl("agents", agent.id, agent.name, saved.agents.includes(agent.id)));
+      const entry = itemLink(agent.name, agentPath(agent.id),
+        status.textContent === "Ready" ? "" : status.textContent, agent.id === currentAgent, status.dataset.tone);
+      entry.classList.add("ws-agent-shortcut");
+      entry.prepend(agentAvatar(agent));
+      return el("li", "ws-panel-row", entry,
+        pinControl("agents", agent.id, agent.name, saved.agents.includes(agent.id)));
     });
 
     const keys = [...new Set([...saved.pinned, ...remainingVisits(saved.recent).map(item => item.id)])]
@@ -258,19 +260,12 @@ export function initializeSidebar(sidebar) {
       return;
     }
     const profile = data.profile;
-    const avatar = el("span", "ws-chief-avatar", profile.name === "Chief of Staff" ? "CS" : profile.name.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase());
-    avatar.setAttribute("aria-hidden", "true");
-    if (profile.avatar.startsWith("data:image/png;base64,")) {
-      const image = el("img", "");
-      image.src = profile.avatar;
-      image.alt = "";
-      const fallback = avatar.textContent;
-      image.addEventListener("error", () => { avatar.textContent = fallback; }, { once: true });
-      avatar.replaceChildren(image);
-    } else avatar.dataset.preset = profile.avatar;
+    const avatar = agentAvatar({ ...profile, id: "chief-of-staff" });
+    avatar.classList.add("ws-chief-avatar");
     const identity = link(el("span", "ws-chief-identity-text",
-      el("strong", "", profile.name), profile.name === "Chief of Staff" ? null : el("small", "", "Chief of Staff"),
+      el("strong", "", profile.name),
       el("small", `ws-chief-status${status.live ? " is-working" : ""}`, el("i", ""), status.shortLabel || status.label)), "/chief", "ws-chief-identity");
+    identity.title = "Chief of Staff";
     identity.prepend(avatar);
     identity.dataset.focus = "chief";
     const edit = link(svgIcon("more"), "/chief?profile=1", "ws-chief-edit");
@@ -280,7 +275,7 @@ export function initializeSidebar(sidebar) {
     const history = data.conversations.slice(0, 12).map(item => el("li", "",
       itemLink(item.title, `/chief?chat=${encodeURIComponent(item.id)}`, null, item.id === chatId)));
     chiefContainer.replaceChildren(el("div", "ws-chief-card", el("div", "ws-chief-identity-row", identity, edit)),
-      history.length ? group("Conversations", history, null) : el("p", "ws-meta ws-panel-text", "Your conversations will appear here."));
+      ...(history.length ? [group("Conversations", history, null)] : []));
     if (focused) [...chiefContainer.querySelectorAll("[data-focus]")].find(item => item.dataset.focus === focused)?.focus({ preventScroll: true });
     scroll.scrollTop = scrollTop;
   }
@@ -290,7 +285,7 @@ export function initializeSidebar(sidebar) {
       if (force) queued = true;
       return;
     }
-    if (!force && Date.now() - fetchedAt < 30000) return;
+    if (!force && Date.now() - fetchedAt < 2000) return;
     busy = true;
     if (attentionPartial) render();
     saved = readSaved();
@@ -315,7 +310,7 @@ export function initializeSidebar(sidebar) {
         action: "Review purchase", href: `/finance?tab=purchases&agent=${encodeURIComponent(item.agent)}` })),
       ...(proposals?.proposals ?? []).map(item => ({ title: item.name, action: "Review suggested agent", href: proposalPath(item.id) })),
       ...(sales?.pending ?? []).map(item => ({ title: item.organization, action: item.reason,
-        href: `/work?view=sales&lead=${encodeURIComponent(item.id)}` })),
+        href: `/jobs/sales?lead=${encodeURIComponent(item.id)}` })),
       ...(fleet?.agents ?? []).filter(agent => !agent.usageReviewCount && !agent.needsReview
         && (agent.attentionCount || agent.state === "unavailable")).map(agent =>
         ({ title: agent.name, action: "Check agent setup", href: `${agentPath(agent.id)}?tab=settings` })),
@@ -383,21 +378,12 @@ export function initializeSidebar(sidebar) {
         return true;
       }).slice(0, query ? 12 : 5);
     const views = destinations.filter(item => includes(item.title));
-    if (live && agents?.length && query && includes(`${live.title} Working now`)) {
-      views.push({ title: `${live.title} · Working now`, href: `${live.href}#working` });
-    }
     const groups = [
       ["Destinations", views],
       ["Conversations", (chiefOverview?.conversations ?? []).filter(item => includes(item.title)).slice(0, 12)
         .map(item => ({ title: item.title, href: `/chief?chat=${encodeURIComponent(item.id)}` }))],
       ["Agents", query ? (agents ?? []).filter(agent => includes(agent.name, agent.id)).slice(0, 12)
         .map(agent => ({ title: agent.name, href: agentPath(agent.id), agentId: agent.id, detail: agentStatus(agent).textContent })) : []],
-      ["Businesses", live && query ? (agents ?? [])
-        .filter(agent => agent.id !== "chief-of-staff" && includes(`${live.title} ${agent.name}`, agent.id))
-        .slice(0, 12).map(agent => ({
-          title: `${live.title} · ${agent.name}`, agentId: agent.id,
-          href: `${live.href}?business=${encodeURIComponent(agent.id)}`,
-        })) : []],
       [query ? "Matching records" : "Recent records", jobResults.map(job => ({
         title: titleFor(job), href: jobLink(keyFor(job)), agentId: job.agentId, detail: `${job.agentName} · ${jobStatus(job).textContent}`,
       }))],
@@ -451,7 +437,7 @@ export function initializeSidebar(sidebar) {
     if (search.open) return;
     ++searchSession;
     searchOrigin = trigger;
-    searchScroll = { left: scrollX, top: scrollY, behavior: "instant" };
+    searchScroll = { left: document.body.scrollLeft, top: document.body.scrollTop, behavior: "instant" };
     search.showModal();
     updateSearch("");
     void refresh();
@@ -475,7 +461,7 @@ export function initializeSidebar(sidebar) {
       const target = [$("ws-collapse"), $("ws-expand"), $("ws-menu")].find(control => control?.getClientRects().length);
       target?.focus({ preventScroll: true });
     }
-    if (searchScroll) window.scrollTo(searchScroll);
+    if (searchScroll) document.body.scrollTo(searchScroll);
     searchScroll = undefined;
   });
   document.addEventListener("keydown", event => {
@@ -485,37 +471,35 @@ export function initializeSidebar(sidebar) {
     openSearch(document.activeElement);
   });
 
+  const sidebarVisible = () => !sidebar.hidden && !sidebar.closest("dialog:not([open])");
   window.addEventListener("storage", event => {
     if (event.key !== storageKey) return;
     saved = readSaved();
     render();
-    if (!sidebar.hidden || search.open) void refresh(true);
+    if (sidebarVisible() || search.open) void refresh(true);
   });
   document.addEventListener("sidebar-records-changed", () => {
     saved = readSaved();
     render();
   });
   function refreshWhenVisible() {
-    if (!document.hidden && (!sidebar.hidden || matchMedia("(min-width: 60em)").matches)) void refresh();
+    if (!document.hidden && (sidebarVisible() || matchMedia("(min-width: 60em)").matches)) void refresh();
   }
   window.addEventListener("focus", refreshWhenVisible);
   document.addEventListener("visibilitychange", refreshWhenVisible);
-  const liveLinks = document.querySelectorAll('.ws-navigation a[href="/live"]');
-  observeWorking(agents => {
-    const label = agents.length ? `Live · ${workingLabel(agents.length)}` : "Live";
-    for (const item of liveLinks) {
-      item.toggleAttribute("data-working", agents.length > 0);
-      item.setAttribute("aria-label", label);
-      item.dataset.label = label;
-    }
-  });
   observeChiefOverview(data => {
     chiefOverview = data;
     renderChief();
     render();
     if (search.open) renderSearch();
   }, data => data?.stale ? 5000 : data?.active.length || data?.searchStatus?.state === "running" ? 1500 : 10000);
-  setInterval(refreshWhenVisible, 30000);
+  setInterval(refreshWhenVisible, 2500);
   if (currentJob) void refresh();
+  document.addEventListener("workspace:route", () => {
+    chiefSnapshot = rendered = undefined;
+    if (location.pathname !== "/chief") chiefContainer.replaceChildren();
+    else renderChief();
+    render();
+  });
   return { refresh };
 }

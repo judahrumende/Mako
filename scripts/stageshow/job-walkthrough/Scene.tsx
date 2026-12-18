@@ -69,7 +69,7 @@ export default function JobWalkthrough({ compactWidth = 358 }: { compactWidth?: 
           </div>
         )
         return layout === 'compact' ? content : (
-          <Window className="aj-window" chrome="hairline" url="Archipelago / Work">
+          <Window className="aj-window" chrome="hairline" url="Mako / Work">
             <div className="aj-desktop-shell">
               <div className="aj-rail">
                 {['home', 'activity', 'work'].map(name => (

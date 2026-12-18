@@ -29,8 +29,8 @@ for (const engine of [chromium, webkit]) {
       return program && gl.getUniform(program, gl.getUniformLocation(program, "time")) > 0;
     }, null, { timeout: 8000 });
     for (const route of ["/", "/workspace", "/agents", "/agents/new", "/agents/new/chief-of-staff",
-      "/chief", "/jobs", "/jobs/new", "/run", "/jobs/walkthrough", "/work", "/work?view=sample",
-      "/work?view=sales", "/finance", "/finance?tab=checkout", "/settings", "/settings/owner-checkout",
+      "/chief", "/jobs", "/jobs/new", "/run", "/jobs/walkthrough", "/jobs?orders=1", "/jobs/practice",
+      "/jobs/sales", "/finance", "/finance?tab=checkout", "/settings", "/settings/owner-checkout",
       "/inbox", "/help", "/classic", "/sandbox-checkout"]) {
       await page.goto(origin + route);
       await ready();

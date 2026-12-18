@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { Composer, type WorkspacePicker } from "../design-reference/library/react/Composer";
+import { PromptBox } from "./rare-ui/prompt-box";
+import type { WorkspacePicker } from "../design-reference/library/react/Composer";
 import type { chiefModelCatalog, ChiefModelSelection } from "../src/inference/chief-models";
 
 type Option = ReturnType<typeof chiefModelCatalog>["options"][number] & {
@@ -56,7 +57,7 @@ function accountModels(model: Chief, query: string, close: () => void) {
             <button type="button" className="chief-model-option" role="radio" aria-checked={option.checked}
               aria-label={`${option.label} · ${option.account} · ${effort}`}
               disabled={option.state !== "available"} onClick={() => option.state === "available" && choose(option)}>
-              <span className="chief-model-mark" data-provider={option.provider} />
+              <span data-slot="model-picker-icon" className="chief-model-mark" data-provider={option.provider} />
               <span className="flex-1 min-w-0">{option.label}<small>{option.account} · {effort}</small></span>
               {option.checked && "✓"}
             </button>}
@@ -101,6 +102,6 @@ export function mountComposer(form: HTMLFormElement, editor: HTMLTextAreaElement
   const fields = { editor: slot(editor), tools: slot(tools) };
   return (model: Model, sendDisabled: boolean) => {
     const workspace = { ...fields, picker: picker(model), sendDisabled, sendId: model.kind === "chief" ? "chief-send" : undefined };
-    flushSync(() => root.render(<Composer workspace={workspace} />));
+    flushSync(() => root.render(<PromptBox {...workspace} textarea={editor} />));
   };
 }

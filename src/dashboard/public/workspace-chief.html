@@ -1,5 +1,5 @@
 <link rel="stylesheet" href="/workspace-chief.css">
-<div class="chief-layout" id="chief-layout">
+<div class="chief-layout" id="chief-layout" data-screen-starting>
   <header class="chief-header">
     <div class="chief-header-actions chief-nav-actions" id="chief-nav-actions">
       <button type="button" class="chief-control chief-icon-control" id="chief-conversations-open" aria-label="Chats" title="Chats" aria-haspopup="dialog"><svg aria-hidden="true"><use href="/workspace-icons.svg#sidebar"/></svg></button>
@@ -26,7 +26,7 @@
         </div>
       </details>
       <button type="button" class="chief-control chief-icon-control" id="chief-activity-open" aria-label="Team activity" title="Team activity" aria-controls="chief-activity-dialog" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#activity"/></svg><span id="chief-activity-count" class="chief-count" hidden></span></button>
-      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Chief profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg></button>
+      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Show profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg><span>Profile</span></button>
     </div>
   </header>
 <section class="chief-page" aria-label="Chief of Staff">
@@ -42,10 +42,11 @@
           <h1 id="chief-welcome-title">Checking your workspace…</h1>
           <p id="chief-welcome-description"></p>
           <a class="button button-primary" id="chief-setup" href="/agents/new" hidden>Set up your Chief of Staff</a>
+          <a id="chief-connect" class="ac-button chat-connect" href="/agents/chief-of-staff?tab=settings#providers" hidden>Connect AI</a>
           <div class="chief-prompts" id="chief-prompts" hidden>
-            <button type="button" class="chief-control" data-prompt="What should we focus on today?">Today’s priorities <span aria-hidden="true">↗</span></button>
-            <button type="button" class="chief-control" data-prompt="What needs my approval?">What needs my approval? <span aria-hidden="true">↗</span></button>
-            <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Team progress <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What should we focus on today?">Priorities <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What needs my approval?">Approvals <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Progress <span aria-hidden="true">↗</span></button>
           </div>
         </section>
         <header class="chief-thread-heading" id="chief-thread-heading" hidden>
@@ -70,10 +71,10 @@
       </div>
       <p id="chief-send-error" class="chief-error" role="alert" hidden></p>
       <form id="chief-composer" class="chief-composer">
-        <textarea id="chief-message" aria-label="Message your Chief of Staff" rows="2" maxlength="4000" placeholder="Message Chief of Staff" disabled></textarea>
+        <textarea id="chief-message" aria-label="Message your Chief of Staff" rows="1" maxlength="4000" placeholder="Message Chief of Staff" disabled></textarea>
         <div class="chief-composer-tools">
         <details class="chief-menu chief-prompt-menu" id="chief-prompt-menu">
-          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg>Prompts</summary>
+          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg></summary>
           <div class="chief-menu-items" id="chief-prompt-actions">
             <button type="button" class="chief-control" data-prompt="What should we focus on today?">Today's priorities</button>
             <button type="button" class="chief-control" data-prompt="What needs my approval?">What needs my approval?</button>
@@ -86,13 +87,14 @@
           </select>
         </div>
       </form>
+      <a id="chief-connect-footer" class="ws-link chat-connect-link" href="/agents/chief-of-staff?tab=settings#providers" hidden>Connect AI to send messages</a>
       <p class="chief-composer-hint" id="chief-composer-hint" hidden role="status"></p>
     </div>
   </footer>
   <div class="visually-hidden" id="chief-announcement" role="status" aria-live="polite" aria-atomic="true"></div>
 </section>
 
-<aside class="chief-card" id="chief-card" aria-label="Chief profile and results" hidden>
+<aside class="chief-card cloud-glass" id="chief-card" aria-label="Chief profile and results" hidden>
   <header class="chief-pane-header"><h2>Profile</h2><button type="button" class="chief-control chief-icon-control" id="chief-card-close" aria-label="Close profile" title="Close profile"><svg aria-hidden="true"><use href="/workspace-icons.svg#close"/></svg></button></header>
   <div class="chief-card-content">
   <a class="chief-card-identity" data-profile-key="card" title="View profile">

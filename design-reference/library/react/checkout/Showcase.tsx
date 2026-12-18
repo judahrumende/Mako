@@ -88,7 +88,9 @@ function AppIcon() {
   );
 }
 
-export function ContactlessPaymentShowcase({ nonce }: { nonce?: string } = {}) {
+const demoCards = savedCards.map(card => ({ ...card, holder: "Mako" }));
+
+export function ContactlessPaymentShowcase({ nonce, workspace }: { nonce?: string; workspace?: boolean } = {}) {
   const [sound, setSound] = useState(true);
 
   return (
@@ -117,12 +119,13 @@ export function ContactlessPaymentShowcase({ nonce }: { nonce?: string } = {}) {
         <MotionConfig nonce={nonce}>
         <ContactlessPayment
           appIcon={<AppIcon />}
-          cadence="/month"
-          cards={savedCards}
+          showWallet={workspace}
+          cadence={workspace ? undefined : "/month"}
+          cards={workspace ? demoCards : savedCards}
           className="relative z-[1]"
-          note="Billed monthly"
-          plan="Pro plan"
-          price="£24"
+          note={workspace ? "Demo" : "Billed monthly"}
+          plan={workspace ? "Price audit" : "Pro plan"}
+          price={workspace ? "A$299" : "£24"}
           sound={sound}
         />
         </MotionConfig>

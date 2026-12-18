@@ -125,7 +125,7 @@ export function beginChatGptSignIn(origin: string, returnPath: string) {
     redirect_uri: redirectUri, scope: scopes, resource, state: attempt.state, nonce: attempt.nonce,
     code_challenge_method: "S256", code_challenge: createHash("sha256").update(attempt.verifier).digest("base64url"),
   });
-  if (!previous) params.set("agent_name_hint", "Archipelago");
+  if (!previous) params.set("agent_name_hint", "Mako");
   return `${issuer}/api/accounts/authorize?${params}`;
 }
 

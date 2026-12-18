@@ -114,9 +114,9 @@ try {
   await detail.getByText("recorded-model").waitFor();
   await page.keyboard.press("Escape");
   for (const view of ["Weekly", "Cumulative", "Daily"]) {
-    const option = main.getByRole("button", { name: view, exact: true });
+    const option = main.getByRole("radio", { name: view, exact: true });
     await option.click();
-    assert.equal(await option.getAttribute("aria-pressed"), "true");
+    assert.equal(await option.getAttribute("aria-checked"), "true");
     if (view !== "Daily") {
       const days = view === "Weekly" ? new Date(now).getUTCDay() + 1 : 140;
       assert.ok((await main.locator(".pu-cell").last().getAttribute("aria-label")).includes(`· ${sum(days)} tokens`));

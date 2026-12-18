@@ -1,3 +1,4 @@
+import { agentIds } from "../fleet-paths.js";
 import { pipeline } from "node:stream/promises";
 import { agentProfileRoute } from "./agent-profile.js";
 import { WorkspaceReadError } from "../agent/workspace.js";
@@ -220,6 +221,13 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
     }
     try {
       const payload = parseCreateAgentPayload(await readJsonBody(request));
+      if (process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN) {
+        const hasChief = agentIds().includes("chief-of-staff");
+        if (payload.id === "chief-of-staff" ? hasChief || !payload.launchAutopilot : !hasChief) {
+          return sendJson(response, 409, { error: hasChief ? "This business already has a Chief of Staff." :
+            "Set up the Chief of Staff for this business first.", rejection: true });
+        }
+      }
       if (payload.launchAutopilot && (!chatGptStatus().connected || !openAiStatus().connected)) {
         return sendJson(response, 409, { error: "Connect ChatGPT and the OpenAI API before launching Autopilot.", issue: "connections", rejection: true });
       }
@@ -244,7 +252,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
       const storage = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EROFS", "ENOTDIR"].includes(systemCode);
       if (database || storage) {
         sendJson(response, 500, database ? { error: "The local database could not start.", issue: "database" }
-          : { error: "Archipelago could not save to its data folder.", issue: "storage" });
+          : { error: "Mako could not save to its data folder.", issue: "storage" });
       } else if (message === "Agent already exists.") {
         sendJson(response, 409, { error: message, issue: "id-taken", field: "agent-id" });
       } else {
@@ -254,7 +262,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
         ] as const;
         const match = field.find(([pattern]) => pattern.test(message))?.[1];
         sendJson(response, 400, match ? { error: message, issue: "field", field: match }
-          : { error: "Archipelago could not create the agent.", issue: "unknown" });
+          : { error: "Mako could not create the agent.", issue: "unknown" });
       }
     }
     return;

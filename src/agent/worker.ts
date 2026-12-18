@@ -1,3 +1,4 @@
+import { commercialJobAllowed } from "../commerce/team-dispatch.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
@@ -109,6 +110,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
       const { job } = claim;
+      const venture = job.id.startsWith("commercial-venture-");
+      const commercial = venture || /^commercial-(team|chief)-/.test(job.id);
       let activity: JobActivity | undefined;
       try {
         observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
@@ -123,6 +126,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       db.setAgentState("running");
       let delegatedTask: string | undefined;
       const active = () => {
+        if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
         if (config.businessAssignment && !growthWorkerActive(id)) {
@@ -187,7 +191,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
-        const execute = mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        // Keep bounded queue inference. Managers draft privately without any tools.
+        const execute = venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
         await execute({
           ...config,
           instructions: [
@@ -199,7 +204,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
-          active, beforeEffect: () => jobs.markEffect(job), checkpoint: jobs.checkpoint(job.id),
+          active, beforeEffect: () => { if (commercial) active(); jobs.markEffect(job); }, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
             if (progress.kind === "done") {
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
@@ -207,7 +212,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               const verified = report ? report.verifies(writtenFiles) : hasVerifiedArtifact(workspace, artifact, writtenFiles);
               if (report && !verified) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
               if (task) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
-              jobs.complete(job, progress.output, task || supervised ? undefined : progress.continuation);
+              jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;
               jobs.saveCheckpoint(job, requestId, checkpoint);

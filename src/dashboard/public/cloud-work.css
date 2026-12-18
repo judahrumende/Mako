@@ -1,0 +1,193 @@
+.workspace-ui :is(.ws-finance, .ws-job-grid, .work-sheet, .ws-walkthrough-page, #sales-page) {
+  --ws-chart-track: #17262047;
+  --ws-chart-surface: var(--cloud-inset);
+  --ws-chart-fill: var(--ac-series-0);
+  --ws-success-ink: var(--cloud-mint);
+  --ws-warning-ink: var(--ac-series-4);
+}
+
+.workspace-ui :is(.ws-job-grid, .ws-toolbar-form, .work-sheet, .run-sheet, #sales-page, .ws-finance) :is(label, select, fieldset, input, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workspace-ui :is(.ws-job-grid, .ws-walkthrough-page, .ws-finance, .work-sheet, #sales-page) .cloud-glass,
+.workspace-ui .ws-toolbar-form.cloud-glass {
+  min-width: 0;
+  padding: clamp(15px, 2vw, 21px);
+  overflow-wrap: anywhere;
+}
+
+.workspace-ui .ws-finance #finance-tabs {
+  padding: 14px;
+  margin-bottom: var(--cloud-gap);
+  gap: 12px 24px;
+}
+.ws-finance-nav-group .ar-nav { gap: 4px; }
+.ws-finance-nav-group .ar-link {
+  min-height: 40px;
+  border-radius: 12px;
+  font-size: .875rem;
+  color: white;
+}
+.ws-finance-nav-group .ar-link[aria-current] {
+  color: white;
+  background: #090a0b;
+  text-shadow: none;
+}
+.ws-finance-nav-group .ar-link .ph { color: inherit; }
+.ws-finance #finance-overview { gap: var(--cloud-gap); }
+.ws-finance #revenue-milestones .ar-action { background: var(--cloud-inset); }
+.ws-finance .ws-finance-ledger-entry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.ws-finance .ws-finance-ledger-entry .ws-comparison-bar { flex-basis: 100%; }
+.ws-finance #calendar .finance-calendar-day {
+  min-height: clamp(44px, 4.5cqi, 54px);
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  color: white;
+  font-variant-numeric: tabular-nums;
+}
+.ws-finance .finance-calendar-day[aria-pressed=true] .ws-calendar-number {
+  background: #fff;
+  color: #101111;
+  text-shadow: none;
+}
+.ws-finance .finance-calendar-day.outside .ws-calendar-number { opacity: .7; }
+.ws-finance .ws-receipt-picker input[type=range] { background: transparent; }
+.ws-finance :is(.ws-growth-funds, #goal-detail, .ws-billing-records [data-mode=test]) {
+  background: var(--cloud-inset);
+  border: none;
+  border-radius: 14px;
+}
+.ws-finance .ws-billing-records [data-mode=live] {
+  background: #332816;
+  color: var(--ac-series-4);
+  border-radius: 10px;
+}
+.ws-finance #finance-onlinepay > .ar-details.cloud-glass {
+  border: none;
+  padding-block: 12px;
+}
+.ws-finance :is(.payment-group, .ws-billing-row, #revenue-settings) form { max-width: 37rem; }
+.ws-finance #manual-payments .payment-group { border-color: var(--ws-line); }
+.ws-finance #manual-payments .payment-group:first-of-type { border: 0; }
+.ws-finance #manual-payments .payment-group:last-child { padding-bottom: 0; }
+.ws-finance :is(#payment-status, #finance-load-status, #finance-onlinepay > .ws-meta):empty { display: none; }
+
+.workspace-ui .ws-job-grid .ws-aside { align-self: start; }
+.workspace-ui .ws-job-grid .job-draft,
+.workspace-ui .run-sheet .workspace-preview {
+  min-width: 0;
+  background: var(--cloud-inset);
+  border: none;
+  border-radius: 14px;
+  color: white;
+  overflow-wrap: anywhere;
+}
+.workspace-ui .ws-toolbar-form.cloud-glass label { flex: 1 1 14rem; }
+.workspace-ui .ws-toolbar-form.cloud-glass :is(input, select) { width: 100%; }
+.workspace-ui .run-page :is(.run-sheet, .agent-page-heading) {
+  max-width: 700px;
+  margin-inline: auto;
+}
+.workspace-ui .run-sheet { overflow-wrap: anywhere; }
+.workspace-ui .ws-walkthrough-page #job-walkthrough { padding: 0; }
+#job-walkthrough .ws-stage-frame {
+  border: none;
+  border-radius: var(--cloud-radius);
+}
+#job-walkthrough .aj :is(.ss-stage, .aj-window, .ss-window__bar, .ss-window__body),
+#onlinepay-walkthrough .ap-checkout-card {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+:is(#onlinepay-walkthrough, #job-walkthrough) .ss-stage {
+  --ss-text-strong: white;
+  --ss-text: #f2f3f2;
+  --ss-success-soft: #133727b8;
+  --ss-success-text: var(--cloud-mint);
+  --panel: var(--cloud-inset);
+}
+#onlinepay-walkthrough :is(.ap-checkout-title, .ap-checkout-amount) { color: white; }
+#onlinepay-walkthrough .ap-checkout-result[data-verified] { background: #133727b8; color: var(--cloud-mint); }
+
+.workspace-ui .work-form :is(legend, label) { overflow-wrap: anywhere; }
+.workspace-ui .work-form input[type=file] { width: 100%; }
+.workspace-ui .work-sheet .cloud-glass > h2:first-child { margin-top: 0; }
+.workspace-ui #sales-page :is(#sales-demand, #sales-connections) { border: 0; padding-top: 0; }
+.workspace-ui #sales-page :is(.sales-next, .sales-lead > summary, .ws-section-head) { flex-wrap: wrap; }
+.workspace-ui #sales-page .sales-next > button { max-width: 100%; }
+
+body.workspace-ui.ws-guided .work-sheet {
+  min-height: var(--cloud-height);
+  padding: 0;
+}
+#work-sample .ws-practice-content {
+  flex: none;
+  width: min(800px, 100% - 28px);
+  margin-block: clamp(16px, 5vh, 48px) auto;
+}
+#work-sample .work-files div { background: var(--cloud-inset); }
+#work-sample .ws-guide-footer {
+  padding-inline: 14px;
+  background: transparent;
+  border: 0;
+}
+#work-sample .ws-guide-controls {
+  max-width: 800px;
+  padding: 12px 14px;
+}
+#work-sample .ws-guide-progress { --accent: white; }
+.workspace-ui .ws-price-before { background: #24322f; }
+.workspace-ui .ws-price-filter[aria-pressed=true] { text-decoration: underline; text-underline-offset: .2em; }
+
+.checkout-preview .skip-link {
+  position: absolute;
+  padding: 10px;
+  background: #090a0b;
+  color: white;
+}
+.checkout-preview .skip-link:not(:focus) { clip-path: inset(50%); pointer-events: none; }
+.checkout-preview .owner-checkout {
+  --color-grayscale-9: #f2f3f2;
+  --color-grayscale-10: #f2f3f2;
+  --color-grayscale-12: white;
+}
+.checkout-preview .owner-checkout > .small-shadow,
+.checkout-preview .owner-checkout > .small-shadow > div {
+  background: transparent;
+  border: none;
+  border-radius: inherit;
+  box-shadow: none;
+}
+.checkout-preview .owner-checkout button:focus-visible { outline: 2px solid var(--focus); }
+.checkout-preview .owner-receipt { text-shadow: none; }
+
+@media (max-width: 40rem) {
+  .workspace-ui .ws-finance #finance-tabs { padding: 12px; }
+  .ws-finance-nav-group .ar-link { min-height: 44px; font-size: .8125rem; }
+  .workspace-ui .ws-comparison-summary > div { padding: 8px 6px; }
+  .workspace-ui .ws-comparison-summary .ws-price-filter { overflow-wrap: anywhere; }
+  #work-sample .ws-guide-header { padding: 12px 14px; gap: 8px; }
+  #work-sample .ws-guide-controls .button { max-width: 100%; white-space: normal; }
+}
+
+.workspace-ui #sales-page #sales-add {
+  background: transparent;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+#sales-page #sales-add summary {
+  font-weight: 550;
+  cursor: pointer;
+  min-height: 44px;
+  align-content: center;
+}
+#sales-page #sales-add[open] summary { margin-bottom: 12px; }

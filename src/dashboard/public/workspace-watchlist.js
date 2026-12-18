@@ -13,7 +13,7 @@ let last;
 function showSelection() {
   const id = selectedBusiness();
   const current = last?.rows.find(row => row.agentId === id);
-  scope.textContent = current?.name ?? (id === null ? "All businesses" : last ? "Business unavailable" : "Checking business…");
+  scope.textContent = current?.name ?? (id === null ? "All agents" : last ? "Agent unavailable" : "Checking agent…");
   for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === id));
 }
 
@@ -25,7 +25,7 @@ function sparkline(row, checkedAt) {
   const { low, high } = extent([points], metric, points[0][metric]);
   const start = points[0].at;
   const y = value => high === low ? 12 : 22 - 20 * (value - low) / (high - low);
-  const series = !funds ? "Revenue" : row.agentId === null ? "Fleet funds" : "Business funds";
+  const series = !funds ? "Revenue" : row.agentId === null ? "Fleet funds" : "Agent funds";
   const image = svg("svg", { viewBox: "0 0 96 24", role: "img", "aria-label": `${series} trend by confirmation time` });
   const x = at => 96 * (at - start) / Math.max(1, checkedAt - start);
   const [path] = steps(points, metric, x, y);
@@ -74,8 +74,8 @@ async function refresh({ from, period }) {
     render(data);
     window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data, period } }));
     status.textContent = data.rows[0].coverage === "missing" ? "No recorded funds or revenue yet."
-      : data.rows[0].revenueCents === null ? "Payment attribution incomplete. Only known activity is shown."
-      : data.rows.length === 1 ? "" : "Trends show tracked funds, or confirmed revenue when opening funds are unavailable.";
+      : data.rows[0].revenueCents === null ? "Payment attribution incomplete. Known activity only."
+      : data.rows.length === 1 ? "" : "Trends show tracked funds, or confirmed revenue if opening funds are unknown.";
   } catch {
     if (request !== reading) return;
     window.dispatchEvent(new CustomEvent("live:watchlist", { detail: { data: null, period } }));

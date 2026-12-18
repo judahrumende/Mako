@@ -1,3 +1,4 @@
+import { leadDemand } from "./sales-lead-scope.js";
 import type Database from "better-sqlite3";
 import type { ReportOrder } from "./orders.js";
 import { demandStore, type AuditVersion } from "./sales-demand.js";
@@ -29,6 +30,7 @@ export function approvedSalesOrder(input: {
         db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
       throw new Error("Choose a real reply from this approved customer before creating an order.");
     }
+    if(leadDemand(db,id).demand.current()?.serviceId)throw Error("Use the accepted service order.");
     const history = orderHistory(db, id);
     const existing = history.find(order => order.replyId === replyId);
     if (existing) {
@@ -74,8 +76,9 @@ export function approvedSalesOrder(input: {
       contractJson: contract ? JSON.stringify(contract) : null };
     db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version)
       VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version)`).run(acceptance);
-    const demand = demandStore(db);
+    const { demand, parallel } = leadDemand(db, id);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
+    if (parallel && !previous && !linked) throw new Error("Choose the original attributed quote for this buyer.");
     const activeTest = demand.current();
     if (version !== "standard" && !linked && (activeTest?.offerVersion !== version || activeTest.blocker)) {
       throw new Error("Approve the smaller audit scope as a demand test before issuing an invoice.");

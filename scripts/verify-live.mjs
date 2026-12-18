@@ -20,7 +20,7 @@ try {
     await main.getByRole("link", { name: "Set up an agent" }).waitFor();
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     assert.deepEqual((await nav.getByRole("link").allTextContents()).map(text => text.trim()),
-      ["Home", "Live", "Chief of Staff", "Agents", "Finance", "Settings"]);
+      ["Home", "Chief chat", "Live", "Chief of Staff", "Finance", "Settings"]);
     await nav.getByRole("link", { name: "Live" }).click();
     await main.getByRole("link", { name: "Set up an agent" }).click();
     await page.waitForURL("**/agents/new/chief-of-staff*");

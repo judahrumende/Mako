@@ -126,7 +126,7 @@ export async function supervise(once: boolean): Promise<void> {
               if (await notifyPendingReview(id, alerts, alertToken, controller.signal)) break;
             }
           } catch {
-            console.error("Could not check pending Archipelago alerts.");
+            console.error("Could not check pending Mako alerts.");
           }
         }
         const reports = process.env.ARCHIPELAGO_REPORT_AGENT;

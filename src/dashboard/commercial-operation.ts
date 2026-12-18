@@ -1,0 +1,174 @@
+import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
+import { fulfilServiceOrders } from "../commerce/service-orders.js";
+import { approvedServiceIds } from "../commerce/service-mandate.js";
+import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
+import { allServices as services } from "../commerce/service-catalog.js";
+import { createHmac,randomBytes } from "node:crypto";
+import { publicOffer } from "../commerce/public-offer.js";
+import { judgePortfolio } from "../commerce/commercial-judge.js";
+import { growthSnapshot } from "../commerce/growth-service.js";
+import { commercialChecks, commercialEnabled, commercialMandate, decideOperation, saveOperationReport } from "../commerce/commercial-mandate.js";
+import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
+import { dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
+import { runChiefCycle } from "../commerce/chief-cycle.js";
+import { businessSalesStatus } from "../integrations/business-sales.js";
+import { mailStatus } from "../sales-mail.js";
+import { prepareParallelDrafts, salesSearchStatus } from "../sales.js";
+import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
+
+import { linkVentureTrial, markVentureAdmitted, proposeSuccessor, nextVenture, reconcileVentures, venturePage, ventureSummary } from "../commerce/ventures.js";
+import { ventureEvidence } from "../commerce/venture-evidence.js";
+import { dispatchVenture, ventureJobId, ventureJobPending } from "../commerce/venture-work.js";
+
+import { expandTrials } from "../commerce/parallel-trials.js";
+import { parallelReviews } from "../commerce/parallel-reviews.js";
+
+const sessionKey=randomBytes(32);
+function confirmation(binding:string,revision:number){
+  return createHmac("sha256",sessionKey).update(binding+"."+revision).digest("hex");
+}
+function mailbox(){
+  const business=businessSalesStatus();
+  return business.connected ? business.mailboxActive ? business.email : null : mailStatus().email;
+}
+function channels(){
+  const business=businessSalesStatus();
+  const search=salesSearchStatus();
+  const issues:string[]=[];
+  if(!(business.connected ? business.mailboxActive : mailStatus().connected)) issues.push("Connect an authorised sales inbox.");
+  const digital=approvedServiceIds().length>0;
+  if(search.demandTest?.serviceId && !digital) issues.push("Select services or start a new Sales test.");
+  if(!digital && (!search.enabled || !search.configured)) issues.push("Enable discovery in Sales.");
+  if(!search.demandTest || search.demandTest.blocker) issues.push("Approve an active demand test in Sales.");
+  return issues;
+}
+
+export async function commercialTick(now=Date.now()){
+  const mandate=commercialMandate();
+  if(!mandate?.enabled || !commercialEnabled()) return;
+  const {launch,revision}=mandate;
+  try{
+    const fulfilled=fulfilServiceOrders();
+    const progress=ownerProgress(launch,now);
+    if(!progress.available) throw Error("Financial evidence unavailable");
+    const clock=progress.clock;
+    const growth=growthSnapshot();
+    // Resolve safe retirements before filling vacancies. A committed Sales
+    // admission can be recovered by id after a crash between the two stores.
+    const inputs=ventureEvidence(now,growth);
+    reconcileVentures(inputs,now,ventureJobPending,revision);
+    const intake=expandTrials(now,revision);
+    const current=ventureEvidence(now,growth);
+    const reviews=await parallelReviews(current);
+    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
+    // No asynchronous gap between the final evidence read and decisions.
+    // Never use stale worker output as authority to retire or spend.
+    const reviewed=new Map(current.map((v,i)=>[v.key,{input:v,review:reviews[i]}]));
+    const latest=growthSnapshot();
+    const fresh=ventureEvidence(now,latest);
+    for(const item of fresh){
+      const result=reviewed.get(item.key);
+      if(result && JSON.stringify(result.input)===JSON.stringify(item)){
+        item.priority=result.review.priority;
+        item.recommendation=result.review.recommendation;
+      }
+    }
+    const ventures=reconcileVentures(fresh,now,ventureJobPending,revision);
+    const drafts=prepareParallelDrafts(20);
+    const parallel={...intake,reviewed:reviews.length,drafts};
+    const judge=judgePortfolio(latest,fresh,now);
+    const hours=(now-launch)/3600000;
+    const ids=approvedServiceIds();
+    const signals=serviceSignals(ids,now);
+    const ranks=rankServices(ids,signals);
+    let editionBrief;
+    try{
+      if(!channels().length){
+        publishEditions(signals,now);
+        editionBrief=nextEditionBrief(ranks.filter(r=>r.score>=1).map(r=>r.serviceId));
+      }
+    }catch{console.warn("Edition publication unavailable. Review the direct catalogue.");}
+    const preferred=ranks.find(r=>r.score>=0);
+    const service=services.find(s=>s.id===preferred?.serviceId);
+    const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
+    const chief=runChiefCycle(now,{focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
+      stage:hours>=72?"allocation review":hours>=48?"strategy review":hours>=24?"shortlist":"validation",
+      missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
+      profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
+    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
+    const teams=await dispatchTeams(now);
+    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
+    const next=nextVenture(now,ventureJobId,revision) ??
+      (latest.reconciled && !latest.customerCorrections && !latest.dueFollowUps
+        ? proposeSuccessor(now,ventureJobId,revision) : undefined);
+    if(next)linkVentureTrial(next);
+    const assignment=next && dispatchVenture(next,now);
+    if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
+    saveOperationReport(revision,now,{chief,teams,judge,ventures,assignment,parallel,fulfilled,focus});
+  }catch{
+    saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
+  }
+}
+
+function status(clockOnly:boolean){
+  const mandate=commercialMandate();
+  if(clockOnly && !mandate) return {launch:null};
+  const now=Date.now();
+  const launch=mandate?.launch??null;
+  const progress=ownerProgress(launch,now);
+  const enabled=mandate?.enabled===1;
+  const running=enabled && commercialEnabled();
+  const basic={launch,now,enabled,running,progress};
+  if(clockOnly) return basic;
+  // An unavailable connector or ledger must never hide the stop control.
+  const revision=mandate?.revision??0;
+  try {
+    const {limits,blockers,binding}=commercialChecks();
+    if(!progress.available) blockers.push("Check the financial records.");
+    const changed=enabled && !blockers.length && binding!==mandate.binding;
+    return {...basic,changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
+      ventures:launch?ventureSummary():undefined,teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
+  } catch {
+    return {...basic,revision,teams:[],channels:[],blockers:["Check sales connections, funded assignments and Finance."]};
+  }
+}
+
+export const commercialRoute:RouteHandler=async({request,response,pathname,searchParams})=>{
+  const clock=pathname==="/api/commercial-operation/clock";
+  const ventures=pathname==="/api/commercial-operation/ventures";
+  if(!ventures && !clock && pathname!=="/api/commercial-operation") return false;
+  if(!localReadOrMutation(request) || (request.method!=="GET" && (ventures||clock||request.method!=="POST")))
+    return sendJson(response,403,{error:"Local Owner access required."});
+  try{
+    if(ventures){
+      const offset=Number(searchParams.get("offset")??0);
+      const view=searchParams.get("view")??"active";
+      if(!Number.isSafeInteger(offset)||offset<0||!["active","retired"].includes(view))
+        return sendJson(response,400,{error:"Invalid business page."});
+      return sendJson(response,200,venturePage(view,offset));
+    }
+    if(request.method==="POST"){
+      const body=await readJsonBody(request,2048) as Record<string,unknown>;
+      if(body.action==="offer"){
+        const email=mailbox();
+        if(!commercialEnabled() || !email || channels().length)throw Error("Check inbox");
+        const html=publicOffer(email);
+        return sendJson(response,200,{html});
+      }
+      if(body.action==="start" || body.action==="stop"){
+        const start=body.action==="start";
+        if(start && (body.confirmation!==confirmation(commercialChecks().binding,commercialMandate()?.revision??0) || channels().length || !ownerProgress(commercialMandate()?.launch??null,Date.now()).available))
+          throw Error("Incomplete setup");
+        decideOperation(start,body.revision as number,body.confirmed===true);
+      }else if(body.action==="receipt"){
+        const launch=commercialMandate()?.launch;
+        if(!launch) throw Error("No launch");
+        recordOwnerReceipt(launch,{reference:body.reference as string,statementId:body.statementId as string,
+          cents:body.cents as number,confirmed:body.confirmed===true});
+      }else throw Error("Unknown action");
+    }
+    sendJson(response,200,status(clock));
+  }catch{
+    sendJson(response,request.method==="POST"?409:503,{error:"Check the current setup, approvals and evidence. Refresh before retrying."});
+  }
+};

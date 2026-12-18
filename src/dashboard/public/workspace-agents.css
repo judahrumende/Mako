@@ -113,7 +113,14 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 .agents-file-preview { min-width: 0; max-height: 280px; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 10px; border: 1px solid var(--ac-line); border-radius: var(--ac-r-control); background: var(--ac-canvas); color: var(--ac-code-ink); font: 400 13px/20px var(--ac-mono); white-space: pre; }
 @media (pointer: coarse), (max-width: 767px) { .agents-file-row, .agents-file-actions .ac-button { min-height: 44px; } }
 .agents-context-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(100%, 400px); max-width: none; height: 100dvh; max-height: none; border: 1px solid var(--ac-control); background: var(--ac-inspector); color: var(--ac-ink); }
-.agents-context-drawer[open] { display: flex; flex-direction: column; }
+.agents-context-drawer[open] { display: flex; }
+.agents-context-drawer { flex-direction: column; }
+@media (min-width: 1200px) and (prefers-reduced-motion: no-preference) {
+  [data-panel-motion] .agents-layout > .agents-inspector {
+    transition: opacity var(--motion-result) var(--ease-out);
+    @starting-style { opacity: 0; }
+  }
+}
 .agents-context-drawer .agents-inspector { display: flex; flex-direction: column; flex: 1; }
 .agents-context-drawer::backdrop, .agents-source-dialog::backdrop { background: var(--ac-scrim); }
 .agents-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 8px; border-bottom: 1px solid var(--ac-line); }

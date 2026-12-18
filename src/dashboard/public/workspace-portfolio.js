@@ -90,10 +90,13 @@ function plot(data, field) {
   const name = `${metric} · ${period}`;
   const image = svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", role: "img",
     "aria-label": `${name} by confirmation time, low ${money(low)}, high ${money(high)}` });
-  const gradient = svg("linearGradient", { id: "portfolio-fill", gradientUnits: "userSpaceOnUse", x1: 0, x2: 0, y1: 0, y2: 100 });
-  gradient.append(svg("stop", { offset: 0, "stop-color": "currentColor", "stop-opacity": .2 }),
-    svg("stop", { offset: 1, "stop-color": "currentColor", "stop-opacity": .01 }));
-  image.append(gradient);
+  const fill = svg("linearGradient", { id: "portfolio-fill", x1: 0, x2: 0, y1: 0, y2: 1 });
+  fill.append(
+    svg("stop", { offset: 0, "stop-color": "#c6dcfa", "stop-opacity": .64 }),
+    svg("stop", { offset: .42, "stop-color": "#6799df", "stop-opacity": .37 }),
+    svg("stop", { offset: 1, "stop-color": "#254976", "stop-opacity": 0 }),
+  );
+  image.append(fill);
   for (const { line, left } of steps(points, field, x, y)) {
     image.append(svg("path", { d: `${line}V100H${left}Z`, fill: "url(#portfolio-fill)" }),
       svg("path", { d: line, stroke: "currentColor" }));
@@ -160,7 +163,7 @@ function bindInspection(view, { points, name, start, end, x, describe }) {
   inspect(view.selected ?? end, view.selected !== undefined);
 }
 
-function render({ metricChanged = false, previous } = {}) {
+function render({ metricChanged = false } = {}) {
   const data = last;
   const field = metrics[metric];
   const value = data?.[field];
@@ -168,7 +171,6 @@ function render({ metricChanged = false, previous } = {}) {
     format, stale: stale || metricChanged, unavailable: !data && !stale ? "…" : "Unavailable",
   });
   summary.replaceChildren();
-  chart.toggleAttribute("data-changed", previous != null && previous !== value);
   values.panel.hidden = chart.hidden = axis.hidden = value == null;
   if (chart.hidden) {
     clearInspection();
@@ -213,9 +215,8 @@ const reset = observeBusinessData("/api/tracked-funds", {
     render();
   },
   update(data) {
-    const previous = last?.[metrics[metric]];
     stale = !data;
     if (data) last = data;
-    render({ previous });
+    render();
   },
 });

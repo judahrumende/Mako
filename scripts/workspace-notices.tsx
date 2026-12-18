@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { toast, Toaster } from "sonner";
-import { Figure } from "./workspace-numbers";
+import { Figure } from "./workspace-figures";
 import "./workspace-notices.css";
 
 const host = document.createElement("div");

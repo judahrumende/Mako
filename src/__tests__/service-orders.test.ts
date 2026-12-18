@@ -1,0 +1,99 @@
+import { afterEach,beforeEach,it,expect,vi } from "vitest";
+import { mkdtempSync,rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { withFinance } from "../manual-finance.js";
+import { withSales } from "../sales-store.js";
+import { demandStore } from "../sales-demand.js";
+import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
+import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
+import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
+  downloadServiceOrder,previewServiceOrder,fulfilServiceOrders } from "../commerce/service-orders.js";
+
+const state=vi.hoisted(()=>({enabled:true}));
+vi.mock("../commerce/commercial-mandate.js",async original=>({
+  ...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>state.enabled
+}));
+let home:string;
+const request={serviceId:"csv-cleanup",experimentId:2,leadId:"buyer",replyId:"reply",approved:true,
+  inputApproved:true,input:"city,total\nPerth,10\nPerth,10\nSydney,5"};
+const settle=(reference:string)=>({reference,statementId:"stmt-1",amountAud:"49.00",approved:true,
+  date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())});
+
+beforeEach(()=>{
+  state.enabled=true;
+  home=mkdtempSync(join(tmpdir(),"service-order-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  selectServices([request.serviceId],0,catalogueRevision,true);
+  withFinance(f=>{
+    f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
+    f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
+  });
+  withSales(db=>{
+    demandStore(db);
+    serviceQuoteSchema(db);
+    const now=Date.now(), expires=now+60000;
+    const quote=serviceQuote(request.serviceId,expires);
+    db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic,serviceId) VALUES (2,'test','AU','inbound',?,60,1,?)").run(now-10000,request.serviceId);
+    db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email,consentAt) VALUES ('buyer','test','https://example.invalid','evidence',?,'qualified','buyer@example.invalid',?)").run(now-9000,now-8000);
+    db.prepare("INSERT INTO demand_parallel_leads VALUES ('buyer',2)").run();
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind) VALUES ('sent','buyer','quote',?,'sent',?,?,'quote')").run(quote.body,now-7000,now-6000);
+    db.prepare("INSERT INTO service_quotes(messageId,experimentId,serviceId,priceCents,expiresAt) VALUES ('sent',2,?,?,?)").run(request.serviceId,quote.priceCents,expires);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid','I accept csv-cleanup AUD $49.00',?)").run(now-5000);
+  });
+});
+afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
+
+it("replays one invoice, fulfils only exact bank payment, distinguishes preview and blocks reversal",()=>{
+  const invoice=issueServiceOrder(request),{reference,token}=invoice;
+  expect(invoice.invoice).toContain("AUD $49.00");
+  expect(serviceInvoice(reference)).toEqual(invoice);
+  expect(issueServiceOrder(request)).toEqual(invoice);
+  expect(()=>issueServiceOrder({...request,input:"city\nMelbourne"})).toThrow();
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(fulfilServiceOrders()).toBe(0);
+  const bank=settle(reference);
+  expect(()=>confirmServicePayment({...bank,approved:false})).toThrow();
+  expect(()=>confirmServicePayment({...bank,amountAud:"48.99"})).toThrow();
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(()=>previewServiceOrder(token)).toThrow();
+  state.enabled=false;
+  expect(fulfilServiceOrders()).toBe(0);
+  state.enabled=true;
+  expect(fulfilServiceOrders()).toBe(1);
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(()=>downloadServiceOrder(token.slice(0,-1)+(token.endsWith("z")?"a":"z"))).toThrow();
+  const file=previewServiceOrder(token);
+  expect(file.content.match(/Perth/g)).toHaveLength(1);
+  expect(serviceOrders()[0].downloadedAt).toBeNull();
+  expect(downloadServiceOrder(token)).toEqual(file);
+  const stamp=serviceOrders()[0].downloadedAt;
+  expect(stamp).toBeGreaterThan(0);
+  expect(downloadServiceOrder(token)).toEqual(file);
+  expect(serviceOrders()[0].downloadedAt).toBe(stamp);
+  expect(JSON.stringify(serviceOrders())).not.toContain("Perth");
+  expect(reverseServicePayment({reference,approved:true,reason:"Fixture reversal"})).toMatchObject({paid:false,reversed:true,ready:false});
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(()=>previewServiceOrder(token)).toThrow();
+  expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
+it("rejects mismatched approvals, input, sender, amount and scope",()=>{
+  for(const change of [{approved:false},{inputApproved:false},{serviceId:"webvtt"},{experimentId:1},{replyId:"missing"},{input:""}])
+    expect(()=>issueServiceOrder({...request,...change})).toThrow();
+  withSales(db=>db.prepare("UPDATE sales_replies SET text='Not accepting today'").run());
+  expect(()=>issueServiceOrder(request)).toThrow();
+  withSales(db=>db.prepare(`UPDATE sales_replies SET text='I accept csv-cleanup AUD $49.00',"from"='other@example.invalid'`).run());
+  expect(()=>issueServiceOrder(request)).toThrow();
+  expect(serviceOrders()).toEqual([]);
+});
+
+it("quarantines changed input without publishing or repeating work",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  withSales(db=>db.exec("UPDATE service_orders SET input='changed'"));
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(serviceOrders()[0]).toMatchObject({review:true,ready:false});
+  expect(()=>downloadServiceOrder(order.token)).toThrow();
+});

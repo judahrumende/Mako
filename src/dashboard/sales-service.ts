@@ -154,7 +154,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
   } catch {
     finishSalesMail(messageId);
-    throw new Error("Message delivery is unconfirmed. Check the original mailbox before trying another message. Archipelago will not resend it.");
+    throw new Error("Message delivery is unconfirmed. Check the original mailbox before trying another message. Mako will not resend it.");
   }
   finishSalesMail(messageId, receipt);
   if (draft.kind === "delivery" && draft.orderId) {
@@ -309,7 +309,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "qualify") {
       if (input.approved !== true) throw new Error("Confirm the recipient gave permission to receive this offer.");
       const lead = qualifySalesLead(id, input.email, input.consent, input.expiry);
-      queueSalesReview(`qualified-${lead.id}`, "A qualified sales contact is ready. Prepare a specific draft for owner review using the approved supplier audit offer and recorded evidence.", undefined, lead.id);
+      queueSalesReview(`qualified-${lead.id}`, "Read sales_list. Prepare a draft for owner review only for a matching approved audit. The Chief schedules digital quotes automatically. For an unmet need, assess a new service privately. Identify the buyer segment, measurable deliverable, required skills and permissions, cost, pricing evidence, acceptance test and stop condition. Do not promise unsupported work.", undefined, lead.id);
       return lead;
     }
     if (input.action === "decline") return closeSalesLead(id);

@@ -1,0 +1,4 @@
+Orca bot mascots (WebP), Copyright (c) 2026 Lovecast Inc. MIT, see LICENSE.
+https://github.com/stablyai/orca/tree/fe03581b09cecff9dbd922c862a840cea0a080f8/mobile/assets/bot-mascots
+The six additional SVG portraits are original to this preview.
+Prop sheets from https://github.com/stablyai/orca/tree/fe03581b09cecff9dbd922c862a840cea0a080f8/src/shared/bot-mascots/outfits (same MIT license).

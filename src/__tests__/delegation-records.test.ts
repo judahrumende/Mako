@@ -228,7 +228,7 @@ it("records an owner-resolved Worker job without inventing a committed Worker re
   expect(messages[1]?.text).toContain("Resolved by owner");
   expect(messages[1]?.text).toContain("No committed Worker response.");
   expect(messages[1]?.text).not.toContain("reported a result");
-  expect(messages[1]?.sender).toBe("Archipelago");
+  expect(messages[1]?.sender).toBe("Mako");
   expect(messages[0]?.delegations[0]).toMatchObject({ state: "succeeded", output: null, ownerResolved: true });
   expect(agentConversation("alpha", assignment.workerConversationId!).messages[0]).toMatchObject({
     state: "succeeded", output: null, ownerResolved: true,

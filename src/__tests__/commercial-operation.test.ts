@@ -1,0 +1,120 @@
+import { it, expect, vi } from "vitest";
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
+import { chromium,webkit } from "playwright";
+import { createConfiguredAgent,setUnattended } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { withFinance } from "../manual-finance.js";
+import { pauseFleet } from "../state/fleet-state.js";
+import { commercialEnabled } from "../commerce/commercial-mandate.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { commercialTick } from "../dashboard/commercial-operation.js";
+import * as sales from "../sales.js";
+import * as mail from "../sales-mail.js";
+
+// Drive the real review synchronously. No background provider or sales calls.
+vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
+
+it.each([chromium,webkit])("requires owner activation, preserves launch and stops safely in browser",async engine=>{
+  const home=mkdtempSync(join(tmpdir(),"operation-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const server=createDashboardServer();
+  const browser=await engine.launch();
+  try{
+    await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+    const address=server.address();
+    if(!address||typeof address==="string")throw Error();
+    const origin="http://127.0.0.1:"+address.port;
+    const url=origin+"/api/commercial-operation";
+    const post=(data:object,source=origin)=>fetch(url,{method:"POST",headers:{"content-type":"application/json",origin:source},body:JSON.stringify(data)});
+    const read=async()=> (await fetch(url)).json();
+    const start={action:"start",revision:0,confirmed:true};
+    expect((await post(start,"https://example.org")).status).toBe(403);
+    expect((await post(start)).status).toBe(409);
+    expect(commercialEnabled()).toBe(false);
+    const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review sales.",openRouterKey:"fixture"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    const bank=(accountNumber:string)=>withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber}));
+    bank("123456789");
+    withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    expect((await post(start)).status).toBe(409);
+    const original=sales.salesSearchStatus();
+    vi.spyOn(sales,"salesSearchStatus").mockReturnValue({...original,configured:true,enabled:true,demandTest:{blocker:null} as NonNullable<typeof original.demandTest>});
+    vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:"owner@example.invalid"});
+    expect((await post({...start,confirmed:false})).status).toBe(409);
+    const setup=await read();
+    expect(setup.blockers).toEqual([]);
+    expect(setup.channels).toEqual([]);
+    expect(JSON.stringify(setup)).not.toContain("123456789");
+    bank("987654321");
+    expect((await post({...start,confirmation:setup.confirmation})).status).toBe(409);
+    bank("123456789");
+    const page=await browser.newPage({viewport:{width:1440,height:850}});
+    page.setDefaultTimeout(7000);
+    const errors:string[]=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    await page.route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+    await page.goto(origin+"/settings?theme=light#commercial");
+    const panel=page.locator("#commercial");
+    const launch=panel.getByRole("button",{name:"Launch commercial reviews"});
+    await launch.waitFor();
+    expect(await launch.isDisabled()).toBe(true);
+    await panel.getByRole("checkbox").check();
+    await launch.click();
+    await panel.getByText("Stop commercial reviews").waitFor();
+    const initial=await read();
+    expect(initial.running).toBe(true);
+    const exported=await post({action:"offer"});
+    expect(exported.status).toBe(200);
+    expect((await exported.json()).html).toContain("mailto:owner@example.invalid");
+    if(engine===chromium){
+      const parent=mkdtempSync(join(tmpdir(),"verify-operation-backup-"));
+      try{
+        const backup=join(parent,"backup"), restored=join(parent,"restored");
+        execFileSync(process.execPath,["scripts/backup-restore.mjs","backup-fleet",home,backup]);
+        execFileSync(process.execPath,["scripts/backup-restore.mjs","restore-fleet",backup,restored]);
+        const db=new Database(join(restored,"commercial-operation.db"),{readonly:true});
+        try{expect(db.prepare("SELECT * FROM operation").get()).toMatchObject({enabled:0,launch:initial.launch,binding:""});}
+        finally{db.close();}
+        expect(commercialEnabled()).toBe(true);
+      }finally{rmSync(parent,{recursive:true,force:true});}
+    }
+    expect((await post(start)).status).toBe(409);
+    await commercialTick();
+    expect((await read()).report.chief.status).toBe("queued");
+    await commercialTick();
+    expect((await read()).report.chief.status).toBe("idle");
+    pauseFleet(true);
+    expect(commercialEnabled()).toBe(false);
+    pauseFleet(false);
+    bank("987654321");
+    expect(commercialEnabled()).toBe(false);
+    await page.setViewportSize({width:375,height:812});
+    await page.goto(origin+"/settings?theme=dark#commercial");
+    await page.locator("[data-owner-clock]").waitFor();
+    vi.mocked(sales.salesSearchStatus).mockImplementation(()=>{throw Error("Sales temporarily unavailable");});
+    const degraded=await read();
+    expect(degraded.enabled).toBe(true);
+    expect(degraded.blockers.length).toBeGreaterThan(0);
+    vi.mocked(sales.salesSearchStatus).mockReturnValue({...original,configured:true,enabled:true,demandTest:{blocker:null} as NonNullable<typeof original.demandTest>});
+    await panel.getByText("Stop commercial reviews").click();
+    await panel.getByText("Resume commercial reviews").waitFor();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+    expect((await read()).launch).toBe(initial.launch);
+    expect(commercialEnabled()).toBe(false);
+    expect(errors).toEqual([]);
+  }finally{
+    await browser.close();
+    server.closeAllConnections();
+    await new Promise<void>(done=>server.close(()=>done()));
+    vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+},40000);

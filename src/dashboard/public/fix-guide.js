@@ -55,11 +55,11 @@ export function setupNotice({ code, field, onEdit, onCheck, onComplete }) {
   const [title, hint] = code === "id-taken"
     ? ["That workspace ID is taken", "Change the workspace ID. You can keep the display name."]
     : setupFields[field] ?? ({
-      storage: ["Archipelago can’t save here", "Check that the Mac has space and can write to its data folder."],
+      storage: ["Mako can’t save here", "Check that the Mac has space and can write to its data folder."],
       database: ["The local database couldn’t start", "Open Setup Help.html in the project folder and choose the database fix."],
-      connection: ["Can’t reach Archipelago", "On the Mac running Archipelago, open Start Archipelago.command."],
-      "fleet-connection": ["Can’t load agents", "On the Mac running Archipelago, open Start Archipelago.command."],
-      "agent-connection": ["Can’t load this agent", "On the Mac running Archipelago, open Start Archipelago.command."],
+      connection: ["Can’t reach Mako", "On the Mac running Mako, open Start Mako.command."],
+      "fleet-connection": ["Can’t load agents", "On the Mac running Mako, open Start Mako.command."],
+      "agent-connection": ["Can’t load this agent", "On the Mac running Mako, open Start Mako.command."],
       "save-unconfirmed": ["Couldn’t confirm that the agent was created", "Your answers are still here. Check whether your agent was saved before trying again."],
       "revenue-pause": ["New business workers are paused", "Open Revenue goals to see the missed or unverified USD deadline. Paid work can continue."],
       unknown: ["Couldn’t finish setup", "Open Setup Help.html in the project folder to check what’s blocking setup."],
@@ -97,8 +97,8 @@ export function setupNotice({ code, field, onEdit, onCheck, onComplete }) {
 export function providersOffNotice(onCheck) {
   return noticeFor("Provider calls are off", () => openSteps([
     { title: "Choose whether to enable provider calls", hint: "Only enable real runs if you’re comfortable with your provider’s costs.", button: "Continue" },
-    { title: "Restart with provider calls enabled", hint: "On the Mac running Archipelago, stop the dashboard. From the project folder, run this command only if you want to enable inference.",
-      command: "ARCHIPELAGO_ALLOW_PAID=1 ./scripts/archipelago.sh dashboard", button: "Continue" },
+    { title: "Restart with provider calls enabled", hint: "On the Mac running Mako, stop the dashboard. From the project folder, run this command only if you want to enable inference.",
+      command: "ARCHIPELAGO_ALLOW_PAID=1 ./scripts/mako.sh dashboard", button: "Continue" },
     { title: "Check the dashboard setting", hint: "This checks the setting only. It won’t call your model provider.", button: "Check again", action: onCheck },
     { title: "Provider calls are enabled", hint: "Back in setup, review your job again when you’re ready. Nothing has run.", done: true },
   ], undefined, "providers-off"));

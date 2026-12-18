@@ -43,7 +43,7 @@ try {
       await page.evaluate(value => window.archipelagoTheme.setPreference(value), theme);
       await button("1D", true).waitFor();
       await button("Tracked funds", true).waitFor();
-      await button(/All businesses/, true).waitFor();
+      await button(/All agents/, true).waitFor();
       const slider = main.getByRole("slider", { name: /Tracked funds.*1D/ });
       await slider.press("End");
       assert.match(await slider.getAttribute("aria-valuetext"), /AUD\s*550\.00/);
@@ -74,7 +74,7 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if (width === 320) {
         const order = [main.getByText(/Funds performance \+/), slider, button("1D"),
-          ...["Working now", "Business watchlist", "Activity feed"].map(name => main.getByRole("heading", { name }))];
+          ...["Working now", "Agent watchlist", "Activity feed"].map(name => main.getByRole("heading", { name }))];
         const positions = await Promise.all(order.map(async item => (await item.boundingBox()).y));
         assert.deepEqual(positions, positions.toSorted((a, b) => a - b));
         for (const target of [marker, button("Money"), button("1W")]) {
@@ -100,7 +100,7 @@ try {
       await button("Confirmed revenue", true).waitFor();
       await button("Money", true).waitFor();
       await button(/alpha/).press("Enter");
-      await button("Compare businesses").press("Enter");
+      await button("Compare agents").press("Enter");
       const compared = name => main.getByRole("checkbox", { name, exact: true });
       await compared("beta").check();
       await page.goto(origin + "/settings");
@@ -110,14 +110,14 @@ try {
       assert.equal(await compared("beta").isChecked(), true);
       await main.getByRole("link", { name: /AUD\s*50\.00/ }).waitFor();
       await page.goto(live + "#working");
-      await button(/All businesses/, true).waitFor();
-      await button("Compare businesses").waitFor();
+      await button(/All agents/, true).waitFor();
+      await button("Compare agents").waitFor();
       await page.goto(live + "?business=beta");
       await button(/beta/, true).waitFor();
-      await button("Compare businesses").waitFor();
+      await button("Compare agents").waitFor();
       await main.getByText("No money activity recorded yet.").waitFor();
       await page.goto(live + "?compare=beta");
-      await button(/All businesses/, true).waitFor();
+      await button(/All agents/, true).waitFor();
       assert.equal(await compared("alpha").isChecked(), false);
       assert.equal(await compared("beta").isChecked(), true);
       const worker = agentDirectory("alpha");
@@ -127,9 +127,9 @@ try {
       try {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await button(/alpha/).waitFor({ state: "hidden", timeout: 12000 });
-        assert.ok(await button(/All businesses/).evaluate(node => document.activeElement === node));
+        assert.ok(await button(/All agents/).evaluate(node => document.activeElement === node));
         await page.goto(live);
-        await button(/All businesses/, true).waitFor();
+        await button(/All agents/, true).waitFor();
         assert.equal(await compared("beta").isChecked(), true);
         assert.equal(await compared("alpha").count(), 0);
         assert.equal(page.url(), live + "?compare=beta");
@@ -137,7 +137,7 @@ try {
         await rename(removed, worker);
       }
       await page.goto(live);
-      await button(/All businesses/, true).waitFor();
+      await button(/All agents/, true).waitFor();
       assert.equal(await compared("alpha").isChecked(), false);
       await page.evaluate(() => {
         localStorage.setItem("archipelago.live.period", "constructor");
@@ -149,7 +149,7 @@ try {
       await button("1D", true).waitFor();
       await button("Tracked funds", true).waitFor();
       await button("All", true).waitFor();
-      await button(/All businesses/, true).waitFor();
+      await button(/All agents/, true).waitFor();
       await page.addInitScript(() => Object.defineProperty(window, "localStorage", {
         get() { throw new DOMException("Storage denied", "SecurityError"); },
       }));
@@ -166,15 +166,15 @@ try {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       }
       try {
-        await button(/All businesses/).press("Enter");
+        await button(/All agents/).press("Enter");
         await removeAgent("alpha");
         await button(/alpha/).waitFor({ state: "hidden", timeout: 12000 });
-        await button("Compare businesses").press("Enter");
+        await button("Compare agents").press("Enter");
         await compared("beta").press("Space");
         assert.ok(await compared("beta").isChecked());
         await removeAgent("beta");
         await button("Exit comparison").waitFor({ state: "hidden", timeout: 12000 });
-        assert.ok(await button(/All businesses/).evaluate(node => document.activeElement === node));
+        assert.ok(await button(/All agents/).evaluate(node => document.activeElement === node));
         await removeAgent("chief-of-staff");
         const setup = main.getByRole("link", { name: "Set up an agent" });
         await setup.waitFor({ timeout: 12000 });

@@ -1,7 +1,9 @@
+import { metricText } from "./workspace-dom.js";
 import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
 import { setNumber } from "./workspace-numbers.js";
-import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
-import { action, card, disclosure, icon as ph, meta, status as evidenceStatus } from "./workspace-library.js";
+import { horizon, businessName } from "./coast.js";
+import { aud, workspaceIcon, agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
+import { action, card, expandable, segments, searchField, icon as ph, meta, status as evidenceStatus } from "./workspace-library.js";
 import { dispatchLabel } from "./workspace-agent-cards.js";
 import { createRunActivity, executionPresentation, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
@@ -66,6 +68,9 @@ function reconcileChildren(node, next) {
     const current = match ?? item;
     if (match && !match.isEqualNode(item)) {
       if (match.nodeType === Node.TEXT_NODE) match.nodeValue = item.nodeValue;
+      else if (match.matches(".agents-metric .ws-number") && item.classList.contains("ws-number")) {
+        metricText(item.textContent, match);
+      }
       else {
         const preserveDisclosure = match.tagName === "DETAILS";
         for (const attribute of [...match.attributes]) {
@@ -132,7 +137,7 @@ export async function mountAgents(root) {
   const total = el("span");
   count.append(matches, "/", total);
   tree.append(el("div", "agents-tree-heading", el("span", "", ph("caret-down"), "Fleet hierarchy"), count, filterDetails), rows);
-  const tabs = el("nav", "agents-work-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Work tabs");
+  const tabs = el("nav", "agents-work-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Agent tabs");
   const stage = el("section", "agents-stage"); stage.id = "agents-work-panel"; stage.setAttribute("role", "tabpanel");
   const inspectorTabs = el("div", "agents-context-tabs"); inspectorTabs.setAttribute("role", "tablist"); inspectorTabs.setAttribute("aria-label", "Agent context");
   const inspectorBody = el("div", "agents-context-body"); inspectorBody.id = "agents-context-panel"; inspectorBody.setAttribute("role", "tabpanel"); inspectorBody.tabIndex = 0;
@@ -140,14 +145,47 @@ export async function mountAgents(root) {
   const scope = el("select"); scope.setAttribute("aria-label", "Work context");
   const scopeControl = el("label", "agents-context-scope", meta("Work context"), scope);
   const files = createFileExplorer();
-  const inspector = el("aside", "agents-inspector", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
+  const inspector = el("aside", "agents-inspector cloud-glass", inspectorTabs, identity, scopeControl, inspectorBody); inspector.setAttribute("aria-label", "Agent context");
   const close = action("Close context", () => drawer.close(), "quiet", "x");
   const drawer = el("dialog", "agents-context-drawer", el("header", "agents-drawer-head", el("strong", "", "Agent context"), close)); drawer.setAttribute("aria-label", "Agent context");
-  const contextTrigger = button(ph("sidebar-simple"), () => { drawer.append(inspector); drawer.showModal(); close.focus(); }, "agents-mini-action agents-context-trigger");
-  contextTrigger.setAttribute("aria-label", "Open agent context"); contextTrigger.setAttribute("aria-haspopup", "dialog");
+  drawer.dataset.edge = "right";
+  const dock = matchMedia("(min-width: 1200px)");
+  const contextKey = "archipelago.agents.chat.context.expanded";
+  let contextWanted = false;
+  try { contextWanted = localStorage.getItem(contextKey) === "true"; } catch {}
+  // Direct work links expose supporting records on desktop. When the
+  // transcript already has page access details, keep reading space for them.
+  // Decide only on the first scoped read so polling never moves the layout.
+  let initialEvidencePending = Boolean(params.get("chat"));
+  function revealEvidence() {
+    if (!dock.matches || contextWanted) return;
+    try { if (localStorage.getItem(contextKey) !== null) return; } catch { return; }
+    contextWanted = true;
+    syncContext();
+  }
+  stage.addEventListener("click", event => {
+    if (event.target.closest(".ws-subagent-card:not([open]) > summary")) revealEvidence();
+  });
+  const contextTrigger = button(ph("sidebar-simple"), () => {
+    if (dock.matches) {
+      contextWanted = !contextWanted;
+      try { localStorage.setItem(contextKey, String(contextWanted)); } catch {}
+      syncContext();
+    } else {
+      drawer.removeAttribute("data-swiped");
+      if (!drawer.contains(inspector)) drawer.append(inspector);
+      drawer.showModal();
+      close.focus({ preventScroll: true });
+    }
+  }, "agents-mini-action agents-context-trigger");
+  inspector.id = "agent-context";
+  contextTrigger.setAttribute("aria-controls", inspector.id);
   const profileLink = link("Profile", "", "ac-tab agents-work-tab");
   profileLink.dataset.profileKey = "tab";
-  const top = el("div", "agents-work-header", tabs, profileLink, contextTrigger);
+  const tools = el("div", "agents-context-tabs");
+  tools.setAttribute("role", "tablist");
+  tools.setAttribute("aria-label", "Shared tools");
+  const top = el("div", "agents-work-header", tabs, tools, profileLink, contextTrigger);
   const center = el("div", "agents-center", top, stage);
   const layout = el("div", "agents-layout", center, inspector);
   const fleetStatus = el("span", "agents-usage", "Checking fleet");
@@ -291,7 +329,7 @@ export async function mountAgents(root) {
     const chatId = query.get("chat");
     const chats = chatsFor(selected)?.conversations ?? [];
     profileLink.href = profileUrl(selected.id, !runId && conversationView);
-    const list = [tab(`${selected.name} · Overview`, route(selected.id), !runId && !conversationView, avatar(selected)),
+    const list = [tab("Overview", route(selected.id), !runId && !conversationView, ph("house")),
       ...chats.slice(0, 5).map(chat => tab(chat.title, route(selected.id, { chat: chat.id }), !runId && chat.id === chatId, ph("chats"))),
       ...jobs(selected).filter(job => job.id === runId || (!job.conversationId && job.state === "running")).slice(0, 8).map(job => tab(title(job), jobHref(job), job.id === runId, mark(stateOf(job, isStale(selected)))))];
     if (runId && !list.some(item => item.getAttribute("aria-selected") === "true")) list.push(tab("Selected job", route(selected.id, { run: runId }), true, ph("list-checks")));
@@ -401,7 +439,7 @@ export async function mountAgents(root) {
       meta(operation.detail),
       ...(operation.references.length ? [meta(`References: ${operation.references.join(", ")}`)] : []),
       ...(draft ? [el("strong", "", draft.subject), meta(`To: ${draft.to}`),
-        disclosure("View local draft", el("div", "agents-mail-draft-body", draft.body))] : []),
+        expandable("View local draft", el("div", "agents-mail-draft-body", draft.body))] : []),
       link("View originating job", route(operation.agentId, { run: operation.jobId }), "agents-task-row")), `gmail-operation-${operation.id}`);
   }
   function results() {
@@ -483,6 +521,7 @@ export async function mountAgents(root) {
         ...(entry?.count > entry?.jobs.length ? [key(link(`View agent job history · ${entry.count - entry.jobs.length} more ${work ? "in this context" : "jobs"}`,
           `/jobs?agent=${encodeURIComponent(selected.id)}&group=${group}`, "agents-task-row"), `more-${name}`)] : [])];
     };
+    const workGroup = (label, rows) => rows.length || unavailable || !data ? group(label, rows, fallback) : null;
     let content;
     switch (currentContext) {
       case "Sources": content = [
@@ -494,7 +533,7 @@ export async function mountAgents(root) {
             : researchSources().length ? "All recorded sources have been read." : work ? "No sources linked to this work." : "No sources recorded."),
         ...(!work && selected.id === "chief-of-staff" ? [group("Historical business discovery", businessSources().map(source => sourceButton(source)),
           overview?.searchUnavailable || stale ? "Business discovery status unavailable." : "No business discovery results recorded.")] : []),
-        ...(work && selected.id === "chief-of-staff" ? [empty("Historical business discovery has no recorded work association. Select All agent work to inspect it.")] : []),
+        ...(work && selected.id === "chief-of-staff" ? [empty("For earlier discoveries without linked work, select All agent work.")] : []),
         group("Verified reads", researchSources().filter(verified).map(source => sourceButton(source)),
           evidenceUnavailable("sources") || !data ? "Source status unavailable." : notApplicable("sources") ? "Page reads do not apply to this work." : "No verified page reads recorded."),
         ...(data?.sourceEvidence?.unassociated.length ? [group("Unassociated access attempts", data.sourceEvidence.unassociated.map(attempt =>
@@ -524,7 +563,7 @@ export async function mountAgents(root) {
             link("Manage shared Gmail", gmailConnectionPath, "agents-task-row")), "gmail-connection"));
           if (selected.id === "chief-of-staff") {
             content.push(link(el("span", "agents-truncate", ph("plug"), " Business tools"),
-              "/work?view=sales#sales-connections", "agents-task-row"));
+              "/jobs/sales#sales-connections", "agents-task-row"));
             content.at(-1).append(meta(connections.business.configured ? "Configured" : "Not configured"));
           }
         } else content.push(empty(connectionError ? "Shared connection status unavailable." : "Checking shared connections…"),
@@ -577,7 +616,7 @@ export async function mountAgents(root) {
           : "No file provenance was recorded for this work." : null, exactFile ? requestedFile : null);
         content = [
           ...evidenceNotices("files").map(empty),
-          ...(linkedFile && !exactFile ? [empty("This file reference is unavailable for the selected job.")] : []),
+          ...(linkedFile && !exactFile ? [empty("File reference unavailable for this job.")] : []),
           files.element,
           ...(selected.id === "chief-of-staff" ? [...evidenceNotices("delegatedOutputs").map(empty), group("Delegated Worker outputs", (data?.delegatedOutputs ?? []).map(output =>
             key(el("div", "agents-research-row",
@@ -595,14 +634,17 @@ export async function mountAgents(root) {
         if (exactFile) requestedFile = null;
         break;
       }
-      default: content = [group("Needs you", jobGroup("review", [
+      default: {
+        const activity = [workGroup("Needs you", jobGroup("review", [
           ...pending.filter(item => item.failed).map(item => item.node), ...reviewRows(work, data),
           ...(attentionPartial ? [empty("Some decision records unavailable.")] : []), ...evidenceNotices("chargeReviews").map(empty),
-          ...(notApplicable("chargeReviews") ? [empty("No model charge review records are available for this work.")] : []),
-        ]), fallback),
-        group("In progress", jobGroup("active"), fallback),
-        group("Planned", jobGroup("planned", pending.filter(item => !item.failed).map(item => item.node)), fallback),
-        group("Closed", jobGroup("closed"), fallback),
+          ...(notApplicable("chargeReviews") ? [empty("No model charge reviews available for this work.")] : []),
+        ])),
+        workGroup("In progress", jobGroup("active")),
+        workGroup("Planned", jobGroup("planned", pending.filter(item => !item.failed).map(item => item.node))),
+        workGroup("Closed", jobGroup("closed"))].filter(Boolean);
+        content = [
+        ...(activity.length ? activity : [empty("No activity yet.")]),
         ...evidenceNotices("schedules").map(empty),
         group("Automations", (data?.schedules ?? []).map(item => {
           const row = key(el("div", "agents-task-row", el("span", "agents-truncate", title(item))), `schedule-${item.id}`);
@@ -612,6 +654,7 @@ export async function mountAgents(root) {
           return row;
         }), evidenceUnavailable("schedules") || !data ? "Schedule records unavailable." : notApplicable("schedules") ? "Schedules do not apply to this work." :
           work ? "No recurring jobs linked to this work." : "No recurring jobs scheduled.")]; break;
+      }
     }
     refreshChildren(inspectorBody, [
       snapshot?.error ? empty(`Current status unconfirmed.${data ? ` Last checked ${localTime(data.checkedAt)}.` : ""}`) : null,
@@ -624,6 +667,11 @@ export async function mountAgents(root) {
   }
   for (const [name, symbol] of contextTabs) {
     const item = button(el("span", "", ph(symbol), name), () => {
+      if (tools.contains(item)) {
+        contextWanted = true;
+        syncContext();
+        item.focus({ preventScroll: true });
+      }
       for (const group of inspectorBody.querySelectorAll("details[data-agents-key]")) groupOpen.set(group.dataset.agentsKey, group.open);
       tabScroll.set(`${contextUrl()}#${currentContext}`, inspectorBody.scrollTop);
       if (currentContext === "Files" && name !== "Files") files.hide();
@@ -637,8 +685,41 @@ export async function mountAgents(root) {
     inspectorTabs.append(item);
   }
   inspectorBody.setAttribute("aria-labelledby", `agents-context-${currentContext.toLowerCase()}`); bindTabKeys(inspectorTabs, true);
-  drawer.addEventListener("close", () => { if (drawer.open) return; layout.append(inspector); if (contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true }); });
-  matchMedia("(min-width: 1200px)").addEventListener("change", event => { if (event.matches && drawer.open) drawer.close(); });
+  drawer.addEventListener("close", () => {
+    if (!drawer.open && contextTrigger.getClientRects().length) contextTrigger.focus({ preventScroll: true });
+  });
+  function syncContext() {
+    const chat = !runId && conversationView;
+    const expanded = dock.matches && (!chat || contextWanted);
+    // Keep the same Connectors tab reachable from the compact agent header.
+    const shortcut = dock.matches && !expanded && !params.has("chat") && params.has("bot");
+    const connectors = layout.querySelector("#agents-context-connectors") ?? inspector.querySelector("#agents-context-connectors");
+    tools.hidden = !shortcut;
+    if (shortcut && !tools.contains(connectors)) {
+      tools.append(connectors);
+      connectors.tabIndex = 0;
+      connectors.setAttribute("aria-selected", "false");
+    } else if (!shortcut && tools.contains(connectors)) {
+      inspectorTabs.insertBefore(connectors, inspectorTabs.querySelector("#agents-context-chats"));
+      connectors.tabIndex = currentContext === "Connectors" ? 0 : -1;
+      connectors.setAttribute("aria-selected", String(currentContext === "Connectors"));
+    }
+    layout.classList.toggle("agents-chat", chat);
+    layout.classList.toggle("context-collapsed", dock.matches && !expanded);
+    contextTrigger.title = expanded ? "Hide agent context" : "Open agent context";
+    contextTrigger.setAttribute("aria-label", contextTrigger.title);
+    if (dock.matches) {
+      contextTrigger.removeAttribute("aria-haspopup");
+      contextTrigger.setAttribute("aria-expanded", String(expanded));
+      if (drawer.open) drawer.close();
+      if (drawer.contains(inspector)) layout.append(inspector);
+    } else {
+      contextTrigger.setAttribute("aria-haspopup", "dialog");
+      contextTrigger.removeAttribute("aria-expanded");
+      if (inspector.contains(document.activeElement) && !drawer.open) contextTrigger.focus();
+    }
+  }
+  dock.addEventListener("change", syncContext);
   function renderObservation() {
     if (!observation) return;
     const snapshot = contextSnapshot();
@@ -665,7 +746,8 @@ export async function mountAgents(root) {
       && !detail.unresolvedUsage ? new Intl.NumberFormat(undefined, {
         style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 6,
       }).format(detail.providers.reduce((sum, provider) => sum + provider.costNanos, 0) / 1e9) : "Unconfirmed";
-    const metric = (label, value) => el("div", "agents-metric", el("dt", "", label), el("dd", "", value));
+    const metric = (label, value) => el("div", "agents-metric", el("dt", "", label),
+      el("dd", "", metricText(value)));
     const currentRecords = [
       ...(counts.active?.jobs ?? []),
       ...(counts.planned?.jobs ?? []).filter(job => new Date(job.dueAt).getTime() <= Date.now()),
@@ -674,7 +756,7 @@ export async function mountAgents(root) {
       key(link(el("span", "", failed ? "Needs review · " : "Queued · ", title(message)), route(selected.id, { chat: message.conversationId }),
         "agents-task-row"), `message-${message.id}`));
     const rows = (records, fallback) => records.length ? el("div", "agents-observation-rows", ...records) : empty(fallback);
-    const block = (label, content, action) => key(el("section", "agents-observation-card",
+    const block = (label, content, action) => key(el("section", "agents-observation-card cloud-glass",
       el("div", "agents-observation-heading", el("h3", "", label), action), content), label);
     const lastConfirmed = snapshot?.error || isStale(selected) || selected.state === "unavailable";
     const unavailable = !current || current.available === false || snapshot?.error;
@@ -695,8 +777,8 @@ export async function mountAgents(root) {
         "agents-task-row"), `job-${job.id}`));
     const dispatcher = overview?.stale ? null : overview?.dispatcher?.agents.find(item => item.agentId === selected.id);
     refreshChildren(observation, [
-      el("header", "agents-observation-header", el("h2", "", "Fleet hierarchy"), meta("Follow the recorded work of your agents.")),
-      el("div", "agents-observation-team", chiefAgent ? member(chiefAgent, "Chief of Staff") : empty("No Chief of Staff recorded."),
+      el("header", "agents-observation-header", el("h2", "", "Chief of Staff"), meta(businessName)),
+      el("div", "agents-observation-team cloud-glass", chiefAgent ? el("div","coast-banner", horizon(),member(chiefAgent, "Chief of Staff")) : empty("No Chief of Staff recorded."),
         el("div", "agents-observation-workers", meta(chiefAgent ? "Workers" : "Agents"),
           ...(workers.length ? workers.map(agent => member(agent, chiefAgent ? "Worker" : "Agent")) : [empty("No Workers recorded.")]))),
       el("header", "agents-observation-header", link(el("div", "agents-observation-identity", identityAvatar(selected),
@@ -791,7 +873,8 @@ export async function mountAgents(root) {
   }
   function render() {
     renderTree();
-    fleetStatus.textContent = stale ? "Fleet status unavailable" : `${fleet?.agents.length ?? 0} agents`;
+    if (stale) fleetStatus.textContent = "Fleet status unavailable";
+    else fleetStatus.replaceChildren(metricText(fleet?.agents.length ?? 0, fleetStatus.querySelector(".ws-number") ?? undefined), " agents");
     if (!selected) return;
     renderTabs(); renderInspector(); renderRun(); renderObservation();
     const current = detailStale ? null : detail;
@@ -803,6 +886,7 @@ export async function mountAgents(root) {
     }
   }
   function initialize() {
+    syncContext();
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
     root.setAttribute("aria-busy", "false");
     mountStage(); initialized = true;
@@ -833,6 +917,13 @@ export async function mountAgents(root) {
             data.delegatedOutputs = data.delegatedOutputs.map(output => retainDelegatedOutput(previous.get(output.delegationId), output));
           }
           contextRead = { url, data, error: false };
+          if (initialEvidencePending && data.available) {
+            initialEvidencePending = false;
+            const linked = data.conversation?.id === params.get("chat");
+            const evidence = data.files.length || data.mail.length || data.research.length || data.delegatedOutputs.length;
+            const pageActivity = data.sourceEvidence?.sources.some(source => source.attempts?.length);
+            if (linked && evidence && !pageActivity) revealEvidence();
+          }
         }
       } catch (error) {
         if (contextRequest === request && contextUrl() === url) {
@@ -889,7 +980,7 @@ export async function mountAgents(root) {
       if (!fleet.agents.length) {
         fleetStatus.textContent = stale ? "Fleet status unavailable" : "0 agents";
         if (!initialized) {
-          const body = next[0].status === "fulfilled" ? agentSetupEmpty()
+          const body = next[0].status === "fulfilled" ? agentSetupEmpty({ centered: true })
             : el("p", "agents-loading", "Agent status unavailable. Retrying…");
           root.replaceChildren(el("h1", "visually-hidden", "Agents"), body, footer);
           root.setAttribute("aria-busy", "false");
@@ -934,4 +1025,85 @@ export async function mountAgents(root) {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
   await refresh();
   setInterval(refresh, 2500);
+}
+
+// BoardUI Badge and Chip adapted to the shared DOM library. © 2026 Mertcan Dundar Esmergul, MIT.
+// https://github.com/BoardUI/boardui/blob/main/LICENSE
+function fleetBadge(count) {
+  return el("span", "fleet-badge", metricText(count.toLocaleString()));
+}
+
+function fleetChip(agent) {
+  const chip = el("span", "fleet-chip", agentStatus(agent).textContent);
+  chip.dataset.color = agent.state === "running" && agent.fresh === true ? "lime" :
+    agent.needsKey || agent.attentionCount || agent.state === "unavailable" ? "yellow" : "neutral";
+  return chip;
+}
+
+export function teamDirectory(roster, local) {
+  const directory = el("section", "fleet-roster");
+  const head = el("header", "fleet-roster-head", el("div", "", el("h2", "", businessName),
+    local ? link(el("span", "", "Receipts · ", Number.isFinite(local.grossCents) ? metricText(aud(local.grossCents)) : "Unavailable"), "/finance") : null),
+    link("Overview", "/agents"));
+  directory.append(head);
+  if (!roster?.agents.length) {
+    directory.append(roster ? agentSetupEmpty() : empty("Agent status unavailable."));
+    return directory;
+  }
+  const members = [...roster.agents].sort((a,b) =>
+    Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff") || a.name.localeCompare(b.name));
+  const working = agent => agent.state === "running" && agent.fresh === true;
+  const filters = {
+    All: () => true,
+    Working: working,
+    "Needs attention": agent => agent.attentionCount > 0 || agent.needsKey ||
+      agent.state === "unavailable" || (agent.state === "running" && !working(agent)),
+  };
+  const list = el("div", "fleet-list");
+  const message = el("p", "ar-meta");
+  message.role = "status";
+  const search = searchField("Find an agent", "", "Search agents");
+  search.querySelector("ui-field-label").classList.add("visually-hidden");
+  const input = search.querySelector("input");
+  let filter = "All";
+  function update() {
+    const query = input.value.trim().toLocaleLowerCase();
+    let shown = 0;
+    members.forEach((agent, i) => {
+      const visible = filters[filter](agent) && (agent.name + " " + agent.id).toLocaleLowerCase().includes(query);
+      list.children[i].hidden = !visible;
+      if (visible) shown++;
+    });
+    message.hidden = shown > 0;
+    message.textContent = shown ? "" : query ? "No matching agents." :
+      filter === "Working" ? "No confirmed activity." : "No agents need attention.";
+  }
+  const options = segments("Filter agents", Object.keys(filters), filter, value => { filter = value; update(); });
+  Object.values(filters).forEach((match,i) => options.children[i].append(fleetBadge(members.filter(match).length)));
+  input.addEventListener("input", update);
+  directory.append(el("div", "fleet-filters", options, search), list, message);
+  const stat = (label,value) => el("div","",el("dt","",label),el("dd","",value));
+  for (const agent of members) {
+    const chief = agent.id === "chief-of-staff";
+    const id = encodeURIComponent(agent.id);
+    const summary = el("summary", "", agentAvatar(agent, chief ? local?.avatar ?? agent.avatar : agent.avatar),
+      el("span", "fleet-copy", el("strong", "", agent.name), meta(chief ? "Chief of Staff" : "Worker")),
+      fleetChip(agent), ph("caret-down"));
+    const format = value => agent.state !== "unavailable" && Number.isFinite(value) ? value.toLocaleString() : "Unavailable";
+    const detail = el("div", "fleet-info",
+      agent.taskSummary ? el("p", "", agent.taskSummary) : null,
+      el("dl", "",
+        stat("Calls this month", metricText(format(agent.callsThisMonth))),
+        stat("Tokens this month", metricText(format(agent.monthTokens))),
+        stat("Next job", agent.state === "unavailable" ? "Unavailable" : recordedTime(agent.nextJobAt) || "None scheduled")),
+      el("nav", "", link("Profile", profileUrl(agent.id)), link("Activity", "/agents?bot=" + id + "&view=overview"),
+        link("Jobs", "/jobs?agent=" + id), link("Money", agentPath(agent.id) + "?tab=money")));
+    detail.querySelector("nav").setAttribute("aria-label", agent.name);
+    const chat = link(workspaceIcon("chief"), chief ? "/chief" : "/agents?bot=" + id, "fleet-chat");
+    chat.setAttribute("aria-label", "Chat with " + agent.name);
+    chat.title = "Chat with " + agent.name;
+    list.append(el("article", "fleet-entry", el("details", "", summary, detail), chat));
+  }
+  update();
+  return directory;
 }

@@ -43,11 +43,11 @@ try {
     saveAgentProfile(worker.directory, { name: "Alpha", avatar: "sage" });
     await page.setViewportSize({ width: index ? 320 : 1440, height: 900 });
     await page.reload();
-    const watchlist = page.getByRole("region", { name: "Business watchlist" });
+    const watchlist = page.getByRole("region", { name: "Agent watchlist" });
     const business = name => watchlist.getByRole("button", { name });
     await business(/Beta/).waitFor();
     assert.equal(await business(/Coral/).count(), 0);
-    assert.match(await business(/All businesses/).innerText(), /AUD\s*170\.00/);
+    assert.match(await business(/All agents/).innerText(), /AUD\s*170\.00/);
     assert.match(await business(/Alpha/).innerText(), /Partial history/);
     assert.match(await business(/Alpha/).innerText(), /Percentage unavailable/);
     assert.match(await business(/Alpha/).innerText(), /AUD\s*50\.00/);
@@ -57,7 +57,7 @@ try {
     const main = page.getByRole("main");
     await main.getByText(/Confirmed revenue AUD\s*50\.00/).waitFor();
     await main.getByText(/Partial history. Opening funds unavailable/).waitFor();
-    await main.getByRole("button", { name: "Compare businesses" }).click();
+    await main.getByRole("button", { name: "Compare agents" }).click();
     await main.getByRole("checkbox", { name: "Alpha" }).focus();
     saveAgentProfile(worker.directory, { name: "Atlas", avatar: "ink" });
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -105,16 +105,16 @@ try {
     assert.equal(await main.getByText(/Stale. Last confirmed/).count(), 0);
     await working.getByText("No agents working.").waitFor();
     assert.equal(await feed.getByRole("link", { name: /AUD/ }).count(), 0);
-    await business(/All businesses/).click();
+    await business(/All agents/).click();
     await page.waitForURL(origin + "/live");
     await main.getByText(/Confirmed revenue AUD\s*70\.00/).waitFor();
     await working.getByRole("button", { name: /Coral/ }).waitFor();
     await feed.getByRole("link", { name: /AUD\s*20\.00/ }).waitFor();
     await page.goto(origin + "/live?business=removed");
-    await main.getByText("Business unavailable", { exact: true }).waitFor();
+    await main.getByText("Agent unavailable", { exact: true }).waitFor();
     await working.getByText(/Activity unavailable/).waitFor();
     assert.equal(await working.getByRole("button").count(), 0);
-    await business(/All businesses/).click();
+    await business(/All agents/).click();
     await main.getByText(/Confirmed revenue AUD\s*70\.00/).waitFor();
     for (const { jobs, claim } of claims) jobs.complete(claim, "Catalog reviewed");
   }
@@ -122,7 +122,7 @@ try {
     receivedAt: Date.now(), statementId: "unmatched" }));
   for (const page of pages) {
     await page.reload();
-    const watchlist = page.getByRole("region", { name: "Business watchlist" });
+    const watchlist = page.getByRole("region", { name: "Agent watchlist" });
     await watchlist.getByText(/Payment attribution incomplete/).waitFor();
     const atlas = watchlist.getByRole("button", { name: /Atlas/ });
     assert.match(await atlas.innerText(), /Revenue unavailable/);

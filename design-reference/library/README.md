@@ -1,5 +1,9 @@
 # Archipelago component library
 
+[Cloud catalogue](index.html) · [Original catalogue](classic.html) · [Workspace tour](../cloud-library/tour.html) · [Chat preview](../cloud-library/index.html)
+
+The Cloud catalogue uses the dashboard’s shared `cloud.css` and `cloud-catalogue.css`. Run `node design-reference/library/build.mjs` to refresh it. The original catalogue is a frozen comparison. Each category has a direct link, including [Work](index.html#work) and [Foundations](index.html#foundations).
+
 [Open the offline catalogue](index.html) · [Component source](../../src/dashboard/public/workspace-library.js) · [CSS](../../src/dashboard/public/workspace-library.css) · [Examples](examples.js) · [Base kit](../archipelago-design-system/README.md)
 
 The catalogue runs directly from disk. Choose **Foundations** for computed theme values, icon names and token references. Choose **Overview** to search across component examples. The copy icon opens the running example's source, usage guidance and a copy button. Example state is temporary and resets when the section or search changes. The gallery never reads the local fleet.
@@ -48,7 +52,7 @@ Use TactileButton for ordinary actions. HoldToConfirmButton accepts pointer, Spa
 
 [Open the reader](index.html#owner-checkout) · [ContactlessPayment](react/checkout/components/ContactlessPayment.tsx) · [Showcase](react/checkout/Showcase.tsx)
 
-The supplied React example simulates a £24/month Pro plan. Cycle between four fictional cards using the arrows, swipe or keyboard. Drag up or tap to present a card. The reader plays its approval animation and optional chime, then feeds a demo receipt showing the selected card’s last four digits, plan, billing cadence and total. The [supplied printer](react/checkout/components/ReceiptPrinter.tsx) cycles through Processing, Printing and Complete with a 1.75-second stepped feed. **Home** resets the wallet. Reduced motion shows the receipt immediately. Customer invoices continue to open Westpac directly. No owner billing API or card credentials are involved.
+The supplied React example simulates a £24/month Pro plan. Cycle between four fictional cards using the arrows, swipe or keyboard. Drag up or tap to present a card. Review the selected card and choose **Accept** to hear the optional chime and print a demo receipt, or **Cancel** to return. The [supplied printer](react/checkout/components/ReceiptPrinter.tsx) cycles through Processing, Printing and Complete with a 1.75-second stepped feed. **Home** resets the wallet. Reduced motion shows the receipt immediately after acceptance. Customer invoices continue to open Westpac directly. No owner billing API or card credentials are involved.
 
 The original component uses the @ alias resolved by react/checkout/tsconfig.json. The isolated package pins Motion, Phosphor, clsx and tailwind-merge. Local helpers supply the missing button styles and arrow. The host provides the grayscale ramp, a scoped reset and responsive sizing. The offline build substitutes an embedded grain texture for the missing plastic-noise.webp file.
 

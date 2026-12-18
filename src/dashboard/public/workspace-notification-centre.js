@@ -1,3 +1,4 @@
+import { metricText } from "./workspace-dom.js";
 import { action, dialog, iconButton, meta, row, stack, toggle } from "./workspace-library.js";
 import { hideNotice, notify } from "./workspace-notices.js";
 import { el, get, link, localTime } from "./workspace-ui.js";
@@ -68,7 +69,7 @@ async function claimNotices(items) {
 
 export function notificationBell() {
   const sounds = notificationSounds();
-  const bell = iconButton("bell", "Notifications", open);
+  const bell = iconButton("bell-ringing", "Notifications", open);
   bell.className = "ws-icon-control ws-bell";
   bell.setAttribute("aria-haspopup", "dialog");
   const count = el("span", "ws-bell-count");
@@ -184,7 +185,8 @@ export function notificationBell() {
       const next = await get(endpoint);
       if (current !== revision) return;
       error.replaceChildren();
-      count.textContent = next.unread ? String(next.unread) : "";
+      if (next.unread) metricText(next.unread, count);
+      else count.replaceChildren();
       bell.title = bell.dataset.label = `Notifications, ${next.unread} unread`;
       bell.setAttribute("aria-label", bell.title);
       if (JSON.stringify(history) === JSON.stringify(next)) return;
@@ -200,7 +202,7 @@ export function notificationBell() {
         }
         if (item.dismissed || item.resolved) {
           if (visible.delete(id)) hideNotice(id);
-        } else if (!visible.has(id)) {
+        } else if (!visible.has(id) && !(location.pathname === "/inbox" && item.reviewUrl?.startsWith("/inbox/worker-proposals/") && ["all","proposals"].includes(new URLSearchParams(location.search).get("group") || "all"))) {
           visible.add(id);
           notify({ ...item, id, kind: "critical",
             onDismiss: () => update(item, "dismiss"), onReview: event => follow(event, item) });
@@ -217,7 +219,7 @@ export function notificationBell() {
   input.addEventListener("input", render);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
   window.addEventListener("online", refresh);
-  setInterval(() => { if (!document.hidden) void refresh(); }, 15000);
+  setInterval(() => { if (!document.hidden) void refresh(); }, 2500);
   void refresh();
   return bell;
 }

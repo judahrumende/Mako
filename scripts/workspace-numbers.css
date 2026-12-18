@@ -1,22 +1,26 @@
 .ws-number {
+  position: relative;
   display: inline-block;
   max-inline-size: 100%;
-  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   vertical-align: baseline;
 }
-
+.ws-roll { display: none }
 @media (prefers-reduced-motion: no-preference) {
-  .ws-number-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  .ws-rolling > .ws-number-text { opacity: 0 }
+  .ws-number > .ws-roll {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; pointer-events: none;
+    white-space: pre; font: inherit;
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ws-number number-flow-react { display: none; }
+  .ws-digit {
+    display: inline-block; flex: none; position: relative;
+    height: 1.25em; line-height: 1.25; overflow: hidden;
+    mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
+  }
+  .ws-digit::before { content: attr(data-face) }
+  .ws-digit:has(.ws-wheel)::before { visibility: hidden }
+  .ws-wheel { position: absolute; inset: 0 0 auto; display: block; line-height: inherit }
+  .ws-wheel::before { content: attr(data-faces); white-space: pre }
 }

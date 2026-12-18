@@ -248,7 +248,7 @@ export async function provisionBusinessInbox(lease: SalesLease, approved: unknow
   if (!businessMcpConnected() || s.reservedMills + costs.inbox > s.allowanceMills) throw new Error("Connect business tools and approve at least USD $2.");
   const name = `archipelago-${randomUUID().replaceAll("-", "").slice(0, 16)}`;
   await paid(lease, "AGENT_MAIL_CREATE_INBOX", {
-    username: name, display_name: "Archipelago business", months: 1,
+    username: name, display_name: "Mako business", months: 1,
   }, { kind: "create", name, mills: costs.inbox }, data => {
     const mailbox = mailboxValue(data);
     if (mailbox.email !== `${name}@composio.agentmail.to`) throw new Error("The requested inbox identity is unconfirmed.");

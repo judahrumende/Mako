@@ -158,7 +158,7 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     expect(await page.getByLabel("Starting funds (AUD)").inputValue()).toBe("20.00");
     await page.getByRole("button", { name: "Save and continue" }).click();
     await page.getByRole("button", { name: "Continue with research only" }).click();
-    await page.getByRole("button", { name: "Launch Archipelago" }).click();
+    await page.getByRole("button", { name: "Launch Mako" }).click();
     await page.waitForURL(`${origin}/chief?launch=1`);
     const initialReview = page.getByRole("region", { name: "Initial business review" });
     await expect.poll(() => initialReview.locator(".ws-run-label").textContent(), { timeout: 8_000 }).toMatch(/Working/);
@@ -296,6 +296,8 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await picker.click();
     await alternate.click();
     await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
+    const openContext = page.getByRole("button", { name: "Open agent context" });
+    if (await openContext.isVisible()) await openContext.click();
     await page.getByRole("tab", { name: "Sources", exact: true }).click();
     await page.getByRole("tab", { name: "Home", exact: true }).click();
     expect(await composer.inputValue()).toBe("Review the model selection.");

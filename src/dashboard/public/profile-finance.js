@@ -1,3 +1,4 @@
+import { metricText } from "./workspace-dom.js";
 import { aud, el } from "./workspace-ui.js";
 
 const usd = new Intl.NumberFormat(undefined, {
@@ -27,11 +28,11 @@ export function renderInsights(host, finance, workerCount) {
   function row(label, value) {
     list.append(el("dt", "", label), el("dd", "", value));
   }
-  row(`${scope} confirmed revenue`, ledger ? aud(ledger.revenueCents) : "Unavailable");
+  row(`${scope} confirmed revenue`, ledger ? metricText(aud(ledger.revenueCents)) : "Unavailable");
   row(`${scope} operating expenses`, ledger ? `${aud(ledger.expensesCents)} recorded` : "Unavailable");
   row(chief ? "Chief model costs" : "Worker model costs", modelAmounts(finance?.costs));
   row(`${scope} profit`, "Unavailable. No reconciled profit recorded.");
-  if (chief) row("Workers managed", String(workerCount));
+  if (chief) row("Workers managed", metricText(workerCount));
   else row("Business age", "Unavailable");
   host.replaceChildren(el("h2", "", "Insights"), list);
 }

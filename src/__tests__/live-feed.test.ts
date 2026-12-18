@@ -84,7 +84,7 @@ it("reports the first accepted order as a fleet customer, not a payment or a Wor
       VALUES ('audit','buyer','reply','audit',?,29900,'Supplier audit')`).run(now);
   });
   expect(liveFeed().events).toMatchObject([{ kind: "customer", category: "Customers", at: now,
-    workerId: null, href: "/work?view=sales&lead=buyer", label: expect.stringContaining("Northwind") }]);
+    workerId: null, href: "/jobs/sales?lead=buyer", label: expect.stringContaining("Northwind") }]);
   expect(liveFeed("alpha").events).toEqual([]);
 });
 

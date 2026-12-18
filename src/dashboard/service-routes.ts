@@ -1,0 +1,98 @@
+import {products} from "../commerce/products/index.js";
+import {fulfilService,verifyService} from "../commerce/service-catalog.js";
+import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
+import { runningDeliveryOrigin, sendArtifact } from "./service-delivery.js";
+import { catalogueRevision, recordServiceCost, selectServices, serviceCosts, serviceMandate } from "../commerce/service-mandate.js";
+import { allServices as services } from "../commerce/service-catalog.js";
+import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
+import { acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
+import { acceptanceLine, quotedEdition, serviceQuoteSchema } from "../commerce/service-quotes.js";
+import { demandStore } from "../sales-demand.js";
+import { withSales } from "../sales-store.js";
+
+function status(){
+  const mandate=serviceMandate();
+  const costs=serviceCosts();
+  const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null}));
+  const issued=new Set(orders.map(o=>o.replyId));
+  const requests=withSales(db=>{
+    demandStore(db);serviceQuoteSchema(db);
+    return db.prepare<[],{leadId:string;replyId:string;messageId:string;serviceId:string;experimentId:number;organization:string;reply:string}>(`
+      SELECT m.id messageId,m.leadId,r.id replyId,q.serviceId,q.experimentId,l.organization,substr(r.text,1,1000) reply
+      FROM service_quotes q JOIN sales_messages m ON q.messageId=m.id
+      JOIN sales_leads l ON l.id=m.leadId JOIN sales_replies r ON r.leadId=m.leadId
+      WHERE m.state='sent' AND l.stage='qualified' AND r.receivedAt BETWEEN m.sentAt AND q.expiresAt
+      AND lower(r."from")=lower(l.email) AND NOT EXISTS(SELECT 1 FROM sales_replies newer
+        WHERE newer.leadId=r.leadId AND newer.receivedAt>r.receivedAt)
+      ORDER BY r.receivedAt DESC`).all().filter(r=>{
+        const service=services.find(s=>s.id===r.serviceId);
+        return service && !issued.has(r.replyId) && r.reply.split(/\r?\n/,1)[0].trim()===
+          acceptanceLine(r.serviceId,service.priceCents,quotedEdition(db,r.messageId));
+      }).slice(0,50).map(({messageId,...r})=>{
+        const edition=quotedEdition(db,messageId);
+        return edition?{...r,reply:edition.title+" · Fixed edition. Leave source text empty.\n"+r.reply}:r;
+      });
+  });
+  return {...mandate,catalogue:catalogueRevision,services,orders,requests,
+    ranks:rankServices(mandate.ids,serviceSignals(mandate.ids)),deliveryConfigured:!!runningDeliveryOrigin()};
+}
+
+function invoice(ticket:ReturnType<typeof serviceInvoice>){
+  const origin=runningDeliveryOrigin();
+  const url=origin?origin+"/download#"+ticket.token:null;
+  return {...ticket,url,invoice:ticket.invoice+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
+}
+
+export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
+  const sample=/^\/api\/commercial-operation\/example\/([a-z0-9-]+)$/.exec(pathname);
+  if(sample){
+    if(request.method!=="GET" || !localReadOrMutation(request))return sendJson(response,403,{error:"Local access required."});
+    const product=products.get(sample[1]);
+    if(!product)return sendJson(response,404,{error:"No product example."});
+    const output=fulfilService(product.id,product.example);
+    if(!verifyService(product.id,product.example,output))return sendJson(response,409,{error:"Check sample output."});
+    return sendArtifact(response,{...output,filename:"sample-"+output.filename});
+  }
+  const file=pathname==="/api/commercial-operation/service-file";
+  if(!file && pathname!=="/api/commercial-operation/services")return false;
+  if(!localReadOrMutation(request) || (request.method!=="POST" && (file||request.method!=="GET")))
+    return sendJson(response,403,{error:"Local owner access required."});
+  try{
+    let detail={};
+    if(request.method==="POST"){
+      const b=await readJsonBody(request,410000) as Record<string,unknown>;
+      if(file)return sendArtifact(response,previewServiceOrder(b.token as string));
+      const reference=b.reference as string,approved=b.approved===true;
+      switch(b.action){
+        case "select":{
+          selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
+          if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{
+            const store=demandStore(db);
+            if(store.current())return;
+            store.start({serviceOnly:true,hypothesis:"Validate approved digital services using inbound requests",market:"Australia",
+              channel:"inbound",timeLimitMinutes:360,businessCeilingMills:0,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null});
+          }).immediate());
+          break;
+        }
+        case "issue": detail=invoice(issueServiceOrder({leadId:b.leadId as string,replyId:b.replyId as string,
+          serviceId:b.serviceId as string,experimentId:b.experimentId as number,input:b.input as string,
+          approved,inputApproved:b.inputApproved===true}));break;
+        case "invoice":detail=invoice(serviceInvoice(reference));break;
+        case "confirm":
+          confirmServicePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});
+          fulfilServiceOrders();break;
+        case "reverse":reverseServicePayment({reference,approved,reason:b.reason as string});break;
+        case "accept":
+          acceptServiceDelivery({reference,approved,evidence:b.evidence as string});break;
+        case "cost":
+          if(!approved || !serviceOrders().some(o=>o.reference===reference && o.downloadedAt && o.paid && !o.reversed && !o.review))
+            throw Error("Check delivery and payment.");
+          recordServiceCost(reference,b.cents as number,b.evidence as string);break;
+        default:throw Error("Unknown action.");
+      }
+    }
+    sendJson(response,200,{...status(),...detail});
+  }catch{
+    sendJson(response,409,{error:"Check the service, accepted terms, input format and payment records. Refresh before retrying."});
+  }
+};

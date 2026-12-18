@@ -1,3 +1,6 @@
+import { etsyTick } from "../commerce/etsy-publisher.js";
+import { startDeliveryServer } from "./service-delivery.js";
+import { commercialTick } from "./commercial-operation.js";
 import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
@@ -12,6 +15,7 @@ import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[]) {
+  startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {
     if (checkingOnlinePay) return;
@@ -66,6 +70,18 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
   }, 2_000);
   jobTimer.unref();
   server.once("close", () => clearInterval(jobTimer));
+  let reviewing=false;
+  async function review(){
+    if(reviewing || !server.listening) return;
+    reviewing=true;
+    try { await commercialTick(); } catch { console.warn("Commercial review unavailable."); }
+    try { await etsyTick(fetch,()=>server.listening); } catch { console.warn("Etsy review unavailable."); }
+    finally { reviewing=false; }
+  }
+  const commercialTimer=setInterval(review,30_000);
+  commercialTimer.unref();
+  server.once("listening",review);
+  server.once("close",()=>clearInterval(commercialTimer));
   let checkingSales = false;
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;

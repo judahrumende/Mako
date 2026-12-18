@@ -1,3 +1,4 @@
+import {planCommand,planFields,planDescription} from "../commerce/business-copies.js";
 import { buildContextMessages } from "./context.js";
 import { conversationFileExecutor, fileToolDefinitions } from "./conversation-files.js";
 import { conversationMailExecutor, mailToolDefinitions } from "./conversation-mail-tools.js";
@@ -91,6 +92,18 @@ function prepareConversation(options: ConversationExecutionContext, separatePare
   const delegatedFiles = delegatedFileTools(options.db, scope);
   for (const tool of delegatedFiles) registry.set(tool.definition.function.name, tool);
   if (scope.agentId === "chief-of-staff") {
+    registry.set("business_plan",{
+      definition:{type:"function",function:{
+        name:"business_plan",description:planDescription,
+        parameters:{type:"object",additionalProperties:false,required:Object.keys(planFields),
+          properties:Object.fromEntries(Object.keys(planFields).map(k=>[k,{type:"string"}]))}
+      }},advertised:true,
+      run:(raw,child)=>{
+        if(child)throw Error("Chief only.");
+        active();
+        return planCommand(JSON.parse(raw),options.beforeEffect);
+      }
+    });
     registry.set("growth_status", {
       definition: { type: "function", function: {
         name: "growth_status",

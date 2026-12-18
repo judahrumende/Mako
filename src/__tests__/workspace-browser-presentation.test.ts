@@ -49,6 +49,23 @@ it("uses the same execution and result evidence for conversation turns and detai
         expect(result, `${shape} ${JSON.stringify(record)}`).toMatchObject(expected);
       }
     }
+    const tasks = await page.evaluate(`(async () => {
+      const { createRunActivity } = await import("/workspace-run-activity.js");
+      const view = createRunActivity("test-chat", { conversation: true });
+      document.querySelector("main").replaceChildren(view.element);
+      const event = { at: 100, label: "Reading file", detail: "Inventory", observation: true };
+      view.update({ state: "running", label: event.label, events: [event] });
+      const row = view.element.querySelector(".task-row details");
+      const active = row.parentElement.getAttribute("aria-current");
+      row.querySelector("summary").click();
+      view.update({ state: "succeeded", label: "Completed",
+        events: [{ ...event, observation: false, status: "Completed" },
+          { at: 200, label: "Finished", boundary: "finish" }] });
+      return { active, retained: row.isConnected && row.open && view.element.querySelector(".ws-run-disclosure").open,
+        done: view.element.querySelectorAll('[data-tone="done"]').length,
+        current: view.element.querySelectorAll('[aria-current="step"]').length };
+    })()`);
+    expect(tasks).toEqual({ active: "step", retained: true, done: 2, current: 0 });
     const pending = await page.evaluate(`(async () => {
       const { executionPresentation } = await import("/workspace-run-activity.js");
       return executionPresentation({ state: "queued", activity: [], jobExists: false, delegation: { id: "assignment" } });

@@ -37,7 +37,11 @@ try {
     .locator("..").getByText(amount, { exact: true });
   const visit = async (path = "/") => {
     await page.goto(`${origin}${path}`);
-    await page.getByRole("heading", { level: 1, name: "Home" }).waitFor();
+    // The empty fleet hides the Home header in favour of the setup guide.
+    await main.locator(".home-top h1").filter({ hasText: /^Home$/ }).waitFor({ state: "attached" });
+    const details = main.getByRole("button", { name: "Operating details" });
+    await details.press("Enter");
+    assert.equal(await details.getAttribute("aria-expanded"), "true");
   };
   const capture = name => page.screenshot({ path: join(evidence, `${name}.png`), fullPage: page.viewportSize().width > 390 });
   await visit("/workspace");
@@ -83,7 +87,7 @@ try {
   await visit();
   await metric("Confirmed receipts", "AUD 0.00").waitFor();
   await text("No confirmed deposits in this period.").waitFor();
-  await text("No owner decisions required right now.").waitFor();
+  assert.equal(await main.locator("#owner-decisions").isVisible(), false);
   const workerDir = await createConfiguredAgent({ id: "supplier-audit", name: "Supplier audit", instructions: "Compare actual supplier prices.", openRouterKey: "fixture" });
   const db = createDatabase(stateFile(workerDir));
   const chiefDb = createDatabase(stateFile(chiefDir));
@@ -121,15 +125,14 @@ try {
     await metric("Confirmed receipts", "AUD 299.00").waitFor();
     await metric("Paid purchases", "AUD 12.50").waitFor();
     await metric("Model costs", "USD 0.25").waitFor();
-    await metric("Profit", "Unavailable").waitFor();
+    assert.equal(await text("Profit").isVisible(), false);
     const active = main.getByRole("link", { name: "1 agent working" });
     await active.waitFor();
     const navigation = page.getByRole("navigation", { name: "Main navigation" });
-    const liveIndicator = navigation.getByRole("link", { name: "Live · 1 agent working" });
-    await liveIndicator.waitFor();
+    assert.equal(await navigation.locator('a[href="/live"]').count(), 0);
     const business = main.getByRole("link", { name: /Supplier audit/ }).filter({ hasText: "Confirmed receipts" });
     await business.getByText("Working", { exact: true }).waitFor();
-    assert.equal(await main.getByText("Inspect actual supplier catalogue").count(), 0, "Execution details belong on Live");
+    assert.equal(await main.getByText("Inspect actual supplier catalogue").count(), 0, "Execution details belong on the agent page");
     assert.equal(await main.getByRole("heading", { name: "Live operations" }).count(), 0);
     const reviewLink = main.locator(`a[href="/jobs/chief-of-staff/${review}"]`);
     await reviewLink.waitFor();
@@ -181,6 +184,7 @@ try {
     assert.equal(await text("Merchant processing fees").isVisible(), false);
     await text("Cost details").click();
     await text("Merchant processing fees").waitFor();
+    await metric("Profit", "Unavailable").waitFor();
     await text("Cost details").click();
     assert.equal(await main.getByRole("link", { name: "Finance", exact: true }).getAttribute("href"), "/finance");
 
@@ -205,17 +209,14 @@ try {
     assert.equal(await unavailable.evaluate(node => node === document.activeElement), true);
     await capture("unavailable-320");
     await page.setViewportSize({ width: 1268, height: 789 });
-    await navigation.getByRole("link", { name: "Live", exact: true }).waitFor();
     await page.unroute("**/api/chief/overview");
     jobs.observe(claim);
     await page.evaluate(() => dispatchEvent(new Event("focus")));
     await active.waitFor();
-    await liveIndicator.waitFor();
     await page.setViewportSize({ width: 320, height: 600 });
     await active.press("Enter");
-    await page.waitForURL(`${origin}/live#working`);
-    await main.getByRole("region", { name: "Working now" }).getByRole("button", { name: /Supplier audit/ }).press("Enter");
-    await main.locator(`a[href="/jobs/supplier-audit/${running}"]`).waitFor();
+    await page.waitForURL(/\/agents(#working)?$/);
+    await main.locator(".agents-observation").waitFor();
     await visit();
     db.raw.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, status, cost_nanos)
       VALUES (?, ?, ?, 'job', 'chatgpt', 'fixture-model', 'actual', NULL)`).run("unconfirmed-usage", new Date().toISOString(), "result-fixture");

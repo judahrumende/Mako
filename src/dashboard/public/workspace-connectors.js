@@ -1,8 +1,8 @@
 import { button, el, get, link, localTime, primary } from "./workspace-ui.js";
 import { action, card, field, label, status } from "./workspace-library.js";
 
-export const braveConnectionPath = "/work?view=sales#brave-connection";
-export const gmailConnectionPath = "/work?view=sales#gmail-connection";
+export const braveConnectionPath = "/jobs/sales#brave-connection";
+export const gmailConnectionPath = "/jobs/sales#gmail-connection";
 export const braveStatusLabel = state => ({
   connected: "Connected", disconnected: "Disconnected", unavailable: "Unavailable", unverified: "Unverified",
 })[state] ?? "Unavailable";

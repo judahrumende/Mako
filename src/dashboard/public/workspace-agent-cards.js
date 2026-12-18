@@ -29,7 +29,7 @@ export function agentJobRow(id, job, { output = false } = {}) {
 
 export function agentCardSection(title, content, action) {
   const card = section(title, content, action);
-  card.classList.add("ws-agent-card", "ws-agent-section-card");
+  card.classList.add("ws-agent-card", "ws-agent-section-card", "cloud-glass");
   return card;
 }
 
@@ -43,7 +43,7 @@ export function agentCard(agent, { active, recent, dispatcher, avatarSelection, 
       meta(agentRole(agent)), agentScope(agent) ? el("p", "", agentScope(agent)) : null),
     status);
   const label = active?.state === "running" || agent.state === "running" ? "Current job" : active ? "Queued job"
-    : agent.nextJobAt ? "Next job" : recent || agent.lastJobState ? "Recent job" : "Work";
+    : agent.nextJobAt ? "Next job" : recent || agent.lastJobState ? "Recent job" : "Activity";
   const job = active ?? (agent.state === "running" || agent.nextJobAt ? null : recent);
   const value = job ? recordTitle(job)
     : agent.state === "running" ? "Current job details unavailable"

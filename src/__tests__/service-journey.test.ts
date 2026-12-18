@@ -1,0 +1,202 @@
+import { it,expect,vi } from "vitest";
+import { createServer, type Server } from "node:http";
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createConfiguredAgent,setUnattended } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { growthAccounting } from "../growth-accounting.js";
+import { growthCostFingerprint } from "../growth-cost-sources.js";
+import { ownerProgress,recordOwnerReceipt } from "../commerce/owner-progress.js";
+import { withFinance,withFinanceDatabase } from "../manual-finance.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { commercialTick } from "../dashboard/commercial-operation.js";
+import { runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
+import * as sales from "../sales.js";
+import * as mail from "../sales-mail.js";
+
+// Keep real HTTP handlers, SQLite records and commercialTick, but never start
+// provider workers, background timers or real mail polling in this fixture.
+vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
+async function listen(server:Server){
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("Missing listener");
+  return address.port;
+}
+async function stop(server:Server){
+  server.closeAllConnections();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+}
+
+it("runs an authorised service through the dashboard and isolated buyer download listener",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"service-journey-"));
+  const buyer="https://buyer.example.invalid";
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const probe=createServer();
+  const port=await listen(probe);
+  await stop(probe);
+  vi.stubEnv("ARCHIPELAGO_DELIVERY_PORT",String(port));
+  vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
+  const server=createDashboardServer();
+  try{
+    startDeliveryServer(server);
+    const owner="http://127.0.0.1:"+await listen(server);
+    const url=owner+"/api/commercial-operation";
+    const services=url+"/services";
+    const isolated="http://127.0.0.1:"+port;
+    await expect.poll(()=>runningDeliveryOrigin()).toBe(buyer);
+    const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
+      method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
+    });
+    const read=async(endpoint=services)=>(await fetch(endpoint)).json();
+    const action=async(body:object)=>{
+      const result=await post(services,body);
+      expect(result.status).toBe(200);
+      return result.json();
+    };
+    expect((await fetch(isolated+"/api/commercial-operation/services")).status).toBe(404);
+    expect((await fetch(isolated+"/download")).status).toBe(200);
+    expect((await post(services,{action:"select"},buyer)).status).toBe(403);
+    const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review sales.",openRouterKey:"fixture"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>{
+      f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
+      f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
+      f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+    });
+    const state=await read();
+    expect(state.deliveryConfigured).toBe(true);
+    expect(state.ids).toEqual([]);
+    const serviceId="csv-cleanup";
+    const selection={action:"select",version:state.version,catalogue:state.catalogue,ids:[serviceId,"sitemap"],confirmed:true};
+    expect((await action(selection)).ids).toContain(serviceId);
+    expect((await post(services,selection)).status).toBe(409);
+
+    const account="owner@example.invalid";
+    vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
+    const setup=await read(url);
+    expect(setup.blockers).toEqual([]);
+    expect(setup.channels).toEqual([]);
+    const started=await post(url,{action:"start",revision:setup.revision,confirmation:setup.confirmation,confirmed:true});
+    expect(started.status).toBe(200);
+    const storefront=()=>fetch(isolated+"/services");
+    vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL",undefined);
+    expect((await storefront()).status).toBe(404);
+    vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL","unapproved@example.invalid");
+    expect((await storefront()).status).toBe(404);
+    vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL",account);
+    const page=await (await storefront()).text();
+    expect(page).toContain("XML sitemap");
+    expect(page).toContain("mailto:"+account);
+    expect(page).not.toContain("032001");
+    const offer=await (await post(url,{action:"offer"})).json();
+    expect(offer.html).toContain("CSV cleanup");
+    expect(offer.html).toContain("XML sitemap");
+    expect(offer.html).not.toContain("Supplier price audit");
+    expect(offer.html).not.toContain("Subtitle conversion");
+    const from="editor@example.invalid";
+    sales.recordBusinessInbound(account,{id:"website",threadId:"web",from,subject:"XML sitemap enquiry",
+      text:"Please send me a quote for XML sitemap. You may reply about this enquiry only.",receivedAt:Date.now()});
+    const inbound=sales.salesLeads()[0];
+    await commercialTick();
+    expect(sales.salesLead(inbound.id).messages).toHaveLength(0);
+    sales.qualifySalesLead(inbound.id,from,"Direct request to quote");
+    const {lead}=sales.addSalesLead({organization:"Fixture",sourceUrl:"https://example.invalid",evidence:"Requested CSV cleanup"});
+    const email="buyer@example.invalid";
+    sales.qualifySalesLead(lead.id,email,"Buyer requested this offer");
+    sales.recordDemandEvidence({leadId:lead.id,approved:true,kind:"conversation",evidence:"Please clean up our CSV and remove duplicate rows."});
+    await commercialTick();
+    const review=(await read(url)).report;
+    expect(review.error).toBeUndefined();
+    expect(review.parallel).toMatchObject({created:2,assigned:2,drafts:2});
+    const other=sales.salesLead(inbound.id).messages[0];
+    expect(other.body).toContain("I accept sitemap AUD $49.00");
+    await action({...selection,version:1,ids:[serviceId]});
+    expect(await (await storefront()).text()).not.toContain("XML sitemap");
+    expect(()=>sales.claimSalesMail(other.id,account,true,true)).toThrow();
+    const draft=sales.salesLead(lead.id).messages[0];
+    const line="I accept csv-cleanup AUD $49.00";
+    expect(draft.body).toContain(line);
+    // Simulate a successful connector receipt without dispatching any message.
+    sales.claimSalesMail(draft.id,account,true,true);
+    sales.finishSalesMail(draft.id,{id:"sent",threadId:"fixture"});
+    sales.recordSalesReply(lead.id,{id:"accepted",from:email,text:line,receivedAt:Date.now()});
+    const requests=(await read()).requests;
+    expect(requests).toHaveLength(1);
+    const issue={action:"issue",...requests[0],input:"city,count\nPerth,2\nPerth,2\nSydney,3",approved:true,inputApproved:true};
+    expect((await post(services,{...issue,inputApproved:false})).status).toBe(409);
+    const order=await action(issue);
+    const {token,reference}=order;
+    expect(order.url).toBe(buyer+"/download#"+token);
+    expect((await action(issue)).token).toBe(token);
+    const download=(origin=buyer)=>post(isolated+"/download",{token},origin);
+    const preview=()=>post(url+"/service-file",{token});
+    expect((await download()).status).toBe(404);
+    expect((await preview()).status).toBe(409);
+    const bank={action:"confirm",approved:true,reference,statementId:"stmt-1",amountAud:"49.00",
+      date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())};
+    expect((await post(services,{...bank,amountAud:"48.99"})).status).toBe(409);
+    expect((await action(bank)).orders[0]).toMatchObject({paid:true,ready:true,downloadedAt:null});
+    const artifact=await preview();
+    expect(artifact.status).toBe(200);
+    expect((await download(owner)).status).toBe(404);
+    expect((await read()).orders[0].downloadedAt).toBeNull();
+    const cost={action:"cost",reference,cents:1000,evidence:"Verified cost for this fixture",approved:true};
+    expect((await post(services,cost)).status).toBe(409);
+    const accept={action:"accept",reference,approved:true,evidence:"Buyer confirmed the cleaned spreadsheet was accepted by email"};
+    expect((await post(services,accept)).status).toBe(409);
+    const delivered=await download();
+    expect(delivered.status).toBe(200);
+    expect(delivered.headers.get("content-disposition")).toContain("attachment");
+    expect(delivered.headers.get("cache-control")).toContain("no-store");
+    const contents=await delivered.text();
+    expect(contents).toBe(await artifact.text());
+    expect(contents.match(/Perth/g)).toHaveLength(1);
+    expect((await post(services,accept)).status).toBe(409);
+    const result=await action(cost);
+    expect(result.orders[0].accepted).toBe(false);
+    expect(result.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId).score).toBeLessThan(0);
+    for(const invalid of [{approved:false},{evidence:" "},{evidence:line},{evidence:"accepted"}]){
+      expect((await post(services,{...accept,...invalid})).status).toBe(409);
+    }
+    const accepted=await action(accept);
+    expect(accepted.orders[0].accepted).toBe(true);
+    expect(accepted.ranks[0]).toMatchObject({serviceId,reason:expect.stringContaining("39.00")});
+    expect((await action(accept)).orders[0].accepted).toBe(true);
+    expect((await post(services,{...accept,evidence:"Changed evidence"})).status).toBe(409);
+    expect((await post(services,{...cost,cents:0})).status).toBe(409);
+    // Use a launch before the statement day for the direct deposit clock.
+    const launch=Date.now()-86400000;
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:null,paidCents:0});
+    withFinanceDatabase(db=>{
+      const ledger=growthAccounting(db);
+      expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:1000,gstCents:0,amountCents:4900}]);
+      ledger.reconcile({evidence:"Fixture direct cost, included once",cashExpensesCents:1000,laborCents:0,
+        holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+    });
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
+    expect(recordOwnerReceipt(launch,{reference,statementId:"owner-1",cents:1000,confirmed:true}).paidCents).toBe(1000);
+    expect(result.orders[0].costCents).toBe(1000);
+    await commercialTick();
+    expect((await read(url)).report.error).toBeUndefined();
+    const reversed=await action({action:"reverse",reference,approved:true,reason:"Fixture reversal"});
+    expect((await storefront()).status).toBe(404);
+    expect(reversed.orders[0]).toMatchObject({reversed:true,paid:false,ready:false,accepted:false});
+    expect((await post(services,accept)).status).toBe(409);
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:0,profitCents:-1000,paidCents:0});
+    expect((await download()).status).toBe(404);
+    expect((await preview()).status).toBe(409);
+    expect((await post(services,cost)).status).toBe(409);
+  }finally{
+    await stop(server);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+});

@@ -1,3 +1,7 @@
+import { serviceRoute } from "./service-routes.js";
+import { commercialRoute } from "./commercial-operation.js";
+import { portfolioRoutes } from "./portfolio-runtime.js";
+import { businessRoutes } from "./businesses.js";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -30,6 +34,7 @@ export function createDashboardServer() {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams });
   });
+  routes.unshift(businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
@@ -54,7 +59,11 @@ export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): v
     const address = server.address();
     if (address && typeof address !== "string") {
       const url = `http://127.0.0.1:${address.port}`;
-      console.log(`Archipelago dashboard ready at ${url}`);
+      if (process.send && process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN) {
+        process.once("disconnect", () => server.close(() => process.exit(0)));
+        process.send(address.port);
+      }
+      console.log(`Mako dashboard ready at ${url}`);
       if (process.platform === "darwin" && process.env.ARCHIPELAGO_OPEN_BROWSER === "1" && !process.env.ARCHIPELAGO_FIXTURE_URL) {
         const browser = spawn("/usr/bin/open", [dashboardLaunchUrl(url)], { stdio: "ignore" });
         browser.on("error", () => {});
@@ -65,5 +74,10 @@ export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): v
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  startDashboardServer();
+  if (process.env.ARCHIPELAGO_STRIPE_KEYCHAIN === "1") {
+    import("./pay-hosted.js").then(module => module.connectStripeKeychain()).then(() => startDashboardServer()).catch(() => {
+      console.error("Stripe unavailable. Check your key and Checkout permissions in Keychain Access → Archipelago Stripe.");
+      process.exitCode = 1;
+    });
+  } else startDashboardServer();
 }

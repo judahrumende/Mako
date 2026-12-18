@@ -1,5 +1,5 @@
 import { aud, el, get, link, localTime, primary } from "./workspace-ui.js";
-import { action, card, disclosure, field as inputField, grow, meta, metric, row, status } from "./workspace-library.js";
+import { action, card, expandable, disclosure, field as inputField, grow, meta, metric, row, status } from "./workspace-library.js";
 
 const endpoint = "/api/onlinepay";
 const labels = {
@@ -90,13 +90,13 @@ export async function loadOnlinePay(root) {
   adjustmentCsv.rows = 3;
   adjustmentCsv.placeholder = "reference,adjustmentId,refundAud,feeAud";
   const settleForm = el("form", "ws-form ws-stack-small",
-    el("p", "ws-meta", "Record one actual net bank deposit and its captured order-linked transactions."),
+    el("p", "ws-meta", "Match one net bank deposit to its captured order transactions."),
     field("Merchant batch identifier", "batchId", { maxLength: 128 }),
     field("Bank statement identifier", "statementId", { maxLength: 128 }),
     field("Actual bank deposit (AUD)", "amountAud", { inputMode: "decimal" }),
     field("Bank deposit date", "date", { type: "date" }),
     el("label", "", "Settlement rows (CSV)", settlementCsv),
-    disclosure("Refunds netted into this deposit",
+    expandable("Refunds netted into this deposit",
       el("label", "", "Previously settled order adjustments (CSV)", adjustmentCsv),
       field("Merchant statement evidence", "adjustmentEvidence", { required: false, maxLength: 500 })),
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
@@ -111,7 +111,7 @@ export async function loadOnlinePay(root) {
   const records = card(
     row(grow(el("h2", "", "Billing")), modeSelect),
     modeNote,
-    meta("A captured card payment is not a confirmed bank deposit."),
+    meta("Card capture does not confirm a bank deposit."),
     invoices, emptyAction);
   records.classList.add("ws-billing-records");
   const scene = el("div", "ws-stack-small");
@@ -119,6 +119,7 @@ export async function loadOnlinePay(root) {
   const example = disclosure("Checkout preview",
     meta("Example only. No payment."),
     scene);
+  for (const panel of [issuePanel, settlement, connectionDetails, example]) panel.classList.add("cloud-glass");
   example.id = "checkout-example";
   example.addEventListener("toggle", async () => {
     if (!example.open || scene.dataset.loaded) return;
@@ -138,7 +139,8 @@ export async function loadOnlinePay(root) {
       delete scene.dataset.loaded;
     }
   });
-  root.replaceChildren(records, notice, issuePanel, settlement, connectionDetails, example);
+  const demo = link("Tap to pay demo", "/settings/owner-checkout?from=billing", "ar-link");
+  root.replaceChildren(records, notice, issuePanel, settlement, connectionDetails, example, demo);
   if (location.hash === "#checkout-example") example.open = true;
 
   function renderRecords() {
@@ -297,6 +299,6 @@ export async function loadOnlinePay(root) {
     } catch {
       notice.textContent = "Couldn’t refresh payment status. Check again when the dashboard is available.";
     }
-  }, 5000);
+  }, 2500);
   addEventListener("pagehide", () => clearInterval(refresh), { once: true });
 }

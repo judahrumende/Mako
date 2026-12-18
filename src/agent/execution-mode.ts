@@ -54,7 +54,7 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   }
   const fileWork = mode.kind === "conversation";
   if (fileWork && !process.env.ARCHIPELAGO_FIXTURE_URL && !config.unattended) {
-    throw new InferenceStop("budget", "Approve a request spending ceiling with archipelago unattended before enabling workspace file work.");
+    throw new InferenceStop("budget", "Approve a request spending ceiling with mako unattended before enabling workspace file work.");
   }
   if (providerId !== "openrouter" && process.env.ARCHIPELAGO_FIXTURE_URL) {
     throw new InferenceStop("auth", "OpenAI inference is unavailable in fixture mode.");

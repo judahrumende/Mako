@@ -1,5 +1,6 @@
+import { metricText } from "./workspace-dom.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
+import { watchVisible, get, jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
 import { executionPresentation } from "./workspace-run-activity.js";
 import { copyJob, downloadJob, renderJobDraft, workerProposal } from "./job-export.js";
 import { fixNotice, readDashboardAction, setupNotice } from "./fix-guide.js";
@@ -88,7 +89,7 @@ async function operation(action, body) {
     if (!response.ok) throw new Error(result.error ?? "This action failed.");
     return result;
   } catch (error) {
-    if (signal?.aborted) throw new Error("The key test timed out. Check that Archipelago is running, then try again.");
+    if (signal?.aborted) throw new Error("The key test timed out. Check that Mako is running, then try again.");
     throw error;
   }
 }
@@ -191,7 +192,18 @@ function renderProviders(agent) {
     return item;
   }));
 
+  renderUsage(agent);
+}
+
+let usageSignature;
+function renderUsage(agent) {
+  metricText(number.format(agent.monthTokens), $("#month-tokens"));
+  metricText(number.format(agent.todayTokens), $("#today-tokens"));
+  metricText(number.format(agent.providers.reduce((sum, p) => sum + p.calls, 0)), $("#month-calls"));
   const usage = $("#provider-usage");
+  const signature = JSON.stringify(agent.providers);
+  if (signature === usageSignature) return;
+  usageSignature = signature;
   usage.hidden = agent.providers.length === 0;
   usage.replaceChildren(...agent.providers.map(provider => {
     const row = document.createElement("div");
@@ -199,7 +211,7 @@ function renderProviders(agent) {
     const label = document.createElement("strong");
     label.textContent = providerLabels[provider.provider] ?? provider.provider;
     const tokens = document.createElement("span");
-    tokens.textContent = `${number.format(provider.inputTokens + provider.outputTokens)} tokens`;
+    tokens.append(metricText(number.format(provider.inputTokens + provider.outputTokens)), " tokens");
     const cost = document.createElement("span");
     cost.className = "finance-muted";
     cost.textContent = provider.costNanos === null ? provider.provider === "chatgpt" ? "Plan usage · cash charge unconfirmed" : "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
@@ -318,7 +330,7 @@ function providerSettings({ provider, source, configured }) {
     const saving = action === "replace-key";
     return button(title, () => openQuickInput({
       title: saving ? `${title} · ${providerLabels[provider]}` : title,
-      hint: saving ? "OpenRouter checks the key’s spending cap before Archipelago saves it."
+      hint: saving ? "OpenRouter checks the key’s spending cap before Mako saves it."
         : action === "test-model" ? "This test may incur a charge." : "Leave blank to test the saved key.",
       label: saving ? "API key" : "API key (optional)",
       submit: saving ? "Save key" : title,
@@ -466,15 +478,13 @@ async function loadAgent(checking = false) {
     }
     if (!response.ok) throw new Error("Could not load this agent.");
     const agent = await response.json();
-    document.title = `${agent.name} · Archipelago`;
+    document.title = `${agent.name} · Mako`;
     $("#page-title").textContent = agent.name;
     renderMoney(agent);
     const state = $("#agent-state");
     state.dataset.state = agent.state;
     state.textContent = stateLabels[agent.state] ?? "Unavailable";
-    $("#month-tokens").textContent = number.format(agent.monthTokens);
-    $("#today-tokens").textContent = number.format(agent.todayTokens);
-    $("#month-calls").textContent = number.format(agent.providers.reduce((sum, provider) => sum + provider.calls, 0));
+
     $("#usage-warning").hidden = agent.usageReviews.length === 0;
     $("#usage-warning").href = `/agents?agent=${encodeURIComponent(agent.id)}&tab=jobs#reviews`;
     renderProviders(agent);
@@ -509,3 +519,14 @@ async function loadAgent(checking = false) {
 }
 
 void loadAgent();
+watchVisible(async () => {
+  if (!agentLoaded) return;
+  try {
+    const latest = await get(api);
+    renderUsage(latest);
+  } catch {
+    for (const id of ["#month-tokens","#today-tokens","#month-calls"]) $(id).textContent = "—";
+    usageSignature = undefined;
+    $("#provider-usage").textContent = "Usage unavailable.";
+  }
+});

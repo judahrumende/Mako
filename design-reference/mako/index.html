@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mako · Screen library</title>
+<link rel="icon" href="../../src/dashboard/public/favicon.svg">
+<style>
+@font-face{font-family:"DM Sans";src:url(../../src/dashboard/public/fonts/dm.ttf)}
+:root{color-scheme:light;--ground:#fff;--ink:#171717;--soft:#676764;--pill:#f0f0ee;--line:#e9e9e6}
+:root.dark{color-scheme:dark;--ground:#171717;--ink:#f5f5f3;--soft:#aaaaa5;--pill:#2b2b29;--line:#353533}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px clamp(14px,4vw,64px);max-width:1640px;background:var(--ground);color:var(--ink);font:400 16px/1.5 "DM Sans",sans-serif;letter-spacing:-.02em}
+header,nav,label,strong,h1{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between}
+strong{font-size:26px;letter-spacing:-.055em}
+strong img{width:48px;mix-blend-mode:multiply}
+.dark strong img{filter:invert(1) grayscale(1);mix-blend-mode:screen}
+label,small,p{color:var(--soft)}
+select,button{background:var(--pill);border:0;border-radius:999px;padding:10px 18px;font:500 15px "DM Sans",sans-serif;color:inherit;cursor:pointer;min-height:44px}
+button[aria-pressed=true]{background:var(--ink);color:var(--ground)}
+select{color:var(--ink);max-width:100%}
+h1{justify-content:center;font-size:clamp(28px,4vw,48px);font-weight:500;letter-spacing:-.0005em;line-height:1.33;margin:36px 0 4px}
+h1 img{width:1.25em}
+p{text-align:center;margin:0 0 28px}
+#screen{display:block;max-width:100%;height:auto;margin:auto;border-radius:18px;border:1px solid var(--line)}
+footer{display:flex;justify-content:center;gap:12px;align-items:center;margin:22px 0}
+@media(max-width:650px){nav{gap:6px}select,button{padding:9px 12px}label{width:100%}}
+</style>
+</head>
+<body>
+<header><strong><img src="../../src/dashboard/public/favicon.svg" alt="">Mako</strong>
+<nav aria-label="Screen previews"><label>Screen <select id="route"></select></label>
+<button id="mobile" aria-pressed="false">Mobile</button><button id="dark" aria-pressed="false">Dark mode</button></nav></header>
+<h1><img src="../../src/dashboard/public/art/mako-0.svg" alt=""><span id="title"></span></h1>
+<p>Sample workspace · Select a screen or use the arrow keys. Open the image for full size.</p>
+<a id="full"><img id="screen" width="1440" height="900" alt=""></a>
+<footer><button id="prev">← Previous</button><small aria-live="polite" id="count"></small><button id="next">Next →</button></footer>
+<script>
+const pages={fresh:"First visit",setup:"Connect your AI",home:"Home",business:"Business",chief:"Chief chat",agents:"Agents",teams:"Teams",worker:"Agent details",profile:"Profile",jobs:"Jobs",run:"Run a job",walkthrough:"Walkthrough",sample:"Practice job",orders:"Orders",sales:"Sales",inbox:"Inbox",finance:"Finance",purchases:"Purchases",invoices:"Invoices",goals:"Goals",growth:"Growth",onlinepay:"Checkout",settings:"Settings",checkout:"Owner checkout",help:"Help",classic:"Classic",sandbox:"Practice checkout"};
+const byId=id=>document.getElementById(id),select=byId("route"),screenImage=byId("screen");
+for(const [key,name] of Object.entries(pages))select.add(new Option(name,key));
+function draw(){
+ const mobile=byId("mobile").ariaPressed==="true",dark=byId("dark").ariaPressed==="true";
+ document.documentElement.classList.toggle("dark",dark);
+ screenImage.width=mobile?390:1440;
+ screenImage.height=mobile?844:900;
+ byId("full").href=screenImage.src="screens/"+select.value+"-"+(mobile?390:1440)+(dark?"":"-light")+".jpg";
+ byId("title").textContent=pages[select.value];
+ screenImage.alt=pages[select.value]+" sample in "+(dark?"dark":"light")+" mode";
+ byId("count").textContent=(select.selectedIndex+1)+" / "+select.length;
+}
+for (const id of ["mobile","dark"]) byId(id).onclick=function(){this.ariaPressed=String(this.ariaPressed!=="true");draw()};
+function step(n){select.selectedIndex=(select.selectedIndex+select.length+n)%select.length;draw()}
+byId("prev").onclick=()=>step(-1);byId("next").onclick=()=>step(1);
+select.onchange=draw;
+document.addEventListener("keydown",e=>{if(e.target===select)return;if(e.key==="ArrowLeft")step(-1);if(e.key==="ArrowRight")step(1)});
+draw();
+</script>
+</body></html>

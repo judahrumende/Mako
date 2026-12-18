@@ -10,8 +10,8 @@ export const examples = [
     "Work",
     "Job timeline",
     "Use public operations and recorded outcomes. Keep an unapproved step visibly separate from completed work.",
-    (ui) =>
-      ui.card(
+    (ui) => {
+      const plan = ui.card(
         ui.row(
           ui.grow(ui.label("Catalogue audit")),
           ui.status("Working", "working"),
@@ -23,7 +23,10 @@ export const examples = [
           ["Prepare report", "neutral", "Queued"],
           ["Send to customer", "waiting", "Owner approval required"],
         ]),
-      ),
+      );
+      plan.classList.add("cloud-plan");
+      return plan;
+    },
   ],
   [
     "Data",

@@ -106,6 +106,8 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     const workerRequest = requests.find(raw => raw.includes("You are Alpha."))!;
     expect(requests[0]).toContain("worker-proposal");
     expect(requests[0]).toContain('"name":"growth_status"');
+    expect(requests[0]).toContain('"name":"business_plan"');
+    expect(workerRequest).not.toContain('"name":"business_plan"');
     expect(JSON.parse(workerRequest).messages.at(-1).content).toContain(task);
     expect(workerRequest).not.toContain("Beta private role");
     expect(workerRequest).not.toContain('"name":"delegate_work"');
@@ -301,7 +303,7 @@ it("blocks unapproved work and returns genuine failures; older scoped Worker cha
           expect.objectContaining({ workerId: "gamma", state: "blocked", error: expect.stringContaining("budget exhausted"),
             recovery: { label: "Review spending", href: "/agents/gamma?tab=money" } }),
           expect.objectContaining({ workerId: "delta", state: "blocked", error: expect.stringContaining("payment"),
-            recovery: { label: "Review work", href: "/work" } }),
+            recovery: { label: "Review orders", href: "/jobs?orders=1" } }),
         ]) }),
         expect.objectContaining({ state: "succeeded", output: "The assignment failed; do not claim completion." }),
       ]);

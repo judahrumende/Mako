@@ -96,7 +96,7 @@ export function businessEvents(ledger: FinanceHistory | null, workerId: string |
         category: "Customers", kind: "customer", workerId: null,
         id: `customer:${customer.leadId}`, at: customer.acceptedAt,
         label: `New customer · ${customer.organization} accepted a first order`,
-        href: `/work?view=sales&lead=${encodeURIComponent(customer.leadId)}`,
+        href: `/jobs/sales?lead=${encodeURIComponent(customer.leadId)}`,
       });
     }
   } catch { unavailable.add("Customers"); }

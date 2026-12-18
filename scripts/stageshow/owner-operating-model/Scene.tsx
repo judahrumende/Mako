@@ -60,7 +60,7 @@ export default function OperatingModel({ compactWidth }: { compactWidth: number 
         </div>
       </div>;
       return layout === "compact" ? content :
-        <Window className="owner-model-window" chrome="hairline" url="Archipelago / Example">{content}</Window>;
+        <Window className="owner-model-window" chrome="hairline" url="Mako / Example">{content}</Window>;
     }}
   </Stage>;
 }

@@ -3,19 +3,16 @@
 import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react/dist/ssr";
 import {
   AnimatePresence,
-  animate,
   type MotionValue,
   motion,
-  type PanInfo,
   useMotionValue,
   useReducedMotion,
-  useSpring,
   useTransform,
 } from "motion/react";
 import {
   type CSSProperties,
   type KeyboardEvent,
-  type PointerEvent,
+  type RefObject,
   type ReactNode,
   useCallback,
   useEffect,
@@ -23,14 +20,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { WalletPicker } from "./WalletPicker";
 import { CheckoutStatus } from "../CheckoutStatus";
+import { useCardGesture } from "./useCardGesture";
 import { cn } from "@/helpers/classname-helper";
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export type CardNetwork = "visa" | "mastercard" | "amex";
+export type CardNetwork = "visa" | "mastercard" | "amex" | "workspace";
 
 export type PaymentCard = {
   id: string;
@@ -47,6 +46,7 @@ export type PaymentCard = {
 
 export type ContactlessPaymentProps = {
   cards: readonly PaymentCard[];
+  showWallet?: boolean;
   /** What's being bought, like "Pro plan". */
   plan: string;
   /** The price, like "£24". */
@@ -61,18 +61,10 @@ export type ContactlessPaymentProps = {
   appIcon?: ReactNode;
   /** A line of help under the wallet, hidden once paid. */
   hint?: ReactNode;
+  confirmation?: { submitOnTap?: boolean; text: string; action: string; busy: boolean; submit: () => void; cancel: () => void };
   onPaid?: (card: PaymentCard) => void;
   className?: string;
 };
-
-type Phase =
-  | "idle"
-  | "presenting"
-  | "reading"
-  | "approved"
-  | "returning"
-  | "complete"
-  | "resetting";
 
 /** Where the light falls on a card: the pointer across it, 0 to 1, and how bright the glare is. */
 export type CardShine = {
@@ -81,46 +73,21 @@ export type CardShine = {
   y: MotionValue<number>;
 };
 
-type CardHandle = {
-  element: HTMLElement;
-  lift: MotionValue<number>;
-  tilt: MotionValue<number>;
-  x: MotionValue<number>;
-  y: MotionValue<number>;
-};
-
 const easeOut = [0.23, 1, 0.32, 1] as const;
-const easeInOut = [0.77, 0, 0.175, 1] as const;
-
 const networkNames: Record<CardNetwork, string> = {
+  workspace: "Mako",
   amex: "Amex",
   mastercard: "Mastercard",
   visa: "Visa",
 };
 
 /** How far the cards behind the front one drop and shrink, per step back. */
-const DECK_STEP_Y = 11;
-const DECK_STEP_SCALE = 0.06;
+// Stack geometry adapted from Smooth UI Wallet Card, © 2024 Eduardo Calvo.
+// MIT license https://github.com/educlopez/smoothui/blob/main/LICENSE
+const DECK_STEP_Y = 13;
+const DECK_STEP_SCALE = 0.05;
+const RECEDE_ROTATE_X = 7;
 const DECK_VISIBLE = 3;
-
-/** The front card leans out of the wallet a little under the pointer. */
-const HOVER_POSE = { lift: 0.35, tilt: 4, y: -14 };
-const REST_POSE = { lift: 0, tilt: 0, y: 0 };
-
-/**
- * The card glides up to the reader in one smooth move, turning as it goes,
- * and is held over it at an angle rather than square.
- */
-const FLIGHT_SECONDS = 0.7;
-const RETURN_SECONDS = 0.6;
-const LANDING_LIFT = 0.5;
-const LANDING_TILT = 10;
-
-/** How far the front card tips towards the pointer, in degrees. */
-const POINTER_TILT = 7;
-
-/** Milliseconds between the reader's four status lights coming on. */
-const LIGHT_STEP = 150;
 
 /* -------------------------------------------------------------------------- */
 /* Sound                                                                       */
@@ -256,6 +223,7 @@ function NetworkMark({
   ink: PaymentCard["ink"];
   network: CardNetwork;
 }) {
+  if (network === "workspace") return <img alt="" src="/favicon.svg" className="pay-emblem" />;
   if (network === "mastercard") {
     return (
       <svg aria-hidden="true" className="w-[17cqw]" viewBox="0 0 38 24">
@@ -422,79 +390,12 @@ export function PaymentCardFace({
 /* Reader                                                                      */
 /* -------------------------------------------------------------------------- */
 
-function StatusLights({ lit }: { lit: number }) {
-  return (
-    <div aria-hidden="true" className="flex items-center justify-center gap-3">
-      {[0, 1, 2, 3].map((index) => {
-        const on = index < lit;
-
-        return (
-          <span
-            className="relative size-[7px] rounded-full bg-[#262626] shadow-[inset_0_1px_1px_rgb(0_0_0/0.8),0_1px_0_rgb(255_255_255/0.06)]"
-            key={index}
-          >
-            <span
-              className={cn(
-                "absolute inset-0 rounded-full bg-[#5dff8f] shadow-[inset_0_-1px_1px_rgb(0_0_0/0.25)]",
-                // Lights snap on, and cool off slowly.
-                on
-                  ? "opacity-100 transition-opacity duration-75"
-                  : "opacity-0 transition-opacity duration-500",
-              )}
-            />
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-function ApprovedTick({ move }: { move: boolean }) {
-  return (
-    <motion.span
-      animate={{ opacity: 1, transform: "scale(1)" }}
-      className="grid size-7 shrink-0 place-items-center rounded-full bg-[#2fd36b] text-[#04210f]"
-      initial={{ opacity: 0, transform: move ? "scale(0.85)" : "scale(1)" }}
-      transition={{ duration: 0.22, ease: easeOut }}
-    >
-      <svg
-        aria-hidden="true"
-        className="size-4"
-        fill="none"
-        viewBox="0 0 24 24"
-      >
-        <motion.path
-          animate={{ pathLength: 1 }}
-          d="M5 12.5l4.5 4.5L19 7.5"
-          initial={{ pathLength: move ? 0 : 1 }}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth={3}
-          transition={{ delay: 0.06, duration: 0.28, ease: easeOut }}
-        />
-      </svg>
-    </motion.span>
-  );
-}
-
-function ReaderScreen({ cadence, card, move, note, phase, plan, price }: {
-  cadence?: string;
-  card: PaymentCard;
-  move: boolean;
-  note?: string;
-  phase: Phase;
-  plan: string;
-  price: string;
-}) {
-  const strip = phase === "approved" || phase === "returning" ? "approved" : "price";
-  const enter = {
-    initial: { opacity: 0, transform: move ? "translateY(6px)" : "none" },
-    animate: { opacity: 1, transform: "translateY(0px)" },
-    exit: { opacity: 0, transform: move ? "translateY(-6px)" : "none" },
-    transition: { duration: 0.2, ease: easeOut },
-  };
-
+function ReaderScreen({
+  cadence,
+  note,
+  plan,
+  price,
+}: Pick<ContactlessPaymentProps, "cadence" | "note" | "plan" | "price">) {
   return (
     <div
       className={cn(
@@ -502,65 +403,28 @@ function ReaderScreen({ cadence, card, move, note, phase, plan, price }: {
         "[clip-path:inset(0_0_calc(100%_-_5.25rem)_0_round_14px)]",
       )}
     >
-      <div aria-live="polite" className="sr-only" role="status">
-        {phase === "approved" || phase === "returning"
-            ? `Approved. Paid ${price} with ${networkNames[card.network]} ending ${card.last4}.`
-            : phase === "reading"
-              ? "Reading card"
-              : ""}
-      </div>
-
       <div className="relative h-[5.25rem] p-4">
-        <AnimatePresence initial={false} mode="popLayout">
-          {strip === "approved" ? (
-            <motion.div
-              className="flex h-full items-center gap-2.5"
-              key="approved"
-              {...enter}
-            >
-              <ApprovedTick move={move} />
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="font-medium text-[14px] leading-none">
-                  Approved
-                </span>
-                <span className="truncate text-[12px] text-white/50 leading-none">
-                  {price} · {networkNames[card.network]} •••• {card.last4}
-                </span>
-              </div>
-            </motion.div>
-          ) : strip === "price" ? (
-            <motion.div
-              className="flex h-full flex-col justify-center"
-              key="price"
-              {...enter}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate font-medium text-[12px] text-white/55 leading-none">
-                    {plan}
-                  </span>
-                  <span className="flex items-baseline gap-1">
-                    <span className="font-number font-semibold text-[30px] leading-none tracking-[-0.02em]">
-                      {price}
-                    </span>
-                    {cadence ? (
-                      <span className="text-[12px] text-white/45">
-                        {cadence}
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-                {note ? (
-                  <span className="shrink-0 rounded-full bg-white/[0.07] px-2 py-1 font-medium text-[10px] text-white/55 leading-none">
-                    {note}
-                  </span>
-                ) : null}
-              </div>
-            </motion.div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="truncate font-medium text-[12px] text-white/55 leading-none">
+              {plan}
+            </span>
+            <span className="flex items-baseline gap-1">
+              <span className="font-number font-semibold text-[30px] leading-none tracking-[-0.02em]">
+                {price}
+              </span>
+              {cadence ? (
+                <span className="text-[12px] text-white/45">{cadence}</span>
+              ) : null}
+            </span>
+          </div>
+          {note ? (
+            <span className="shrink-0 rounded-full bg-white/[0.07] px-2 py-1 font-medium text-[10px] text-white/55 leading-none">
+              {note}
+            </span>
           ) : null}
-        </AnimatePresence>
+        </div>
       </div>
-
     </div>
   );
 }
@@ -574,7 +438,9 @@ function DeckCard({
   depth,
   interactive,
   isFront,
-  onPay,
+  target,
+  proximity,
+  onPresent,
   onSwipe,
   ref,
   total,
@@ -583,187 +449,43 @@ function DeckCard({
   depth: number;
   interactive: boolean;
   isFront: boolean;
-  onPay: (handle: CardHandle, velocity: { x: number; y: number }) => void;
+  target: RefObject<HTMLDivElement | null>;
+  proximity: MotionValue<number>;
+  onPresent: (tap: boolean) => void;
   onSwipe: (direction: 1 | -1) => void;
   ref: (element: HTMLButtonElement | null) => void;
   total: number;
 }) {
   const reduceMotion = useReducedMotion();
-  const outerRef = useRef<HTMLDivElement>(null);
-  const draggedRef = useRef(false);
-  const draggingRef = useRef(false);
-  const hoveringRef = useRef(false);
-  /** Set from the moment this card is sent to the reader until it's back. */
-  const busyRef = useRef(false);
-  const axisRef = useRef<"x" | "y" | null>(null);
-
-  const x = useMotionValue(0);
-  const y = useMotionValue(0);
-  /** 0 resting in the wallet, 1 picked up. */
-  const lift = useMotionValue(0);
-  /** The card's own lean, on top of the sway from swiping it sideways. */
-  const tilt = useMotionValue(0);
-  const rotate = useTransform(
-    () => tilt.get() + (Math.max(-240, Math.min(240, x.get())) / 240) * 9,
-  );
-  const scale = useTransform(lift, [0, 1], [1, 1.045]);
-  const liftShadow = useTransform(lift, [0, 1], [0.2, 1]);
-
-  // Under a mouse the card tips towards the pointer, and the light moves with it.
-  const pointerX = useMotionValue(0.5);
-  const pointerY = useMotionValue(0.5);
-  const glareTarget = useMotionValue(0);
-  const lightX = useSpring(pointerX, {
-    damping: 26,
-    mass: 0.5,
-    stiffness: 260,
+  const gesture = useCardGesture({
+    front: isFront,
+    reviewing: !interactive,
+    target,
+    proximity,
+    onPresent,
+    onSwipe,
   });
-  const lightY = useSpring(pointerY, {
-    damping: 26,
-    mass: 0.5,
-    stiffness: 260,
-  });
-  const glare = useSpring(glareTarget, { damping: 30, stiffness: 200 });
-  const rotateX = useTransform(lightY, [0, 1], [-POINTER_TILT, POINTER_TILT]);
-  const rotateY = useTransform(lightX, [0, 1], [POINTER_TILT, -POINTER_TILT]);
-  const shine = useRef<CardShine>({ glare, x: lightX, y: lightY }).current;
-
-  const flatten = useCallback(() => {
-    pointerX.set(0.5);
-    pointerY.set(0.5);
-    glareTarget.set(0);
-  }, [glareTarget, pointerX, pointerY]);
-
-  const handle = (): CardHandle | null =>
-    outerRef.current ? { element: outerRef.current, lift, tilt, x, y } : null;
-
-  const pose = useCallback(
-    (hovered: boolean, velocity = { x: 0, y: 0 }) => {
-      const target = hovered && !reduceMotion ? HOVER_POSE : REST_POSE;
-      const spring = reduceMotion
-        ? { duration: 0 }
-        : { type: "spring" as const, duration: 0.45, bounce: 0.2 };
-
-      animate(x, 0, { ...spring, velocity: velocity.x });
-      animate(y, target.y, { ...spring, velocity: velocity.y });
-      animate(tilt, target.tilt, spring);
-      animate(lift, target.lift, {
-        duration: reduceMotion ? 0 : 0.2,
-        ease: easeOut,
-      });
-    },
-    [lift, reduceMotion, tilt, x, y],
-  );
-
-  // A card sent to the back of the wallet leaves its hover lean behind.
-  useEffect(() => {
-    if (!isFront) {
-      pose(false);
-      flatten();
-    }
-  }, [flatten, isFront, pose]);
-
-  // Once a payment is over, pick the hover lean back up if the pointer is still here.
-  useEffect(() => {
-    if (!interactive || !busyRef.current) {
-      return;
-    }
-
-    busyRef.current = false;
-
-    if (hoveringRef.current && isFront) {
-      pose(true);
-    }
-  }, [interactive, isFront, pose]);
-
-  function sendToReader(velocity: { x: number; y: number }) {
-    const current = handle();
-
-    if (!current) {
-      return false;
-    }
-
-    busyRef.current = true;
-    flatten();
-    onPay(current, velocity);
-    return true;
-  }
-
-  function handlePointerMove(event: PointerEvent<HTMLButtonElement>) {
-    if (event.pointerType !== "mouse" || reduceMotion || !canLean()) {
-      return;
-    }
-
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const across = (event.clientX - bounds.left) / bounds.width;
-    const down = (event.clientY - bounds.top) / bounds.height;
-
-    pointerX.set(Math.min(Math.max(across, 0), 1));
-    pointerY.set(Math.min(Math.max(down, 0), 1));
-    glareTarget.set(1);
-  }
-
-  function canLean() {
-    return isFront && interactive && !busyRef.current && !draggingRef.current;
-  }
-
-  function handleDragEnd(_: unknown, info: PanInfo) {
-    const axis = axisRef.current;
-    const { velocity } = info;
-
-    // The click that ends a drag has already been ignored by now, so a
-    // later Enter or Space still pays.
-    draggedRef.current = false;
-    draggingRef.current = false;
-
-    if (
-      interactive &&
-      axis === "y" &&
-      (y.get() < -56 || velocity.y < -500) &&
-      sendToReader(velocity)
-    ) {
-      return;
-    }
-
-    if (axis === "x") {
-      const offset = x.get();
-
-      if (offset < -72 || velocity.x < -500) {
-        onSwipe(1);
-        pose(false, velocity);
-        return;
-      }
-
-      if (offset > 72 || velocity.x > 500) {
-        onSwipe(-1);
-        pose(false, velocity);
-        return;
-      }
-    }
-
-    pose(hoveringRef.current, velocity);
-  }
-
-  const visible = depth < DECK_VISIBLE;
+  const visible = isFront || (interactive && depth < DECK_VISIBLE);
 
   return (
     <motion.div
       animate={{
         opacity: visible ? 1 : 0,
-        transform: `translateY(${Math.min(depth, DECK_VISIBLE) * DECK_STEP_Y}px) scale(${1 - Math.min(depth, DECK_VISIBLE) * DECK_STEP_SCALE})`,
+        transform: `perspective(1400px) rotateX(${isFront || reduceMotion ? 0 : RECEDE_ROTATE_X}deg) translateY(${Math.min(depth, DECK_VISIBLE) * DECK_STEP_Y}px) scale(${1 - Math.min(depth, DECK_VISIBLE) * DECK_STEP_SCALE})`,
       }}
       className="absolute inset-x-0 top-0 mx-auto w-[var(--card-w)] origin-bottom"
       initial={false}
-      ref={outerRef}
+      ref={gesture.base}
       style={{ zIndex: total - depth }}
       transition={
-        reduceMotion
+        reduceMotion || isFront
           ? { duration: 0 }
-          : { type: "spring", duration: 0.45, bounce: 0.12 }
+          : { type: "spring", duration: 0.3, bounce: 0.1 }
       }
     >
       <motion.button
-        aria-hidden={!isFront}
+        aria-hidden={!isFront || !interactive}
+        inert={!isFront || !interactive}
         aria-label={`Pay with ${networkNames[card.network]} ${card.label} ending ${card.last4}`}
         className={cn(
           "relative block w-full rounded-[calc(var(--card-w)*0.045)] text-left outline-none focus-visible:ring-2 focus-visible:ring-grayscale-12 focus-visible:ring-offset-4 focus-visible:ring-offset-grayscale-1 dark:focus-visible:ring-offset-grayscale-2",
@@ -771,59 +493,14 @@ function DeckCard({
             ? "cursor-grab active:cursor-grabbing"
             : "cursor-default",
         )}
-        drag={isFront && interactive}
-        dragConstraints={{ bottom: 0, left: -1000, right: 1000, top: -1000 }}
-        dragDirectionLock
-        dragElastic={0.18}
-        dragMomentum={false}
-        inert={!isFront}
-        onClick={() => {
-          if (draggedRef.current || !interactive) {
-            return;
-          }
-
-          sendToReader({ x: 0, y: 0 });
-        }}
-        onDirectionLock={(axis) => {
-          axisRef.current = axis;
-        }}
-        onDragEnd={handleDragEnd}
-        onDragStart={() => {
-          draggedRef.current = true;
-          draggingRef.current = true;
-          flatten();
-          animate(lift, 1, { duration: 0.18, ease: easeOut });
-        }}
-        onHoverEnd={() => {
-          hoveringRef.current = false;
-          flatten();
-
-          if (canLean()) {
-            pose(false);
-          }
-        }}
-        onHoverStart={() => {
-          hoveringRef.current = true;
-
-          if (canLean()) {
-            pose(true);
-          }
-        }}
-        onPointerDown={() => {
-          draggedRef.current = false;
-          axisRef.current = null;
-        }}
-        onPointerMove={handlePointerMove}
         ref={ref}
-        style={{ rotate, scale, x, y }}
-        tabIndex={isFront ? 0 : -1}
+        style={gesture.position}
+        {...(isFront && interactive ? gesture.handlers : {})}
+        tabIndex={isFront && interactive ? 0 : -1}
         type="button"
       >
         {/* Card and shadows tip together, so they never come apart at the edge. */}
-        <motion.div
-          className="relative rounded-[inherit]"
-          style={{ rotateX, rotateY, transformPerspective: 900 }}
-        >
+        <motion.div className="relative rounded-[inherit]" style={gesture.face}>
           {/* Resting shadow, and a softer, wider one when picked up. */}
           <span
             aria-hidden="true"
@@ -832,15 +509,15 @@ function DeckCard({
           <motion.span
             aria-hidden="true"
             className="absolute inset-0 rounded-[inherit] shadow-[0_24px_40px_-12px_rgb(0_0_0/0.45),0_10px_16px_-8px_rgb(0_0_0/0.3)]"
-            style={{ opacity: liftShadow }}
+            style={{ opacity: gesture.shadow }}
           />
-          <PaymentCardFace card={card} shine={shine} />
+          <PaymentCardFace card={card} shine={gesture.shine} />
           <motion.span
             animate={{ opacity: Math.min(depth, DECK_VISIBLE) * 0.12 }}
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 rounded-[inherit] bg-black"
             initial={false}
-            transition={{ duration: 0.3, ease: easeOut }}
+            transition={{ duration: reduceMotion ? 0 : 0.18, ease: easeOut }}
           />
         </motion.div>
       </motion.button>
@@ -852,11 +529,6 @@ function DeckCard({
 /* Root                                                                        */
 /* -------------------------------------------------------------------------- */
 
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
-
 export function ContactlessPayment({
   appIcon,
   cadence,
@@ -865,52 +537,29 @@ export function ContactlessPayment({
   hint,
   note,
   onPaid,
+  confirmation,
   plan,
   price,
+  showWallet = false,
   sound = true,
 }: ContactlessPaymentProps) {
   const reduceMotion = useReducedMotion();
   const move = !reduceMotion;
   const [active, setActive] = useState(0);
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [lit, setLit] = useState(0);
-  const phaseRef = useRef<Phase>("idle");
-  const mountedRef = useRef(true);
+  const [phase, setPhase] = useState<"idle" | "review" | "receipt">("idle");
+  const proximity = useMotionValue(0);
+  const reviewRef = useRef<HTMLDivElement>(null);
   const targetRef = useRef<HTMLDivElement>(null);
   const deckRef = useRef<HTMLElement>(null);
   const buttonsRef = useRef(new Map<string, HTMLButtonElement>());
   const refocusRef = useRef(false);
-  const soundRef = useRef(sound);
-  const walletRef = useRef<HTMLDivElement>(null);
   const receiptRef = useRef<HTMLDivElement>(null);
-  /** Where focus should go when the wallet hides, and when it comes back. */
-  const focusNextRef = useRef<"receipt" | "card" | null>(null);
-
   const count = cards.length;
   const activeCard = cards[active];
   const interactive = phase === "idle";
-  const walletHidden = phase === "resetting";
-
-  useEffect(() => {
-    soundRef.current = sound;
-  }, [sound]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const go = useCallback((next: Phase) => {
-    phaseRef.current = next;
-    setPhase(next);
-  }, []);
-
   const cycle = useCallback(
     (direction: 1 | -1) => {
-      if (phaseRef.current !== "idle") {
+      if (!interactive) {
         return;
       }
 
@@ -920,158 +569,41 @@ export function ContactlessPayment({
       );
       setActive((current) => (current + direction + count) % count);
     },
-    [count],
+    [count, interactive],
   );
 
   // Keep focus on the front card as the deck turns under the keyboard.
   useEffect(() => {
+    if (phase === "review") {
+      reviewRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (phase === "receipt") {
+      receiptRef.current?.focus();
+      return;
+    }
     if (!refocusRef.current) {
       return;
     }
 
     refocusRef.current = false;
     buttonsRef.current.get(cards[active].id)?.focus({ preventScroll: true });
-  }, [active, cards]);
-
-  const pay = useCallback(
-    async (handle: CardHandle, velocity: { x: number; y: number }) => {
-      const target = targetRef.current;
-
-      if (phaseRef.current !== "idle" || !target) {
-        return;
-      }
-
-      const card = cards[active];
-      const from = handle.element.getBoundingClientRect();
-      const to = target.getBoundingClientRect();
-      const dx = to.left + to.width / 2 - (from.left + from.width / 2);
-      const dy = to.top + to.height / 2 - (from.top + from.height / 2);
-
-      // Waking the audio inside the tap lets the chime play later on.
-      if (soundRef.current) {
-        getAudioContext();
-      }
-
-      go("presenting");
-
-      // Rise, turn and arrive together, in one move. A tap glides off from
-      // still; a flick carries its speed into the same move.
-      const flicked = velocity.x !== 0 || velocity.y !== 0;
-      const glide = (value: MotionValue<number>, to: number, speed = 0) => {
-        if (!move) {
-          value.set(to);
-          return;
-        }
-
-        animate(
-          value,
-          to,
-          flicked
-            ? {
-                type: "spring",
-                duration: FLIGHT_SECONDS,
-                bounce: 0,
-                velocity: speed,
-              }
-            : { duration: FLIGHT_SECONDS, ease: easeInOut },
-        );
-      };
-
-      glide(handle.x, dx, velocity.x);
-      glide(handle.y, dy, velocity.y);
-      glide(handle.tilt, LANDING_TILT);
-      glide(handle.lift, LANDING_LIFT);
-
-      await wait(move ? FLIGHT_SECONDS * 1000 : 120);
-
-      if (!mountedRef.current) {
-        return;
-      }
-
-      go("reading");
-
-      for (let light = 1; light <= 4; light += 1) {
-        setLit(light);
-        await wait(LIGHT_STEP);
-      }
-
-      if (!mountedRef.current) {
-        return;
-      }
-
-      go("approved");
-
-      if (soundRef.current) {
-        playChime();
-      }
-
-      onPaid?.(card);
-
-      await wait(1000);
-
-      if (!mountedRef.current) {
-        return;
-      }
-
-      go("returning");
-
-      // Back down to the wallet in one smooth move, turning square as it goes.
-      const home = move
-        ? { duration: RETURN_SECONDS, ease: easeInOut }
-        : { duration: 0 };
-
-      animate(handle.x, 0, home);
-      animate(handle.y, 0, home);
-      animate(handle.tilt, 0, home);
-      animate(handle.lift, 0, home);
-
-      await wait(move ? RETURN_SECONDS * 1000 + 120 : 0);
-
-      if (!mountedRef.current) {
-        return;
-      }
-
-      // Feed the receipt only once the approved card has returned.
-      const wallet = walletRef.current;
-      focusNextRef.current =
-        wallet &&
-        document.activeElement &&
-        wallet.contains(document.activeElement)
-          ? "receipt"
-          : null;
-      setLit(0);
-      go("complete");
-    },
-    [active, cards, go, move, onPaid],
-  );
-
-  const startOver = useCallback(async () => {
-    if (phaseRef.current !== "complete") {
-      return;
-    }
-
-    focusNextRef.current =
-      receiptRef.current?.contains(document.activeElement) ? "card" : null;
-    go("resetting");
-
-    await wait(move ? 550 : 0);
-
-    if (mountedRef.current) {
-      go("idle");
-    }
-  }, [go, move]);
-
-  useEffect(() => {
-    if (phase === "complete" && focusNextRef.current === "receipt") {
-      focusNextRef.current = null;
-      receiptRef.current?.focus();
-    }
-
-    if (phase === "idle" && focusNextRef.current === "card") {
-      focusNextRef.current = null;
-      buttonsRef.current.get(cards[active].id)?.focus({ preventScroll: true });
-    }
   }, [active, cards, phase]);
+
+  function startOver() {
+    if (confirmation?.busy) return;
+    confirmation?.cancel();
+    refocusRef.current = true;
+    proximity.jump(0);
+    setPhase("idle");
+  }
+
+  function accept() {
+    if (confirmation) return confirmation.submit();
+    setPhase("receipt");
+    if (sound) playChime();
+    onPaid?.(activeCard);
+  }
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "ArrowRight") {
@@ -1083,15 +615,22 @@ export function ContactlessPayment({
     }
   }
 
-  if (phase === "complete") {
+  if (phase === "receipt") {
     return (
-      <div className="owner-receipt" ref={receiptRef} tabIndex={-1} aria-label="Owner payment receipt" role="region">
+      <div
+        className="owner-receipt"
+        ref={receiptRef}
+        tabIndex={-1}
+        aria-label="Owner payment receipt"
+        role="region"
+      >
         <CheckoutStatus
           logo={appIcon}
           plan={plan}
           billing={note ?? cadence}
           price={price}
           card={networkNames[activeCard.network] + " •••• " + activeCard.last4}
+          printable={showWallet}
           onHome={startOver}
         />
       </div>
@@ -1100,6 +639,10 @@ export function ContactlessPayment({
 
   return (
     <div
+      data-phase={phase}
+      onKeyDown={(event) => {
+        if (phase === "review" && event.key === "Escape") startOver();
+      }}
       className={cn(
         "relative flex w-full flex-col items-center [--card-w:18rem] max-[440px]:[--card-w:15.5rem]",
         className,
@@ -1108,8 +651,20 @@ export function ContactlessPayment({
       {/* The reader. */}
       <div className="relative z-10 rounded-[30px] bg-[#141414] p-3.5 shadow-[0_30px_50px_-24px_rgb(0_0_0/0.55),0_12px_20px_-12px_rgb(0_0_0/0.35),inset_0_1px_0_rgb(255_255_255/0.08),inset_0_0_0_1px_rgb(255_255_255/0.04)] before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:bg-[url('/textures/plastic-noise.webp')] before:bg-[length:180px_180px] before:opacity-30 before:mix-blend-overlay before:content-['']">
         <div className="relative flex flex-col gap-3.5">
-          <div className="pt-1">
-            <StatusLights lit={lit} />
+          <div className="relative pt-1" aria-hidden="true">
+            <div className="flex justify-center gap-3">
+              {[0, 1, 2, 3].map((index) => (
+                <span
+                  key={index}
+                  className="size-[7px] rounded-full bg-[#262626]"
+                >
+                  <motion.span
+                    className="block h-full rounded-full bg-white"
+                    style={{ opacity: proximity }}
+                  />
+                </span>
+              ))}
+            </div>
           </div>
 
           <div className="relative flex flex-col gap-3.5">
@@ -1130,10 +685,7 @@ export function ContactlessPayment({
 
             <ReaderScreen
               cadence={cadence}
-              card={activeCard}
-              move={move}
               note={note}
-              phase={phase}
               plan={plan}
               price={price}
             />
@@ -1142,29 +694,12 @@ export function ContactlessPayment({
       </div>
 
       {/* The wallet. */}
-      <motion.div
-        animate={{
-          opacity: walletHidden ? 0 : 1,
-          transform:
-            walletHidden && move ? "translateY(8px)" : "translateY(0px)",
-        }}
-        className={cn(
-          "relative z-20 flex w-full flex-col items-center pt-12",
-          walletHidden && "pointer-events-none",
-        )}
-        inert={walletHidden}
-        initial={false}
-        ref={walletRef}
-        transition={{
-          delay: phase === "idle" ? 0.05 : 0,
-          duration: 0.3,
-          ease: easeOut,
-        }}
-      >
+      <div className="relative z-20 grid w-full justify-items-center pt-12">
         <section
           aria-label="Saved cards"
           aria-roledescription="carousel"
-          className="relative h-[calc(var(--card-w)*0.6306+2.5rem)] w-full"
+          className="relative col-start-1 row-start-1 h-[calc(var(--card-w)*0.6306+2.5rem)] w-full"
+          inert={!interactive}
           onKeyDown={handleKeyDown}
           ref={deckRef}
         >
@@ -1178,7 +713,12 @@ export function ContactlessPayment({
                 interactive={interactive}
                 isFront={depth === 0}
                 key={card.id}
-                onPay={pay}
+                onPresent={(tap) => {
+                  setPhase("review");
+                  if (tap && confirmation?.submitOnTap && !confirmation.busy) confirmation.submit();
+                }}
+                target={targetRef}
+                proximity={proximity}
                 onSwipe={cycle}
                 ref={(element) => {
                   if (element) {
@@ -1193,7 +733,41 @@ export function ContactlessPayment({
           })}
         </section>
 
-        <div className="mt-1 flex w-[var(--card-w)] items-center justify-between gap-3">
+        {phase === "review" && (
+          <div
+            ref={reviewRef}
+            tabIndex={-1}
+            role="region"
+            aria-label="Review payment"
+            className="wallet-review"
+          >
+            <h2>Review payment</h2>
+            <p>
+              {plan} · {price}
+              {cadence}
+            </p>
+            <p>
+              {networkNames[activeCard.network]} {activeCard.label} ••••{" "}
+              {activeCard.last4}
+            </p>
+            <p>{confirmation?.text ?? "Demo only. No money will be charged."}</p>
+            <div>
+              <button type="button" disabled={confirmation?.busy} onClick={startOver}>
+                Cancel
+              </button>
+              <button type="button" disabled={confirmation?.busy} onClick={accept}>
+                {confirmation?.busy ? "Saving…" : confirmation?.action ?? "Accept"}
+              </button>
+            </div>
+          </div>
+        )}
+        {count > 1 && <div
+          inert={!interactive}
+          className={cn(
+            "mt-1 flex w-[var(--card-w)] items-center justify-between gap-3",
+            !interactive && "invisible",
+          )}
+        >
           <button
             aria-label="Previous card"
             className="grid size-8 shrink-0 place-items-center rounded-full border border-grayscale-4 bg-grayscale-1 text-grayscale-11 transition-[background-color,color,transform] duration-150 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] hover:bg-grayscale-3 hover:text-grayscale-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grayscale-7 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-50 dark:bg-grayscale-3 dark:hover:bg-grayscale-4"
@@ -1219,7 +793,7 @@ export function ContactlessPayment({
                     transform: move ? "translateY(4px)" : "none",
                   }}
                   key={activeCard.id}
-                  transition={{ duration: 0.18, ease: easeOut }}
+                  transition={{ duration: move ? 0.18 : 0, ease: easeOut }}
                 >
                   {networkNames[activeCard.network]} {activeCard.label}{" "}
                   <span className="font-mono text-grayscale-10">
@@ -1251,12 +825,21 @@ export function ContactlessPayment({
           >
             <CaretRightIcon size={14} weight="bold" />
           </button>
-        </div>
+        </div>}
 
-        {hint ? (
+        {interactive && showWallet && (
+          <WalletPicker cards={cards} active={active} select={index => {
+            if (index === active) buttonsRef.current.get(activeCard.id)?.focus();
+            else {
+              refocusRef.current = true;
+              setActive(index);
+            }
+          }} />
+        )}
+        {interactive && hint ? (
           <p className="mt-6 text-center text-grayscale-9 text-xs">{hint}</p>
         ) : null}
-      </motion.div>
+      </div>
     </div>
   );
 }

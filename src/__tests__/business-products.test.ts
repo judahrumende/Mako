@@ -1,0 +1,201 @@
+import {products,productServices} from "../commerce/products/index.js";
+import {planCommand} from "../commerce/business-copies.js";
+import {fulfilService,verifyService} from "../commerce/service-catalog.js";
+import {withSales} from "../sales-store.js";
+import { it,expect,vi } from "vitest";
+import { createServer, type Server } from "node:http";
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createConfiguredAgent,setUnattended } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { withFinance } from "../manual-finance.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { commercialTick } from "../dashboard/commercial-operation.js";
+import { runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
+import * as sales from "../sales.js";
+import * as mail from "../sales-mail.js";
+
+// Keep real HTTP handlers, SQLite records and commercialTick, but never start
+// provider workers, background timers or real mail polling in this fixture.
+vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
+async function listen(server:Server){
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("Missing listener");
+  return address.port;
+}
+async function stop(server:Server){
+  server.closeAllConnections();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+}
+
+it("runs all fifty digital products from storefront enquiry to separate verified downloads",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"service-journey-"));
+  const buyer="https://buyer.example.invalid";
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const probe=createServer();
+  const port=await listen(probe);
+  await stop(probe);
+  vi.stubEnv("ARCHIPELAGO_DELIVERY_PORT",String(port));
+  vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
+  const server=createDashboardServer();
+  try{
+    startDeliveryServer(server);
+    const owner="http://127.0.0.1:"+await listen(server);
+    const url=owner+"/api/commercial-operation";
+    const services=url+"/services";
+    const isolated="http://127.0.0.1:"+port;
+    await expect.poll(()=>runningDeliveryOrigin()).toBe(buyer);
+    const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
+      method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
+    });
+    const read=async(endpoint=services)=>(await fetch(endpoint)).json();
+    const action=async(body:object)=>{
+      const result=await post(services,body);
+      expect(result.status).toBe(200);
+      return result.json();
+    };
+    expect((await fetch(isolated+"/api/commercial-operation/services")).status).toBe(404);
+    expect((await fetch(isolated+"/download")).status).toBe(200);
+    expect((await post(services,{action:"select"},buyer)).status).toBe(403);
+    const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review sales.",openRouterKey:"fixture"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>{
+      f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
+      f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
+      f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+    });
+    const state=await read();
+    expect(state.deliveryConfigured).toBe(true);
+    expect(state.ids).toEqual([]);
+    expect(productServices).toHaveLength(50);
+    const ids=productServices.map(s=>s.id);
+    expect(new Set(ids).size).toBe(50);
+    expect(state.services).toHaveLength(56);
+    const readiness=()=>JSON.parse(planCommand({action:"readiness",template:"colouring"},()=>{}));
+    expect(readiness().blockers.length).toBeGreaterThan(0);
+    const approved=await action({action:"select",version:state.version,catalogue:state.catalogue,ids,confirmed:true});
+    expect(approved.ids).toEqual(ids);
+    const account="owner@example.invalid";
+    vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
+    const setup=await read(url);
+    expect((await post(url,{action:"start",revision:setup.revision,confirmation:setup.confirmation,confirmed:true})).status).toBe(200);
+    vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL",account);
+    expect(readiness().blockers).toEqual([]);
+    expect((await fetch(isolated+readiness().localSample)).status).toBe(404);
+    const html=await (await fetch(isolated+"/services")).text();
+    expect((await fetch(isolated+"/services/csv-cleanup")).status).toBe(404);
+    const links=[...html.matchAll(/href="(mailto:[^"]+)"/g)].map(m=>new URL(m[1].replaceAll("&amp;","&")));
+    expect(links).toHaveLength(50);
+    for(const s of productServices){
+      const landing=await fetch(isolated+"/services/"+s.id);
+      expect(landing.status).toBe(200);
+      const listing=await landing.text();
+      expect(listing).toContain("<h1>"+s.name+"</h1>");
+      expect(listing.match(/href="mailto:/g)).toHaveLength(1);
+      const p=products.get(s.id)!;
+      const sample=JSON.parse(planCommand({action:"sample",template:s.id},()=>{throw Error("Unexpected mutation")}));
+      expect(sample.sample).toBe(true);
+      const artifact=fulfilService(s.id,p.example);
+      const local=await fetch(url+"/example/"+s.id);
+      expect(local.headers.get("content-disposition")).toContain("sample-"+artifact.filename);
+      expect(await local.text()).toBe(artifact.content);
+      expect(verifyService(s.id,p.example,{...artifact,content:artifact.content+"x"})).toBe(false);
+      expect(()=>fulfilService(s.id," ")).toThrow();
+      const link=links.find(l=>l.searchParams.get("subject")===s.name+" enquiry")!;
+      sales.recordBusinessInbound(account,{id:"web-"+s.id,threadId:s.id,from:"buyer@"+s.id+".example.invalid",
+        subject:link.searchParams.get("subject")!,text:link.searchParams.get("body")!,receivedAt:Date.now()});
+    }
+    await commercialTick();
+    const leads=sales.salesLeads();
+    expect(leads).toHaveLength(50);
+    for(const lead of leads){
+      expect(lead.messages).toHaveLength(0);
+      sales.qualifySalesLead(lead.id,lead.organization,"Direct enquiry requesting an exact quote");
+    }
+    for(let n=0;n<4;n++)await commercialTick();
+    const admitted=withSales(db=>db.prepare("SELECT count(DISTINCT experimentId) n FROM business_copies WHERE id LIKE 'auto-%'").get());
+    expect(admitted).toEqual({n:50});
+    for(const s of productServices){
+      const email="buyer@"+s.id+".example.invalid";
+      const lead=sales.salesLead(leads.find(l=>l.organization===email)!.id);
+      expect(lead.serviceId,s.id).toBe(s.id);
+      expect(lead.messages,s.id).toHaveLength(1);
+      const draft=lead.messages[0];
+      const line="I accept "+s.id+" AUD $"+(s.priceCents/100).toFixed(2);
+      expect(draft.body).not.toContain("Mako "+s.id);
+      expect(draft.body).toContain(line);
+      expect(draft.body).toContain(s.scope);
+      sales.claimSalesMail(draft.id,account,true,true);
+      sales.finishSalesMail(draft.id,{id:"sent-"+s.id,threadId:s.id});
+      sales.recordSalesReply(lead.id,{id:"reply-"+s.id,from:email,text:line+"\n"+products.get(s.id)!.example,receivedAt:Date.now()});
+    }
+    const requests=(await read()).requests;
+    expect(requests).toHaveLength(50);
+    const tokens=new Set<string>();
+    let first;
+    for(const s of productServices){
+      const input=products.get(s.id)!.example;
+      const request=requests.find((r:any)=>r.serviceId===s.id);
+      const issue={action:"issue",...request,input,inputApproved:true,approved:true};
+      const order=await action(issue);
+      const {reference,token}=order;
+      tokens.add(token);
+      const download=()=>post(isolated+"/download",{token},buyer);
+      expect((await download()).status).toBe(404);
+      const payment={action:"confirm",approved:true,reference,statementId:"deposit-"+s.id,amountAud:(s.priceCents/100).toFixed(2),
+        date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())};
+      if(!first){
+        expect((await action(issue)).token).toBe(token);
+        expect((await post(services,{...payment,amountAud:"0.01"})).status).toBe(409);
+        first={reference,download};
+      }
+      await action(payment);
+      const response=await download();
+      const expected=fulfilService(s.id,input);
+      expect(response.status,s.id).toBe(200);
+      expect(response.headers.get("content-disposition")).toContain(expected.filename);
+      expect(await response.text()).toBe(expected.content);
+      await action({action:"cost",reference,cents:0,evidence:"Local fixture execution",approved:true});
+      await action({action:"accept",reference,evidence:"Fixture buyer acknowledged receipt",approved:true});
+    }
+    expect(tokens.size).toBe(50);
+    await action({action:"reverse",reference:first!.reference,reason:"Fixture refund",approved:true});
+    expect((await first!.download()).status).toBe(404);
+    const status=await read();
+    expect(status.orders.filter((o:any)=>o.accepted)).toHaveLength(49);
+    expect((await fetch(isolated+"/services/"+ids[0])).status).toBe(404);
+    expect((await fetch(isolated+"/services/"+ids[1])).status).toBe(200);
+    await action({action:"select",version:approved.version,catalogue:approved.catalogue,ids:[],confirmed:true});
+    expect((await fetch(isolated+"/services/"+ids[1])).status).toBe(404);
+  }finally{
+    await stop(server);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+},180000);
+
+it("keeps earlier service approvals limited to the original catalogue",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"original-catalogue-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {createHash}=await import("node:crypto");
+    const {services}=await import("../commerce/service-catalog.js");
+    const {operationStore}=await import("../commerce/commercial-mandate.js");
+    const {serviceMandate,selectServices}=await import("../commerce/service-mandate.js");
+    const old=createHash("sha256").update(JSON.stringify(services)).digest("hex");
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE service_decisions(version INTEGER PRIMARY KEY,catalogue TEXT,ids TEXT,at INTEGER)");
+      db.prepare("INSERT INTO service_decisions VALUES(1,?,?,?)").run(old,JSON.stringify(["csv-cleanup","colouring"]),Date.now());
+    });
+    expect(serviceMandate()).toEqual({version:1,ids:["csv-cleanup"]});
+    expect(()=>selectServices(["colouring"],1,old,true)).toThrow();
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

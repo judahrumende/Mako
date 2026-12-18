@@ -1,5 +1,6 @@
+import { metricText } from "./workspace-dom.js";
 import { agentPath, agentSetupEmpty, el, get, heading, jobEvidenceNotices, jobPath, jobRow, jobTitle, lastConfirmedJob, link, localTime, recordedTime, primary, proposalPath, quiet, retainJobEvidence, retainUnavailableJobs, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
-import { action, card, disclosure, field, timeline } from "./workspace-library.js";
+import { action, card, expandable, disclosure, searchField as buildSearchField, timeline } from "./workspace-library.js";
 import { copyJob, downloadJob, renderJobDraft } from "./job-export.js";
 import { createRunActivity, executionPresentation, providerLabel } from "./workspace-run-activity.js";
 
@@ -32,11 +33,11 @@ function updateJobRows(buckets, stages, jobs) {
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
 
-function monitor(check, interval = 10000) {
+function monitor(check, scope, interval = 2500) {
   let checking = false;
   let timer;
   async function refresh() {
-    if (checking || document.hidden) return;
+    if (checking || document.hidden || (timer && scope.getRootNode() !== document)) return;
     clearTimeout(timer);
     checking = true;
     try { await check(); } finally {
@@ -48,18 +49,20 @@ function monitor(check, interval = 10000) {
     clearTimeout(timer);
     if (!document.hidden) void refresh();
   });
+  scope.closest("main")?.addEventListener("workspace:activate", refresh);
   void refresh();
 }
 
 const jobGroups = [["all", "All"], ["active", "Running / queued"], ["scheduled", "Scheduled"], ["finished", "Finished"], ["review", "Needs review"]];
 
 export async function mountJobs(root, params) {
-  document.title = "Jobs · Archipelago";
+  if (root.getRootNode() === document) document.title = "Jobs · Mako";
   const group = jobGroups.some(([value]) => value === params.get("group")) ? params.get("group") : "all";
-  const fleet = await get("/api/agents").catch(() => null);
+  const fleetRead = get("/api/agents").catch(() => null);
   const practice = link("Try a practice job", "/jobs/walkthrough", quiet);
   const launch = link("New job", "/jobs/new", primary);
-  const select = el("select", "", new Option("All agents", ""), ...(fleet?.agents ?? []).map(agent => new Option(agent.name, agent.id)));
+  const select = el("select", "", new Option("All agents", ""));
+  select.disabled = true;
   const selected = params.get("agent") ?? "";
   select.value = selected;
   const request = new URLSearchParams({ group });
@@ -76,11 +79,11 @@ export async function mountJobs(root, params) {
     return query.size ? `/jobs?${query}` : "/jobs";
   };
   select.addEventListener("change", () => location.assign(target(group, null, select.value)));
-  const searchField = field("Search jobs", { type: "search", value: title, placeholder: "Job title" });
+  const searchField = buildSearchField("Search jobs", title, "Job title");
   const search = searchField.querySelector("input");
   search.maxLength = 96;
   search.minLength = 2;
-  const form = el("form", "ws-toolbar-form", searchField,
+  const form = el("form", "ws-toolbar-form cloud-glass", searchField,
     el("label", "", "Agent", select), el("button", quiet, "Search"));
   form.addEventListener("submit", event => { event.preventDefault(); location.assign(target(group, null, select.value, search.value.trim())); });
   const checked = el("p", "ws-meta", "Checking jobs…");
@@ -103,12 +106,43 @@ export async function mountJobs(root, params) {
   const empty = el("p", "ws-empty", "No jobs in this view.");
   results.append(empty);
   empty.hidden = true;
-  const setup = agentSetupEmpty();
+  const setup = agentSetupEmpty({ centered: true });
   setup.hidden = true;
-  showWorkspacePage(root, heading("Jobs", "Follow work from its first instruction to its result.",
+  const records = el("div", "job-orders");
+  const orders = expandable("Orders", el("div", "ws-actions",
+    link("New audit", "/jobs/order?view=new", quiet),
+    link("Funded implementation", "/jobs/order?view=implementation", quiet),
+    link("Sales pipeline", "/jobs/sales", quiet)), records);
+  const trigger = orders.querySelector("button");
+  async function loadOrders() {
+    if (records.childElementCount || records.getAttribute("aria-busy") === "true") return;
+    records.setAttribute("aria-busy", "true");
+    records.textContent = "Loading orders…";
+    try {
+      const { renderOrders } = await import("./supplier-orders.js");
+      await renderOrders(records);
+    } catch {
+      records.textContent = "Orders unavailable. Reopen to retry.";
+    } finally {
+      records.removeAttribute("aria-busy");
+    }
+  }
+  trigger.addEventListener("click", loadOrders);
+  checked.setAttribute("data-screen-starting", "");
+  showWorkspacePage(root, heading("Jobs", null,
       el("div", "ws-heading-actions", practice, launch)),
-    filters, form, checked, results, paging, setup);
-  if (!fleet) select.disabled = true;
+    filters, form, checked, results, paging, setup, params.get("orders") === "1" ? orders : null);
+  if (params.get("orders") === "1") {
+    orders.open = true;
+    void loadOrders();
+    trigger.focus();
+  }
+  const fleet = await fleetRead;
+  if (fleet) {
+    select.append(...fleet.agents.map(agent => new Option(agent.name, agent.id)));
+    select.value = selected;
+    select.disabled = false;
+  }
   let lastChecked;
   let lastJobs = [];
   let nextPage;
@@ -117,9 +151,11 @@ export async function mountJobs(root, params) {
       const data = await get(`/api/jobs?${request}`);
       lastChecked = Date.now();
       lastJobs = retainUnavailableJobs(lastJobs, data.jobs, data.partial);
-      checked.textContent = `${data.partial?.length ? "Jobs for some agents unavailable · " : ""}${lastJobs.length} on this page · Last checked ${localTime(lastChecked)}`;
+      checked.replaceChildren(data.partial?.length ? "Jobs for some agents unavailable · " : "",
+        ...(lastJobs.length ? [metricText(lastJobs.length, checked.querySelector(".ws-number") ?? undefined), " on this page · "] : []),
+        "Last checked " + localTime(lastChecked));
       setup.hidden = !(fleet?.agents.length === 0 && !data.jobs.length && !data.partial?.length);
-      launch.hidden = !setup.hidden;
+      checked.hidden = launch.hidden = !setup.hidden;
       filters.hidden = form.hidden = results.hidden = !setup.hidden;
       empty.hidden = !!lastJobs.length;
       empty.textContent = data.partial?.length ? "No jobs could be read in this view." : "No jobs in this view.";
@@ -135,8 +171,10 @@ export async function mountJobs(root, params) {
       checked.textContent = `Job status unavailable.${lastChecked ? ` Last checked ${localTime(lastChecked)}.` : ""}`;
       empty.textContent = "Job status unavailable.";
       updateJobRows(buckets, stages, lastJobs.map(lastConfirmedJob));
+    } finally {
+      checked.removeAttribute("data-screen-starting");
     }
-  });
+  }, root);
 }
 
 const statusText = {
@@ -149,7 +187,7 @@ export async function mountJobDetail(root, agentId, jobId) {
   let jobRegions;
 
   function jobView(job) {
-    document.title = "Job details · Archipelago";
+    document.title = "Job details · Mako";
     const set = ["running", "queued"].includes(job.state);
     const due = job.dueAt > Date.now();
     const attempts = job.attempts ?? [];
@@ -176,7 +214,7 @@ export async function mountJobDetail(root, agentId, jobId) {
       const result = section("Result", el("div", "", output, exports, feedback));
       const related = el("div", "ws-job-related");
       const instructions = el("pre", "ws-instructions", job.prompt);
-      const detail = disclosure("Task instructions", instructions);
+      const detail = expandable("Task instructions", instructions);
       detail.classList.add("ws-panel");
       const errorMessage = el("p", "ws-instructions");
       const error = disclosure("Recorded job details", errorMessage);
@@ -184,7 +222,7 @@ export async function mountJobDetail(root, agentId, jobId) {
       const cost = el("p", "ws-muted");
       const requests = timeline([]);
       const dates = timeline([]);
-      const costs = disclosure("Model costs", cost, requests);
+      const costs = expandable("Model costs", cost, requests);
       costs.classList.add("ws-job-history");
       const statusPanel = card(announcement, activity.element, result, sourceNotice, message, actions);
       statusPanel.classList.add("ws-primary", "ws-job-status");
@@ -195,7 +233,7 @@ export async function mountJobDetail(root, agentId, jobId) {
         el("div", "ws-grid ws-job-grid",
           statusPanel,
           body,
-          el("aside", "ws-aside ws-stack-small", section("Run details", dates), checked, costs)));
+          el("aside", "ws-aside ws-stack-small cloud-glass", section("Run details", dates), checked, costs)));
     }
     const view = jobRegions;
     const finished = job.state === "succeeded";
@@ -309,7 +347,7 @@ export async function mountJobDetail(root, agentId, jobId) {
         failureCount = 0;
         showWorkspacePage(root, heading(error.status === 404 ? "Job not found" : "Job unavailable", "Check the link or return to Jobs."), link("Back to Jobs", "/jobs", quiet));
       } else {
-        if (!lastJob) showWorkspacePage(root, heading("Couldn’t check this job", "Archipelago couldn’t confirm its current status."));
+        if (!lastJob) showWorkspacePage(root, heading("Couldn’t check this job"));
         if (["running", "queued"].includes(lastJob?.state) && jobRegions) {
           jobRegions.activity.update(executionPresentation(lastJob, { stale: true }));
           jobRegions.announcement.textContent = "Current execution could not be confirmed.";
@@ -325,7 +363,7 @@ export async function mountJobDetail(root, agentId, jobId) {
       jobRequest = false;
       const partial = jobEvidenceNotices(lastJob ?? {}).length > 0;
       if (!document.hidden && (failureCount > 0 || partial || ["running", "queued"].includes(lastJob?.state)))
-        checkTimer = setTimeout(refreshJob, failureCount ? Math.min(30000, 5000 * 2 ** failureCount) : partial ? 10000 : 5000);
+        checkTimer = setTimeout(refreshJob, failureCount ? Math.min(30000, 5000 * 2 ** failureCount) : 2500);
     }
   }
 

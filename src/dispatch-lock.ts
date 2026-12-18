@@ -53,7 +53,7 @@ export function withProviderAccount<T>(directory: string, mode: "read" | "write"
   return withDatabaseLock(directory, "provider-account", mode === "read" ? "DEFERRED" : "EXCLUSIVE", action);
 }
 
-type LockName = "worker" | "supervisor" | "reports" | "onlinepay" | "sales" | "worker-approval" |
+type LockName = "etsy" | "worker" | "supervisor" | "reports" | "onlinepay" | "sales" | "worker-approval" |
   "chatgpt-session" | `execution-${number}` | `provider-key-${string}`;
 
 export function withFleetLock<T>(directory: string, name: LockName, action: () => Promise<T>): Promise<T | undefined> {

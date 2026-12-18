@@ -1,0 +1,56 @@
+.rare-field, .rare-picker { position: relative; min-width: 0; }
+.rare-flight { pointer-events: none; position: absolute; inset-inline: 0; overflow: hidden; }
+.rare-copy { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.5 var(--ac-font); padding: 1px 4px; }
+.rare-copy [data-word] { display: inline-block; }
+.mp-tools .rare-send {
+  margin-inline-start: auto; display: grid; place-items: center;
+  width: 36px; height: 36px; border-radius: 50%; border: 0;
+  color: var(--cloud-panel); background: var(--ac-ink);
+  transition: opacity .18s ease; cursor: pointer;
+}
+.mp-tools .rare-send:disabled { opacity: .38; cursor: default; }
+.rare-picker { max-width: calc(100% - 50px); }
+.rare-picker .rare-pill, .rare-name, .rare-search {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.rare-picker .rare-pill {
+  max-width: 100%; padding: 0 10px; min-height: 34px; border: 0; border-radius: 99px;
+  background: transparent; color: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.rare-pill > span { min-width: 0; }
+.rare-pill > svg { flex: none; opacity: .58; }
+.rare-name > :last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rare-pill:enabled:is(:hover,[aria-expanded=true]) { background: var(--cloud-field); }
+.rare-pill:disabled { opacity: .55; cursor: default; }
+.rare-panel, .rare-surface { position: absolute; top: 0; left: 0; z-index: 50; }
+.rare-surface {
+  pointer-events: none; opacity: 0; background: var(--cloud-panel);
+  border: 1px solid var(--ac-edge); box-shadow: 0 6px 32px #0002, 0 2px 5px #0001;
+}
+.rare-panel { clip-path: inset(50%); color: var(--ac-ink); font-size: 13px; }
+.rare-search { padding: 0 14px; height: 44px; border-bottom: 1px solid var(--ac-edge); color: var(--ac-muted); }
+.rare-search input[aria-label] { width: 100%; min-width: 0; background: transparent; color: inherit; border: none; font: inherit; }
+.rare-list { max-height: min(320px, 45dvh); padding: 10px; overflow-y: auto; overscroll-behavior: contain; }
+.rare-list strong, .rare-list small { display: block; padding: 3px 6px; }
+.rare-list small { color: var(--ac-muted); font-size: 12px; }
+.rare-list small:empty { display: none; }
+.rare-list .chief-model-option small { padding: 0; }
+.rare-list .chief-model-option { border-radius: 10px; }
+.rare-list .chief-model-option[aria-checked=true] { background: var(--cloud-field); }
+@media (max-width:650px) {
+  .rare-search input[aria-label] { font-size: 16px; }
+  .mp-tools .rare-send { width: 44px; height: 44px; }
+}
+html.ac-scope body.workspace-ui main .mp-composer[data-slot="prompt-box"] {
+  --ac-ink: light-dark(#171719,#f4f4f5);
+  --ac-muted: light-dark(#606066,#b4b4bb);
+  --ac-quiet: var(--ac-muted);
+  --chief-muted: var(--ac-muted);
+  --ac-edge: light-dark(#e2e2e6,#36363a);
+}
+html.ac-scope body.workspace-ui main .rare-search input[aria-label]:focus-visible {
+  outline: none; box-shadow: none;
+}
+.rare-search:focus-within { border-color: var(--ac-muted); }
+.rare-list .chief-model-reset { color: var(--ac-ink); }
+.workspace-ui main .mp-composer .rare-list strong { color: var(--ac-ink); font-weight: 550; }

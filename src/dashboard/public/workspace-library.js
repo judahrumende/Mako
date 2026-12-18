@@ -1,5 +1,5 @@
 // DOM components for the workspace shell. All strings are text, including provider output.
-import { el } from "./workspace-dom.js";
+import { el, metricText } from "./workspace-dom.js";
 
 export const row = (...children) => el("div", "ar-row", ...children);
 export const stack = (...children) => el("div", "ar-stack", ...children);
@@ -115,6 +115,26 @@ export function roster(people, selection, change) {
     ),
   );
 }
+export function expandable(title, ...body) {
+  const trigger = el("button", "ws-disclose", title, icon("caret-down"));
+  trigger.type = "button";
+  const panel = el("ui-collapsible-panel", "", stack(...body));
+  panel.hidden = true;
+  return el("ui-collapsible", "ws-expandable", el("ui-collapsible-trigger", "", trigger), panel);
+}
+
+export function searchField(label, value, placeholder) {
+  const input = el("input", "ar-input");
+  input.type = "search";
+  input.defaultValue = value;
+  input.placeholder = placeholder;
+  const clear = el("button", "ws-clear-search", icon("x"));
+  clear.type = "button";
+  clear.setAttribute("aria-label", "Clear " + label.toLowerCase());
+  return el("ui-field", "ar-field", el("ui-field-label", "ar-label", label),
+    el("ui-input-group", "ws-search-field", el("ui-input", "", input), el("ui-input-clear", "", clear)));
+}
+
 export function disclosure(title, ...body) {
   return el("details", "ar-details", el("summary", "", title), stack(...body));
 }
@@ -135,7 +155,7 @@ export function timeline(steps) {
   );
 }
 export function metric(amount, unit, note) {
-  return stack(row(el("span", "ar-number", amount), meta(unit)), note);
+  return stack(row(el("span", "ar-number", amount instanceof Node ? amount : metricText(amount)), meta(unit)), note);
 }
 export function table(head, rows, caption, { rowHeaders = false } = {}) {
   const tr = (tag, cells) =>
@@ -268,7 +288,10 @@ export function dialog(title, ...children) {
       ...children,
     ),
   );
-  modal.onclose = () => modal.remove();
+  modal.onclose = async () => {
+    await Promise.allSettled(modal.getAnimations().map(animation => animation.finished));
+    if (!modal.open) modal.remove();
+  };
   document.body.append(modal);
   modal.showModal();
   return modal;
@@ -350,12 +373,12 @@ export function paymentReader({ description, amount, environment, accept }) {
     label(description),
     el("strong", "ar-total", amount),
   );
-  const hint = meta("Drag the card onto the reader");
+  const hint = meta("Tap the card or drag it onto the reader");
   const tap = el("button", "ar-bank-card");
   tap.type = "button";
   tap.setAttribute(
     "aria-label",
-    "Drag card to reader or press Enter to review",
+    "Tap or drag card to review",
   );
   const symbol = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   symbol.setAttribute("viewBox", "0 0 21 24");
@@ -372,7 +395,7 @@ export function paymentReader({ description, amount, environment, accept }) {
     symbol.append(path);
   }
   tap.append(
-    row(grow("Archipelago"), symbol),
+    row(grow("Mako"), symbol),
     el("span", "ar-chip"),
     "Virtual card",
   );
@@ -421,6 +444,7 @@ export function paymentReader({ description, amount, environment, accept }) {
   }
   tap.onpointermove = (event) => {
     if (drag?.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 8) drag.moved = true;
     tap.style.transform =
       "translate(" +
       (event.clientX - drag.x) +
@@ -431,16 +455,17 @@ export function paymentReader({ description, amount, environment, accept }) {
     node.dataset.over = String(over);
     hint.textContent = over
       ? "Release to review"
-      : "Drag the card onto the reader";
+      : "Tap the card or drag it onto the reader";
   };
   function finish(event) {
     if (event.pointerId !== drag?.id) return;
-    const landed = event.type === "pointerup" && overReader(event);
+    const tapped = !drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 8;
+    const landed = event.type === "pointerup" && (tapped || overReader(event));
     drag = undefined;
     delete node.dataset.dragging;
     delete node.dataset.over;
     tap.style.transform = "";
-    hint.textContent = "Drag the card onto the reader";
+    hint.textContent = "Tap the card or drag it onto the reader";
     if (landed) review();
   }
   tap.onpointercancel = tap.onlostpointercapture = tap.onpointerup = finish;
@@ -461,7 +486,7 @@ export function receiptPrinter({
   const paper = el(
     "div",
     "ar-paper",
-    label("Archipelago"),
+    label("Mako"),
     environment,
     el("hr"),
     description,

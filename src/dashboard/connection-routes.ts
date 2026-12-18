@@ -79,11 +79,11 @@ export async function connectionRoutes({ request, response, pathname, searchPara
     if (!/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? "")) return send(response, 403, "Local callback only.");
     try {
       const returnUrl = await withProviderAccount(fleetDirectory(), "write", () => completeChatGptSignIn(searchParams));
-      if (!returnUrl) return send(response, 409, "A job is running. Return to Archipelago and try signing in again.");
+      if (!returnUrl) return send(response, 409, "A job is running. Return to Mako and try signing in again.");
       response.setHeader("Location", returnUrl);
-      return send(response, 303, "Returning to Archipelago.");
+      return send(response, 303, "Returning to Mako.");
     } catch {
-      return send(response, 400, "ChatGPT sign-in could not be completed. Return to Archipelago and try again.");
+      return send(response, 400, "ChatGPT sign-in could not be completed. Return to Mako and try again.");
     }
   }
   return false;

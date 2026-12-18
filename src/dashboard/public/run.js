@@ -268,7 +268,7 @@ $("run-check").addEventListener("click", async () => {
   const active = request;
   $("run-check").disabled = true;
   try { showJob(await readRun(active)); }
-  catch { showResult("Run not confirmed", "Couldn’t check the job. Try again when Archipelago is back.", { check: true }); }
+  catch { showResult("Run not confirmed", "Couldn’t check the job. Try again when Mako is back.", { check: true }); }
   finally {
     $("run-check").disabled = false;
     $("run-result-title").focus();
@@ -286,7 +286,7 @@ $("run-change-agent").addEventListener("click", () => {
   agentSelect.focus();
 });
 $("run-new").addEventListener("click", backToForm);
-$("run-reload").addEventListener("click", loadAvailability);
+$("run-reload").parentElement.addEventListener("action", event => event.detail.waitUntil(loadAvailability()));
 agentSelect.addEventListener("change", syncMode);
 workflowSelect.addEventListener("change", () => { rememberAnswers(); renderWorkflow(); });
 answers.addEventListener("input", event => {
@@ -305,5 +305,5 @@ if (recovered) {
   showResult("Check your last run", "This tab was refreshed. Check status to find the original run.", { check: true });
 }
 
-if (!recovered && params.get("mode") === "demo") location.replace("/work?view=sample");
+if (!recovered && params.get("mode") === "demo") location.replace("/jobs/practice");
 else void loadAvailability();

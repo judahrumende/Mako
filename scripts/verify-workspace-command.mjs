@@ -54,6 +54,7 @@ try {
         }
         await opener.press("Control+k");
         await input.fill("e");
+        await dialog.getByRole("option", { name: "Home", selected: true }).waitFor();
         await page.keyboard.press("ArrowDown");
         const selected = dialog.getByRole("option", { selected: true });
         assert.notEqual(await selected.innerText(), "Home");
@@ -83,13 +84,22 @@ try {
         await dialog.getByRole("option", { name: /Quarterly review.*Alpha/ }).waitFor();
         await page.keyboard.press("Escape");
         await sidebar.getByRole("button", { name: "Unpin Quarterly review", exact: true }).click();
+        const hold = sidebar.getByRole("button", { name: /Hold to clear recents/ });
+        await hold.press("Space", { delay: 200 });
+        await hold.focus();
+        await page.keyboard.down("Space");
+        const undo = sidebar.getByRole("button", { name: /Undo/ });
+        await undo.waitFor();
+        await page.keyboard.up("Space");
+        await undo.click();
+        await sidebar.getByRole("button", { name: "Pin Quarterly review", exact: true }).waitFor();
         await opener.click();
         await input.fill("Live");
-        await dialog.getByRole("option", { name: "Live", exact: true }).waitFor();
-        await dialog.getByRole("option", { name: /Live.*Working now/ }).waitFor();
-        await dialog.getByRole("option", { name: /Live.*Alpha/ }).click();
-        await page.waitForURL(url => url.pathname === "/live" && url.searchParams.get("business") === "alpha");
-        await page.getByRole("heading", { name: "Live", exact: true }).waitFor();
+        await dialog.getByText(/No matching destinations/).waitFor();
+        assert.equal(await dialog.getByRole("option", { name: /^Live/ }).count(), 0);
+        await input.fill("Alpha");
+        await dialog.getByRole("option", { name: /^Alpha/ }).click();
+        await page.waitForURL(url => url.pathname === "/agents/alpha");
         await page.goto(`${origin}/jobs/alpha/${alphaJob}`);
         if (narrow) await menu.tap();
         await opener.click();

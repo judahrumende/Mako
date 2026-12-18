@@ -1,17 +1,18 @@
-import { avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
-import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence, workspaceIcon as glyph } from "./workspace-ui.js";
-import { renderConversationAnswer, copyJob } from "./job-export.js";
-import { observeChiefOverview, refreshChiefOverview, teamStatus } from "./workspace-activity.js";
+import { metricText } from "./workspace-dom.js";
+import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
+import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
+import { renderConversationAnswer } from "./job-export.js";
+import { currentChiefOverview, observeChiefOverview, refreshChiefOverview, teamStatus } from "./workspace-activity.js";
 import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
 import { createChiefModelPicker } from "./workspace-chief-models.js";
 import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
-import { conversationSelection, conversationUrl, createConversation } from "./workspace-conversation.js";
+import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
-const $ = id => document.getElementById(`chief-${id}`);
-const params = new URLSearchParams(location.search);
+const visibleChat = () => chatMain.getRootNode() === document;
+const params = new URLSearchParams(visibleChat() ? location.search : "");
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
@@ -35,8 +36,9 @@ let stampDay = "";
 let restoredAgentsScroll = false;
 const scroll = $("scroll");
 const restorePosition = trackProfileReturn("chief-of-staff", controller, scroll, turnNodes, syncScrollEdge);
-const profileLinks = document.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
+const profileLinks = chatMain.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
 const editor = $("message");
+const fitEditor = fitConversationEditor(editor);
 const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
@@ -64,13 +66,13 @@ function syncHeader() {
     menu.classList.add("chief-conversation-mobile");
     $("conversation-actions").prepend(...controls);
     menu.querySelector("summary").append($("activity-count"));
-    document.querySelector(".chief-page").prepend(document.querySelector(".chief-mode"));
+    chatMain.querySelector(".chief-page").prepend(chatMain.querySelector(".chief-mode"));
   } else {
     menu.classList.remove("chief-conversation-mobile");
     $("nav-actions").append(...controls.slice(0, 3));
     $("card-open").before(controls[3]);
     controls[3].append($("activity-count"));
-    document.querySelector(".chief-right-actions").before(document.querySelector(".chief-mode"));
+    chatMain.querySelector(".chief-right-actions").before(chatMain.querySelector(".chief-mode"));
   }
   syncConversationMenu();
   if (focused) (compactHeader.matches && !menu.open ? menu.querySelector("summary") : focused).focus({ preventScroll: true });
@@ -85,21 +87,11 @@ let followsLatest = true;
 let scrollAnchor;
 let scrollSize = `${scroll.clientWidth}:${scroll.clientHeight}`;
 function rememberScrollAnchor() {
-  if (followsLatest) return null;
-  const top = scroll.getBoundingClientRect().top;
-  const node = [...scroll.querySelectorAll(".chief-date-stamp, .chief-bubble, .chief-byline, .ws-run-activity, .chief-provisional-label, .chief-answer > *, .chief-turn-details")]
-    .find(item => !item.hidden && item.getBoundingClientRect().bottom > top + 1);
-  if (!node) return null;
-  const parent = node.parentElement;
-  return { node, offset: node.getBoundingClientRect().top - top,
-    parent, index: [...parent.children].indexOf(node) };
+  if (!followsLatest || thread.loadingEarlier) return readingPosition(scroll);
 }
 function restoreScrollAnchor(anchor, follow = followsLatest) {
   if (follow && (turnNodes.size || initialReviewView)) scroll.scrollTop = scroll.scrollHeight;
-  else if (anchor) {
-    const node = anchor.node.isConnected ? anchor.node : anchor.parent.children[anchor.index];
-    if (node?.isConnected) scroll.scrollTop += node.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
-  }
+  else anchor?.();
   syncScrollEdge();
 }
 function syncScrollEdge() {
@@ -124,6 +116,9 @@ scroll.addEventListener("scroll", () => {
   syncScrollEdge();
 }, { passive: true });
 scroll.addEventListener("toggle", syncScrollEdge, true);
+scroll.addEventListener("transitionend", event => {
+  if (event.pseudoElement === "::details-content") syncScrollEdge();
+});
 new ResizeObserver(() => restoreScrollAnchor(scrollAnchor)).observe(scroll);
 $("jump").addEventListener("click", () => {
   scroll.focus({ preventScroll: true });
@@ -185,7 +180,8 @@ function renderOverview() {
   $("card-edit").disabled = !profile;
   $("card-open").disabled = !profile;
   const count = overview?.summary?.running;
-  text("activity-count", overviewError || overview?.partial || count == null ? "—" : String(count));
+  if (overviewError || overview?.partial || count == null) text("activity-count", "—");
+  else metricText(count, $("activity-count"));
   $("activity-count").hidden = !overview?.profile || count === 0;
   $("activity-open").setAttribute("aria-label", `Team activity. ${statusLine()}`);
   $("new").disabled = !profile || creatingChat;
@@ -228,36 +224,29 @@ function createTurn(message) {
   stamp.dateTime = new Date(message.createdAt).toISOString();
   stamp.title = time(message.createdAt);
   const owner = chatMessage(message.text, true);
+  owner.dataset.cloud = "owner";
   owner.classList.add("chief-bubble");
   owner.title = time(message.createdAt);
   const authorAvatar = el("span", "chief-avatar");
   authorAvatar.setAttribute("aria-hidden", "true");
   const author = el("h2", "", "Chief of Staff");
-  const activity = createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`);
+  const activity = createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`, { conversation: true });
   const answer = el("div", "chief-answer");
   const qualifier = el("p", "chief-meta chief-provisional-label");
   qualifier.hidden = true;
   const received = el("div", "chief-received", qualifier, answer);
   received.hidden = true;
-  const copyLabel = el("span", "chief-copy-label", "Copy");
-  const turn = { node, stamp, author, authorAvatar, activity, answer, qualifier, received, raw: "", output: "" };
-  const copy = focusKey(button(el("span", "chief-copy-content", glyph("copy"), copyLabel), async () => {
-    const result = await copyJob(turn.raw);
-    announce(result);
-    copyLabel.textContent = result === "Copied." ? "Copied" : "Copy";
-    clearTimeout(turn.copyTimer);
-    turn.copyTimer = setTimeout(() => { copyLabel.textContent = "Copy"; }, 2000);
-  }, "chief-control chief-copy"), `copy-${message.id}`);
   const details = el("div", "chief-turn-details");
   const byline = link(authorAvatar, profileUrl("chief-of-staff", true), "chief-byline");
   byline.append(author);
   byline.dataset.profileKey = message.id;
   byline.title = "View profile";
-  copy.hidden = true;
+  const header = createReplyHeader(byline, activity, received, answer);
+  focusKey(header.copy, `copy-${message.id}`);
   node.append(stamp, el("div", "chief-owner", message.sender !== "You" ? el("p", "chief-meta", message.sender ?? "Sender unavailable") : null, owner),
     el("article", "chief-response",
-      byline, activity.element, received, copy, details));
-  return Object.assign(turn, { copy, details });
+      activity.element, header.element, received, details));
+  return { node, owner, stamp, author, authorAvatar, activity, header, answer, qualifier, received, details, output: "" };
 }
 
 function createInitialReview() {
@@ -274,8 +263,9 @@ function createInitialReview() {
   const received = el("div", "chief-received", qualifier, answer);
   const details = el("div", "chief-turn-details");
   const record = link("View job record", initialReviewPath, "button button-quiet");
+  const header = createReplyHeader(el("header", "chief-byline", identity, heading), activity, received, answer);
   const node = el("section", "chief-response chief-initial-review",
-    el("header", "chief-byline", identity, heading),
+    header.element,
     el("p", "chief-meta", "First assignment from setup"),
     announcement, notice, activity.element, received, details, record);
   node.id = "chief-initial-review";
@@ -283,7 +273,7 @@ function createInitialReview() {
   activity.element.hidden = received.hidden = record.hidden = true;
   $("history").before(node);
   $("welcome").hidden = true;
-  return { node, identity, announcement, notice, activity, qualifier, answer, received, details, record, output: "" };
+  return { node, identity, header, announcement, notice, activity, qualifier, answer, received, details, record, output: "" };
 }
 
 function renderInitialReview() {
@@ -303,6 +293,7 @@ function renderInitialReview() {
     view.received.hidden = true;
     view.details.hidden = true;
     view.activity.update({ state: "unconfirmed", label: notice });
+    view.header.update({ state: "unconfirmed", result: { text: "" } });
     renderConversationAnswer(view, "", []);
     update(view.details, null, () => []);
     if (view.announcement.textContent !== notice) view.announcement.textContent = notice;
@@ -317,6 +308,7 @@ function renderInitialReview() {
   view.activity.update({ ...presentation, label: status, waiting: false, publicSummary: job.publicSummary });
   if (view.announcement.textContent !== status) view.announcement.textContent = status;
   view.received.hidden = !result.text;
+  view.header.update(presentation);
   const qualifier = result.kind === "committed" ? "Committed result" : result.qualifier;
   view.qualifier.hidden = !qualifier;
   if (view.qualifier.textContent !== qualifier) view.qualifier.textContent = qualifier;
@@ -357,7 +349,7 @@ function refreshInitialReview() {
 
 function renderTurn(turn, message) {
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
-  const { state, result } = presentation;
+  const { result } = presentation;
   const final = result.kind === "committed";
   turn.activity.update({ ...presentation,
     outputLink: agentsWorkspace && message.jobExists ? { label: "View job record", href: jobPath("chief-of-staff", message.jobId) } : undefined,
@@ -368,16 +360,11 @@ function renderTurn(turn, message) {
   avatar(turn.authorAvatar, name, profile?.avatar);
   const output = final ? (message.worker || message.proposal ? message.output.replace(/^```worker-proposal[ \t]*\r?\n[^\r\n]+\r?\n```[ \t]*$/gm, "").trim() : message.output)
     : result.text;
-  turn.raw = final ? message.output : output;
   turn.received.hidden = !output;
+  turn.header.update(presentation);
   turn.qualifier.hidden = !result.qualifier;
   turn.qualifier.textContent = result.qualifier;
   renderConversationAnswer(turn, output, message.sources);
-  turn.copy.hidden = !output || ["queued", "running", "streaming"].includes(state);
-  if (turn.copy.hidden && document.activeElement === turn.copy) {
-    turn.answer.tabIndex = -1;
-    turn.answer.focus({ preventScroll: true });
-  }
   const proposal = message.worker ? el("div", "chief-approval",
     el("div", "", el("strong", "", "Agent created"), el("p", "chief-meta", message.worker.name)),
     focusKey(link("View agent", `/agents/${encodeURIComponent(message.worker.id)}`, "button button-quiet"), `worker-${message.id}`))
@@ -435,7 +422,7 @@ function dateStamp(value) {
   return `${day} ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
 
-function renderConversation() {
+function renderConversation(arrivingId) {
   const { conversation, historyError: conversationError } = thread;
   const chatId = thread.selection.id;
   const anchor = rememberScrollAnchor();
@@ -457,7 +444,8 @@ function renderConversation() {
   $("earlier").disabled = thread.loading;
   $("welcome").hidden = launched || Boolean(messages.length);
   const profile = overview?.profile;
-  let welcome = "What can I help with?";
+  const disconnected = profile && !overviewError && overview?.canSend === false && !conversation?.archived && !overview.paused;
+  let welcome = disconnected ? "Start a chat" : "What can I help with?";
   if (conversationError && !conversation) welcome = "Couldn’t load this conversation.";
   else if (chatId && !conversation) welcome = "Opening conversation…";
   else if (!overview) welcome = overviewError ? "Couldn’t load your workspace." : "Checking your workspace…";
@@ -466,9 +454,11 @@ function renderConversation() {
   text("welcome-title", welcome);
   text("welcome-description", !profile && overview && !overview.partial ? "Start with a Chief of Staff to bring your team and business updates together." : profile?.description || "");
   $("setup").hidden = !overview || Boolean(profile) || overview.partial || Boolean(overviewError);
-  $("prompts").hidden = !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
+  $("connect").hidden = !disconnected || Boolean(conversationError);
+  $("connect-footer").hidden = !disconnected || !$("welcome").hidden;
+  $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
   const history = $("history");
-  const nearBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
+  const nearBottom = !thread.loadingEarlier && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
   const first = !turnNodes.size;
   let changed = false;
   const today = new Date().toDateString();
@@ -478,7 +468,6 @@ function renderConversation() {
   for (const [id, turn] of turnNodes) {
     if (!ids.has(id)) {
       turn.node.remove();
-      clearTimeout(turn.copyTimer);
       turnNodes.delete(id);
       changed = true;
     }
@@ -487,7 +476,6 @@ function renderConversation() {
     let turn = turnNodes.get(message.id);
     if (!turn) {
       turn = createTurn(message);
-      if (!first && nearBottom) turn.node.classList.add("chief-turn-arriving");
       turnNodes.set(message.id, turn);
     }
     const { node, stamp } = turn;
@@ -506,6 +494,7 @@ function renderConversation() {
     const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
+      presentTurn(turn, message.id === arrivingId, nearBottom);
       rendered.set(node, signature);
       changed = true;
     }
@@ -572,38 +561,20 @@ function renderComposer() {
   updateComposer(model, !eligibility.sendAllowed || !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
-    overview?.canSend === false ? "Connect an inference provider to send a message." :
+    overview?.canSend === false ? "" :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
     blockedWork ? "Authorized work needs an available bounded model. Choose another model or Text reply." :
-    subscriptionFirst && !canAuthorize ? "ChatGPT plan · Text replies. Connect the capped API backup in Settings for authorized work." :
+    subscriptionFirst && !canAuthorize ? "ChatGPT plan · Text replies. Connect the OpenAI API for authorized work." :
     active ? automatic ? "Unrelated work can start a new chat. Related work waits for the current response." : "Draft a follow-up while the response finishes."
-      : $("work-mode").value === "files" ? subscriptionFirst ? "Authorized work uses the capped OpenAI API backup · Approved limits apply." : "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
-      : automatic ? "Automatic chats · Select a chat to continue it directly." : "Selected chat · Messages stay here.";
+      : $("work-mode").value === "files" ? subscriptionFirst ? "OpenAI API · Approved limits apply." : "Authorized work, research, Gmail and Worker assignments · Approved limits apply."
+      : automatic ? "Auto-select chat" : "";
   text("composer-hint", hint);
   $("composer-hint").hidden = !hint;
   $("new-open").disabled = $("new").disabled;
   $("previous").disabled = !conversation?.olderConversationId;
   $("next").disabled = !conversation?.newerConversationId;
   $("prompt-menu").hidden = editor.disabled || editor.readOnly;
-  syncComposerPlacement();
 }
-
-function syncComposerPlacement() {
-  const footer = $("footer");
-  const welcome = $("welcome");
-  const inline = !agentsWorkspace && !compactHeader.matches && !welcome.hidden && Boolean(overview?.profile) && !thread.pending.length && !thread.busy;
-  if (inline === (footer.parentElement === welcome)) return;
-  const focused = footer.contains(document.activeElement) ? document.activeElement : null;
-  const anchor = rememberScrollAnchor();
-  const follow = followsLatest;
-  const page = document.querySelector(".chief-page");
-  if (inline) welcome.insertBefore(footer, $("prompts"));
-  else page.insertBefore(footer, $("announcement"));
-  page.classList.toggle("has-inline-composer", inline);
-  if (focused) focused.focus({ preventScroll: true });
-  restoreScrollAnchor(anchor, follow);
-}
-compactHeader.addEventListener("change", syncComposerPlacement);
 
 async function refresh() {
   if (thread.suspended) return;
@@ -612,6 +583,8 @@ async function refresh() {
 }
 
 function acceptOverview(data) {
+  if (!visibleChat()) return;
+  $("layout").removeAttribute("data-screen-starting");
   if (thread.suspended) return;
   overview = data;
   overviewError = !data || data.stale ? "Couldn’t refresh workspace status." : "";
@@ -630,6 +603,7 @@ function acceptOverview(data) {
 }
 
 function overviewInterval(data) {
+  if (!visibleChat()) return 10000;
   const active = data?.active.some(job => job.state === "running" || job.state === "queued") ||
     launched && ["running", "queued"].includes(initialReview?.state) ||
     thread.conversation?.messages.some(message => message.state === "running" || message.state === "queued") ||
@@ -646,12 +620,12 @@ function syncProfileLinks() {
 }
 
 let lastControllerError = "";
-function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged }) {
-  if (event === "selection") {
+function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged, arrivingId }) {
+  if (event === "selection" && visibleChat()) {
     const { id, automatic } = thread.selection;
     const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
     if (launched) url.searchParams.set("launch", "1");
-    history.replaceState(null, "", url);
+    history.replaceState(history.state, "", url);
     syncProfileLinks();
     if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
     scroll.scrollTop = 0;
@@ -665,7 +639,7 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
   if (message || lastControllerError && $("send-error").textContent === lastControllerError) error("send-error", message);
   lastControllerError = message;
   if (historyChanged) {
-    renderConversation();
+    renderConversation(arrivingId);
     renderNotice();
   } else renderComposer();
 }
@@ -679,31 +653,32 @@ async function sendMessage() {
 }
 
 function resizeEditor() {
-  editor.style.height = "auto";
-  editor.style.height = `${editor.scrollHeight}px`;
+  fitEditor();
   renderComposer();
 }
-
-let editorMeasure;
-let editorResizeFrame;
-new ResizeObserver(([entry]) => {
-  const measure = `${entry.contentRect.width}:${getComputedStyle(editor).fontSize}`;
-  if (measure === editorMeasure) return;
-  editorMeasure = measure;
-  cancelAnimationFrame(editorResizeFrame);
-  editorResizeFrame = requestAnimationFrame(resizeEditor);
-}).observe(editor);
 
 const activityDialog = $("activity-dialog");
 const cardDialog = $("card-dialog");
 const card = $("card");
 const layout = $("layout");
-let cardWanted = true;
+const profilePanelKey = "archipelago.chief.profile.expanded";
+let cardWanted = false;
+try { cardWanted = localStorage.getItem(profilePanelKey) === "true"; } catch {}
+function setCardWanted(open) {
+  cardWanted = open;
+  try { localStorage.setItem(profilePanelKey, String(open)); } catch {}
+}
 let cardExplicit = false;
 let activityOrigin;
 let reopenCard = false;
 const cardFits = () => !agentsWorkspace && matchMedia("(min-width: 1280px)").matches && layout.clientWidth >= 600 + 392;
 let lastCardWide = cardFits();
+
+function showPanel(dialog) {
+  dialog.dataset.edge = "right";
+  dialog.removeAttribute("data-swiped");
+  dialog.showModal();
+}
 
 function syncCard() {
   const anchor = scrollAnchor;
@@ -718,14 +693,15 @@ function syncCard() {
   }
   if (!wide && changedWidth && !card.hidden && !cardDialog.open && !activityDialog.open && !$("profile-dialog").open && (cardExplicit || focused)) {
     $("card-slot").append(card);
-    cardDialog.showModal();
+    showPanel(cardDialog);
   }
-  if (!cardDialog.open && card.parentElement !== layout) layout.insertBefore(card, activityDialog);
+  if (wide && card.parentElement !== layout) layout.insertBefore(card, activityDialog);
   const show = Boolean(overview?.profile) && (cardDialog.open || (wide && cardWanted && !activityDialog.open));
-  card.hidden = !show;
+  card.hidden = !show && !cardDialog.contains(card);
   const docked = layout.classList.contains("has-profile");
   layout.classList.toggle("has-profile", wide && show && !cardDialog.open);
   $("card-open").setAttribute("aria-expanded", String(show));
+  $("card-open").title = show ? "Hide profile" : "Show profile";
   if (changedWidth && focused) {
     if (show) requestAnimationFrame(() => focused.focus({ preventScroll: true }));
     else $("card-open").focus({ preventScroll: true });
@@ -736,17 +712,17 @@ function syncCard() {
 function toggleCard() {
   if (cardFits()) {
     if (activityDialog.open) {
-      cardWanted = true;
+      setCardWanted(true);
       activityDialog.close();
-    } else cardWanted = !cardWanted;
+    } else setCardWanted(!cardWanted);
     cardExplicit = cardWanted;
     syncCard();
   } else if (cardDialog.open) cardDialog.close();
   else if (overview?.profile) {
     cardExplicit = true;
-    $("card-slot").append(card);
+    if (!cardDialog.contains(card)) $("card-slot").append(card);
     card.hidden = false;
-    cardDialog.showModal();
+    showPanel(cardDialog);
     syncCard();
   }
 }
@@ -759,13 +735,14 @@ function openDialog(id, origin = document.activeElement) {
     reopenCard = cardDialog.open;
     if (cardDialog.open) cardDialog.close();
     if (cardFits()) {
+      delete dialog.dataset.edge;
       dialog.show();
       const anchor = rememberScrollAnchor();
       const follow = followsLatest;
       layout.classList.add("has-inspector");
       restoreScrollAnchor(anchor, follow);
       dialog.querySelector("[data-chief-close]").focus({ preventScroll: true });
-    } else dialog.showModal();
+    } else showPanel(dialog);
     $("activity-open").setAttribute("aria-expanded", "true");
     syncCard();
   } else dialog.showModal();
@@ -778,8 +755,10 @@ function syncInspector() {
       const focused = activityDialog.contains(document.activeElement) ? document.activeElement : null;
       activityDialog.close();
       layout.classList.toggle("has-inspector", inline);
-      if (inline) activityDialog.show();
-      else activityDialog.showModal();
+      if (inline) {
+        delete activityDialog.dataset.edge;
+        activityDialog.show();
+      } else showPanel(activityDialog);
       if (focused) focused.focus({ preventScroll: true });
     }
   }
@@ -829,12 +808,12 @@ function openEdit(mode) {
   openDialog("edit");
 }
 
-for (const control of document.querySelectorAll("[data-chief-close]")) {
+for (const control of chatMain.querySelectorAll("[data-chief-close]")) {
   control.addEventListener("click", () => control.closest("dialog").close());
 }
 $("card-open").addEventListener("click", toggleCard);
 $("card-close").addEventListener("click", () => {
-  cardWanted = false;
+  setCardWanted(false);
   cardExplicit = false;
   syncCard();
   $("card-open").focus({ preventScroll: true });
@@ -900,7 +879,7 @@ editor.addEventListener("keydown", event => {
     if (!$("send").disabled) $("composer").requestSubmit();
   }
 });
-for (const prompt of document.querySelectorAll("[data-prompt]")) {
+for (const prompt of chatMain.querySelectorAll("[data-prompt]")) {
   prompt.addEventListener("click", () => {
     if (editor.disabled || editor.readOnly) return;
     editor.value = prompt.dataset.prompt;
@@ -940,7 +919,7 @@ document.addEventListener("click", event => {
   }
 });
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
+  if (!visibleChat() || event.key !== "Escape") return;
   for (const menu of [$("conversation-menu"), $("prompt-menu")]) {
     if (!menu.open) continue;
     menu.open = false;
@@ -954,11 +933,11 @@ const profileEditor = createChiefProfile({
   changed: () => { chiefChanged(); return refresh(); },
   closed: () => {
     if (agentsWorkspace && $("profile-open").getClientRects().length) $("profile-open").focus({ preventScroll: true });
-    else if (card.hidden) $("card-open").focus({ preventScroll: true });
+    else if (card.hidden || card.closest("dialog:not([open])")) $("card-open").focus({ preventScroll: true });
     const url = new URL(location.href);
     if (url.searchParams.has("profile")) {
       url.searchParams.delete("profile");
-      history.replaceState(null, "", url);
+      history.replaceState(history.state, "", url);
     }
   },
 });
@@ -1005,8 +984,34 @@ if (window.visualViewport) {
   fitViewport();
 }
 
-if (location.hash === "#agents") location.replace("/agents");
-if (location.hash === "#revenue-goals") location.replace("/finance?tab=goals");
-restoreDraft();
-void refreshInitialReview();
-observeChiefOverview(acceptOverview, overviewInterval);
+if (visibleChat() && location.hash === "#agents") location.replace("/agents");
+if (visibleChat() && location.hash === "#revenue-goals") location.replace("/finance?tab=goals");
+function startChat() {
+  restoreDraft();
+  void refreshInitialReview();
+  observeChiefOverview(acceptOverview, overviewInterval);
+}
+let started = false;
+// Prepare the header and empty state while parked. Admission recovery,
+// draft restoration and transcript selection wait for the owner to enter.
+if (!visibleChat()) {
+  void currentChiefOverview().then(data => {
+    if (visibleChat() || started || !data || data.stale) return;
+    overview = data;
+    renderOverview();
+    if (!data.conversationsUnavailable && !data.conversations.length) renderConversation();
+  });
+}
+function activateChat() {
+  if (!visibleChat()) return;
+  if (!started) {
+    started = true;
+    if (chatMain.hasAttribute("data-tab")) controller.restore();
+    startChat();
+  } else {
+    syncHeader();
+    void refresh();
+  }
+}
+chatMain.addEventListener("workspace:activate", activateChat);
+activateChat();

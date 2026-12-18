@@ -5,7 +5,7 @@ const phase = process.argv[2] || "after";
 const theme = phase === "light" ? "light" : "dark";
 const root = `artifacts/design-system-verification/${phase}`;
 const origin = process.env.LIBRARY_ORIGIN || "http://127.0.0.1:4174";
-const routes = ["/", "/workspace", "/agents", "/agents/new", "/agents/new/chief-of-staff", "/chief", "/jobs", "/jobs/new", "/jobs/walkthrough", "/work", "/work?view=sample", "/work?view=sales", "/finance", "/finance?tab=checkout", "/settings", "/inbox", "/help", "/classic", "/sandbox-checkout"];
+const routes = ["/", "/workspace", "/agents", "/agents/new", "/agents/new/chief-of-staff", "/chief", "/jobs", "/jobs/new", "/jobs/walkthrough", "/jobs?orders=1", "/jobs/practice", "/jobs/sales", "/finance", "/finance?tab=checkout", "/settings", "/inbox", "/help", "/classic", "/sandbox-checkout"];
 for (const engine of phase === "before" ? [chromium] : [chromium, webkit]) {
   const browser = await engine.launch();
   const dir = `${root}/${engine.name()}`;
