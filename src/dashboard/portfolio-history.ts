@@ -2,11 +2,11 @@ import { financeHistory, type FinanceHistory } from "../finance-history.js";
 import { invoiceJobReferences } from "../order-operations.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 import { trackedFunds } from "../tracked-funds.js";
-import { getRevenueGoals } from "./revenue-goals.js";
+import { getRevenueMilestones } from "./revenue-goals.js";
 
 function achievedGoals(from: number, now: number, ledger: FinanceHistory) {
   try {
-    return getRevenueGoals(now, { readOnly: true, ledger }).milestones.flatMap(goal =>
+    return getRevenueMilestones(now, { readOnly: true, ledger }).milestones.flatMap(goal =>
       goal.achievedAt === null || goal.achievedAt < from ? [] : [{
         id: `milestone:${goal.id}:${goal.targetAud}`, at: goal.achievedAt, type: "milestone",
         reason: `${goal.label} target reached`, amountCents: goal.targetAud * 100,
