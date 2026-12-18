@@ -1,3 +1,4 @@
+import { assertBankEvidenceAvailable } from "./bank-evidence-identity.js";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -11,7 +12,6 @@ import { financeReadSchema } from "./finance-read-schema.js";
 import { text } from "./finance-fields.js";
 import { tradingIdentityStore } from "./trading-identity.js";
 import { assertBankDebitUnused, bankReconciliation } from "./bank-reconciliation.js";
-import { assertPayoutStatementUnused } from "./owner-payout-evidence.js";
 import { initializeRefunds, refundResolution, type RefundAuthority } from "./refund-resolution.js";
 
 const maxCents = 100_000_000;
@@ -340,7 +340,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       finance.confirm({ reference, agent: "chief-of-staff", statementId: input.statementId, amountCents: input.amountCents, receivedAt: input.receivedAt });
       cards.saveBatchIdentity(reference, text(input.batchId, "merchant settlement batch ID", 128));
       for (const adjustment of input.adjustments ?? []) {
-        assertPayoutStatementUnused(db, adjustment.statementId);
+        assertBankEvidenceAvailable(db, adjustment.statementId, "adjustment");
         assertBankDebitUnused(db, adjustment.statementId);
         const refundCents = cents(adjustment.refundCents, 0), feeCents = cents(adjustment.feeCents, 0);
         if (!refundCents && !feeCents) throw new Error("Enter an actual merchant adjustment.");
@@ -351,7 +351,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       return reference;
     }).immediate,
     recordCardAdjustment: db.transaction((input: { reference: string; statementId: string; refundCents: number; feeCents: number; receivedAt: number; evidence: string }) => {
-      assertPayoutStatementUnused(db, input.statementId);
+      assertBankEvidenceAvailable(db, input.statementId, "adjustment");
       assertBankDebitUnused(db, input.statementId);
       const refundCents = cents(input.refundCents, 0), feeCents = cents(input.feeCents, 0);
       if (!refundCents && !feeCents) throw new Error("Enter an actual merchant debit.");
@@ -411,8 +411,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     confirm: db.transaction((input: Omit<Receipt, "confirmedAt">) => {
       if (cards.route(input.reference)) throw new Error("This invoice uses card checkout. Record its actual merchant bank settlement instead.");
       const statementId = text(input.statementId, "bank transaction identifier", 128).toUpperCase();
-      assertBankDebitUnused(db, statementId);
-      assertPayoutStatementUnused(db, statementId);
+
       cents(input.amountCents);
       const now = Date.now();
       if (!Number.isSafeInteger(input.receivedAt) || input.receivedAt <= 0 || input.receivedAt > now) {
@@ -428,6 +427,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
         }
         return existing;
       }
+      assertBankEvidenceAvailable(db, statementId, "receipt");
       if (db.prepare("SELECT 1 FROM bank_receipts WHERE statementId = ?").get(statementId)) {
         throw new Error("That bank transaction is already assigned to an invoice.");
       }

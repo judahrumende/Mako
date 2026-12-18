@@ -1,3 +1,4 @@
+import { assertBankEvidenceAvailable } from "./bank-evidence-identity.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { cents, withFinanceDatabase, readFinanceDatabase, financeOverview, monthlyAudCommitments } from "./manual-finance.js";
@@ -253,10 +254,7 @@ export function reconcileOwnerPayout(provider: PayoutStatements, source: "busine
         throw new Error("Statement does not match a submitted payout.");
       }
     }
-    const bankIds = db.prepare<[], string>("SELECT statementId FROM bank_receipts UNION ALL SELECT statementId FROM bank_card_adjustments").pluck().all();
-    if (bankIds.some(id => payoutHash(id.trim().toUpperCase()) === entry.statementId)) {
-      throw new Error("Bank statement already assigned to a customer payment.");
-    }
+    assertBankEvidenceAvailable(db, entry.statementId, "payout", true);
     if (entry.kind === "debit") {
       const p = position(db, now);
       if (!p.capital.reconciled || entry.at < payoutLaunchTime(db, now) ||

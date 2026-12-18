@@ -25,7 +25,7 @@ export type BrowserView = {
   site: string | null; sensitive: boolean; control: "agent" | "owner" | "waiting";
   verification?: Verification;
   tabs?: { id: string; site: string | null; active: boolean }[];
-  pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
+  external?: boolean; pointer: { x: number; y: number } | null; lastStep?: string; teaching: boolean; teachingSince: number | null; actions: { action: string; outcome: string; at: number }[];
 };
 export type BrowserControl = "takeover" | "handback" | "teach-start" | "teach-end" | "teach-discard" | "disconnect";
 export type BrowserInput = { type: "click"; x: number; y: number } | { type: "scroll"; deltaX: number; deltaY: number } |
@@ -69,6 +69,16 @@ export function readBrowserView(agentId: string): BrowserView {
   const queued = [...waiting.values()].find(scope => scope.agentId === agentId);
   if (queued) return { ...queued, generation: 0, status: "queued", site: null, sensitive: false,
     control: "waiting", pointer: null, teaching: false, teachingSince: null, actions: [] };
+  // Browser sessions live in their executing process. A separate supervisor
+  // cannot expose its page or controls through this dashboard process.
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(fleetDirectory(), "browser", "active.lock", "owner.json"), "utf8")) as { pid: number; profile: string };
+    if (owner.pid !== process.pid && Number.isSafeInteger(owner.pid) && owner.pid > 1 &&
+        owner.profile === path.join(agentDirectory(agentId), "browser-profile")) {
+      process.kill(owner.pid, 0);
+      return { ...idleBrowserView(agentId), status: "unavailable", external: true };
+    }
+  } catch { /* No confirmed browser in another process. */ }
   return idleBrowserView(agentId);
 }
 

@@ -132,6 +132,12 @@ function requireQuiesced(host: HostIdentity, db: Database.Database) {
   return current;
 }
 function requireReconciled() {
+  // Browser records and persistent profiles are excluded from fleet backups.
+  // Their checkpoints can contain uncertain external effects.
+  if (fs.existsSync(path.join(fleetDirectory(), "browser")) ||
+      agentIds().some(id => fs.existsSync(path.join(agentDirectory(id), "browser-profile")))) {
+    throw new Error("Browser records or profiles require a verified migration before handover.");
+  }
   // These stores have no verified portable restore/reconnection path yet.
   // Refuse transfer while they contain operating state.
   if (fs.existsSync(path.join(fleetDirectory(), "agent-mail.db"))) {
@@ -243,11 +249,57 @@ export async function exportHostBundle(output: string) {
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 }
 
+const restoredMetadata = ["restore-rehearsal.json", "host-service-identities.json", "business-host-identity.json", "host-brave-settings.json", "worker-performance.key"];
+function metadataHashes(root: string) {
+  return Object.fromEntries(restoredMetadata.filter(name => fs.existsSync(path.join(root, name)))
+    .map(name => [name, digest(fs.readFileSync(path.join(root, name)))]));
+}
 function verifyRestoredFiles(root: string, salesDigest?: string) {
   const marker = fs.existsSync(path.join(root, "restore-rehearsal.json")) ? "restore-rehearsal.json" : "host-restore-manifest.json";
   const manifest = JSON.parse(fs.readFileSync(path.join(root, marker), "utf8")) as {
     entries: Array<{ path: string; kind: string; sha256?: string }>;
   };
+  if (fs.existsSync(path.join(root, "restore-rehearsal.json")) && fs.existsSync(path.join(root, "host-restore-manifest.json"))) {
+    throw new Error("Unexpected restored manifest.");
+  }
+  const expectedPaths = new Set(manifest.entries.map(entry => entry.path));
+  function verifyTree(relative: string) {
+    const absolute = safeEntry(root, relative);
+    const stat = fs.lstatSync(absolute);
+    if (!expectedPaths.has(relative) || stat.isSymbolicLink()) throw new Error("Unexpected restored fleet entry.");
+    if (stat.isDirectory()) {
+      for (const child of fs.readdirSync(absolute)) verifyTree(path.join(relative, child));
+    }
+  }
+  if (fs.existsSync(path.join(root, "agents"))) verifyTree("agents");
+  const required = (hostIdentity() as (HostIdentity & { requiredServices?: string[] }) | undefined)?.requiredServices ?? [];
+  const reconnectFiles = new Set([...restoredMetadata, "host-restore-manifest.json", "execution-host-required", "execution-host.json"]);
+  const serviceFiles: Record<string, string[]> = {
+    openai: ["openai-connection.json"],
+    chatgpt: ["chatgpt-session.json", "chatgpt-host-id", "chatgpt-first-sign-in-attempt"],
+    gmail: ["sales-mail-session.json"], brave: ["sales-search.json"],
+    tavily: ["business-mcp.json", "business-sales.json"], agentmail: ["business-mcp.json", "business-sales.json"],
+  };
+  for (const service of required) for (const name of serviceFiles[service] ?? []) reconnectFiles.add(name);
+  for (const name of fs.readdirSync(root)) {
+    if (expectedPaths.has(name)) continue;
+    if (name.endsWith(".lock.db") && ["sales.lock.db", "provider-account.lock.db", "chatgpt-session.lock.db"].includes(name)) {
+      const file = safeEntry(root, name);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unexpected restored lock.");
+      const lock = new Database(file, { readonly: true, fileMustExist: true });
+      try {
+        if (lock.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("Unexpected restored lock contents.");
+      } finally { lock.close(); }
+      continue;
+    }
+    if (reconnectFiles.has(name) || name === "sales.db" && salesDigest) {
+      const stat = fs.lstatSync(path.join(root, name));
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unexpected restored file.");
+      continue;
+    }
+    throw new Error("Unexpected restored database or file.");
+  }
   for (const entry of manifest.entries) {
     const file = safeEntry(root, entry.path);
     const stat = fs.lstatSync(file);
@@ -276,6 +328,10 @@ export async function checkpointHostBusinessReconnect<T>(action: () => Promise<T
     const current = authority(db);
     if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
         current.phase !== "active") throw new Error("This host does not own the verified restore.");
+    const metadata = db.prepare<[string], string>("SELECT metadata FROM restored_requirements WHERE host=?").pluck().get(host.id);
+    if (!metadata || JSON.stringify(metadataHashes(fleetDirectory())) !== metadata) {
+      throw new Error("Transfer identity evidence changed.");
+    }
     verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
     try { return await action(); }
     finally {
@@ -350,6 +406,9 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
         const latest = authority(db);
         const hash = db.prepare<[], string>("SELECT bundleHash FROM authority").pluck().get();
         if (latest.phase !== "quiescing" || latest.target !== host.id || hash !== digest(bundle)) throw new Error("Transfer changed.");
+        db.exec("CREATE TABLE IF NOT EXISTS restored_requirements(host TEXT PRIMARY KEY, services TEXT NOT NULL, metadata TEXT NOT NULL)");
+        db.prepare("INSERT OR REPLACE INTO restored_requirements VALUES (?,?,?)")
+          .run(host.id, JSON.stringify(payload.services), JSON.stringify(metadataHashes(destination)));
         db.prepare("UPDATE hosts SET verifiedDigest=?,directory=? WHERE id=?").run(hash, fs.realpathSync(destination), host.id);
       }).exclusive();
     } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
@@ -381,8 +440,14 @@ export function activateHost() {
       verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id));
       verifyHostServiceIdentities();
       requireReconnectedBusinessReconciled();
+      const requirements = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='restored_requirements'").get()
+        ? db.prepare<[string], { services: string; metadata: string }>("SELECT services,metadata FROM restored_requirements WHERE host=?").get(host.id)
+        : undefined;
       const required = (host as HostIdentity & { requiredServices?: string[] }).requiredServices;
-      if (!required) throw new Error("Transfer service requirements are missing.");
+      if (!requirements || !required || JSON.stringify(required) !== requirements.services ||
+          JSON.stringify(metadataHashes(fleetDirectory())) !== requirements.metadata) {
+        throw new Error("Transfer service requirements or identity evidence changed.");
+      }
       const health = Object.values(connectionHealth());
       if (required.some(id => !health.some(c => c.id === id && c.state === "verified"))) {
         throw new Error("Reconnect and verify required services before activation: " + required.filter(id => !health.some(c => c.id === id && c.state === "verified")).join(", "));

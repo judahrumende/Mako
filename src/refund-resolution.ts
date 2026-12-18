@@ -1,7 +1,6 @@
+import { assertBankEvidenceAvailable } from "./bank-evidence-identity.js";
 import type Database from "better-sqlite3";
 import { text } from "./finance-fields.js";
-import { assertBankDebitUnused } from "./bank-reconciliation.js";
-import { assertPayoutStatementUnused } from "./owner-payout-evidence.js";
 
 type Claim = { id: string; agent: string; reference: string; amountCents: number; route: string };
 type Authorization = Omit<Claim, "id" | "agent" | "route"> & { route: string; policy: string; evidence: string };
@@ -130,8 +129,7 @@ export function refundResolution(db: Database.Database, authority: RefundAuthori
       if (!proof || proof.reference !== row.reference || proof.route !== row.route || proof.amountCents !== row.amountCents ||
           !Number.isSafeInteger(proof.at) || proof.at < originalRow.receivedAt || proof.at > Date.now() || proof.evidence !== returnId) throw new Error("No matching verified return.");
       const evidence = text(returnId, "return evidence", 128).toUpperCase();
-      assertBankDebitUnused(db, evidence);
-      assertPayoutStatementUnused(db, evidence);
+      assertBankEvidenceAvailable(db, evidence, "refund");
       if (total(row.reference) > originalRow.amountCents) throw new Error("Refunds exceed the original receipt.");
       if (db.prepare("SELECT 1 FROM bank_receipts WHERE statementId=? UNION ALL SELECT 1 FROM bank_card_adjustments WHERE statementId=? UNION ALL SELECT 1 FROM bank_refunds WHERE statementId=?").get(evidence, evidence, evidence)) throw new Error("Return evidence is already assigned.");
       if (originalRow.card) recordCard({ reference: row.reference, statementId: evidence, refundCents: row.amountCents, feeCents: 0, receivedAt: proof.at, evidence });
