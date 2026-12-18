@@ -261,3 +261,20 @@ external operation is authorized by an assessment.
 - **Verification.** Node 22: `pnpm typecheck` passed. The bank reconciliation, report payment gate, orders, order reads, manual finance and OnlinePay suites passed 43 tests. Fixtures cover duplicate service settlement, stale inputs, reversal, mismatched Job identity and lost enqueue response. The payment gate also covers 256 four-action traces. The order-read fixture now supplies a valid Chief creation time.
 - **Limits.** These are disposable local fixtures. No live settlement, inference, delivery or bank access was performed. Multiprocess crash timing and an actual bank or merchant integration still require separate verification.
 - **Next unit.** Follow the next unblocked issue in the implementation dependency graph.
+
+### #107 · Simulated Owner payout submission · 2026-12-18
+
+The operating expense service calculates distributable Owner cash after
+reconciled earnings, existing payout holds, operating commitments and reserves.
+A local-only simulation prepares a uniquely identified payout with explicit
+confirmation, checks the saved destination and current mandate, and rechecks
+bank limits and cash before recording a pending submission. Replays retain
+the same identity. Simulated submissions are separately labelled in the
+service position and never count as verified receipts.
+
+The Node 22 payout submission, calendar, eligible surplus and operating expense
+suites passed, and typecheck passed. The disposable tests cover missing
+confirmation and mandate, changed or stale destination, insufficient cash,
+per-transfer and daily limits, and duplicate identities. No live bank adapter,
+transfer or account access was used. Production transfer authorization and
+independent receipt evidence remain separate prerequisites.
