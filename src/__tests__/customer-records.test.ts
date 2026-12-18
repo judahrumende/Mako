@@ -1448,3 +1448,52 @@ it.each(["expired", "withdrawn"])("keeps a stale repeat draft unchanged when its
     expect(salesLead(leadId).messages[2]).toEqual(repeat);
   } finally { clock.mockRestore(); }
 });
+
+it("shows the report delivery receipt independently of quote acceptance and preserves it after reversal", async () => {
+  const { actor, key } = await issue("alpha");
+  const records = customerRecords(actor);
+  const reports = orderOperations("chief-of-staff");
+  const original = await records.order(key);
+  expect(original.deliveryEvidence).toBeNull();
+  await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(key.orderId);
+  expect((await records.order(key)).deliveryEvidence).toBeNull();
+  await reports.recordDelivery(key.orderId, "mail-provider-receipt");
+  const delivered = await records.order(key);
+  expect(delivered.acceptance).toEqual(original.acceptance);
+  expect(delivered.deliveryEvidence).toMatchObject({ receipt: "mail-provider-receipt", revision: expect.any(String) });
+  await reports.reverse(key.orderId, "Bank reversal");
+  expect(await records.order(key)).toMatchObject({ state: "reversed", deliveryEvidence: delivered.deliveryEvidence });
+});
+
+it("rechecks report revision and permission immediately before an approved send", async () => {
+  const { key, actor } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  const paid = await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const draft = await salesService({ action: "draft-delivery", id: key.leadId, orderId: key.orderId });
+  if (!draft?.id) throw new Error("Expected a report draft");
+  const claim = claimSalesMail(draft.id, "sales@example.net", true);
+  const db = new Database(stateFile(agentDirectory("chief-of-staff")));
+  try {
+    const original = db.prepare("SELECT output FROM agent_jobs WHERE id=?").pluck().get(paid.invoiceId);
+    db.prepare("UPDATE agent_jobs SET output='Changed after approval' WHERE id=?").run(paid.invoiceId);
+    expect(() => claim.beforeSend()).toThrow(/report/i);
+    db.prepare("UPDATE agent_jobs SET output=? WHERE id=?").run(original, paid.invoiceId);
+    expect(() => claim.beforeSend()).not.toThrow();
+    customerRecords(actor).withdrawPermission();
+    expect(() => claim.beforeSend()).toThrow();
+  } finally { db.close(); }
+  expect((await reports.show(key.orderId)).state).toBe("delivering");
+});
+
+it("blocks an approved delivery when settlement is reversed before dispatch", async () => {
+  const { key } = await issue("alpha");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "paid", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const draft = await salesService({ action: "draft-delivery", id: key.leadId, orderId: key.orderId });
+  if (!draft?.id) throw new Error("Expected a report draft");
+  const claim = claimSalesMail(draft.id, "sales@example.net", true);
+  await reports.reverse(key.orderId, "Bank reversal");
+  expect(() => claim.beforeSend()).toThrow();
+  expect(await reports.deliveryEvidence(key.orderId, "alpha@example.org")).toBeNull();
+});

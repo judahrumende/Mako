@@ -177,6 +177,9 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   expect(() => orders.prepareManualDelivery(terms.id)).toThrow("original connector");
   await expect(orders.deliver(terms.id, { ...connector, id: "another-account" })).rejects.toThrow("original connector");
   job.state = { state: "succeeded", output: "Different text after delivery preparation" };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow("current successful report");
+  expect(attempts).toHaveLength(1);
+  job.state = { state: "succeeded", output: catalogArtifact };
   const duplicates = await Promise.all([orders.deliver(terms.id, connector), orders.deliver(terms.id, connector)]);
   expect(duplicates).toEqual([orders.get(terms.id), orders.get(terms.id)]);
   expect(duplicates[0]).toMatchObject({
@@ -237,4 +240,27 @@ it("rejects a job adapter that returns an identity other than the invoice identi
   expect(orders.get(terms.id)?.state).toBe("paid");
   reopen();
   expect(orders.enqueue(terms.id)).toMatchObject({ state: "queued", jobId: orders.get(terms.id)?.invoiceId });
+});
+
+it("blocks a prepared report when the current successful job revision changes before release", () => {
+  orders.create({ ...terms, catalog });
+  const queued = orders.settle(terms.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected a queued job");
+  const job = jobRows.get(queued.jobId)!;
+  expect(orders.prepareManualDelivery(terms.id).artifact).toBe(catalogArtifact);
+  job.state = { state: "succeeded", output: "Changed report" };
+  expect(() => orders.prepareManualDelivery(terms.id)).toThrow(/report|output/i);
+  expect(() => orders.recordManualDelivery(terms.id, "fixture")).toThrow(/report|output/i);
+  job.state = { state: "succeeded", output: catalogArtifact };
+  expect(orders.recordManualDelivery(terms.id, "fixture").state).toBe("delivered");
+});
+
+it("does not release a catalog report marked successful by an owner resolution", () => {
+  orders.create({ ...terms, catalog });
+  const queued = orders.settle(terms.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected a queued job");
+  const job = jobRows.get(queued.jobId)!;
+  job.state = { state: "succeeded", output: catalogArtifact, resolution: "owner", error: null };
+  expect(() => orders.prepareManualDelivery(terms.id)).toThrow(/successful report/i);
+  expect(orders.get(terms.id)?.state).toBe("queued");
 });

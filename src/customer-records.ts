@@ -58,6 +58,7 @@ export function customerRecords(actor: Actor) {
     else if (accepted.inputFingerprint !== inputFingerprint) unavailable();
     const { amountCents, scope, replyId, from, text, receivedAt, acceptedAt } = accepted;
     return { leadId, orderId, invoiceId: report.invoiceId, amountCents, inputFingerprint, scope, state: report.state,
+      deliveryEvidence: await orderOperations(chief).deliveryEvidence(orderId, from.toLowerCase()),
       currency: report.catalog.currency, contract: report.catalog.contract, version: accepted.version,
       agreement: acceptedAgreement(accepted), renewals: readSales(db => agreementHistory(db, accepted).renewals),
       acceptance: { id: replyId, from, text, receivedAt, acceptedAt } };

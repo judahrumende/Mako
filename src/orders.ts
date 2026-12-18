@@ -5,7 +5,7 @@ import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type B
 import { exactPayment } from "./payment-evidence.js";
 import { AgreementReview, requireReportAgreement, requireReportSources } from "./sales-agreement.js";
 import { MandateError, requireDispatch } from "./operating-mandate.js";
-import type { Job } from "./state/jobs.js";
+import { jobResolvedByOwner, type Job } from "./state/jobs.js";
 import { supplierReport } from "./skills/supplier-report.js";
 import type { SupplierReport } from "./skills/supplier-accuracy.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
@@ -24,7 +24,14 @@ export interface ReportOrderInput {
 export interface OrderJobs {
   /** Atomically create one job per key or return the existing job ID. Reject a changed prompt. */
   enqueue(key: string, prompt: string, verifiedOutput?: string): string;
-  get(id: string): Pick<Job, "state" | "output"> | undefined;
+  get(id: string): (Pick<Job, "state" | "output"> & Partial<Pick<Job, "error" | "failureKind" | "resolution">>) | undefined;
+}
+
+export function requireCurrentReportJob(artifact: string, job: ReturnType<OrderJobs["get"]>) {
+  if (!job || job.state !== "succeeded" ||
+      jobResolvedByOwner({ ...job, error: job.error ?? null }) || job.output !== artifact) {
+    throw new Error("The current successful report output does not match the verified catalog report.");
+  }
 }
 
 export interface ReportDelivery {
@@ -220,13 +227,22 @@ export function readOrderStore(db: Database.Database, agent: string) {
     return rows.map(order => orderView(order, payment?.(order) ?? { state: "awaiting" }));
   }
   return {
-    verifiedReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered") {
+    deliveryEvidence(id: string, recipient: string) {
+      const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
+      if (!row || row.recipient !== recipient || !row.deliveryReceipt || !row.connectorId) return null;
+      if (hasCatalog(row)) pinnedReport(row);
+      return { receipt: row.deliveryReceipt, connectorId: row.connectorId, revision: row.deliveryDigest ?? null };
+    },
+    verifiedReport(id: string, recipient: string, fingerprint: string | null, state: "delivering" | "delivered",
+      getJob?: OrderJobs["get"]) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE id=?").get(id);
       if (!row || (state === "delivering" && row.connectorId !== manualConnectorId) || row.recipient !== recipient ||
           !fingerprint || row.catalogFingerprint !== fingerprint ||
           project([row])[0].state !== state) throw new AgreementReview("Review the reserved report and active payment.");
       requireReportSources(agent, row);
-      return pinnedReport(row);
+      const report = pinnedReport(row);
+      if (state === "delivering") requireCurrentReportJob(report.artifact, row.jobId ? getJob?.(row.jobId) : undefined);
+      return report;
     },
     reviewCatalog(invoiceId: string, output: Job["output"]) {
       const row = exists && db.prepare<[string], SavedOrderRow>("SELECT * FROM bank_report_orders WHERE invoiceId=?").get(invoiceId);
@@ -402,12 +418,14 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     }
     if (order.artifact !== null) {
       const report = hasCatalog(order) ? pinnedReport(order) : undefined;
+      if (report && !order.deliveryReceipt) requireCurrentReportJob(report.artifact, order.jobId ? jobs.get(order.jobId) : undefined);
       const legacyConnectorRetry = !order.deliveryDigest && connectorId !== manualConnectorId;
       return { ...order, audit: legacyConnectorRetry ? undefined : report?.audit, accuracy: report?.accuracy };
     }
     const report = hasCatalog(order) ? auditFor(order, order.catalogArtifact) : undefined;
     const job = order.jobId ? jobs.get(order.jobId) : undefined;
     if (job?.state !== "succeeded") throw new Error("Only a successful report job can be delivered.");
+    if (order.catalogArtifact !== null) requireCurrentReportJob(order.catalogArtifact, job);
     const artifact = job.output;
     if (order.catalogArtifact !== null && artifact !== order.catalogArtifact) {
       throw new Error("Job output does not match the verified catalog report.");
@@ -542,7 +560,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       }
       if (!order.deliveryReceipt && hasCatalog(order)) {
         requireReportSources(agent, order);
-        pinnedReport(order);
+        const report = pinnedReport(order);
+        requireCurrentReportJob(report.artifact, order.jobId ? jobs.get(order.jobId) : undefined);
       }
       return recordReceipt(id, order.connectorId, receipt);
     },
