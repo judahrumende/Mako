@@ -358,6 +358,7 @@ it("completes a delegated office collection with live sources, overlapping helpe
     await page.goto(`${origin}/agents?bot=alpha&chat=${workerChat}`);
     await page.getByText(/Gmail confirmed Tuesday collection/).first().waitFor();
     const inspector = page.locator(".agents-inspector");
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await inspector.getByRole("tab", { name: "Sources" }).click();
     await inspector.getByRole("button", { name: /Orchid depot.*Verified read.*1 reference/ }).click();
     const sourceDialog = page.getByRole("dialog", { name: "Source details" });
