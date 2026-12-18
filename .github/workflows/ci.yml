@@ -50,6 +50,9 @@ jobs:
       - name: Verify dashboard in Chromium
         timeout-minutes: 5
         run: node --import tsx scripts/verify-dashboard-audit.mjs
+      - name: Verify delegated business in WebKit
+        timeout-minutes: 5
+        run: PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1 --minWorkers=1
 
   security-audit:
     runs-on: ubuntu-latest

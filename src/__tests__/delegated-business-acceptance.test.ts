@@ -253,7 +253,10 @@ it("completes a delegated office collection with live sources, overlapping helpe
     const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
     browser = await engine.launch(engine === chromium ? { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" } : {});
     const context = await browser.newContext({ viewport: { width: 1440, height: 850 }, reducedMotion: "reduce", acceptDownloads: true });
-    await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+    // Leave local requests native to the browser. Intercepting them can race
+    // WebKit's document teardown when navigating away from the screen poller.
+    const externalUrl = new RegExp("^(?!" + origin.replaceAll(".", "\\.") + "/)");
+    await context.route(externalUrl, route => route.abort());
     const page = await context.newPage();
     const peer = await context.newPage();
     const pageErrors: string[] = [];
