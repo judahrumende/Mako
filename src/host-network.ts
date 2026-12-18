@@ -30,39 +30,90 @@ export function deviceFingerprint() {
   return device = digest("archipelago-device-v1:" + id);
 }
 
-// A synchronous bridge preserves the existing synchronous authority boundary.
-// TLS verification uses the system Node trust store or NODE_EXTRA_CA_CERTS.
-// Request bodies travel over stdin and never appear in process arguments.
-const bridge = `
-const https = require('node:https');
-let body = ''; process.stdin.setEncoding('utf8');
-process.stdin.on('data', c => body += c);
-process.stdin.on('end', () => {
-  const url = JSON.parse(body).url;
-  const req = https.request(url, {method:'POST', rejectUnauthorized:true, headers:{'content-type':'application/json'}, timeout:5000}, res => {
-    let data = ''; res.setEncoding('utf8');
-    res.on('data', c => { data += c; if(data.length > 1048576) req.destroy(new Error('Response too large')); });
-    res.on('end', () => { process.stdout.write(data); });
-  });
-  req.on('timeout', () => req.destroy(new Error('Timeout')));
-  req.on('error', () => process.exit(1));
-  req.end(body);
-});`;
-export function remoteCall(host: HostIdentity, operation: string, args: Record<string, unknown> = {}): any {
-  const directory = fs.realpathSync(fleetDirectory());
-  if (host.directory !== directory || host.device !== deviceFingerprint()) throw new Error("Execution host directory or device does not match.");
-  const result = spawnSync(process.execPath, ["-e", bridge], {
-    input: JSON.stringify({ url: endpoint(host.coordinator), operation, host: { id: host.id, secret: host.secret }, directory, args }),
-    encoding: "utf8", timeout: 6500, maxBuffer: 2 * 1024 * 1024,
-  });
-  if (result.status !== 0) throw new Error("Execution coordinator unavailable.");
-  let reply: { ok: boolean; value?: unknown; error?: string };
-  try { reply = JSON.parse(result.stdout); } catch { throw new Error("Invalid coordinator response."); }
-  if (!reply.ok) throw new Error(reply.error || "Coordinator refused the request.");
-  return reply.value;
+// Each operation has a validated request and response at the HTTPS boundary.
+export type CoordinatorArgs = {
+  check: {}; lease: {}; release: { id: string }; invite: { token: string }; pair: { token: string };
+  quiesce: {}; bundle: { target: string; hash: string }; restoreCheck: { hash: string };
+  restored: { hash: string; destination: string; services: string[]; metadata: Record<string, string> };
+  transfer: {}; requirements: {}; checkpoint: { sales?: string; health?: Record<string, string> };
+  arm: {}; cancel: {};
+};
+export type Operation = keyof CoordinatorArgs;
+type Status = { owner: string; epoch: number; phase: "active" | "quiescing"; target: string | null; canDispatch: boolean };
+export type CoordinatorResults = {
+  check: Status; lease: string; release: true; invite: true; pair: true; quiesce: true;
+  bundle: true; restoreCheck: true; restored: true; transfer: { owner: string; epoch: number };
+  requirements: { services?: string; metadata: string; sales?: string; health: Record<string, string> };
+  checkpoint: true; arm: true; cancel: true;
+};
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const id = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
+const hashes = (value: unknown) => record(value) && Object.entries(value).every(([key, val]) => /^[a-zA-Z0-9._/-]{1,200}$/.test(key) && hash(val));
+const services = (value: unknown) => Array.isArray(value) && value.length <= 50 && value.every(v => typeof v === "string" && /^[a-z0-9-]{1,64}$/.test(v));
+function validArgs(operation: unknown, args: unknown): operation is Operation {
+  if (!record(args)) return false;
+  switch (operation) {
+    case "check": case "lease": case "quiesce": case "transfer": case "requirements": case "arm": case "cancel": return Object.keys(args).length === 0;
+    case "release": return hash(args.id);
+    case "invite": case "pair": return hash(args.token);
+    case "bundle": return id(args.target) && hash(args.hash);
+    case "restoreCheck": return hash(args.hash);
+    case "restored": return hash(args.hash) && typeof args.destination === "string" && path.isAbsolute(args.destination) &&
+      args.destination.length <= 4096 && services(args.services) && hashes(args.metadata);
+    case "checkpoint": return (args.sales === undefined || hash(args.sales)) && (args.health === undefined || hashes(args.health));
+    default: return false;
+  }
+}
+function validResult(operation: Operation, value: unknown): boolean {
+  if (operation === "check") return record(value) && id(value.owner) && Number.isSafeInteger(value.epoch) &&
+    (value.phase === "active" || value.phase === "quiescing") && (value.target === null || id(value.target)) && typeof value.canDispatch === "boolean";
+  if (operation === "lease") return hash(value);
+  if (operation === "transfer") return record(value) && id(value.owner) && Number.isSafeInteger(value.epoch);
+  if (operation === "requirements") return record(value) && typeof value.metadata === "string" &&
+    (value.services === undefined || typeof value.services === "string") && (value.sales === undefined || hash(value.sales)) && hashes(value.health);
+  return value === true;
 }
 
-export function publishCoordinator(url: string) {
+type CallArgs<K extends Operation> = keyof CoordinatorArgs[K] extends never ? [args?: CoordinatorArgs[K]] : [args: CoordinatorArgs[K]];
+export async function remoteCall<K extends Operation>(host: HostIdentity, operation: K, ...parameters: CallArgs<K>): Promise<CoordinatorResults[K]> {
+  const args = parameters[0] ?? {};
+  const directory = fs.realpathSync(fleetDirectory());
+  if (host.directory !== directory || host.device !== deviceFingerprint()) throw new Error("Execution host directory or device does not match.");
+  if (!validArgs(operation, args)) throw new Error("Invalid coordinator operation.");
+  const body = JSON.stringify({ operation, host: { id: host.id, secret: host.secret }, directory, args });
+  const reply = await new Promise<string>((resolve, reject) => {
+    const req = https.request(endpoint(host.coordinator), { method: "POST", rejectUnauthorized: true,
+      headers: { "content-type": "application/json" }, timeout: 5000 }, res => {
+      let data = "", size = 0;
+      res.setEncoding("utf8");
+      res.on("data", chunk => { size += Buffer.byteLength(chunk); if (size > 1048576) req.destroy(new Error("Response too large.")); else data += chunk; });
+      res.on("error", reject);
+      res.on("end", () => res.statusCode === 200 ? resolve(data) : reject(new Error("Coordinator unavailable.")));
+    });
+    req.on("timeout", () => req.destroy(new Error("Coordinator timeout.")));
+    req.on("error", reject);
+    req.end(body);
+  }).catch(() => { throw new Error("Execution coordinator unavailable."); });
+  let parsed: unknown;
+  try { parsed = JSON.parse(reply); } catch { throw new Error("Invalid coordinator response."); }
+  if (!record(parsed) || typeof parsed.ok !== "boolean") throw new Error("Invalid coordinator response.");
+  if (!parsed.ok) throw new Error(typeof parsed.error === "string" ? parsed.error : "Coordinator refused the request.");
+  if (!validResult(operation, parsed.value)) throw new Error("Invalid coordinator response.");
+  return parsed.value as CoordinatorResults[K];
+}
+
+// Local and HTTPS requests enter the same authenticated transition function.
+export async function hostCall<K extends Operation>(host: HostIdentity, operation: K, ...parameters: CallArgs<K>): Promise<CoordinatorResults[K]> {
+  const args = parameters[0] ?? {};
+  if (remoteCoordinator(host.coordinator)) return remoteCall(host, operation, ...parameters);
+  const value = operateCoordinator(host.coordinator, { operation, host: { id: host.id, secret: host.secret },
+    directory: fs.realpathSync(fleetDirectory()), args }, false);
+  if (!validResult(operation, value)) throw new Error("Invalid coordinator response.");
+  return value as CoordinatorResults[K];
+}
+
+export async function publishCoordinator(url: string) {
   // Called after enrollment, while the local coordinator is still authoritative.
   const { hostIdentity, saveHost } = authorityModule;
   const host = hostIdentity();
@@ -74,7 +125,7 @@ export function publishCoordinator(url: string) {
     if (!row || row.secretHash !== digest(host.secret) || row.directory !== fs.realpathSync(fleetDirectory()) ||
         current.owner !== host.id || current.phase !== "active") throw new Error("Only the active source can publish.");
     const remote = { ...host, coordinator: endpoint(url), directory: fs.realpathSync(fleetDirectory()), device: deviceFingerprint() };
-    remoteCall(remote, "check");
+    await remoteCall(remote, "check");
     db.transaction(() => {
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='network_only'").get()) {
         db.exec("CREATE TABLE network_only (enabled INTEGER NOT NULL)");
@@ -86,17 +137,26 @@ export function publishCoordinator(url: string) {
 }
 import * as authorityModule from "./host-authority.js";
 
-type Request = { operation: string; host: { id: string; secret: string }; directory: string; args: Record<string, any> };
-export function operateCoordinator(file: string, request: Request) {
-  const db = coordinator(file, false, true);
+type Request = { [K in Operation]: {
+  operation: K; host: { id: string; secret: string }; directory: string; args: CoordinatorArgs[K];
+} }[Operation];
+function validateRequest(value: unknown): asserts value is Request {
+  if (!record(value) || !record(value.host) || !id(value.host.id) || !hash(value.host.secret) ||
+      typeof value.directory !== "string" || !path.isAbsolute(value.directory) || value.directory.length > 4096 ||
+      !validArgs(value.operation, value.args)) throw new Error("Invalid coordinator request.");
+}
+export function operateCoordinator(file: string, request: unknown, networkServer = true) {
+  validateRequest(request);
+  const db = coordinator(file, false, networkServer);
   try {
-    db.exec(`CREATE TABLE IF NOT EXISTS network_leases(id TEXT PRIMARY KEY,host TEXT NOT NULL);
+    if (request.operation !== "check") db.exec(`CREATE TABLE IF NOT EXISTS network_leases(id TEXT PRIMARY KEY,host TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS restored_requirements(host TEXT PRIMARY KEY, services TEXT NOT NULL, metadata TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reconnect_checkpoints(host TEXT PRIMARY KEY,salesDigest TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS reconnect_health(host TEXT PRIMARY KEY,hashes TEXT NOT NULL);`);
-    return db.transaction(() => {
+      CREATE TABLE IF NOT EXISTS reconnect_health(host TEXT PRIMARY KEY,hashes TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS transfer_receipt(singleton INTEGER PRIMARY KEY,source TEXT NOT NULL,owner TEXT NOT NULL,epoch INTEGER NOT NULL);`);
+    const transition = db.transaction(() => {
       const { operation: op, host, directory, args } = request;
-      if (op !== "check" && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='network_only'").get()) throw new Error("Coordinator has not been published.");
+      if (networkServer && op !== "check" && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='network_only'").get()) throw new Error("Coordinator has not been published.");
       if (!host || !/^[a-f0-9-]{36}$/.test(host.id) || !/^[a-f0-9]{64}$/.test(host.secret) ||
           typeof directory !== "string" || !path.isAbsolute(directory) || directory.length > 4096) throw new Error("Invalid host.");
       const current = authority(db);
@@ -160,10 +220,14 @@ export function operateCoordinator(file: string, request: Request) {
           return true;
         }
         case "transfer": {
+          const receipt = db.prepare<[], { source: string; owner: string; epoch: number }>("SELECT source,owner,epoch FROM transfer_receipt WHERE singleton=1").get();
+          if (receipt?.source === host.id && receipt.owner === current.owner && receipt.epoch === current.epoch && current.phase === "active")
+            return { owner: receipt.owner, epoch: receipt.epoch };
           need(quiesced, "The source must be quiesced with a paired target.");
           const verified = db.prepare("SELECT 1 FROM hosts,authority WHERE hosts.id=authority.target AND verifiedDigest=authority.bundleHash AND bundleHash IS NOT NULL").get();
           need(verified, "Verify the target restore before transfer.");
           db.prepare("UPDATE authority SET owner=target,epoch=epoch+1,phase='active',target=NULL,bundleHash=NULL WHERE singleton=1").run();
+          db.prepare("INSERT OR REPLACE INTO transfer_receipt VALUES (1,?,?,?)").run(host.id, current.target, current.epoch + 1);
           return { owner: current.target, epoch: current.epoch + 1 };
         }
         case "requirements": {
@@ -188,7 +252,8 @@ export function operateCoordinator(file: string, request: Request) {
           db.prepare("DELETE FROM invitations").run(); return true;
         default: throw new Error("Unknown coordinator operation.");
       }
-    }).immediate();
+    });
+    return request.operation === "check" ? transition.deferred() : transition.immediate();
   } finally { db.close(); }
 }
 export function serveCoordinator(file: string, cert: string, key: string, bind: string, port: number) {

@@ -23,7 +23,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 import { connectivityRoutes } from "./connectivity.js";
 import { systemNetwork, type Network } from "../network-path.js";
-import { acquireHostAuthority } from "../host-authority.js";
+import { acquireHostAuthority, acquireDashboardAuthority } from "../host-authority.js";
 import Database from "better-sqlite3";
 import { join } from "node:path";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -76,8 +76,13 @@ export function dashboardLaunchUrl(origin: string): string {
   return firstChatGptSignInUrl(origin, agentIds().length ? "/settings#connections" : "/agents/new/chief-of-staff") ?? origin;
 }
 
-export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): void {
-  const server = createDashboardServer(systemNetwork);
+export async function startDashboardServer(port = Number(process.env.PORT ?? 4173)): Promise<void> {
+  const releaseRemote = await acquireDashboardAuthority();
+  let server: ReturnType<typeof createDashboardServer>;
+  try { server = createDashboardServer(systemNetwork); }
+  catch (error) { await releaseRemote(); throw error; }
+  server.once("close", () => { void releaseRemote(); });
+  server.once("error", () => { void releaseRemote(); });
   server.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code === "EADDRINUSE") {
       console.error(`Port ${port} is busy. Open your existing dashboard or try PORT=4174 ./scripts/archipelago.sh dashboard.`);
@@ -102,5 +107,5 @@ export function startDashboardServer(port = Number(process.env.PORT ?? 4173)): v
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  startDashboardServer();
+  void startDashboardServer().catch(error => { console.error(error); process.exitCode = 1; });
 }
