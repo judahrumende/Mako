@@ -13,6 +13,8 @@ export interface PublicActivity {
 }
 
 const labels = {
+  browser: { label: "Using the isolated browser", kind: "tool" },
+  browserQueue: { label: "Checking browser capacity", kind: "tool" },
   prepare: { label: "Preparing response" },
   writing: { label: "Writing response", kind: "writing" },
   respond: { label: "Response received", kind: "result" },
@@ -57,6 +59,11 @@ export function recordChiefActivity(db: Database.Database, jobId: string, kind: 
 
 export function toolActivity(name: string): ActivityKind {
   switch (name) {
+    case "agent_browser": return "browser";
+    case "browser_queue":
+    case "prioritise_browser_job": return "browserQueue";
+    case "request_operating_expense":
+    case "operating_expense_status":
     case "growth_status": return "finances";
     case "preview_supplier_audit": return "auditPreview";
     case "sales_opportunities":

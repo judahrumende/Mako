@@ -117,8 +117,9 @@ it("shows the mandate before funding without treating an unreadable ledger as em
   const file = path.join(home, "manual-finance.db");
   expect(fs.existsSync(file)).toBe(false);
   fs.writeFileSync(file, "unavailable");
+  // This ledger now also holds USD operating commitments. Neither balance can be verified.
   expect((await capabilities()).research.spending).toMatchObject({
-    remainingAudCents: null, availableAudCents: null, protectedAudCents: null, remainingUsdNanos: 5_000_000_000,
+    remainingAudCents: null, availableAudCents: null, protectedAudCents: null, remainingUsdNanos: null,
   });
 });
 

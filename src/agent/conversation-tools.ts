@@ -1,3 +1,4 @@
+import { browserQueueTools } from "./browser-queue-tools.js";
 import { operatingExpenseTools } from "./operating-expense-tools.js";
 import { alternativeDiscoveryTools } from "./alternative-discovery.js";
 import { agentMailTools } from "./agent-mail-tools.js";
@@ -75,6 +76,9 @@ function prepareConversation(options: ConversationExecutionContext, separatePare
   const mailAuthority = ownerTaskEvidence(options.db, scope);
   if (mailAuthority?.tasks.every(task => /\b(?:inbox|register|registration|sign[ -]?up|create (?:an? )?account|email|mail|send|reply)\b/i.test(task))) {
     for (const [name, tool] of agentMailTools(scope, () => { active(); options.beforeEffect(); }, options.db)) registry.set(name, tool);
+  }
+  for (const tool of browserQueueTools(options.db, scope.agentId, options.jobId, () => { active(); options.beforeEffect(); })) {
+    registry.set(tool.definition.function.name, tool);
   }
   const browser = conversationBrowserTool(options);
   if (browser) registry.set(browser.definition.function.name, browser);
