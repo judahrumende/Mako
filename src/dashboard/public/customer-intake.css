@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: light-dark(#fafafa, #111); color: light-dark(#202020, #f4f4f4); }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(100% - 2rem, 44rem); margin: 3rem auto; }
+header, section, form { min-width: 0; }
+section, #login { margin-block: 1rem; padding: 1.25rem; border: 1px solid light-dark(#dedede, #393939); background: light-dark(#fff, #191919); border-radius: 1rem; }
+#intake { border: 0; padding: 0; background: transparent; }
+.eyebrow { color: light-dark(#505050, #bcbcbc); font-size: .875rem; }
+h1 { font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.045em; margin: .25rem 0; }
+h2 { font-size: 1.25rem; margin: 0 0 .5rem; }
+p, pre { overflow-wrap: anywhere; line-height: 1.55; }
+label { display: block; margin: .8rem 0 .35rem; font-weight: 600; }
+input, select, textarea, button { font: inherit; width: 100%; padding: .7rem; border-radius: .65rem; border: 1px solid light-dark(#777, #777); background: light-dark(#fff, #222); color: inherit; }
+button { width: auto; margin-top: .8rem; cursor: pointer; background: light-dark(#202020, #eee); color: light-dark(#fff, #202020); border: 0; }
+a { display: inline-block; padding: .5rem; color: inherit; }
+:focus-visible { outline: 2px solid #4389ff; outline-offset: 3px; }
+[hidden] { display: none !important; }
+@media (max-width: 480px) { main { margin-block: 1rem; } section, #login { padding: 1rem; } }
