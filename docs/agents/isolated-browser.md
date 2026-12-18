@@ -85,7 +85,7 @@ Use Node 22. For the Docker public check, run `scripts/setup-isolated-browser.sh
 pnpm typecheck
 pnpm build:workspace
 node --import tsx scripts/verify-browser-capacity.mjs
-pnpm test --maxWorkers=3 --minWorkers=1
+pnpm test --maxWorkers=3
 pnpm exec vitest run src/__tests__/{report-order-pay-gate,onlinepay,manual-finance}.test.ts
 for engine in chromium webkit; do
   PLAYWRIGHT_ENGINE=$engine pnpm exec vitest run src/__tests__/{agent-screen,operating-expense-dashboard}.test.ts
