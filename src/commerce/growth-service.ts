@@ -16,6 +16,7 @@ import { exactPayment } from "../payment-evidence.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, type Job } from "../state/jobs.js";
 import { digest } from "../sales-store.js";
+import { commercialStrategy, strategyPeriods } from "./strategy-review.js";
 
 const chief = "chief-of-staff";
 const deliveryAction = "Check delivery for ";
@@ -327,6 +328,10 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
     : !demand.offers ? "Review the buyer's actual problem and prepare a supported quote."
     : demand.accepted ? "Check the agreed invoice and actual payment before starting work."
     : "Review the outstanding quotes and actual buyer objections.";
+  const refundReviews = pilots.filter(pilot => pilot.activePaid &&
+    (pilot.cancelledAt !== null || pilot.kind === "monitoring" && pilot.state === "expired" && pilot.usageCount === 0)).length +
+    orders.filter(order => !order.paid && cardReferences.has(order.invoiceId) && heldCardReferences.has(order.invoiceId) &&
+      (adjusted.get(order.invoiceId) ?? 0) < order.amountCents).length;
   const policy = evaluateGrowth({
     ...policyInput,
     unreleasedProducts: paidPreorders.filter(pilot => !pilot.fulfilled).length,
@@ -337,14 +342,27 @@ function inspectGrowth(db: Database.Database, finance: Finance) {
       pilots.filter(pilot => pilot.activePaid && pilot.cancelledAt === null && !pilot.accepted &&
         (pilot.fulfilled || pilot.kind === "monitoring" && pilot.usageCount > 0 &&
           pilot.period !== null && pilot.period < today.slice(0, 7))).length,
-    refundReviews: pilots.filter(pilot => pilot.activePaid &&
-      (pilot.cancelledAt !== null || pilot.kind === "monitoring" && pilot.state === "expired" && pilot.usageCount === 0)).length +
-      orders.filter(order => !order.paid && cardReferences.has(order.invoiceId) && heldCardReferences.has(order.invoiceId) &&
-        (adjusted.get(order.invoiceId) ?? 0) < order.amountCents).length,
+    refundReviews,
     demandBlocker: demand?.blocker, demandNextAction,
     customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
   }, now);
+  const strategy = commercialStrategy({
+    configured: budget.configured, reconciled, costsComplete: policyInput.economicCostsComplete,
+    availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents,
+    payoutBlocked: capital.payoutBlocked, fundedOrders: policyInput.fundedOrders,
+    pendingAcceptance: orders.filter(order => order.paid && order.deliveryReceipt && !order.accepted).length,
+    corrections: corrections.length, refundReviews,
+    acceptedCents: capital.acceptedCents, contributionCents: capital.contributionCents,
+    customers: policy.customers, repeatCustomers: policy.repeatCustomers,
+    reversedReferences: [...new Set(growthAccounting(db).acceptanceHistory().map(sale => sale.reference))]
+      .filter(reference => bankReversedReferences.has(reference) ||
+        Boolean(cardRefunds.get(reference)?.verified && cardRefunds.get(reference)!.signedCents < 0)),
+    ownerMinutes: (demand?.minutes ?? 0) + [...ownerMinutes.values()].reduce((sum, minutes) => sum + minutes, 0),
+    delivered: orders.filter(order => order.paid && order.deliveryReceipt).length,
+    orders: orders.map(order => order.invoiceId), demand: demand ?? null,
+  }, now);
   return { ...policy, configured: budget.configured, reserveCents: budget.reserveCents,
+    strategy,
     revenueCents: budget.revenueCents, acceptedCents: capital.acceptedCents,
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
@@ -363,9 +381,9 @@ export function growthSnapshot() {
 
 export function growthStatusForAgent() {
   const { stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
-    growthAvailableCents, reconciled, methods, nextAction, orders } = growthSnapshot();
+    growthAvailableCents, reconciled, methods, nextAction, orders, strategy } = growthSnapshot();
   return JSON.stringify({ stage, customers, repeatCustomers, acceptedCents, contributionCents, availableCents,
-    growthAvailableCents, reconciled, methods, nextAction,
+    growthAvailableCents, reconciled, methods, nextAction, strategy,
     fundedReferences: orders.filter(order => order.paid && !order.deliveryReceipt).map(order => order.invoiceId).slice(0, 10) });
 }
 
@@ -506,6 +524,7 @@ function reviewCommitment(items: ReturnType<typeof growthSnapshot>["followUps"])
 
 export function recordGrowthReview(snapshot = growthSnapshot()) {
   const reviewed = reviewCommitment(snapshot.followUps);
+  if (snapshot.configured) recordStrategyReviews(snapshot);
   if (!snapshot.configured || (!snapshot.orders.length && !snapshot.pilots.length && !snapshot.review && !snapshot.demand)) return reviewed;
   const output = growthReviewOutput(snapshot);
   const key = createHash("sha256").update(JSON.stringify({
@@ -515,6 +534,33 @@ export function recordGrowthReview(snapshot = growthSnapshot()) {
   })).digest("hex");
   queueSalesReview(`growth-${key}`, growthReviewPrompt, output);
   return reviewed;
+}
+
+function recordStrategyReviews(snapshot: ReturnType<typeof growthSnapshot>) {
+  requireChiefDispatch();
+  const db = createDatabase(stateFile(agentDirectory(chief)));
+  try {
+    db.raw.transaction(() => {
+      const jobs = new JobStore(db.raw, false);
+      if (jobs.pauseReason() || jobs.reviews().length) return;
+      const { strategy } = snapshot;
+      for (const period of strategyPeriods(Date.now())) {
+        const id = `sales-${digest(`strategy-${period}-${strategy.constraint}-${strategy.action}`)}`;
+        if (jobs.get(id)) continue;
+        const output = [
+          `${period} commercial strategy review. Binding constraint: ${strategy.constraint}.`,
+          `Next action: ${strategy.action}`,
+          `Estimated preparation cost: AUD 0.00. Deadline: ${strategy.deadline}.`,
+          `Stop rule: ${strategy.stopRule}`,
+          `Uncertainty: ${strategy.uncertainty}`,
+          `Lower-ranked alternative: ${strategy.alternative}`,
+          ...strategy.evidence,
+          strategy.authority,
+        ].join("\n\n");
+        jobs.enqueueOnce(id, "Review commercial strategy", output);
+      }
+    }).immediate();
+  } finally { db.close(); }
 }
 
 export function growthService(payload?: unknown) {
