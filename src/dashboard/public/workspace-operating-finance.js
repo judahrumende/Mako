@@ -108,11 +108,26 @@ export async function operatingFinance() {
     if (position.expenses.length) {
       panel.append(el("details", "", el("summary", "", "Expenses by service and agent"),
         ...position.expenses.map(row => card(el("h3", "", row.service), meta(`${row.agent} · ${row.scope}`),
-          meta(row.purpose), status(row.status, row.status === "settled" ? "success" : "neutral"),
+          meta(row.purpose), status(row.reversedAt ? "Refund recorded" : row.status, row.status === "settled" ? "success" : "neutral"),
           inline(grow("Amount"), row.currency === "AUD" ? audNumber(row.amountCents) : `USD ${(row.amountCents / 100).toFixed(2)}`),
           row.status === "reserved" ? evidenceForm("Record verified payment", [["evidence", "Statement transaction identifier", "text"]],
             "Record payment evidence", values => post({ action: "settle", id: row.id, evidence: values.evidence, verified: true }), refresh) : null,
-          row.status === "reserved" ? releaseReservation(row.id, refresh) : null))));
+          row.status === "reserved" ? releaseReservation(row.id, refresh) : null,
+          row.status === "settled" && !row.reversedAt ? evidenceForm("Record a full verified refund", [
+            ["date", "Date refund received", "date"], ["evidence", "Refund statement transaction identifier", "text"],
+          ], "Record full refund", values => post({ action: "reverse-expense", id: row.id,
+            amountCents: row.amountCents, currency: row.currency, at: values.date === new Date(row.settledAt).toISOString().slice(0, 10) ? row.settledAt : Date.parse(values.date),
+            evidence: values.evidence, verified: true }), refresh) : null))));
+    }
+    if (position.payouts?.length) {
+      panel.append(el("details", "", el("summary", "", "Verified Owner payouts"),
+        ...position.payouts.map(payout => card(moneyRow("Received", payout.amountCents),
+          meta(new Date(payout.at).toLocaleDateString()))),
+        evidenceForm("Record a verified payout reversal", [
+          ["id", "Original receiving bank transaction identifier", "text"],
+          ["evidence", "Reversal statement evidence reference", "text"],
+        ], "Record payout reversal", values => post({ action: "reverse-payout", id: values.id,
+          evidence: values.evidence, verified: true }), refresh)));
     }
     if (allocation && allocation.ownerCents > position.verifiedPayoutCents) {
       panel.append(evidenceForm("Record a verified Owner payout", [

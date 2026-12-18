@@ -293,11 +293,12 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const workers = allocations();
     const expenseRecords = expenseReads(db);
     const expenseRows = expenseRecords.expenses();
+    const refunded = new Set(expenseRecords.reversals().filter(row => row.at <= now).map(row => row.id));
     const operatingReservedCents = expenseRows.filter(row => row.status === "reserved").reduce((n, row) => n + row.audCents, 0);
-    const operatingPaidCents = expenseRows.filter(row => row.status === "settled").reduce((n, row) => n + row.audCents, 0);
-    const seedExpenses = expenseRows.filter(row => row.funding === "seed" && (row.status === "reserved" || row.status === "settled"))
+    const operatingPaidCents = expenseRows.filter(row => row.status === "settled" && !refunded.has(row.id)).reduce((n, row) => n + row.audCents, 0);
+    const seedExpenses = expenseRows.filter(row => row.funding === "seed" && !refunded.has(row.id) && (row.status === "reserved" || row.status === "settled"))
       .reduce((n, row) => n + row.audCents, 0);
-    const seedPaid = expenseRows.filter(row => row.funding === "seed" && row.status === "settled").reduce((n, row) => n + row.audCents, 0);
+    const seedPaid = expenseRows.filter(row => row.funding === "seed" && row.status === "settled" && !refunded.has(row.id)).reduce((n, row) => n + row.audCents, 0);
     const covered = sourceFingerprint !== null && (!costs || costsCovered(costs, review, workers, db, sql));
     const reconciled = Boolean(covered && !missingTax.length && review &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&

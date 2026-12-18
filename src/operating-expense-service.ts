@@ -5,7 +5,7 @@ import { growthAccountingReads } from "./growth-accounting.js";
 import { activeMandate, requireDispatch, withUsdReservation } from "./operating-mandate.js";
 import { businessSalesStatus } from "./integrations/business-sales.js";
 import { text } from "./finance-fields.js";
-import { expenseReads, initializeExpenses, payoutAllocation, type Expense } from "./operating-expenses.js";
+import { claimExpenseEvidence, expenseReads, initializeExpenses, payoutAllocation, type Expense } from "./operating-expenses.js";
 import { checkedFinancePostings } from "./finance-history.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -16,10 +16,11 @@ function startAt(db: Database.Database, now: number) {
 
 function position(db: Database.Database, now: number) {
   const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(undefined, now);
-  const { expenses, payouts } = expenseReads(db);
+  const { expenses, payouts, reversals } = expenseReads(db);
   const rows = expenses();
   const paid = payouts().filter(row => row.at <= now).reduce((sum, row) => sum + row.amountCents, 0);
-  const spent = rows.filter(row => row.status === "settled").reduce((sum, row) => sum + row.audCents, 0);
+  const refunds = reversals().filter(row => row.at <= now);
+  const spent = rows.filter(row => row.status === "settled" && !refunds.some(refund => refund.id === row.id)).reduce((sum, row) => sum + row.audCents, 0);
   const reserved = rows.filter(row => row.status === "reserved").reduce((sum, row) => sum + row.audCents, 0);
   const allocation = payoutAllocation({ startedAt: startAt(db, now), now,
     eligibleCents: capital.reconciled ? Math.max(0, capital.contributionCents - (capital.review?.holdsCents ?? 0)) : 0,
@@ -30,7 +31,7 @@ function position(db: Database.Database, now: number) {
   const selfFunded = Boolean(payoutHistory) || rows.some(row => row.funding === "growth") || capital.growthAvailableCents > 0;
   const available = budget.configured ? Math.max(0, Math.min(capital.availableCents,
     selfFunded ? capital.growthAvailableCents : capital.unusedSeedCents)) : 0;
-  return { budget, capital, rows, paid, spent, reserved, allocation, available, selfFunded };
+  return { budget, capital, rows, refunds, payouts: payouts().filter(row => row.at <= now), paid, spent, reserved, allocation, available, selfFunded };
 }
 
 export function operatingExpensePosition(now = Date.now()) {
@@ -50,18 +51,21 @@ export function operatingExpensePosition(now = Date.now()) {
         const months = new Set<string>([new Date(now).toISOString().slice(0, 7)]);
         for (const row of dated) if (row.type === "payment" || row.type === "reversal" || row.type === "expense") months.add(new Date(row.at).toISOString().slice(0, 7));
         for (const row of paidExpenses) months.add(new Date(row.settledAt!).toISOString().slice(0, 7));
+        for (const row of p.refunds) months.add(new Date(row.at).toISOString().slice(0, 7));
         monthly = [...months].sort().reverse().map(month => {
           const records = dated.filter(row => new Date(row.at).toISOString().slice(0, 7) === month);
           const receiptsCents = records.filter(row => row.type === "payment" || row.type === "reversal").reduce((n, row) => n + row.amountCents, 0);
           const expensesCents = -records.filter(row => row.type === "expense").reduce((n, row) => n + row.amountCents, 0) +
-            paidExpenses.filter(row => new Date(row.settledAt!).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0);
+            paidExpenses.filter(row => new Date(row.settledAt!).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0) -
+            p.refunds.filter(row => new Date(row.at).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0);
           return { month, receiptsCents, expensesCents: complete ? expensesCents : null,
             profitCents: complete ? receiptsCents - expensesCents : null };
         });
         const since = now - 30 * 86_400_000;
         const recent = dated.filter(row => row.at >= since);
         const expense = -recent.filter(row => row.type === "expense").reduce((n, row) => n + row.amountCents, 0) +
-          paidExpenses.filter(row => row.settledAt! >= since).reduce((n, row) => n + row.audCents, 0);
+          paidExpenses.filter(row => row.settledAt! >= since).reduce((n, row) => n + row.audCents, 0) -
+          p.refunds.filter(row => row.at >= since).reduce((n, row) => n + row.audCents, 0);
         const receipts = Math.max(0, recent.filter(row => row.type === "payment" || row.type === "reversal").reduce((n, row) => n + row.amountCents, 0));
         if (complete && expense > 0) {
           fundedDays = Math.floor(p.available / (expense / 30));
@@ -71,8 +75,8 @@ export function operatingExpensePosition(now = Date.now()) {
     }
     return { configured: p.budget.configured, reconciled: p.capital.reconciled, allocation: p.allocation,
       verifiedPayoutCents: p.paid, availableCents: p.available, reservedCents: p.reserved, spentCents: p.spent,
-      monthly, fundedDays, earningsCoveragePercent, renewals,
-      expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row,
+      monthly, fundedDays, earningsCoveragePercent, renewals, payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
+      expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
         availableCents: p.available, gapCents: Math.max(0, row.audCents - p.available) })) };
   }) ?? null;
 }
@@ -163,9 +167,35 @@ export function settleOperatingExpense(id: string, evidence: string) {
     if (!row) throw new Error("Expense not found.");
     if (row.status === "settled" && row.evidence === proof) return row;
     if (row.status !== "reserved") throw new Error("Reserve the expense before recording payment.");
-    if (db.prepare("SELECT 1 FROM operating_expenses WHERE evidence=?").get(proof)) throw new Error("Payment evidence already recorded.");
-    db.prepare("UPDATE operating_expenses SET status='settled',evidence=?,settledAt=? WHERE id=?").run(proof, Date.now(), id);
-    return { ...row, status: "settled", evidence: proof };
+    claimExpenseEvidence(db, proof, "expense:" + id);
+    const settledAt = Date.now();
+    db.prepare("UPDATE operating_expenses SET status='settled',evidence=?,settledAt=? WHERE id=?").run(proof, settledAt, id);
+    return { ...row, status: "settled", evidence: proof, settledAt };
+  }).immediate());
+}
+
+// A full refund restores the original funding only after verified evidence is recorded.
+export function reverseOperatingExpense(input: { id: string; amountCents: number; currency: "AUD" | "USD"; at: number; evidence: string; verified: boolean }) {
+  if (input.verified !== true) throw new Error("Verify the full refund on the statement first.");
+  const proof = hash(text(input.evidence, "refund evidence", 500)), amount = cents(input.amountCents);
+  if (!Number.isSafeInteger(input.at) || input.at <= 0 || input.at > Date.now()) throw new Error("Invalid refund date.");
+  return withFinanceDatabase(db => db.transaction(() => {
+    initializeExpenses(db);
+    const row = expenseReads(db).expenses().find(item => item.id === input.id);
+    if (!row || row.status !== "settled" || row.settledAt === null) throw new Error("A settled expense is required.");
+    if (row.amountCents !== amount || row.currency !== input.currency || input.at < row.settledAt) throw new Error("The refund must match the full original expense and follow its payment.");
+    const prior = db.prepare<[string], { amountCents: number; currency: string; at: number; evidence: string }>(
+      "SELECT * FROM operating_expense_reversals WHERE id=?").get(input.id);
+    if (prior) {
+      if (prior.amountCents !== amount || prior.currency !== input.currency || prior.at !== input.at || prior.evidence !== proof) throw new Error("Different refund evidence already recorded.");
+      return { reversed: true };
+    }
+    claimExpenseEvidence(db, proof, "expense-reversal:" + input.id);
+    db.prepare("INSERT INTO operating_expense_reversals VALUES (?,?,?,?,?,?)").run(input.id, amount, input.currency, row.audCents, input.at, proof);
+    db.prepare(`UPDATE operating_expenses SET status='cancelled' WHERE status='requested'
+      AND id IN (SELECT lastId FROM expense_renewals WHERE lastId=? OR id=?)`).run(input.id, input.id);
+    db.prepare("UPDATE expense_renewals SET enabled=0 WHERE lastId=? OR id=?").run(input.id, input.id);
+    return { reversed: true };
   }).immediate());
 }
 
@@ -188,7 +218,7 @@ export function recordOwnerPayout(input: { id: string; amountCents: number; at: 
     if (amount > p.capital.unrestrictedCashCents - p.paid - p.spent - p.reserved - p.allocation.reserveCents) {
       throw new Error("The payout would consume protected reserves or commitments.");
     }
-    if (db.prepare("SELECT 1 FROM owner_payouts WHERE evidence=?").get(evidence)) throw new Error("Payout evidence already recorded.");
+    claimExpenseEvidence(db, evidence, "payout:" + id);
     db.prepare("INSERT INTO owner_payouts VALUES (?,?,?,?)").run(id, amount, input.at, evidence);
     return { recorded: true };
   }).immediate());
@@ -201,6 +231,7 @@ export function reverseOwnerPayout(id: string, evidence: string) {
     if (!db.prepare("SELECT 1 FROM owner_payouts WHERE id=?").get(key)) throw new Error("Payout not found.");
     const previous = db.prepare<[string], string>("SELECT evidence FROM owner_payout_reversals WHERE id=?").pluck().get(key);
     if (previous && previous !== proof) throw new Error("Different reversal evidence already recorded.");
+    claimExpenseEvidence(db, proof, "payout-reversal:" + key);
     db.prepare("INSERT OR IGNORE INTO owner_payout_reversals VALUES (?,?)").run(key, proof);
     return { reversed: true };
   }).immediate());
@@ -254,7 +285,7 @@ export function processExpenseRenewals(now = Date.now()) {
   for (const schedule of schedules) {
     try {
       const prior = operatingExpensePosition(now)?.expenses.find(row => row.id === schedule.lastId);
-      if (!prior || prior.status !== "settled") continue;
+      if (!prior || prior.status !== "settled" || prior.reversedAt !== null) continue;
       const id = `renewal:${hash(schedule.id + ":" + schedule.nextAt)}`;
       const nextAt = nextRenewal(schedule.nextAt, schedule.cadence);
       requestOperatingExpense({ id, service: prior.service, purpose: prior.purpose, scope: prior.scope,

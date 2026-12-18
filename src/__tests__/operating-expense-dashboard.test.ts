@@ -7,7 +7,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { confirmOperatingMandate } from "../operating-mandate.js";
-import { requestOperatingExpense } from "../operating-expense-service.js";
+import { requestOperatingExpense, decideOperatingExpense, settleOperatingExpense, operatingExpensePosition } from "../operating-expense-service.js";
 
 let home: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -71,5 +71,28 @@ it("shows one durable funding gap on Home and records a decline without paying",
       headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
       body: JSON.stringify({ action: "decide", id: "hosting", decision: "approved", confirm: true }) });
     expect(denied.status).toBe(403);
+  } finally { await browser.close(); }
+}, 30_000);
+
+it("records a verified full expense refund from Finance", async () => {
+  requestOperatingExpense({ id: "small", service: "Storage", purpose: "Store files", scope: "fleet",
+    agent: "chief-of-staff", currency: "AUD", amountCents: 100, capCents: 100 });
+  decideOperatingExpense("small", "approved");
+  settleOperatingExpense("small", "original transaction");
+  const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 700 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(6000);
+    await page.goto(`${origin}/finance`);
+    await page.getByText("Expenses by service and agent").click();
+    await page.getByText("Record a full verified refund").click();
+    await page.getByLabel("Date refund received").fill(new Date().toISOString().slice(0, 10));
+    await page.getByLabel("Refund statement transaction identifier").fill("refund transaction");
+    await page.getByLabel("I checked the exact amount and transaction").check();
+    await page.getByRole("button", { name: "Record full refund" }).click();
+    await page.getByRole("button", { name: "Record full refund" }).waitFor({ state: "hidden" });
+    await page.getByText("Expenses by service and agent").click();
+    await page.getByText("Refund recorded", { exact: true }).waitFor();
+    expect(operatingExpensePosition()?.spentCents).toBe(0);
   } finally { await browser.close(); }
 }, 30_000);

@@ -401,7 +401,7 @@ export function growthProposalAuthority() {
       configured: budget.configured, stage: policy.stage, availableCents: capital.availableCents,
       remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - capital.reserveShortfallCents,
       monthlyAudCents: monthlyAudCommitments(db),
-      growthCommittedCents: capital.growthCommittedCents, growthAllocationCents: capital.growthAllocationCents,
+      growthCommittedCents: capital.growthCommittedCents, growthAllocationCents: activeMandate() && capital.verifiedPayoutCents < capital.payout.minimumCents ? 0 : capital.growthAllocationCents,
       legacyEligibleCents: Math.max(0, capital.contributionCents - (capital.review?.holdsCents ?? 0)),
       legacyGrowthPercent: Math.min(budget.reinvestPercent, activeMandate()?.terms.growthPercent ?? budget.reinvestPercent),
       orders, workers: capital.workers, review: capital.review,

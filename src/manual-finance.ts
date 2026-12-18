@@ -50,8 +50,11 @@ export function monthlyAudCommitments(db: Database.Database, now = Date.now()) {
   const month = new Date(now);
   month.setUTCDate(1);
   month.setUTCHours(0, 0, 0, 0);
-  const expenses = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expenses'").get()
+  const grossExpenses = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expenses'").get()
     ? db.prepare<[number], number>("SELECT COALESCE(SUM(audCents),0) FROM operating_expenses WHERE status='reserved' OR (status='settled' AND settledAt >= ?)").pluck().get(month.getTime()) ?? 0 : 0;
+  const refunds = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expense_reversals'").get()
+    ? db.prepare<[number], number>("SELECT COALESCE(SUM(audCents),0) FROM operating_expense_reversals WHERE at >= ?").pluck().get(month.getTime()) ?? 0 : 0;
+  const expenses = Math.max(0, grossExpenses - refunds);
   const total = db.prepare<{ start: number }, { cents: number }>(`
     SELECT COALESCE(SUM(cents), 0) AS cents FROM (
       SELECT CASE WHEN status='approved' THEN amountCents ELSE COALESCE(actualCents, amountCents) END AS cents

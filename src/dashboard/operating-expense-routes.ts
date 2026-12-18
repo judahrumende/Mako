@@ -1,4 +1,4 @@
-import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, recordOwnerPayout, reverseOwnerPayout, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation } from "../operating-expense-service.js";
+import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, reverseOperatingExpense, recordOwnerPayout, reverseOwnerPayout, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation } from "../operating-expense-service.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 
 export const operatingExpenseRoutes: RouteHandler = async ({ request, response, pathname }) => {
@@ -28,6 +28,12 @@ export const operatingExpenseRoutes: RouteHandler = async ({ request, response, 
     }
     if (input.action === "settle" && typeof input.id === "string" && typeof input.evidence === "string" && input.verified === true) {
       return sendJson(response, 200, settleOperatingExpense(input.id, input.evidence));
+    }
+    if (input.action === "reverse-expense" && typeof input.id === "string" && typeof input.amountCents === "number" &&
+        (input.currency === "AUD" || input.currency === "USD") && typeof input.at === "number" &&
+        typeof input.evidence === "string" && input.verified === true) {
+      return sendJson(response, 200, reverseOperatingExpense({ id: input.id, amountCents: input.amountCents,
+        currency: input.currency, at: input.at, evidence: input.evidence, verified: true }));
     }
     if (input.action === "payout" && typeof input.id === "string" && typeof input.amountCents === "number" &&
         typeof input.at === "number" && typeof input.evidence === "string" && input.verified === true) {

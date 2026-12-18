@@ -42,13 +42,21 @@ export function expenseReads(db: Database.Database) {
     ? db.prepare<[], Expense>("SELECT * FROM operating_expenses ORDER BY createdAt,id").all() : [];
   const payouts = () => exists("owner_payouts")
     ? db.prepare<[], { id: string; amountCents: number; at: number }>("SELECT id,amountCents,at FROM owner_payouts WHERE id NOT IN (SELECT id FROM owner_payout_reversals) ORDER BY at,id").all() : [];
-  return { expenses, payouts };
+  const reversals = () => exists("operating_expense_reversals")
+    ? db.prepare<[], { id: string; at: number; audCents: number }>("SELECT id,at,audCents FROM operating_expense_reversals ORDER BY at,id").all() : [];
+  return { expenses, payouts, reversals };
+}
+
+export function claimExpenseEvidence(db: Database.Database, proof: string, owner: string) {
+  const existing = db.prepare<[string], string>("SELECT owner FROM operating_evidence_claims WHERE evidence=?").pluck().get(proof);
+  if (existing && existing !== owner) throw new Error("Payment evidence already recorded.");
+  db.prepare("INSERT OR IGNORE INTO operating_evidence_claims VALUES (?,?)").run(proof, owner);
 }
 
 export function initializeExpenses(db: Database.Database) {
   db.exec("CREATE TABLE IF NOT EXISTS operating_expense_schema (version INTEGER NOT NULL PRIMARY KEY)");
   const version = db.prepare<[], number>("SELECT MAX(version) FROM operating_expense_schema").pluck().get();
-  if (version != null && version !== 1) throw new Error("Unsupported operating expense schema.");
+  if (version != null && version > 2) throw new Error("Unsupported operating expense schema.");
   db.exec(`CREATE TABLE IF NOT EXISTS operating_expenses (
     id TEXT PRIMARY KEY, service TEXT NOT NULL, purpose TEXT NOT NULL, scope TEXT NOT NULL,
     agent TEXT NOT NULL, currency TEXT NOT NULL, amountCents INTEGER NOT NULL, audCents INTEGER NOT NULL, capCents INTEGER NOT NULL,
@@ -59,7 +67,20 @@ export function initializeExpenses(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS expense_renewals (
     id TEXT PRIMARY KEY, lastId TEXT NOT NULL, nextAt INTEGER NOT NULL, cadence TEXT NOT NULL, enabled INTEGER NOT NULL
   )`);
-  db.prepare("INSERT OR IGNORE INTO operating_expense_schema VALUES (1)").run();
+  db.exec(`CREATE TABLE IF NOT EXISTS operating_expense_reversals (
+    id TEXT PRIMARY KEY, amountCents INTEGER NOT NULL, currency TEXT NOT NULL, audCents INTEGER NOT NULL,
+    at INTEGER NOT NULL, evidence TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS operating_evidence_claims (evidence TEXT PRIMARY KEY, owner TEXT NOT NULL);`);
+  if (version == null || version < 2) {
+    const claims = db.prepare<[], { evidence: string; owner: string }>(`
+      SELECT evidence,'expense:' || id AS owner FROM operating_expenses WHERE evidence IS NOT NULL
+      UNION ALL SELECT evidence,'payout:' || id FROM owner_payouts
+      UNION ALL SELECT evidence,'payout-reversal:' || id FROM owner_payout_reversals
+    `).all();
+    for (const claim of claims) claimExpenseEvidence(db, claim.evidence, claim.owner);
+    db.prepare("INSERT OR IGNORE INTO operating_expense_schema VALUES (2)").run();
+  }
 }
 
 export function operatingUsdCommitments(now: number) {
@@ -71,8 +92,11 @@ export function operatingUsdCommitments(now: number) {
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expenses'").get()) return 0;
     const start = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1);
-    const cents = db.prepare<[number], number>(`SELECT COALESCE(SUM(amountCents),0) FROM operating_expenses
+    const gross = db.prepare<[number], number>(`SELECT COALESCE(SUM(amountCents),0) FROM operating_expenses
       WHERE currency='USD' AND (status='reserved' OR (status='settled' AND settledAt>=?))`).pluck().get(start) ?? 0;
+    const refund = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expense_reversals'").get()
+      ? db.prepare<[number], number>("SELECT COALESCE(SUM(amountCents),0) FROM operating_expense_reversals WHERE currency='USD' AND at>=?").pluck().get(start) ?? 0 : 0;
+    const cents = Math.max(0, gross - refund);
     if (!Number.isSafeInteger(cents) || cents < 0) throw new Error("Unverified operating USD commitments.");
     return cents * 10_000_000;
   } finally { db.close(); }
