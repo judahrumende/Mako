@@ -5,6 +5,12 @@ export function liveQuotePermission(lead: Lead, now = Date.now()) {
     (lead.consentExpiresAt ?? lead.consentAt + 30 * 86_400_000) > now);
 }
 
+export function currentQuotePermission(lead: Lead, priorId: string | null, now = Date.now()) {
+  return liveQuotePermission(lead, now) && Boolean(lead.email && lead.consent && lead.consentSender &&
+    lead.consentBasis && lead.consentRequestedAt) && lead.consentAfter === priorId;
+}
+
+
 export function mayDraftQuote(lead: Lead, repeat: boolean, suppressed: boolean, now = Date.now()) {
   return lead.stage === (repeat ? "invoiced" : "qualified") && Boolean(lead.email && lead.consentAt) &&
     !suppressed && (repeat || liveQuotePermission(lead, now));

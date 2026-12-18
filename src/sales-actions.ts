@@ -1,5 +1,5 @@
 import type { SalesLead } from "./sales-store.js";
-import { freshAcceptanceReplies, liveQuotePermission, mayAcceptReply, mayClaimMessage, mayDraftQuote } from "./sales-policy.js";
+import { currentQuotePermission, freshAcceptanceReplies, liveQuotePermission, mayAcceptReply, mayClaimMessage, mayDraftQuote } from "./sales-policy.js";
 
 export type LeadAction = "qualify" | "draft" | "repeat" | "invoice" | "link" | "demand-evidence" | "close";
 export type MessageAction = "set-due-date" | "card-checkout" | "regenerate" | "replace" | "send" | "check-sent" |
@@ -62,13 +62,15 @@ export function salesActions(lead: PresentedLead, options: Options = {}): SalesA
       if (options.cardCheckoutEnabled && message.kind === "invoice" && state === "awaiting_payment") flags.push("card-checkout");
       if ((message.kind === "delivery" || message.kind === "correction") && (message.reportNeedsReview || !message.reportDigest)) {
         flags.push(message.kind === "delivery" ? "regenerate" : "review-correction");
-      } else if (message.staleOffer || message.staleReplyAnchor) {
+      } else if (message.kind === "quote" && !message.orderId &&
+        !currentQuotePermission(lead, lead.lastSentId ?? null, now)) { /* Fresh permission is required. */ }
+      else if (message.staleOffer || message.staleReplyAnchor) {
         flags.push("replace", options.connected ? "send" : "mailbox-needed");
       }
       else if (message.kind === "quote" && message.orderId &&
         !lead.orderHistory.some(row => row.orderId === message.orderId && "renewalQuoteId" in row && row.renewalQuoteId === message.id)) flags.push("obsolete-terms");
       else flags.push(options.connected ? "send" : "mailbox-needed");
-      if (message.orderId && (!lead.consentSender || (lead.consentExpiresAt ?? Infinity) <= now)) flags.push("request-proof");
+      if (message.orderId && (!lead.consentSender || !liveQuotePermission(lead, now))) flags.push("request-proof");
     }
     if ((message.state === "unconfirmed" || message.state === "sending") && options.connected) flags.push("check-sent");
     messages[message.id] = flags;
