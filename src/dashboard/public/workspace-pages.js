@@ -253,18 +253,52 @@ async function settings() {
       mailStatus.textContent = error.message;
     } finally { mailSave.disabled = false; }
   }, primary);
+  const hostedKeyField = field("AgentMail API key", { type: "password" });
+  const key = hostedKeyField.querySelector("input");
+  key.autocomplete = "off";
+  key.spellcheck = false;
+  const free = el("input");
+  free.type = "checkbox";
+  const hosted = button("Connect hosted inboxes", async () => {
+    if (hosted.disabled) return;
+    key.disabled = free.disabled = hosted.disabled = true;
+    mailStatus.textContent = "Checking AgentMail…";
+    try {
+      showMailStatus(await get("/api/agent-mail", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "hosted", token: key.value.trim(), confirmFree: free.checked }) }));
+    } catch (error) {
+      mailStatus.textContent = error.message;
+    } finally {
+      key.value = "";
+      key.disabled = free.disabled = false;
+      free.checked = false;
+    }
+  }, primary);
+  hosted.disabled = true;
+  function enableHosted() { hosted.disabled = !free.checked || !key.value.trim(); }
+  key.addEventListener("input", enableHosted);
+  free.addEventListener("change", enableHosted);
   function showMailStatus(result) {
+    if (result?.configured && result.endpoint === "https://api.agentmail.to") {
+      mailStatus.textContent = "Hosted inboxes connected · @agentmail.to · Inbound only";
+      endpointInput.value = "";
+      return;
+    }
     mailStatus.textContent = !result ? "Agent inbox status unavailable." : result.configured
       ? `Last verified · ${result.domain} · ${result.inboxLimit} inbox allowance · ${result.dailyLimit} messages/day allowance · ${result.outbound ? "Outbound eligible" : "Inbound only"}`
-      : "Not connected. Set up the Cloudflare gateway and verify its inbound routing first.";
-    if (result?.endpoint) endpointInput.value = result.endpoint;
+      : "Not connected. Choose a provider to receive mail.";
+    if (result?.endpoint && result.endpoint !== "https://api.agentmail.to") endpointInput.value = result.endpoint;
   }
-  addEventListener("pagehide", () => { tokenInput.value = ""; });
+  addEventListener("pagehide", () => { tokenInput.value = key.value = ""; enableHosted(); });
   void get("/api/agent-mail").then(showMailStatus).catch(() => showMailStatus(null));
   const agentInboxes = el("div", "ws-stack-small", mailStatus,
-    el("p", "", "Connect the fleet’s Autopilot Mail gateway after configuring Cloudflare Email Routing. Each agent receives its own address on demand. Sales and shared mailboxes stay unchanged."),
-    mailEndpoint, mailToken, el("div", "ws-actions", mailSave),
-    el("p", "ws-meta", "The token is stored in macOS Keychain. Inbound routing does not enable sending or paid upgrades."));
+    el("p", "", "Each agent gets a separate @agentmail.to address on first use. No domain needed. Up to three inboxes across the account, including existing ones."),
+    link("Get a key from AgentMail", "https://console.agentmail.to/"),
+    hostedKeyField, el("label", "", free, " I’m using a free AgentMail account"),
+    el("div", "ws-actions", hosted),
+    el("details", "ws-stack-small", el("summary", "", "Use Autopilot Mail with Cloudflare"),
+      el("p", "", "Configure Email Routing for your domain first."), mailEndpoint, mailToken, el("div", "ws-actions", mailSave)),
+    el("p", "ws-meta", "Keys stay in macOS Keychain. Connecting does not enable sending or paid upgrades. Sales mail stays separate."));
 
   const groups = [
     ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],

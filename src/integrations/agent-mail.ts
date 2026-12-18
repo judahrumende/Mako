@@ -1,3 +1,4 @@
+import { hostedInboxes, hostedOrigin } from "./hosted-inboxes.js";
 import Database from "better-sqlite3";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
@@ -15,9 +16,9 @@ type Options = {
 };
 type Inbox = { agent: string; username: string; email: string | null; cursor: string | null };
 type Registration = { agent: string; origin: string; email: string; expires: number; state: string; sends: number };
-type Connection = { endpoint: string; domain: string; outbound: boolean; inboxLimit: number; dailyLimit: number; checkedAt: number };
+type Connection = { scopedVault?: boolean; endpoint: string; domain: string; outbound: boolean; inboxLimit: number; dailyLimit: number; checkedAt: number };
 type Message = { id: string; to: string; from: string; subject: string; text: string };
-const tokenKey = "gateway-token";
+
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid mail provider response.");
@@ -107,35 +108,58 @@ export class AgentMail {
     if (raw.length > 1_000_000) throw new Error("Mail provider response exceeds the limit.");
     return JSON.parse(raw) as unknown;
   }
+  private hosted(token: string) {
+    return hostedInboxes((path, method, body) => this.request(hostedOrigin, token, path, method, body));
+  }
+  private verify(endpoint: string, token: string) {
+    if (endpoint === hostedOrigin) {
+      const saved = this.db.prepare<[], string>("SELECT username FROM agent_inboxes WHERE email IS NOT NULL").pluck().all();
+      return this.hosted(token).check(saved);
+    }
+    return this.request(endpoint, token, "/v1/connection").then(providerConnection);
+  }
+  async connectHosted(token: string, confirmed: boolean) {
+    if (!confirmed) throw Error("Confirm a free hosted account first.");
+    return this.saveConnection(hostedOrigin, token);
+  }
   async connect(endpoint: string, token: string) {
+    if (serviceOrigin(endpoint) === hostedOrigin) throw Error("Use hosted inbox setup.");
+    return this.saveConnection(endpoint, token);
+  }
+  private async saveConnection(endpoint: string, token: string) {
     endpoint = serviceOrigin(endpoint);
     if (!token || token.length > 4096 || /[\x00-\x20\x7f]/.test(token)) throw new Error("Enter a valid provider token.");
-    const proof = providerConnection(await this.request(endpoint, token, "/v1/connection"));
+    const proof = await this.verify(endpoint, token);
     const previous = this.config();
     if (previous && (previous.endpoint !== endpoint || previous.domain !== proof.domain) &&
         this.db.prepare("SELECT 1 FROM agent_inboxes LIMIT 1").get()) {
       throw new Error("Existing agent inboxes belong to the original provider and domain.");
     }
+    const scopedVault = previous?.scopedVault ?? !previous;
+    const tokenKey = this.providerKey({ endpoint, scopedVault });
     const oldToken = this.vault.get(tokenKey);
     this.vault.put(tokenKey, token);
     try {
-      this.db.prepare("INSERT OR REPLACE INTO mail_connection VALUES (1,?)").run(JSON.stringify({ endpoint, ...proof, checkedAt: Date.now() }));
+      this.db.prepare("INSERT OR REPLACE INTO mail_connection VALUES (1,?)").run(JSON.stringify({ scopedVault, endpoint, ...proof, checkedAt: Date.now() }));
     } catch (error) {
       if (oldToken) this.vault.put(tokenKey, oldToken); else this.vault.remove(tokenKey);
       throw error;
     }
     return this.status();
   }
+  private providerKey(config: Pick<Connection, "endpoint" | "scopedVault">) {
+    return config.scopedVault ? "gateway-token:" + digest(this.db.name + "\0" + config.endpoint) : "gateway-token";
+  }
   status() {
     const config = this.config();
     if (!config) return { configured: false };
     let credentialAvailable = false;
-    try { credentialAvailable = Boolean(this.vault.get(tokenKey)); } catch {}
+    try { credentialAvailable = Boolean(this.vault.get(this.providerKey(config))); } catch {}
     return { configured: credentialAvailable, ...config };
   }
   private connection() {
     const config = this.config();
-    const token = this.vault.get(tokenKey);
+    const token = config && this.vault.get(this.providerKey(config));
     if (!config || !token) throw new Error("Connect Agent inboxes in Settings.");
     return { config, token };
   }
@@ -143,9 +167,9 @@ export class AgentMail {
     this.assertAgent(agent);
     let { config, token } = this.connection();
     if (!config.checkedAt || Date.now() - config.checkedAt > 3600_000) {
-      const proof = providerConnection(await this.request(config.endpoint, token, "/v1/connection"));
+      const proof = await this.verify(config.endpoint, token);
       if (proof.domain !== config.domain) throw new Error("Mail provider domain changed. Review the connection.");
-      config = { endpoint: config.endpoint, ...proof, checkedAt: Date.now() };
+      config = { scopedVault: config.scopedVault, endpoint: config.endpoint, ...proof, checkedAt: Date.now() };
       this.db.prepare("UPDATE mail_connection SET config=? WHERE id=1").run(JSON.stringify(config));
     }
     let inbox = this.db.prepare<[string], Inbox>("SELECT * FROM agent_inboxes WHERE agent=?").get(agent);
@@ -158,7 +182,8 @@ export class AgentMail {
       inbox = this.db.prepare<[string], Inbox>("SELECT * FROM agent_inboxes WHERE agent=?").get(agent)!;
     }
     if (inbox.email) return { email: inbox.email };
-    const result = object(await this.request(config.endpoint, token, "/v1/inboxes/" + inbox.username, "PUT"));
+    const result = config.endpoint === hostedOrigin ? await this.hosted(token).ensure(inbox.username)
+      : object(await this.request(config.endpoint, token, "/v1/inboxes/" + inbox.username, "PUT"));
     const email = inbox.username + "@" + config.domain;
     if (result.username !== inbox.username || result.email !== email) throw new Error("Provider inbox identity could not be verified.");
     this.db.prepare("UPDATE agent_inboxes SET email=? WHERE agent=? AND username=?").run(email, agent, inbox.username);
@@ -182,7 +207,10 @@ export class AgentMail {
   private registration(agent: string, origin: string) {
     return this.db.prepare<[string, string], Registration>("SELECT * FROM registrations WHERE agent=? AND origin=?").get(agent, origin);
   }
-  private secretKey(agent: string, origin: string) { return `site:${agent}:${origin}`; }
+  private secretKey(agent: string, origin: string) {
+    const prefix = this.config()?.scopedVault ? digest(this.db.name) + ":" : "";
+    return prefix + `site:${agent}:${origin}`;
+  }
   claimResend(agent: string, rawOrigin: string) {
     this.assertAgent(agent);
     const origin = serviceOrigin(rawOrigin);
@@ -232,7 +260,10 @@ export class AgentMail {
     const inbox = this.db.prepare<[string], Inbox>("SELECT * FROM agent_inboxes WHERE agent=?").get(agent)!;
     let cursor = inbox.cursor;
     for (let page = 0; page < 10; page++) {
-      const result = object(await this.request(config.endpoint, token, `/v1/inboxes/${inbox.username}/messages${cursor ? "?after=" + encodeURIComponent(cursor) : ""}`));
+      const result = config.endpoint === hostedOrigin
+        ? await this.hosted(token).messages(inbox.username, cursor, id =>
+          !!this.db.prepare("SELECT 1 FROM mail_messages WHERE agent=? AND id=?").get(agent, digest(id)))
+        : object(await this.request(config.endpoint, token, `/v1/inboxes/${inbox.username}/messages${cursor ? "?after=" + encodeURIComponent(cursor) : ""}`));
       if (!Array.isArray(result.messages) || result.messages.length > 100 || typeof result.more !== "boolean") throw new Error("Invalid mail page.");
       const next = bounded(result.cursor, 256);
       if (result.more && next === cursor) throw new Error("Mail cursor did not advance.");
