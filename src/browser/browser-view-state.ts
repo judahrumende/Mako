@@ -30,4 +30,3 @@ export function browserView(session: ViewSession): BrowserView {
       proposal: teaching?.state === "proposed" ? { id: teaching.id, site: teaching.site, steps: teaching.steps } : undefined, actions };
   } finally { db.close(); }
 }
-

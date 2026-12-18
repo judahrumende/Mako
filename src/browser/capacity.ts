@@ -60,4 +60,3 @@ export function lockBrowser(profile: string): () => void {
     } catch {}
   };
 }
-

@@ -7,4 +7,3 @@ export async function sensitivePage(page: Page): Promise<boolean> {
     )));
   } catch { return true; }
 }
-

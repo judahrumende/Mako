@@ -4,4 +4,3 @@ export function safeControlLabel(role: string, label: string): string {
   const normalized = label.trim().toLowerCase();
   return `Click ${safeRole}${safeLabels.has(normalized) ? " · " + normalized : ""}`;
 }
-

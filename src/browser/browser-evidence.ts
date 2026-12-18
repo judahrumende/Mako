@@ -29,4 +29,3 @@ export function record(session: EvidenceSession, action: string, outcome: string
       session.scope.jobId, session.generation, action, outcome, Date.now());
   } finally { db.close(); }
 }
-
