@@ -27,6 +27,9 @@ describe("local agent dashboard server", () => {
     })));
     fs.rmSync(path.join(testHome, "agents"), { recursive: true, force: true });
     fs.rmSync(path.join(testHome, "manual-finance.db"), { force: true });
+    for (const file of ["operating-mandate.db", "health-chatgpt.json", "health-openai.json"]) {
+      fs.rmSync(path.join(testHome, file), { force: true });
+    }
   });
 
   async function startServer() {
@@ -201,10 +204,10 @@ describe("local agent dashboard server", () => {
 
   it("requires both saved AI connections for a guided Autopilot launch", async () => {
     const origin = await startServer();
-    const launch = () => fetch(`${origin}/api/agents`, {
+    const launch = (mandateRevision = 1) => fetch(`${origin}/api/agents`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
       body: JSON.stringify({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review business opportunities.",
-        provider: "openai", launchAutopilot: true }),
+        provider: "openai", launchAutopilot: true, mandateRevision }),
     });
     pauseFleet(true);
     try {
@@ -224,6 +227,37 @@ describe("local agent dashboard server", () => {
         method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
         body: JSON.stringify({ action: "budget", seedCents: 0, reserveCents: 1000, reinvestPercent: 100, minimumReturnPercent: 200 }),
       })).status).toBe(200);
+      const unmandated = await launch();
+      expect(unmandated.status).toBe(409);
+      expect(await unmandated.json()).toMatchObject({ issue: "mandate", rejection: true });
+      const policy = await (await fetch(`${origin}/api/operating-mandate`)).json();
+      const terms = Object.fromEntries(Object.entries(policy.fields).map(([key, field]) =>
+        [key, (field as { options: unknown[] }).options[0]]));
+      Object.assign(terms, { research: true, openAi: true, monthlyUsdCents: 1000 });
+      const confirmation = await fetch(`${origin}/api/operating-mandate`, {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, expectedRevision: 0, policyVersion: policy.policyVersion, terms }),
+      });
+      expect(confirmation.status).toBe(200);
+      const noProof = await launch();
+      expect(noProof.status).toBe(409);
+      expect(await noProof.json()).toMatchObject({ issue: "connections", rejection: true });
+      const { connectionEvidence } = await import("../connection-evidence.js");
+      connectionEvidence("chatgpt", "fixture", "fixture", "fixture@example.com", "fixture", "fixture").record("verified");
+      connectionEvidence("openai", "fixture").record("rejected");
+      expect((await launch()).status).toBe(409);
+      connectionEvidence("openai", "fixture").record("verified");
+      const changed = await launch(2);
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ issue: "mandate", rejection: true });
+      const clock = vi.spyOn(Date, "now");
+      const now = Date.now();
+      try {
+        clock.mockReturnValue(now + 16 * 60_000);
+        const stale = await launch();
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toMatchObject({ issue: "connections", rejection: true });
+      } finally { clock.mockRestore(); }
       expect((await launch()).status).toBe(201);
       expect((await launch()).status).toBe(409);
       const db = new Database(stateFile(path.join(testHome, "agents", "chief-of-staff")), { readonly: true });

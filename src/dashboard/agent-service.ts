@@ -120,7 +120,7 @@ interface AgentJob extends ReturnType<ReturnType<typeof jobExecutionEvidence>["s
     attempts: ReturnType<typeof jobAttempts>;
 }
 
-export type CreateAgentPayload = NewAgentInput & { proposalApproval?: ProposalApproval; launchAutopilot?: true };
+export type CreateAgentPayload = NewAgentInput & { proposalApproval?: ProposalApproval; launchAutopilot?: true; mandateRevision?: number };
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object.");
@@ -148,7 +148,9 @@ export function parseCreateAgentPayload(value: unknown): CreateAgentPayload {
     if (data.launchAutopilot !== true || base.id !== "chief-of-staff" || data.provider !== "openai" || data.proposalApproval !== undefined) {
       throw new Error("Autopilot setup requires a Chief of Staff with both AI connections.");
     }
-    return { ...base, launchAutopilot: true };
+    const revision = Number.isSafeInteger(data.mandateRevision) && Number(data.mandateRevision) > 0
+      ? Number(data.mandateRevision) : undefined;
+    return { ...base, launchAutopilot: true, mandateRevision: revision };
   }
   if (data.proposalApproval === undefined) return base;
   return {

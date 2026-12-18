@@ -228,6 +228,7 @@
         <section class="ws-panel ws-stack-small">
           <div class="ws-section-head"><h3>ChatGPT</h3><span id="owner-chat-badge">Checking…</span></div>
           <p id="owner-chat-status" role="status"></p>
+          <p id="owner-chat-proof" class="ws-meta"></p>
           <button type="button" class="button owner-inline" id="owner-chat-connect">Continue with ChatGPT</button>
           <p class="ws-meta">Disable extra credits and automatic purchases in <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">ChatGPT usage settings</a>.</p>
         </section>
@@ -235,6 +236,7 @@
           <div class="ws-section-head"><h3>OpenAI API · GPT-6 Luna</h3><span id="owner-api-badge">Checking…</span></div>
           <p>Autonomous work · Limits per agent: US$10/month and US$0.02/request.</p>
           <p id="owner-api-status" role="status"></p>
+          <p id="owner-api-proof" class="ws-meta"></p>
           <details id="owner-api-editor">
             <summary>OpenAI API key</summary>
             <div class="ws-stack-small">
@@ -244,13 +246,19 @@
             </div>
           </details>
         </section>
-        <button type="button" class="button button-quiet owner-inline" id="owner-provider-refresh">Refresh connections</button>
+        <button type="button" class="button button-quiet owner-inline" id="owner-provider-refresh">Check saved connections</button>
       </section>
       <section class="setup-page" data-owner-page="invest" hidden>
         <h2 tabindex="-1">Invest in your workspace</h2>
         <p>Setting a budget won’t move money.</p>
         <div class="ws-panel ws-stack-small owner-investment">
           <label for="owner-funds">Starting funds (AUD)</label>
+          <div class="ws-actions" id="owner-fund-presets" role="group" aria-label="Starting fund presets">
+            <button type="button" class="button button-quiet" data-funds="0">AUD 0</button>
+            <button type="button" class="button button-quiet" data-funds="20">AUD 20</button>
+            <button type="button" class="button button-quiet" data-funds="50">AUD 50</button>
+            <button type="button" class="button button-quiet" data-funds="100">AUD 100</button>
+          </div>
           <input id="owner-funds" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" autocomplete="off" required>
           <div class="ws-review-row"><p id="owner-recommended" class="ws-meta"></p><button type="button" class="button button-quiet" id="owner-use-recommendation">Use recommendation</button></div>
         </div>
@@ -306,9 +314,15 @@
               <label for="owner-bank-number">Account number</label>
               <input id="owner-bank-number" inputmode="numeric" maxlength="10" pattern="[0-9]{5,10}" autocomplete="off" data-owner-secret>
               <p class="ws-meta">Leave blank to keep saved details. Continuing saves all three fields separately from your draft.</p>
+              <div id="owner-bank-reconfirm" class="ws-stack-small" hidden>
+                <p id="owner-bank-saved"></p>
+                <label class="payment-check"><input id="owner-bank-approved" type="checkbox"> I checked these saved details against my bank.</label>
+                <button type="button" class="button button-quiet" id="owner-bank-confirm">Confirm saved bank details</button>
+              </div>
             </div>
           </details>
         </section>
+        <p class="ws-meta">Review external registration and adviser evidence in <a href="/finance?tab=checkout" target="_blank" rel="noopener noreferrer">Billing</a> before issuing invoices.</p>
         <div id="owner-capability" class="ws-panel ws-stack-small" role="status"></div>
       </section>
       <section class="setup-page" data-owner-page="launch" hidden>
