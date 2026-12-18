@@ -61,12 +61,17 @@ try {
   assert.equal(new URL(await author.getAttribute("href"), origin).pathname, "/agents/alpha/profile");
   const mascot = author.locator(".ws-avatar img");
   await mascot.waitFor();
-  // Resolve the selected default through the same public interface as the Cloud UI.
-  const mascotSource = await page.evaluate(async () => {
+  const profileResponse = await fetch(`${origin}/api/agents/alpha/profile`);
+  assert.ok(profileResponse.ok);
+  const profile = await profileResponse.json();
+  assert.equal(profile.id, "alpha");
+  // Resolve the saved identity through the same public interface as the Cloud UI.
+  const mascotSource = await page.evaluate(async avatar => {
     const { avatarImage, defaultAvatar } = await import("/workspace-ui.js");
-    return avatarImage(defaultAvatar);
-  });
-  assert.equal(mascotSource, "/art/penguin.svg");
+    return avatarImage(avatar ?? defaultAvatar);
+  }, profile.avatar);
+  assert.equal(typeof mascotSource, "string");
+  assert.match(mascotSource, /^\/art\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
   assert.equal(await mascot.getAttribute("src"), mascotSource);
   await page.waitForFunction(image => image.complete && image.naturalWidth > 0, await mascot.elementHandle());
   await page.getByRole("button", { name: "Open agent context" }).click();
