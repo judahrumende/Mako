@@ -68,6 +68,7 @@
     "js-tiktoken": "^1.0.21",
     "openai": "^6.24.0",
     "ora": "^8.0.0",
+    "playwright": "1.58.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "simple-git": "^3.24.0",
@@ -83,7 +84,6 @@
     "@types/node": "^20.10.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "playwright": "1.58.2",
     "tsx": "^4.7.0",
     "typescript": "^5.9.3",
     "vitest": "^2.0.0"

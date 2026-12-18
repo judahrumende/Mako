@@ -105,3 +105,23 @@ test("first native launch selects official consent once; settings and setup retu
     rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("doctor explains a missing isolated browser without starting a download", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "agent-browser-doctor-"));
+  const server = createServer();
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing listener");
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    vi.stubEnv("PLAYWRIGHT_BROWSERS_PATH", path.join(home, "empty"));
+    const result = doctor(String(address.port), home);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Agent browser is not installed");
+    expect(existsSync(path.join(home, "empty"))).toBe(false);
+  } finally {
+    if (server.listening) server.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

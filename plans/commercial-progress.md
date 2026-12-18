@@ -12,6 +12,22 @@ These rules bind every subsequent unit.
 4. Use Node 22, pnpm and the repository's existing checks. Run targeted behavior tests and pnpm typecheck for application changes. For UI follow AGENTS.md, DESIGN.md and ANIMATION.md, inspect the live Cloud reference, reuse real components, rebuild affected assets and run the required Chromium/WebKit checks in both themes. Cover narrow layout, keyboard, reduced motion, empty, loaded, stale and error states. For settlement or report queue changes read the report-order-pay-gate skill and run its invariant checks.
 5. Before claiming completion exercise the normal entry point and at least one failure case. Record changed paths, commands, results, unresolved risks and next unit in the tracker. Separate local verification, owner checks and live proof. If blocked, finish independent local work and name the exact blocker. Keep the tracker free of secrets and private customer information.
 
+## PRD #158 · In progress on commercial68/integrated-dec17
+
+Local implementation and disposable verification only. [Scope and acceptance](https://github.com/judahrumende/Mako/issues/158).
+
+## Owner decisions, 2026-12-17
+
+These browser and inbox decisions supersede the manual reconnection requirement in rounds 3 and 4 below. They describe intended behaviour. Live services remain unverified.
+
+- Automatically resume eligible work after reconnection. Check independent pauses, current authority, available funds and the last verified outcome first. An interrupted submission must be reconciled before any retry. Never reassign an agent's account because a lock expired.
+- Use Autopilot Mail for persistent agent inboxes with Cloudflare for inbound mail. Keep existing fleet sales conversations in their original mailbox. Prefer suitable free and open-source services. No automatic paid upgrades.
+- Include every operating expense in the monthly cost accounting, including model usage, domains, email, infrastructure, third-party services, fees and renewals. Aim to fund necessary paid services from settled earnings. Keep pending costs separate from confirmed payments. Existing payout minimums, reserves, spending limits and approval requirements remain in force.
+- Calculate the Owner payout before deducting new operating expenses. Show the unpaid cumulative minimum and extra share separately. Count verified payouts once across milestones. Keep existing liabilities and required reserves protected. Report any unmet target without inventing income or marking an allocation as paid.
+- Start with the explicitly configured initial funds, including zero. Prefer free options. The Chief manages renewals and cost reductions within existing authority. If an expense lacks funding, hold the affected action and present one outstanding request on the next dashboard visit with the cost, available amount and gap. Continue eligible independent work. No automatic personal top-up, borrowing or increase to spending authority.
+- Finance should show monthly income and expenses, reconciled profit, renewals, operating funds, calculated and confirmed Owner payouts, estimated days funded and the share of expenses covered by earnings. Keep unknown amounts distinct from zero.
+- Keep each agent's files private to its workspace. Stream the active tab on demand. Keep lightweight action history and default screenshot retention to off. Teaching is optional and requires an explicit start.
+
 ## Owner decisions, 2026-12-13
 
 The Owner accepted [Set the limits of the one-time operating mandate](https://github.com/judahrumende/Mako/issues/54#issuecomment-7665710564). The decision defines future product behaviour. Existing approvals remain in force.

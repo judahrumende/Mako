@@ -13,6 +13,10 @@ import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 const $ = id => document.getElementById(`chief-${id}`);
 const params = new URLSearchParams(location.search);
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
+if (!agentsWorkspace) {
+  const screen = link("Agent screen", "/agents?bot=chief-of-staff&screen=open", "chief-control");
+  $("conversation-actions")?.append(screen);
+}
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
   initialSelection: conversationSelection(params), changed: conversationChanged });

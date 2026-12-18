@@ -1,3 +1,4 @@
+import { screenPath } from "./workspace-screen.js";
 import { agentPath, agentSetupEmpty, el, get, heading, jobEvidenceNotices, jobPath, jobRow, jobTitle, lastConfirmedJob, link, localTime, recordedTime, primary, proposalPath, quiet, retainJobEvidence, retainUnavailableJobs, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
 import { action, card, disclosure, field, timeline } from "./workspace-library.js";
 import { copyJob, downloadJob, renderJobDraft } from "./job-export.js";
@@ -270,6 +271,7 @@ export async function mountJobDetail(root, agentId, jobId) {
       const heldFocus = view.actions.contains(document.activeElement) || view.related.contains(document.activeElement);
       view.actions.replaceChildren(...(finished && !job.proposal ? [] : [next]));
       view.related.replaceChildren(...(finished && !job.proposal ? [next] : []));
+      if (job.state === "running") view.actions.append(link("View agent screen", screenPath(job.agentId, job.id), quiet));
       if (heldFocus) next.focus({ preventScroll: true });
     }
   }

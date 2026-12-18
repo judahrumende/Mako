@@ -1,3 +1,6 @@
+import { agentMailRoutes } from "./agent-mail-routes.js";
+import { operatingExpenseRoutes } from "./operating-expense-routes.js";
+import { agentScreenRoutes } from "./agent-screen.js";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -25,7 +28,7 @@ export function createDashboardServer(network?: Network) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [agentMailRoutes, operatingExpenseRoutes, agentScreenRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);

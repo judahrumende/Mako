@@ -1,3 +1,4 @@
+import { screenPath } from "./workspace-screen.js";
 import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js";
 import { connectivityNotice } from "./workspace-connectivity.js";
 import "./workspace-watchlist.js";
@@ -80,7 +81,8 @@ function workingRow(job) {
   const body = stack();
   body.tabIndex = 0;
   body.setAttribute("role", "region");
-  const panel = el("div", "live-inspection", inspect, notice, body);
+  const watch = link("View agent screen", screenPath(job.agentId, job.id), "button button-quiet");
+  const panel = el("div", "live-inspection", inspect, watch, notice, body);
   const node = el("div", "", toggle, panel);
   let reading = false;
   let confirmed = true;

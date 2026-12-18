@@ -277,3 +277,51 @@ body.ws-agents-workspace { height: 100dvh; min-height: 0; overflow: hidden; lett
 @media (pointer: coarse), (max-width: 767px) {
   .agents-inspector #chief-profile-open, .agents-work-header #chief-conversations-open { min-height: 44px; width: 44px; }
 }
+
+/* The active browser shares the Conversation inspector and moves into one modal. */
+.screen-card { width: min(340px, calc(100% - 28px)); margin: 0 auto 10px; flex: none; }
+.screen-card[hidden], .screen-dialog [hidden], .screen-card [hidden] { display: none !important; }
+.screen-preview, .screen-surface { display: grid; position: relative; width: 100%; overflow: hidden; border-radius: 10px; }
+.screen-preview { background: var(--cloud-inset); border: 0; padding: 0; cursor: pointer; box-shadow: 0 2px 7px #0002; transition: box-shadow 150ms; }
+.screen-preview:where(:hover,:focus-visible) { box-shadow: 0 5px 12px #0003; }
+.screen-surface { aspect-ratio: 4/3; place-items: center; color: var(--ac-muted); font-size: 13px; background: var(--cloud-inset); }
+.screen-image { width: 100%; height: auto; display: block; }
+.screen-image[tabindex="0"] { cursor: crosshair; outline-offset: -3px; }
+.screen-open { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; display: flex; align-items: center; gap: 6px; padding: 7px 13px; background: #1765de; border-radius: 30px; color: white; font-size: 13px; font-weight: 550; opacity: 0; transform: translateY(4px); transition: opacity 150ms, transform 150ms; }
+.screen-preview:is(:hover,:focus-visible) .screen-open { opacity: 1; transform: none; }
+.screen-caption, .screen-controls { display: flex; align-items: center; gap: 7px; }
+.screen-caption { margin: 9px 2px 0; justify-content: space-between; }
+.screen-caption .ar-meta { font-size: 13px; font-weight: 500; color: var(--ac-ink); }
+.screen-recording { font: 500 12px var(--ac-mono,monospace); color: var(--ac-ink); background: #ed374433; border-radius: 20px; padding: 3px 7px; white-space: nowrap; }
+.screen-dialog { width: min(976px, 94vw, calc((100dvh - 160px) * 4 / 3 + 16px)); min-width: min(310px, 94vw); max-height: 95dvh; margin: auto; padding: 0 8px 8px; border: 0; border-radius: 16px; background: var(--ac-raised); color: var(--ac-ink); font: inherit; box-shadow: 0 20px 80px #0004; }
+.screen-dialog::backdrop { background: rgb(12 15 20 / .40); }
+.screen-controls { min-height: 44px; padding: 4px 6px; flex-wrap: wrap; }
+.screen-controls strong { font-size: 13px; font-weight: 600; margin-right: auto; overflow-wrap: anywhere; }
+.screen-stage .screen-surface { border-radius: 8px; }
+.screen-detail, .screen-history, .screen-error { font-size: 12px; margin: 6px; overflow-wrap: anywhere; }
+.screen-error:empty { display: none; }
+.screen-history summary { cursor: pointer; }
+.screen-events { max-height: 140px; overflow: auto; }
+@media (hover: none) { .screen-open { opacity: 1; transform: none; } }
+@media (max-width: 900px) { .screen-trigger span { display: none; } .screen-trigger { min-width: 32px; padding-inline: 4px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .screen-dialog[open] { animation: screen-expand 240ms cubic-bezier(.23,1,.32,1); }
+  @keyframes screen-expand { from { transform: scale(.97); opacity: 0; } }
+}
+@media (prefers-reduced-motion: reduce) { .screen-preview,.screen-open { transition: none; } }
+.screen-storage, .screen-snapshots { display: flex; gap: 6px; flex-wrap: wrap; }
+.screen-snapshots img { display: block; width: 74px; border-radius: 6px; }
+.screen-workflow { overflow-wrap: anywhere; font-size: 13px; padding: 10px; }
+.screen-workflow .ar-meta { display: block; margin-block: 6px; }
+.screen-glyph { width: 16px; height: 16px; flex: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; fill: none; }
+.workspace-ui .screen-trigger.ar-action, .workspace-ui .screen-dialog .ar-action[data-variant="quiet"] {
+  background: transparent; box-shadow: none; color: inherit; font-size: 13px; min-width: 32px; padding: 6px 9px; border-radius: 10px;
+}
+.workspace-ui .screen-trigger.ar-action:is(:hover,:focus-visible), .workspace-ui .screen-dialog .ar-action[data-variant="quiet"]:is(:hover,:focus-visible) { background: var(--cloud-inset); }
+.screen-dialog .screen-controls > strong { flex: 1; }
+.screen-dialog .screen-workflow .ar-action { display: inline-flex; margin: 6px 6px 0 0; }
+.screen-dialog .screen-workflow .ar-meta { overflow-wrap: anywhere; }
+.screen-dialog:has(.screen-workflow:not([hidden])) .screen-stage { max-height: 48dvh; display: grid; place-items: center; }
+.screen-dialog:has(.screen-workflow:not([hidden])) .screen-stage .screen-surface { width: min(100%, 64dvh); }
+.screen-preview:empty { display: none; }
+@media (max-height: 620px) { .screen-preview { max-height: 120px; } .screen-preview .screen-surface { max-height: 120px; } .screen-preview .screen-image { height: 120px; object-fit: contain; } }

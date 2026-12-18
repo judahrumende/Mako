@@ -41,7 +41,7 @@ A fleet-wide suspension of new work that leaves the status of work already in pr
 An independent agent responsible for its own **Business**. Only its assigned **Chief of Staff** may direct its work or carry out its reviewed Retirement. It has its own conversations, memory, and workspace.
 
 **Connectivity pause**:
-A suspension of online work after connectivity is lost. Eligible offline work may continue. Reconnection alone does not authorize online work to resume.
+A suspension of online work during an outage. Eligible offline work may continue. When connectivity returns, eligible online work resumes automatically after checks for other pauses, permissions, funds and unresolved outcomes.
 
 **Business**:
 An operation owned by one **Worker**, with revenue, expenses, and performance attributed to that worker.
@@ -118,6 +118,21 @@ A record of information discovered, accessed, or referenced during work, with ev
 **Connector**:
 An authorized connection to an external service available to an agent, with a defined access scope and recorded usage.
 
+**Agent browser**:
+A private place where a **Chief of Staff** or **Worker** uses websites for its **Jobs**. Its sign-ins remain separate from the **Owner** and other agents.
+
+**Agent screen**:
+The **Owner**'s view of the current tab in an **Agent browser**. Watching or closing the view leaves work running.
+
+**Browser takeover**:
+A temporary transfer of control of an **Agent browser** to the **Owner**. The agent waits until the Owner hands control back.
+
+**Agent inbox**:
+A dedicated external email address and mailbox belonging to one **Chief of Staff** or **Worker**. Its use for account registration does not expand the agent's permission to send messages.
+
+**Browser checkpoint**:
+The last verified step of a **Job** in an **Agent browser**. A later attempted action may still have an unknown outcome.
+
 **Shared mailbox**:
 A connected Gmail account available to the fleet. Each active email thread has a responsible agent to prevent conflicting replies.
 
@@ -144,3 +159,9 @@ Revenue less applicable expenses on a reconciled accounting and currency basis. 
 
 **Owner payout minimum**:
 The amount the **Owner** must receive from earnings by a specified deadline before surplus earnings can be reinvested. A revenue goal, cash set aside and a completed payout are distinct.
+
+**Calculated Owner payout**:
+The amount allocated to the **Owner** before deducting new operating expenses, including the outstanding **Owner payout minimum** and the Owner's share of eligible surplus. Only verified payments count towards a payout milestone.
+
+**Operating shortfall**:
+The portion of a necessary expense that available authorised operating funds cannot cover. A request to cover it is an **Owner decision**.

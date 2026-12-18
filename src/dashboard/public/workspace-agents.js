@@ -1,3 +1,4 @@
+import { mountAgentScreen } from "./workspace-screen.js";
 import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
 import { setNumber } from "./workspace-numbers.js";
 import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
@@ -839,6 +840,15 @@ export async function mountAgents(root) {
     root.replaceChildren(el("h1", "visually-hidden", "Agents"), layout, footer, drawer, preview);
     root.setAttribute("aria-busy", "false");
     mountStage(); initialized = true;
+    mountAgentScreen({
+      agentId: selected.id, name: selected.name, job: runId, inspector, identity, top,
+      reveal() {
+        if (dock.matches) {
+          contextWanted = true;
+          syncContext();
+        } else if (!drawer.open) contextTrigger.click();
+      },
+    });
     if (requestedFile && !matchMedia("(min-width: 1200px)").matches) contextTrigger.click();
   }
   async function refreshContext() {
