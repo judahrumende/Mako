@@ -12,9 +12,16 @@ These rules bind every subsequent unit.
 4. Use Node 22, pnpm and the repository's existing checks. Run targeted behavior tests and pnpm typecheck for application changes. For UI follow AGENTS.md, DESIGN.md and ANIMATION.md, inspect the live Cloud reference, reuse real components, rebuild affected assets and run the required Chromium/WebKit checks in both themes. Cover narrow layout, keyboard, reduced motion, empty, loaded, stale and error states. For settlement or report queue changes read the report-order-pay-gate skill and run its invariant checks.
 5. Before claiming completion exercise the normal entry point and at least one failure case. Record changed paths, commands, results, unresolved risks and next unit in the tracker. Separate local verification, owner checks and live proof. If blocked, finish independent local work and name the exact blocker. Keep the tracker free of secrets and private customer information.
 
-## PRD #158 · In progress on commercial68/integrated-dec17
+## PRD #158 · Local implementation reviewed on commercial68/integrated-dec17
 
-Local implementation and disposable verification only. [Scope and acceptance](https://github.com/judahrumende/Mako/issues/158).
+[Scope and acceptance](https://github.com/judahrumende/Mako/issues/158) · [Implementation, checks and open limits](../docs/agents/isolated-browser.md)
+
+2026-12-18 · The local browser, viewer, mail gateway, account tools, reconnect handling and operating ledger are implemented across the 30 planned slices. Source is in `src/browser`, `src/agent`, `src/integrations`, `src/dashboard`, `src/operating-expense*` and `infrastructure/agent-mail`. The guide maps each group to evidence.
+
+- Node 22 typecheck and workspace build passed. The full working-tree run passed 1,438 tests. The opt-in public read passed separately with Chromium and WebKit. The 256 report payment traces and related checkout tests passed.
+- Cloud verified 520 layouts per engine. WebKit screenshot injection triggered a CSP warning. Separate layout-only verification and a test-only capture run allowing the empty stylesheet hash passed. The normal dashboard policy remains unchanged.
+- A 16 GiB Mac released all browser child processes after idle. Keep one slot until measuring the target 8 GB Mac mini. OS-enforced host filesystem isolation remains open. A second macOS sandbox failed Chromium startup.
+- Next live checks require an authorised domain and mail provider, Keychain access and an approved settlement route. No live registration, send, deployment, purchase, payment or transfer was made. The public browser read used the Playwright demo. No live acceptance or issue closure is claimed.
 
 ## Owner decisions, 2026-12-17
 
@@ -174,3 +181,23 @@ Business readiness diagnostics: local commits `8a7198a` and `41cff81`. Build, ty
 - **Remaining limits.** Competing scheduler ticks were exercised through `dispatchQueue` and `work`; this does not rehearse a second physical host. Full backup restoration and host handover remain open under 17A.
 
 Append each unit's date, status, changed paths, commands and results, Owner checks, live evidence, remaining risks or exact blocker, and next runnable unit here. Update its register row at start and close.
+
+## #123 · Worker performance assessment
+
+Local implementation on the remaining-specs integration line. The responsible
+Chief can inspect role and comparable workload evidence through
+`assess_worker_performance` or the scoped local performance endpoint. The
+endpoint also records improvement and reassignment attempts with review
+windows. Assignment checks are fixed before dispatch and verified against the
+Worker's actual result. A linked correction can establish useful learning.
+Three recent comparable low results are required for a sustained problem.
+Isolated misses are monitored and sparse evidence remains insufficient.
+
+The implementation changes `src/worker-performance.ts`,
+`src/conversations/delegation-service.ts`, `src/agent/delegation-tools.ts`,
+`src/dashboard/agent-routes.ts`, `src/team-ownership.ts` and the agent schema
+migrations. Disposable tests cover successful QA, missed and invented
+corrections, linked improvement, insufficient evidence, ownership and replay.
+Unknown contribution, comparable cost targets and fault attribution remain
+unknown where source evidence is unavailable. No retirement, payment or
+external operation is authorized by an assessment.

@@ -30,11 +30,15 @@ A new registration needs the exact free registration request reviewed in the vie
 | 10–12 | Exclusive takeover, handback, opt-in teaching, history and bounded captures. Agent screen tests cover revocation, saving, deletion and narrow layouts. | No continuous recording. Protected pages suppress viewing and input. |
 | 13–15 | Gateway adapter, persistent inbox claims, private credentials and Settings. Agent mail fixtures exercise routing, storage and confirmation. | Cloudflare deployment, domain ownership, delivery and live Keychain access remain unverified. |
 | 16–18 | Free registration review, protected sign-in, permitted correspondence and alternative discovery. Browser and mail tests use controlled providers. | No unsolicited sending, automatic paid upgrade or challenge bypass. |
-| 19–21 | Reinspection, restricted overlay dismissal, action limits, checkpoints, watchdog and memory guard. Idle release and profile separation were tested with real Chromium. | Recovery is limited to safe pages. Uncertain effects need reconciliation. Host measurements were on a 16 GB Mac, not an 8 GB Mac mini. |
+| 19–21 | Reinspection, restricted overlay dismissal, action limits, checkpoints, watchdog and memory guard. Idle release and profile separation were tested with real Chromium. | Recovery is limited to safe pages. Uncertain effects need reconciliation. Host measurements used a 16 GB Mac. The 8 GB Mac mini remains unmeasured. |
 | 22–23 | Automatic connectivity revalidation and Chief queue priority. Connectivity and browser priority tests preserve independent holds. | Local work cannot run through power loss. Recovery requires a running server. |
 | 24–26 | Expense requests, protected cumulative payouts, capped growth funding and bounded renewal schedules. Operating expense tests cover deficits, reversals and duplicate evidence. | No provider-side automatic downgrade or cancellation. |
 | 27–29 | Home decisions, verified statement evidence and Finance reporting. Dashboard tests exercise both engines. | Recording a payment requires verified external evidence. No live money movement was tested. |
 | 30 | Run the commands below against disposable fleets. The public check is opt-in. | Full production acceptance still needs the target host, authorised providers and end-to-end live evidence. |
+
+## Capacity sample
+
+On the available 16 GiB Mac, one disposable session launched in 712 ms. A fixture with 100 controls per page measured 290, 393 and 496 MiB summed child-process RSS with one, two and three tabs. Frame capture took 24, 30 and 28 ms respectively. The slot released after 15.18 seconds with zero child processes at the next check. RSS can count shared pages more than once. These are local fixture measurements. Complex sites may use substantially more memory. Keep the single-session limit until actual target hardware has been checked.
 
 ## Repeatable checks
 
@@ -43,6 +47,7 @@ Use Node 22. The public check opens a public Playwright demonstration page witho
 ```sh
 pnpm typecheck
 pnpm build:workspace
+node --import tsx scripts/verify-browser-capacity.mjs
 pnpm test --maxWorkers=3 --minWorkers=1
 pnpm exec vitest run src/__tests__/{report-order-pay-gate,onlinepay,manual-finance}.test.ts
 for engine in chromium webkit; do
@@ -53,3 +58,25 @@ done
 ```
 
 The WebKit screenshot helper in Playwright 1.58.2 injects an empty inline stylesheet. The dashboard blocks that stylesheet. Capture and layout checks were separated during verification to distinguish this console error from application failures. The dashboard CSP is unchanged.
+
+## Standards
+
+The independent review of the initial changes found one rules violation and three maintenance concerns.
+
+- The publication check for a previously reserved Worker could use nominal growth while the minimum payout remained unpaid. This conflicted with the Owner decision in the commercial progress tracker. Publication now rechecks the protected allocation. The legacy-authority fixture verifies refusal before both the earnings and payout are verified.
+- Repeated free-registration checks in the runtime remain a maintenance risk. Changes to permission language must be tested at each gate.
+- The browser coordinator combines queue ownership, recovery, registration and file actions. Future changes should preserve serial execution when separating those responsibilities.
+- The viewer used a hardcoded blue and dialog shadow. It now derives its blue from the shared activity colour and uses the dialog shadow token.
+
+## Spec
+
+The independent review found six gaps in the initial implementation.
+
+- The OS-level file isolation requirement remains open. Chromium sandboxing, separate browser homes, the environment allowlist and the restricted network bridge reduce exposure. The Mac user account still owns the parent process.
+- Child assignments now constrain each network request and restoration of browser checkpoints to the child's sites.
+- The bridge rejects arbitrary query navigation. Recognised searches and scoped account confirmations have specific paths. A website that mutates data on an ordinary public page read cannot be reliably identified from its URL alone.
+- Returning login now uses a confirmed account on the exact authorised HTTPS service and waits for a visible sign-out control. The tests cover delayed confirmation and credential redaction.
+- The search action supports recognised read-only search forms. General side-effecting forms remain restricted to supported workflows.
+- The Chief can inspect and prioritise the current Team's existing browser queue. A stale management turn cannot update a Worker's priority.
+
+The highest-risk standards finding concerned payout revalidation, which was corrected. The main open specification finding is OS-level browser process isolation.

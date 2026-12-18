@@ -130,7 +130,21 @@ function deliverIntent(db: Database.Database, id: string) {
   if (progress.kind === "blocked" && progress.needsMirror) mirrorBlockedRevision(db, progress.row);
 }
 
-type ReviewTerms = { role: string; workload: string; allowanceMs: number };
+export type QualityCheck = { id: string; actual: string; expected: string };
+type ReviewTerms = { role: string; workload: string; allowanceMs: number; qualityChecks?: QualityCheck[] };
+
+export function validateQualityChecks(value: unknown): QualityCheck[] {
+  if (!Array.isArray(value) || !value.length || value.length > 50) throw new Error("Provide 1 to 50 quality checks.");
+  const ids = new Set<string>();
+  return value.map(item => {
+    if (!item || typeof item !== "object" || Object.keys(item).length !== 3 ||
+        typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(item.id) || ids.has(item.id) ||
+        typeof item.actual !== "string" || item.actual.length > 256 ||
+        typeof item.expected !== "string" || item.expected.length > 256) throw new Error("Invalid quality check.");
+    ids.add(item.id);
+    return { id: item.id, actual: item.actual, expected: item.expected };
+  });
+}
 
 type ChiefIntent =
   | { kind: "assignment"; workerId: string; task: string; review?: ReviewTerms }
@@ -183,6 +197,11 @@ function submitChiefIntent(db: Database.Database, scope: FileWorkScope, intent: 
       const { role, workload, allowanceMs } = intent.review;
       db.prepare("INSERT INTO delegation_observations(delegationId,role,workload,allowanceMs) VALUES (?,?,?,?)")
         .run(id, role, workload, allowanceMs);
+      if (intent.review.qualityChecks) {
+        const checks = validateQualityChecks(intent.review.qualityChecks);
+        db.prepare("INSERT INTO delegation_quality_checks(delegationId,checks) VALUES (?,?)")
+          .run(id, JSON.stringify(checks));
+      }
     }
     if (error) recordChiefActivity(db, scope.jobId, "error");
   }).immediate();
@@ -200,7 +219,10 @@ export function delegateWork(db: Database.Database, scope: FileWorkScope, worker
   if (delegationContext(db, scope).kind !== "assignment" || new JobStore(db, false).get(scope.jobId)?.state !== "running") {
     throw new Error("Only the active Chief of Staff conversation may delegate work.");
   }
-  return submitChiefIntent(db, scope, { kind: "assignment", workerId, task, review }, beforeEffect);
+  const checks = review?.qualityChecks && validateQualityChecks(review.qualityChecks);
+  const instruction = checks ? `${task}\nQuality checks: ${JSON.stringify(checks)}. Return JSON {"corrections":[{"id":"check-id","value":"corrected value"}]} for mismatches only.` : task;
+  if (instruction.length > 4000) throw new Error("Quality assignment exceeds the task limit.");
+  return submitChiefIntent(db, scope, { kind: "assignment", workerId, task: instruction, review }, beforeEffect);
 }
 
 export function reviseDelegatedWork(db: Database.Database, scope: FileWorkScope, delegationId: string, task: string, beforeEffect: () => void) {

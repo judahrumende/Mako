@@ -59,7 +59,7 @@ export function financePosition() {
       return { ...recorded, status: "review", availableCents: null };
     }
     const expensesCents = budget.spentCents + capital.workerPaidCents + capital.operatingExpenseCents + capital.operatingPaidCents;
-    const cashCents = budget.seedCents + receiptsCents - expensesCents - capital.verifiedPayoutCents;
+    const cashCents = budget.seedCents + receiptsCents - expensesCents - capital.outgoingPayoutCents;
     const commitmentsCents = budget.committedCents - budget.spentCents + capital.workerReservedCents +
       capital.review.otherCommitmentsCents + capital.operatingReservedCents;
     const liabilitiesCents = capital.gstCents + capital.review.holdsCents;

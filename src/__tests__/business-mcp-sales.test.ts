@@ -24,7 +24,7 @@ import { reviewWorkerProposal } from "../commerce/business-review.js";
 import { prepareWorkerCreation, publishWorkerCreation, workerCreation } from "../worker-approval.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
-import { recordOwnerPayout } from "../operating-expense-service.js";
+import { recordFixtureOwnerPayout as recordOwnerPayout } from "./fixtures/owner-payout.js";
 import { tools } from "./fixtures/business-tools.js";
 
 it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"])("gates discovery, inbox provisioning and approved mail on the shared allowance with %s authority", async mode => {

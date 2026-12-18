@@ -1,5 +1,6 @@
 import { pipeline } from "node:stream/promises";
 import { assessChiefSupervision } from "../chief-supervision.js";
+import { assessWorkerPerformance, recordWorkerRemediation } from "../worker-performance.js";
 import { agentProfileRoute } from "./agent-profile.js";
 import { WorkspaceReadError } from "../agent/workspace.js";
 import { InferenceStop } from "../inference/client.js";
@@ -17,6 +18,37 @@ import { dashboardRunsEnabled, localHost, readJsonBody, sameLocalOrigin, send, s
 
 export async function agentRoutes(context: RouteContext): Promise<void | false> {
   const { request, response, pathname, searchParams } = context;
+  const performance = /^\/api\/teams\/([a-z][a-z0-9-]{0,31})\/workers\/([a-z][a-z0-9-]{0,31})\/performance$/.exec(pathname);
+  if (performance?.[1] && performance[2]) {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    if (request.method === "GET") {
+      try {
+        return sendJson(response, 200, assessWorkerPerformance({ managerId: performance[1], workerId: performance[2] }));
+      } catch {
+        return sendJson(response, 403, { error: "Only the responsible Chief may review this Worker." });
+      }
+    }
+    if (request.method === "POST") {
+      if (!sameLocalOrigin(request)) return sendJson(response, 403, { error: "Request origin was rejected." });
+      try {
+        const body: unknown = await readJsonBody(request);
+        if (!body || typeof body !== "object" || !("action" in body) || !("startedAt" in body) ||
+            !("reviewAfter" in body) || !("evidenceReference" in body) ||
+            (body.action !== "improvement" && body.action !== "reassignment") ||
+            typeof body.startedAt !== "number" || typeof body.reviewAfter !== "number" ||
+            typeof body.evidenceReference !== "string") {
+          return sendJson(response, 400, { error: "Provide a remediation action, review window and evidence reference." });
+        }
+        const saved = recordWorkerRemediation({ managerId: performance[1], workerId: performance[2],
+          action: body.action, startedAt: body.startedAt, reviewAfter: body.reviewAfter, evidenceReference: body.evidenceReference });
+        return sendJson(response, 200, saved);
+      } catch {
+        return sendJson(response, 403, { error: "The remediation record could not be confirmed." });
+      }
+    }
+    response.setHeader("Allow", "GET, POST");
+    return sendJson(response, 405, { error: "Method not allowed." });
+  }
   const supervision = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/supervision$/.exec(pathname);
   if (supervision?.[1] && request.method === "GET") {
     if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
