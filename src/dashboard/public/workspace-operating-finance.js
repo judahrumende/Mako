@@ -1,0 +1,129 @@
+import { audNumber } from "./workspace-numbers.js";
+import { button, el, get, link } from "./workspace-ui.js";
+import { card, grow, meta, row as inline, status } from "./workspace-library.js";
+import { expenseDecisionCard } from "./workspace-expense-requests.js";
+
+const moneyRow = (title, amount) => inline(grow(title), Number.isFinite(amount) ? audNumber(amount) : "Unknown");
+const post = (body) => get("/api/operating-expenses", { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ ...body, confirm: true }) });
+
+function evidenceForm(title, fields, submitText, save, refresh) {
+  const form = el("form", "ar-stack");
+  const values = {};
+  for (const [key, label, type] of fields) {
+    const input = el("input", "");
+    input.type = type;
+    input.required = true;
+    input.autocomplete = "off";
+    if (type === "number") { input.min = "0.01"; input.step = "0.01"; }
+    if (type === "date") input.max = new Date().toISOString().slice(0, 10);
+    values[key] = input;
+    form.append(el("label", "", label, input));
+  }
+  const verified = el("input", "");
+  verified.type = "checkbox";
+  verified.required = true;
+  const notice = el("p", "ws-meta");
+  notice.setAttribute("role", "status");
+  const submit = el("button", "button button-primary", submitText);
+  submit.type = "submit";
+  form.append(el("label", "", verified, " I checked the exact amount and transaction on the bank or provider statement."), submit, notice);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await save(Object.fromEntries(Object.entries(values).map(([key, input]) => [key, input.value])));
+      await refresh();
+    } catch (error) {
+      notice.textContent = error.message || "Couldn’t verify the save. Reload before trying again.";
+      submit.disabled = false;
+    }
+  };
+  return el("details", "", el("summary", "", title), form);
+}
+
+function releaseReservation(id, refresh) {
+  const check = el("input", "");
+  check.type = "checkbox";
+  const feedback = el("p", "ws-meta");
+  feedback.setAttribute("role", "status");
+  const release = button("Release reservation", async () => {
+    release.disabled = true;
+    try { await post({ action: "release", id, noPaymentInitiated: true }); await refresh(); }
+    catch (error) { feedback.textContent = error.message; release.disabled = !check.checked; }
+  });
+  release.disabled = true;
+  check.addEventListener("change", () => { release.disabled = !check.checked; });
+  return el("details", "", el("summary", "", "Release unspent reservation"),
+    el("label", "", check, " I verified that no payment was initiated."), release, feedback);
+}
+
+export async function operatingFinance() {
+  try {
+    const position = await get("/api/operating-expenses");
+    const panel = card();
+    async function refresh() {
+      const next = await operatingFinance();
+      panel.replaceWith(next);
+    }
+    const allocation = position.allocation;
+    panel.append(el("h2", "", "Operating funds and payouts"));
+    if (!position.configured) {
+      panel.append(meta("Starting funds are not configured."), link("Set up funds", "/settings"));
+      return panel;
+    }
+    panel.append(meta("Allocations are calculated from reconciled earnings. Only verified bank receipts count as payouts."));
+    if (!position.reconciled) panel.append(status("Earnings and available growth funds need reconciliation.", "attention"));
+    else if (allocation) {
+      panel.append(moneyRow("Owner allocation", allocation.ownerCents), moneyRow("Verified Owner payouts", position.verifiedPayoutCents),
+        moneyRow("Minimum still due", allocation.outstandingCents),
+        meta(`Milestone ${new Date(allocation.deadline).toLocaleDateString()} · ${audNumber(allocation.minimumCents).textContent || ""}`),
+        moneyRow("Growth allocation", allocation.growthCents), moneyRow("Additional reserve", allocation.reserveCents));
+    }
+    panel.append(moneyRow("Available operating funds", position.availableCents),
+      moneyRow("Reserved expenses", position.reservedCents), moneyRow("Settled operating expenses", position.spentCents),
+      inline(grow("Estimated funded days"), Number.isFinite(position.fundedDays) ? String(position.fundedDays) : "Insufficient evidence"),
+      inline(grow("Earnings coverage of paid expenses"), Number.isFinite(position.earningsCoveragePercent) ? `${position.earningsCoveragePercent}%` : "Insufficient evidence"));
+    if (position.monthly?.length) {
+      panel.append(el("details", "", el("summary", "", "Monthly results"),
+        ...position.monthly.map(month => card(el("h3", "", month.month), moneyRow("Receipts", month.receiptsCents),
+          moneyRow("Expenses", month.expensesCents), moneyRow("Reconciled Profit", month.profitCents)))));
+    }
+    if (position.renewals?.length) {
+      panel.append(el("h3", "", "Upcoming renewals"));
+      for (const renewal of position.renewals) {
+        const expense = position.expenses.find(row => row.id === renewal.id);
+        const feedback = el("p", "ws-meta");
+        feedback.setAttribute("role", "status");
+        panel.append(card(el("h4", "", expense?.service ?? "Operating service"),
+          meta(`${renewal.cadence} · ${new Date(renewal.nextAt).toLocaleDateString()}`),
+          button("Stop future renewal requests", async () => {
+            try { await post({ action: "cancel-renewal", id: renewal.id }); await refresh(); }
+            catch (error) { feedback.textContent = error.message; }
+          }), meta("Provider cancellation must be confirmed separately."), feedback));
+      }
+    }
+    const pending = position.expenses.filter(row => row.status === "requested");
+    if (pending.length) panel.append(el("h3", "", "Funding requests"), ...pending.map(row => expenseDecisionCard(row, refresh)));
+    if (position.expenses.length) {
+      panel.append(el("details", "", el("summary", "", "Expenses by service and agent"),
+        ...position.expenses.map(row => card(el("h3", "", row.service), meta(`${row.agent} · ${row.scope}`),
+          meta(row.purpose), status(row.status, row.status === "settled" ? "success" : "neutral"),
+          inline(grow("Amount"), row.currency === "AUD" ? audNumber(row.amountCents) : `USD ${(row.amountCents / 100).toFixed(2)}`),
+          row.status === "reserved" ? evidenceForm("Record verified payment", [["evidence", "Statement transaction identifier", "text"]],
+            "Record payment evidence", values => post({ action: "settle", id: row.id, evidence: values.evidence, verified: true }), refresh) : null,
+          row.status === "reserved" ? releaseReservation(row.id, refresh) : null))));
+    }
+    if (allocation && allocation.ownerCents > position.verifiedPayoutCents) {
+      panel.append(evidenceForm("Record a verified Owner payout", [
+        ["id", "Receiving bank transaction identifier", "text"], ["amount", "Amount in AUD", "number"],
+        ["date", "Date received", "date"], ["evidence", "Receiving statement evidence reference", "text"],
+      ], "Record verified receipt", values => post({ action: "payout", id: values.id,
+        amountCents: Math.round(Number(values.amount) * 100), at: Date.parse(values.date), evidence: values.evidence, verified: true }), refresh),
+      meta("A bank transfer must be completed through an authorised route. This form records a verified receipt only."));
+    }
+    return panel;
+  } catch {
+    return card(el("h2", "", "Operating funds and payouts"), status("Financial evidence unavailable", "attention"));
+  }
+}

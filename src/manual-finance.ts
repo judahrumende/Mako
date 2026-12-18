@@ -50,6 +50,8 @@ export function monthlyAudCommitments(db: Database.Database, now = Date.now()) {
   const month = new Date(now);
   month.setUTCDate(1);
   month.setUTCHours(0, 0, 0, 0);
+  const expenses = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='operating_expenses'").get()
+    ? db.prepare<[number], number>("SELECT COALESCE(SUM(audCents),0) FROM operating_expenses WHERE status='reserved' OR (status='settled' AND settledAt >= ?)").pluck().get(month.getTime()) ?? 0 : 0;
   const total = db.prepare<{ start: number }, { cents: number }>(`
     SELECT COALESCE(SUM(cents), 0) AS cents FROM (
       SELECT CASE WHEN status='approved' THEN amountCents ELSE COALESCE(actualCents, amountCents) END AS cents
@@ -61,7 +63,7 @@ export function monthlyAudCommitments(db: Database.Database, now = Date.now()) {
     )
   `).get({ start: month.getTime() });
   if (!total || !Number.isSafeInteger(total.cents) || total.cents < 0) throw new Error("Cannot verify monthly commitments.");
-  return total.cents;
+  return total.cents + expenses;
 }
 
 export function withFinance<T>(action: (finance: ReturnType<typeof financeStore>) => T): T {

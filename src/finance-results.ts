@@ -84,12 +84,12 @@ export function financeResults(accounting: Accounting, capital: Capital, posting
   if ([...history.keys()].some(reference => !references.has(reference))) issues.push("Missing payment history.");
   if (orders.some(order => order.missing.length)) issues.push("Check missing order evidence.");
   const profitCents = !issues.length && review ? capital.acceptedCents - capital.gstCents - capital.cardFeesCents -
-    purchasesCents - capital.workerPaidCents - review.cashExpensesCents - review.laborCents : null;
+    purchasesCents - capital.workerPaidCents - capital.operatingPaidCents - review.cashExpensesCents - review.laborCents : null;
   return {
     period: "All time", through: now, reconciledAt: review?.reconciledAt ?? null, currency: "AUD",
     thirtyDayProfitCents: null, thirtyDayBlocker: "Cumulative expense records do not establish 30 days of reconciled Profit.",
     acceptedCents: capital.acceptedCents, gstCents: capital.missingTax.length ? null : capital.gstCents, feesCents: capital.cardFeesCents,
-    purchasesCents, workerCents: workersConfirmed ? capital.workerPaidCents : null, cashExpensesCents: review?.cashExpensesCents ?? null,
+    purchasesCents, operatingPaidCents: capital.operatingPaidCents, workerCents: workersConfirmed ? capital.workerPaidCents : null, cashExpensesCents: review?.cashExpensesCents ?? null,
     laborCents: review?.laborCents ?? null, sharedCents: allocated && !unassignedCents ? total(byTarget.get("shared") ?? []) : null,
     unassignedCents, profitCents, issues, orders,
     corrections: accounting.corrections().map(({ sourceId, ...row }) => ({

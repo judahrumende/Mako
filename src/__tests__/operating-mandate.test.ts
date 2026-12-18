@@ -10,6 +10,7 @@ import { agentDirectory, createConfiguredAgent, stateFile } from "../local-confi
 import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { recordOwnerPayout } from "../operating-expense-service.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, salesLead } from "../sales.js";
@@ -208,7 +209,8 @@ it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i 
   expect((await post({ ...first, terms: { ...first.terms, growthPercent } })).status).toBe(200);
   withFinanceDatabase((db, finance) => {
     finance.saveBudget({ seedCents: 1000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 });
-    finance.confirm({ reference: "audit", agent: "chief-of-staff", statementId: "bank", amountCents: 10000, receivedAt: Date.now() - 1000 });
+    finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
+    finance.confirm({ reference: "audit", agent: "chief-of-staff", statementId: "bank", amountCents: 110000, receivedAt: Date.now() - 1000 });
     const growth = growthAccounting(db);
     growth.accept({ reference: "audit", customerId: "buyer", kind: "audit", period: null,
       evidence: "Accepted report", acceptedAt: Date.now(), deliveryCostCents: 0, gstCents: 0 });
@@ -216,6 +218,9 @@ it.each([[0, 0], [10, 1000], [30, 2500]])("caps the existing growth share at %i 
     if (!sourceFingerprint) throw new Error("Expected verified costs.");
     growth.reconcile({ evidence: "Verified statement", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
       otherCommitmentsCents: 0, reconciledAt: Date.now(), sourceFingerprint, usdRateCents: 160 });
+    expect(finance.cashCapital().capital.growthAvailableCents).toBe(0);
+    recordOwnerPayout({ id: "fixture-payout", amountCents: 100000, at: Date.now(),
+      evidence: "Fixture receiving statement", verified: true });
     expect(finance.cashCapital().capital).toMatchObject({ growthAllocationCents: expected, growthAvailableCents: expected });
   });
 });

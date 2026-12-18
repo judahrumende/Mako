@@ -4,6 +4,7 @@ import { capacityNotice, observeWorking, workingLabel } from "./workspace-activi
 import { receiptLine } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { agent, card, disclosure, grow, icon, label, meta, row as inline, stack } from "./workspace-library.js";
+import { expenseRequests } from "./workspace-expense-requests.js";
 
 const executionFreshMs = 20_000;
 const readInterval = 10_000;
@@ -295,6 +296,8 @@ export async function mountHome(root) {
   const host = el("footer", "owner-home-host",
     el("span", "", "Local operation"), meta("You can close this tab. Work can continue while this Mac stays awake and connected."));
   const scope = el("p", "ws-warning owner-home-notice");
+  const fundingRequests = el("div", "");
+  fundingRequests.hidden = true;
   scope.hidden = true;
   scope.setAttribute("role", "status");
   const financialOverview = card(
@@ -572,11 +575,15 @@ export async function mountHome(root) {
       ];
       if (chartUnavailable || Date.now() - lastFinanceRead >= financeInterval) {
         reads.push(update("growth", () => get("/api/growth")), update("position", () => get("/api/finance-position")), refreshTrend());
+        if (!fundingRequests.contains(document.activeElement)) reads.push(expenseRequests().then(panel => {
+          fundingRequests.replaceChildren(...(panel ? [panel] : []));
+          fundingRequests.hidden = !panel;
+        }));
         lastFinanceRead = Date.now();
       }
       await Promise.all(reads);
       render();
-      if (!dashboard.isConnected) root.append(scope, setup, chiefWork.node, financialOverview, dashboard, host);
+      if (!dashboard.isConnected) root.append(scope, setup, fundingRequests, chiefWork.node, financialOverview, dashboard, host);
     } finally {
       refreshing = false;
     }

@@ -8,7 +8,7 @@ import { growthAccounting, growthReleasedWorkerCommitments, growthWorkerCommitme
 import { growthProposalAuthority, growthWorkerActive, reserveGrowthWorkerInTransaction } from "./commerce/growth-service.js";
 import { reviewWorkerAssignment } from "./commerce/business-review.js";
 import { checkRevenueExpansion } from "./strict-revenue.js";
-import { requireChiefDispatch } from "./operating-mandate.js";
+import { activeMandate, requireChiefDispatch } from "./operating-mandate.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { recordChiefActivity, type ActivityKind } from "./state/chief-activity.js";
 import { readAgentSnapshot } from "./state/agent-snapshot.js";
@@ -28,6 +28,7 @@ type CreationRow = {
   reserved: number;
   confirmedAt: number | null;
   retiredAt?: number | null;
+  legacyEligibleCents?: number | null;
 };
 
 export type WorkerCreation = {
@@ -37,6 +38,7 @@ export type WorkerCreation = {
   reserved: boolean;
   confirmedAt: number | null;
   retiredAt: number | null;
+  legacyEligibleCents?: number | null;
 };
 
 export class WorkerApprovalConflict extends Error {
@@ -51,6 +53,9 @@ function initialize(db: Database.Database) {
   )`);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('worker_approvals') WHERE name='retiredAt'").get()) {
     db.exec("ALTER TABLE worker_approvals ADD COLUMN retiredAt INTEGER");
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('worker_approvals') WHERE name='legacyEligibleCents'").get()) {
+    db.exec("ALTER TABLE worker_approvals ADD COLUMN legacyEligibleCents INTEGER");
   }
 }
 
@@ -73,6 +78,7 @@ function decode(row: CreationRow): WorkerCreation {
     request: { id: row.agentId, name: value.name, instructions: value.instructions, provider, approval },
     assignment: parseBusinessAssignment(JSON.parse(row.assignment)),
     reference: row.reference, reserved: Boolean(row.reserved), confirmedAt: row.confirmedAt, retiredAt: row.retiredAt ?? null,
+    legacyEligibleCents: row.legacyEligibleCents ?? null,
   };
 }
 
@@ -221,11 +227,14 @@ export function prepareWorkerCreation(input: NewAgentInput, approval: ProposalAp
   const { assignment, reservation } = reviewWorkerAssignment(request.approval, request.id);
   return withFinanceDatabase((db, finance) => db.transaction(() => {
     initialize(db);
+    const legacyCapital = activeMandate() ? null : finance.cashCapital().capital;
     const reserved = reserveGrowthWorkerInTransaction(db, finance, reservation);
-    db.prepare(`INSERT INTO worker_approvals (jobId,agentId,request,assignment,reference,reserved)
-      VALUES (?,?,?,?,?,?)`).run(approval.jobId, request.id, JSON.stringify(request), JSON.stringify(assignment),
-        reservation.reference, Number(reserved));
-    return { request, assignment, reference: reservation.reference, reserved, confirmedAt: null, retiredAt: null };
+    const legacyEligibleCents = reserved && legacyCapital?.reconciled && !activeMandate()
+      ? Math.max(0, legacyCapital.contributionCents - (legacyCapital.review?.holdsCents ?? 0)) : null;
+    db.prepare(`INSERT INTO worker_approvals (jobId,agentId,request,assignment,reference,reserved,legacyEligibleCents)
+      VALUES (?,?,?,?,?,?,?)`).run(approval.jobId, request.id, JSON.stringify(request), JSON.stringify(assignment),
+        reservation.reference, Number(reserved), legacyEligibleCents);
+    return { request, assignment, reference: reservation.reference, reserved, confirmedAt: null, retiredAt: null, legacyEligibleCents };
   }).immediate());
 }
 
@@ -265,7 +274,10 @@ function requireCurrentAuthority(creation: WorkerCreation) {
     throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution. Review its funding before resuming.");
   }
   requireChiefDispatch({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents },
-    { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: snapshot.growthAllocationCents });
+    { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: creation.legacyEligibleCents == null
+      ? snapshot.growthAllocationCents
+      : Math.max(snapshot.growthAllocationCents, Math.min(Math.floor(creation.legacyEligibleCents * snapshot.legacyGrowthPercent / 100),
+        Math.floor(snapshot.legacyEligibleCents * snapshot.legacyGrowthPercent / 100))) });
 }
 
 function canRetireCreation(creation: WorkerCreation, commitments: ReturnType<typeof growthWorkerCommitments>) {
@@ -322,7 +334,11 @@ export async function reconcileWorkerCreations() {
   });
 }
 
-export async function publishWorkerCreation(creation: WorkerCreation, openRouterKey?: string) {
+export async function publishWorkerCreation(requested: WorkerCreation, openRouterKey?: string) {
+  const creation = workerCreation(requested.request.approval.jobId);
+  if (!creation || JSON.stringify(creation.request) !== JSON.stringify(requested.request)) {
+    throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution.");
+  }
   if (creation.retiredAt !== null) throw new WorkerApprovalConflict("This Worker approval was retired.");
   const state = publication(creation);
   if (state === "confirmed") {

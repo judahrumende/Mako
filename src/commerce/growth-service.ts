@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { agentDirectory, stateFile } from "../local-config.js";
-import { requireChiefDispatch } from "../operating-mandate.js";
+import { activeMandate, requireChiefDispatch } from "../operating-mandate.js";
 import { cents, monthlyAudCommitments, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting, type GrowthCostAllocation } from "../growth-accounting.js";
 import { growthCostFingerprint, readGrowthCostSources } from "../growth-cost-sources.js";
@@ -402,6 +402,8 @@ export function growthProposalAuthority() {
       remainingCashCents: budget.reserveCents + capital.unrestrictedCashCents - capital.reserveShortfallCents,
       monthlyAudCents: monthlyAudCommitments(db),
       growthCommittedCents: capital.growthCommittedCents, growthAllocationCents: capital.growthAllocationCents,
+      legacyEligibleCents: Math.max(0, capital.contributionCents - (capital.review?.holdsCents ?? 0)),
+      legacyGrowthPercent: Math.min(budget.reinvestPercent, activeMandate()?.terms.growthPercent ?? budget.reinvestPercent),
       orders, workers: capital.workers, review: capital.review,
       authority: growthWorkerAuthority({ ...capital, orders, pilots, ...policy }, now),
     };

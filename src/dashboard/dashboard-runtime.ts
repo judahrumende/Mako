@@ -71,7 +71,13 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;
     checkingSales = true;
-    try { await salesTick(); }
+    try {
+      try {
+        const { processExpenseRenewals } = await import("../operating-expense-service.js");
+        processExpenseRenewals();
+      } catch { /* Renewal records remain available for review. */ }
+      await salesTick();
+    }
     catch { /* Check connection status in Sales. */ }
     finally { checkingSales = false; }
   }, 30_000);

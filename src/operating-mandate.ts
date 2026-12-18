@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds, fleetDirectory, stateFile } from "./fleet-paths.js";
 import { monthlyCommitments } from "./state/provider-commitments.js";
+import { operatingUsdCommitments } from "./operating-expenses.js";
 import { priorityHeadroom, runningPriority } from "./state/dispatch-priority.js";
 import { agentPauses, fleetPaused, requireExecutionHost } from "./state/fleet-state.js";
 
@@ -20,7 +21,7 @@ const originalPolicy = {
     tavily: choice("Tavily search"),
     agentMail: choice("AgentMail"),
     inboundOnly: choice("Restrict contact to inbound enquiries", true),
-    monthlyAudCents: cents("Fleet monthly ceiling (AUD)", [0, 1000, 2000, 5000]),
+    monthlyAudCents: cents("Fleet monthly ceiling (AUD)", [0, 1000, 2000, 5000, 30000]),
     monthlyUsdCents: cents("Fleet monthly ceiling (USD)", [0, 500, 1000, 2000]),
     reserveAudCents: cents("Protected reserve (AUD)", [1000, 0, 2000, 5000]),
     growthPercent: { label: "Growth share of eligible surplus (%)", unit: "percent", options: [0, 10, 20, 30] },
@@ -196,7 +197,7 @@ export function remainingFleetUsdNanos(terms: MandateTerms, business: BusinessCo
       if (priority && priority > 1) nanos += priorityHeadroom(db, priority);
     } finally { db.close(); }
   }
-  return remainingAfterCommitments(terms, business, nanos);
+  return remainingAfterCommitments(terms, business, nanos + operatingUsdCommitments(now));
 }
 
 export function remainingAfterCommitments(terms: MandateTerms, business: BusinessCosts, modelNanos: number) {

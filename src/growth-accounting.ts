@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { activeMandate } from "./operating-mandate.js";
+import { expenseReads, payoutAllocation } from "./operating-expenses.js";
 import { growthCostFingerprint, netToolNanos, type growthCostSources } from "./growth-cost-sources.js";
 import { convertedCents, providerAllocations, providerId, sourceHash } from "./provider-allocations.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
@@ -290,6 +291,13 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const cardFeesCents = db.prepare<[], { cents: number }>(sql(`SELECT COALESCE(SUM(feeCents),0) AS cents
       FROM (SELECT feeCents FROM bank_card_allocations UNION ALL SELECT feeCents FROM bank_card_adjustments)`)).get()?.cents ?? 0;
     const workers = allocations();
+    const expenseRecords = expenseReads(db);
+    const expenseRows = expenseRecords.expenses();
+    const operatingReservedCents = expenseRows.filter(row => row.status === "reserved").reduce((n, row) => n + row.audCents, 0);
+    const operatingPaidCents = expenseRows.filter(row => row.status === "settled").reduce((n, row) => n + row.audCents, 0);
+    const seedExpenses = expenseRows.filter(row => row.funding === "seed" && (row.status === "reserved" || row.status === "settled"))
+      .reduce((n, row) => n + row.audCents, 0);
+    const seedPaid = expenseRows.filter(row => row.funding === "seed" && row.status === "settled").reduce((n, row) => n + row.audCents, 0);
     const covered = sourceFingerprint !== null && (!costs || costsCovered(costs, review, workers, db, sql));
     const reconciled = Boolean(covered && !missingTax.length && review &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
@@ -305,29 +313,46 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const laborCents = review?.laborCents ?? 0;
     const holdsCents = review?.holdsCents ?? 0;
     const otherCommitmentsCents = review?.otherCommitmentsCents ?? 0;
-    const contributionCents = acceptedCents - gstCents - Math.max(directCostCents, expenseCents + policy.spentCents) - laborCents - cardFeesCents;
-    const seedRiskCents = Math.max(0, policy.seedCents - policy.reserveCents);
-    const cashAfterReserveCents = policy.seedCents + acceptedCents - gstCents - policy.reserveCents -
+    const contributionCents = acceptedCents - gstCents - Math.max(directCostCents, expenseCents + policy.spentCents) - laborCents - cardFeesCents - seedPaid;
+    const mandate = activeMandate();
+    const protectedReserve = Math.max(policy.reserveCents, mandate?.terms.reserveAudCents ?? 0);
+    const seedRiskCents = Math.max(0, policy.seedCents - protectedReserve);
+    const cashAfterReserveCents = policy.seedCents + acceptedCents - gstCents - protectedReserve -
       policy.committedCents - expenseCents - holdsCents - otherCommitmentsCents - workerReservedCents - cardFeesCents;
     const unrestrictedCashCents = Math.max(0, cashAfterReserveCents);
     const reserveShortfallCents = Math.max(0, -cashAfterReserveCents);
-    const share = Math.min(policy.reinvestPercent, activeMandate()?.terms.growthPercent ?? policy.reinvestPercent);
+    const share = Math.min(policy.reinvestPercent, mandate?.terms.growthPercent ?? policy.reinvestPercent);
+    const payouts = expenseRecords.payouts().filter(row => row.at <= now);
+    const verifiedPayoutCents = payouts.reduce((n, row) => n + row.amountCents, 0);
+    const capitalHistory = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='capital_changes'").get();
+    const startedAt = capitalHistory
+      ? db.prepare<[], number>("SELECT MIN(at) FROM capital_changes").pluck().get() ?? now : now;
+    const payout = payoutAllocation({ startedAt, now, eligibleCents: Math.max(0, contributionCents - holdsCents),
+      verifiedPayoutCents, growthPercent: share });
+    const protectedPayout = Boolean(mandate) || expenseRows.length > 0 || payouts.length > 0;
+    const protectedOwnerCents = protectedPayout ? Math.max(0, payout.ownerCents - verifiedPayoutCents) : 0;
+    const protectedExtraReserve = protectedPayout ? payout.reserveCents : 0;
     const growthAllocationCents = reconciled
-      ? Math.floor(Math.max(0, contributionCents - holdsCents) * share / 100)
+      ? protectedPayout ? payout.growthCents : Math.floor(Math.max(0, contributionCents - holdsCents) * share / 100)
       : 0;
-    const seedAfterOperatingCostsCents = Math.max(0, seedRiskCents - operatingExpenseCents);
+    const seedAfterOperatingCostsCents = Math.max(0, seedRiskCents - operatingExpenseCents - seedExpenses);
     const discretionaryCommittedCents = policy.committedCents + workerPaidCents + workerReservedCents;
     const unusedSeedCents = Math.max(0, seedAfterOperatingCostsCents - discretionaryCommittedCents);
-    const growthCommittedCents = Math.max(0, discretionaryCommittedCents - seedAfterOperatingCostsCents);
+    const growthCommittedCents = Math.max(0, discretionaryCommittedCents - seedAfterOperatingCostsCents) +
+      operatingReservedCents + operatingPaidCents - seedExpenses;
     const remainingGrowthAllocationCents = growthAllocationCents - growthCommittedCents;
+    const spendableCash = Math.max(0, unrestrictedCashCents - verifiedPayoutCents - operatingPaidCents -
+      operatingReservedCents - protectedOwnerCents - protectedExtraReserve);
+    const usableGrowth = protectedPayout && verifiedPayoutCents < payout.minimumCents ? 0 : remainingGrowthAllocationCents;
     const requiresReview = !covered || Boolean(missingTax.length) ||
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
-      acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents,
+      acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents, payout, verifiedPayoutCents,
+      operatingReservedCents, operatingPaidCents, unusedSeedCents: unusedSeedCents,
       growthCommittedCents, reserveShortfallCents, operatingExpenseCents, workerPaidCents, workerReservedCents,
-      availableCents: requiresReview ? 0 : Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
-        unusedSeedCents + remainingGrowthAllocationCents - otherCommitmentsCents)),
-      growthAvailableCents: Math.max(0, Math.min(policy.availableCents, unrestrictedCashCents,
+      availableCents: requiresReview ? 0 : Math.max(0, Math.min(policy.availableCents, spendableCash,
+        unusedSeedCents + usableGrowth - otherCommitmentsCents)),
+      growthAvailableCents: !reconciled || (protectedPayout && verifiedPayoutCents < payout.minimumCents) ? 0 : Math.max(0, Math.min(policy.availableCents, spendableCash,
         remainingGrowthAllocationCents - Math.max(0, otherCommitmentsCents - unusedSeedCents))),
       review, sales, reconciled, workers, cardFeesCents, gstCents, missingTax, deliveryCosts,
     };

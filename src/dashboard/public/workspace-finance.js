@@ -1,3 +1,4 @@
+import { operatingFinance } from "./workspace-operating-finance.js";
 import { receiptLine, financeCalendar } from "./workspace-receipt-chart.js";
 import { audNumber } from "./workspace-numbers.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
@@ -333,7 +334,7 @@ async function load() {
           get("/api/finance-position").catch(() => null),
         ]);
         pane.classList.add("ws-finance-overview");
-        pane.replaceChildren(moneyReceivedTrend(), recordedMoney(finances, pending), financialPosition(position), financeCalendar());
+        pane.replaceChildren(moneyReceivedTrend(), recordedMoney(finances, pending), financialPosition(position), await operatingFinance(), financeCalendar());
         if (!agents.length) pane.append(agentSetupEmpty());
         pane.hidden = false;
         if (location.hash === "#provider-expenses") {

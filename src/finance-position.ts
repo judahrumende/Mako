@@ -58,10 +58,10 @@ export function financePosition() {
     if (!capital.reconciled || !capital.review) {
       return { ...recorded, status: "review", availableCents: null };
     }
-    const expensesCents = budget.spentCents + capital.workerPaidCents + capital.operatingExpenseCents;
-    const cashCents = budget.seedCents + receiptsCents - expensesCents;
+    const expensesCents = budget.spentCents + capital.workerPaidCents + capital.operatingExpenseCents + capital.operatingPaidCents;
+    const cashCents = budget.seedCents + receiptsCents - expensesCents - capital.verifiedPayoutCents;
     const commitmentsCents = budget.committedCents - budget.spentCents + capital.workerReservedCents +
-      capital.review.otherCommitmentsCents;
+      capital.review.otherCommitmentsCents + capital.operatingReservedCents;
     const liabilitiesCents = capital.gstCents + capital.review.holdsCents;
     return {
       ...recorded, status: "ready", expensesCents, cashCents, commitmentsCents, liabilitiesCents, restrictedCents,
