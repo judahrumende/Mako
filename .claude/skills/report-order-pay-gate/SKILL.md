@@ -48,6 +48,11 @@ If the test fails before it records an enqueue, check whether the failure matche
 
 The check covers `createOrderStore`'s `settle`, `enqueue`, and `reverse` operations in `src/orders.ts`. It covers `financeStore`'s `confirm`, `receipts`, `reverse`, and `reversed` operations in `src/manual-finance.ts`.
 
+Also run `bank-reconciliation.test.ts`, `orders.test.ts` and
+`order-reads.test.ts` for service replay, stale catalog inputs, invoice Job
+identity and execution checks. These use disposable local records and do not
+establish live settlement or multiprocess crash safety.
+
 The trace bound is four actions per order over four action types. The check exhausts those sequences, but does not prove behavior for longer traces. Queue creation and delivery preparation hold a finance transaction during payment checks. Worker execution rechecks active payment evidence. The tests do not exhaust multiprocess races, verify an actual merchant account or bank statement, or cover a reversal while an external delivery is in flight.
 
 No TLC or other model checker is installed in this environment, and Java is unavailable. This check runs generated action sequences against the real TypeScript implementation instead of checking a separate hand-written model. Treat it as bounded verification, not an unbounded proof.

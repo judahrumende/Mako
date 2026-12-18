@@ -229,3 +229,12 @@ it("lets operators reconcile a legacy report already reserved by a connector wit
     state: "delivered", connectorId: "old-connector", deliveryReceipt: "existing-receipt",
   });
 });
+
+it("rejects a job adapter that returns an identity other than the invoice identity", () => {
+  orders = createOrderStore(db, "alpha", { enqueue: () => "different-job", get: () => undefined });
+  orders.create(terms);
+  expect(() => orders.settle(terms.id, payment)).toThrow(/job.*identity/i);
+  expect(orders.get(terms.id)?.state).toBe("paid");
+  reopen();
+  expect(orders.enqueue(terms.id)).toMatchObject({ state: "queued", jobId: orders.get(terms.id)?.invoiceId });
+});
