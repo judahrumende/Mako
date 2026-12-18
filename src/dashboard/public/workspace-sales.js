@@ -15,6 +15,15 @@ demandSection.id = "sales-demand";
 $("sales-pipeline").after(demandSection, $("sales-connections"));
 
 let salesOffset = 0;
+// The connection targets are rendered after the sales request. Consume the
+// fragment before creating them so WebKit cannot scroll to it after a user
+// has already moved to another part of the page.
+const connectionFragment = ["#brave-connection", "#gmail-connection"].includes(location.hash) ? location.hash : "";
+if (connectionFragment) {
+  const url = new URL(location.href);
+  url.hash = "";
+  history.replaceState(history.state, "", url);
+}
 let gmailNotice = gmailReturnNotice();
 let sharedPanels;
 const connectorRevision = { brave: 0, gmail: 0 };
@@ -108,12 +117,12 @@ function connectionPanels(state, revision) {
     const mail = el("details", "ws-panel", mailSummary, gmail, replies);
     gmailNotice = "";
     mail.id = "gmail-connection";
-    mail.open = location.hash === "#gmail-connection" || !state.gmail.connected && search.configured;
+    mail.open = connectionFragment === "#gmail-connection" || !state.gmail.connected && search.configured;
     const legacy = disclosure("Existing Brave and Gmail connections",
       el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
       brave, business.connected ? null : searchSection, mail);
     legacy.id = "legacy-sales-connections";
-    legacy.open = ["#brave-connection", "#gmail-connection"].includes(location.hash) || state.brave.configured || state.gmail.connected;
+    legacy.open = ["#brave-connection", "#gmail-connection"].includes(connectionFragment) || state.brave.configured || state.gmail.connected;
     container.replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
     container.className = "ws-stack-small";
     sharedPanels = { brave, gmail, mail, mailSummary, replies, managed, searchConfigured: search.configured };
@@ -381,7 +390,9 @@ addEventListener("pagehide", () => {
 });
 load().then(() => {
   $("sales-status").textContent = "";
-  if (location.hash === "#brave-connection") $("brave-connection")?.scrollIntoView({ block: "start" });
+  if (connectionFragment) {
+    $(connectionFragment.slice(1))?.scrollIntoView({ block: "start", behavior: "instant" });
+  }
 }).catch(error => {
   $("sales-status").textContent = error.message;
   $("sales-page").setAttribute("aria-busy", "false");
