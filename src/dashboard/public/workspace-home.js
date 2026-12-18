@@ -286,6 +286,11 @@ export async function mountHome(root) {
   const chartNotice = meta("Checking confirmed receipts…");
   trend.body.replaceChildren(chart, chartNotice);
   const costs = el("dl", "owner-home-cost-values");
+  const payout = el("dl", "owner-home-cost-values");
+  const payoutNotice = meta("Checking payout evidence…");
+  const payoutDetails = el("section", "owner-home-payout",
+    el("div", "owner-home-panel-head", el("h3", "", "Owner payouts"), link("Review payouts in Finance", "/finance?tab=overview")),
+    payout, payoutNotice);
   const businesses = panel("Businesses & workers", link("Agents", "/agents"));
   const allDecisions = link("View all decisions", "/inbox");
   allDecisions.hidden = true;
@@ -320,7 +325,7 @@ export async function mountHome(root) {
   scope.hidden = true;
   scope.setAttribute("role", "status");
   const financialOverview = card(
-    el("div", "owner-home-panel-head", el("h2", "", "Financial overview"), link("Finance", "/finance")), headline,
+    el("div", "owner-home-panel-head", el("h2", "", "Financial overview"), link("Finance", "/finance")), headline, payoutDetails,
     disclosure("Cost details", costs,
       meta("These totals aren’t your bank balance. USD model costs stay separate until conversion to AUD is verified.")));
   financialOverview.classList.add("owner-home-finance");
@@ -375,7 +380,8 @@ export async function mountHome(root) {
   }
 
   function renderFinance() {
-    const results = stale("position") ? null : value("position")?.results;
+    const position = value("position");
+    const results = stale("position") ? null : position?.results;
     const fleet = value("fleet");
     const growth = value("growth");
     const finances = fleet?.finances;
@@ -389,7 +395,26 @@ export async function mountHome(root) {
       metric("Paid purchases", audNumber(finances?.spentCents, purchases, stale("fleet")), stale("fleet") ? "Last confirmed AUD expenses" : "Recorded AUD expenses only"),
       metric("Model costs", modelCostsValue, stale("growth") ? "Last recorded USD amounts · refresh unavailable" : model.note),
       metric("Profit", audNumber(results?.profitCents ?? null, profit),
-        results?.issues[0] ?? (results ? "All time · after shared costs" : "Check reconciliation in Finance.")));
+        results?.issues[0] ?? (results ? "All time · after shared costs" : "Financial reconciliation unavailable.")));
+    const owner = position?.ownerPayout;
+    const last = recordedTime(position?.results?.through);
+    const current = !stale("position");
+    const allocation = owner?.allocation;
+    payout.replaceChildren(
+      metric("Verified Owner payouts", audNumber(current ? owner?.verifiedCents : null), "Independent statement credits, less returns"),
+      metric("Minimum still due", audNumber(current ? allocation?.outstandingCents : null),
+        current && allocation ? `Target ${money(allocation.minimumCents)} · by ${new Date(allocation.deadline).toLocaleDateString()}` : "Target unavailable"),
+      metric("Awaiting receipt", audNumber(current ? owner?.pendingCents : null), "Transfers without a verified credit"));
+    payoutNotice.textContent = !current
+      ? `Payout refresh unavailable.${last ? ` Last checked ${last}.` : ""} Check Finance or wait for the next refresh.`
+      : !owner ? "Starting funds or payout evidence are not configured. Review Finance."
+      : owner.legacyCents || owner.restorationCents ? "Earlier or returned payouts need statement review in Finance."
+      : !results || results.profitCents === null ? "Costs or obligations need reconciliation before Profit can be confirmed. Review Growth in Finance."
+      : `All-time evidence checked ${last ?? "on refresh"}. Only verified credits count toward the target.`;
+    if (current && results?.issues?.length) {
+      const remedy = link("Review costs in Growth", "/finance?tab=growth");
+      payoutNotice.append(" ", remedy);
+    }
     const reconciled = growth?.reconciled === true && !stale("growth");
     costs.replaceChildren(
       metric("Merchant processing fees", money(growth?.cardFeesCents), stale("growth") ? "Last recorded AUD total" : "AUD · recorded fees"),
@@ -403,13 +428,14 @@ export async function mountHome(root) {
   function renderActivity() {
     const choice = value("chiefWork")?.choice;
     const unavailable = stale("chiefWork");
-    chiefWork.node.hidden = !choice && !unavailable;
+    chiefWork.node.hidden = !choice && !unavailable && confirmedEmptyFleet();
     chiefWork.heading.textContent = choice?.finished ? "Chief’s last action" : "Chief’s next action";
     replaceRegion(chiefWork, [
       unavailable ? meta(choice ? "Showing the last confirmed action. Refresh unavailable." : "Chief’s work unavailable. Checking again automatically.") : null,
       choice ? stack(label(choice.action), meta(choice.reason), meta(choice.status),
         choice.outcome ? meta(choice.outcome) : null,
-        choice.jobId ? link("View Job", jobPath("chief-of-staff", choice.jobId)) : null) : null,
+        choice.jobId ? link("View Job", jobPath("chief-of-staff", choice.jobId)) : link("Open Chief of Staff", "/chief")) :
+        !unavailable && !confirmedEmptyFleet() ? meta("No next action recorded. The Chief’s workspace shows its available context.") : null,
     ]);
     const fleet = value("fleet");
     const overview = value("overview");
