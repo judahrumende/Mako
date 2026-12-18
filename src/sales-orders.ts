@@ -92,11 +92,11 @@ export function approvedSalesOrder(input: {
     if (input.dueDate !== undefined && paymentDueDate(input.dueDate) !== agreedDueDate(agreement.agreementText)) {
       throw new Error("The payment due date differs from the accepted terms.");
     }
-    const acceptance = { ...terms, ...agreement, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
+    const acceptance = { ...terms, ...agreement, acceptedDueDate: agreedDueDate(agreement.agreementText), orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
       acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
       contractJson: contract ? JSON.stringify(contract) : null, sourceDigest: input.sourceDigest };
-    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest,quoteId,agreementText)
-      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest,@quoteId,@agreementText)`).run(acceptance);
+    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version,sourceDigest,quoteId,agreementText,acceptedDueDate)
+      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version,@sourceDigest,@quoteId,@agreementText,@acceptedDueDate)`).run(acceptance);
     const demand = demandStore(db);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
     const activeTest = demand.current();

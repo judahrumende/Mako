@@ -86,6 +86,7 @@ export type SalesAcceptance = OfferTerms & {
   invoiceIdentity?: string | null; gstCents?: number | null;
   invoiceTaxEvidence?: string | null;
   invoiceDigest?: string | null;
+  acceptedDueDate?: string | null;
   quoteId: string | null; agreementText: string | null;
   contractJson?: string | null;
   sourceDigest?: string | null;
@@ -365,6 +366,7 @@ export function withSales<T>(action: (db: Database.Database) => T): T {
       if (!orderColumns.some(column => column.name === "sourceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN sourceDigest TEXT");
       if (!orderColumns.some(column => column.name === "invoiceTaxEvidence")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceTaxEvidence TEXT");
       if (!orderColumns.some(column => column.name === "invoiceDigest")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceDigest TEXT");
+      if (!orderColumns.some(column => column.name === "acceptedDueDate")) db.exec("ALTER TABLE sales_orders ADD COLUMN acceptedDueDate TEXT");
       if (!db.prepare("SELECT 1 FROM pragma_table_info('sales_corrections') WHERE name='sourceDigest'").get()) {
         db.exec("ALTER TABLE sales_corrections ADD COLUMN sourceDigest TEXT");
       }

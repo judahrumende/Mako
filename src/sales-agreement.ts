@@ -91,6 +91,7 @@ function originalQuote(db: Database.Database, reply: Reply) {
 }
 
 export function orderDueDate(db: Database.Database, order: SalesAcceptance) {
+  if (order.acceptedDueDate) return paymentDueDate(order.acceptedDueDate);
   const reply = db.prepare<[string, string], Reply>("SELECT * FROM sales_replies WHERE id=? AND leadId=?")
     .get(order.replyId, order.leadId);
   return reply ? agreedDueDate(originalQuote(db, reply)?.body) : null;
