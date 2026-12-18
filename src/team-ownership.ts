@@ -97,6 +97,10 @@ function responsibility(db: Database.Database, workerId: string) {
   return latest(db, workerId) ?? initialResponsibility(workerId, db);
 }
 
+export function workerResponsibilityInLedger(db: Database.Database, workerId: string) {
+  return responsibility(db, workerId);
+}
+
 export function workerResponsibility(workerId: string) {
   return ledger(false, db => responsibility(db, workerId)) ?? initialResponsibility(workerId);
 }

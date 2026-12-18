@@ -174,3 +174,23 @@ Business readiness diagnostics: local commits `8a7198a` and `41cff81`. Build, ty
 - **Remaining limits.** Competing scheduler ticks were exercised through `dispatchQueue` and `work`; this does not rehearse a second physical host. Full backup restoration and host handover remain open under 17A.
 
 Append each unit's date, status, changed paths, commands and results, Owner checks, live evidence, remaining risks or exact blocker, and next runnable unit here. Update its register row at start and close.
+
+## #123 · Worker performance assessment
+
+Local implementation on the remaining-specs integration line. The responsible
+Chief can inspect role and comparable workload evidence through
+`assess_worker_performance` or the scoped local performance endpoint. The
+endpoint also records improvement and reassignment attempts with review
+windows. Assignment checks are fixed before dispatch and verified against the
+Worker's actual result. A linked correction can establish useful learning.
+Three recent comparable low results are required for a sustained problem.
+Isolated misses are monitored and sparse evidence remains insufficient.
+
+The implementation changes `src/worker-performance.ts`,
+`src/conversations/delegation-service.ts`, `src/agent/delegation-tools.ts`,
+`src/dashboard/agent-routes.ts`, `src/team-ownership.ts` and the agent schema
+migrations. Disposable tests cover successful QA, missed and invented
+corrections, linked improvement, insufficient evidence, ownership and replay.
+Unknown contribution, comparable cost targets and fault attribution remain
+unknown where source evidence is unavailable. No retirement, payment or
+external operation is authorized by an assessment.
