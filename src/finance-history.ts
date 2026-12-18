@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { readFinanceDatabase } from "./manual-finance.js";
 import { financeReadSchema } from "./finance-read-schema.js";
+import { expenseReads } from "./operating-expenses.js";
 
 export type Posting = {
   id: string;
@@ -123,11 +124,22 @@ export function financeHistory(now: number, read = readFinanceDatabase) {
              (SELECT COALESCE(SUM(deltaCents),0) FROM worker_cost_changes) -
              (SELECT COALESCE(SUM(deltaCents),0) FROM worker_cost_adjustments)
     `)).pluck().get();
-    return { events, paymentEvidenceAvailable, supported: paymentEvidenceAvailable && capital[0]?.priorCosts === priorCosts &&
+    // Read operating evidence in this same transaction as the ledger. A failure
+    // here leaves independently verified ledger postings available.
+    let operating: {
+      payouts: ReturnType<ReturnType<typeof expenseReads>["payoutState"]>["rows"];
+      expenses: ReturnType<ReturnType<typeof expenseReads>["expenses"]>;
+      refunds: ReturnType<ReturnType<typeof expenseReads>["reversals"]>;
+    } | null = null;
+    try {
+      const reads = expenseReads(db);
+      operating = { payouts: reads.payoutState(now).rows, expenses: reads.expenses(), refunds: reads.reversals() };
+    } catch {}
+    return { events, operating, paymentEvidenceAvailable, supported: paymentEvidenceAvailable && capital[0]?.priorCosts === priorCosts &&
       capital.reduce((total, row) => total + row.amountCents, 0) === seed };
   });
   const ordered = (snapshot?.events ?? []).filter(e => e.at <= now)
     .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   const opening: Opening | undefined = snapshot?.supported ? ordered.find(e => e.type === "opening") : undefined;
-  return { snapshot, ordered, opening };
+  return { snapshot, ordered, opening, checkedAt: now };
 }

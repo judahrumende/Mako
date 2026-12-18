@@ -150,3 +150,75 @@ it("keeps simultaneous outcomes in stable order and shows only committed Chief c
     chief.close();
   }
 });
+
+it("traces scoped provider costs and recovery attempts without replaying them as revenue", async () => {
+  const alpha = await agent("alpha");
+  const beta = await agent("beta");
+  try {
+    const jobs = new JobStore(alpha.raw);
+    const id = jobs.enqueue("Review catalog");
+    const claim = jobs.claim(now, now + 60_000)!;
+    jobs.interrupt(claim, "Previous worker stopped", "retry", 2, true);
+    alpha.raw.prepare(`INSERT INTO provider_usage
+      (attempt_id,started_at,job_id,purpose,provider,model,status,cost_nanos)
+      VALUES ('usage-a',?,?,'job','openai','gpt-6-luna','actual',12000000)`).run(new Date(now).toISOString(), id);
+    beta.raw.prepare(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos)
+      VALUES ('usage-b',?,'job','openai','gpt-6-luna','actual',99000000)`).run(new Date(now).toISOString());
+    const feed = liveFeed("alpha");
+    expect(feed.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "model-cost", currency: "USD", amountNanos: 12000000, workerId: "alpha", href: `/jobs/alpha/${id}` }),
+      expect.objectContaining({ kind: "recovery", workerId: "alpha", href: `/jobs/alpha/${id}` }),
+    ]));
+    expect(JSON.stringify(feed)).not.toContain("usage-b");
+    expect(liveFeed("alpha").events).toEqual(feed.events);
+    expect(new Set(feed.events.map(event => event.id)).size).toBe(feed.events.length);
+  } finally { alpha.close(); beta.close(); }
+});
+
+it("shows independently verified fleet payouts and returns once without attributing them to a Business", async () => {
+  const { withFinanceDatabase } = await import("../manual-finance.js");
+  const { growthAccounting } = await import("../growth-accounting.js");
+  const { growthCostFingerprint } = await import("../growth-cost-sources.js");
+  const { confirmOperatingMandate } = await import("../operating-mandate.js");
+  const { reconcileOwnerPayout } = await import("../operating-expense-service.js");
+  const { pauseFleet } = await import("../state/fleet-state.js");
+  (await agent("alpha")).close();
+  confirmOperatingMandate({ confirm: true, expectedRevision: 0, policyVersion: 3, terms: {
+    research: true, supplierAudits: false, manageTeams: false, customerReplies: false,
+    openAi: true, tavily: false, agentMail: false, inboundOnly: true,
+    monthlyAudCents: 5000, monthlyUsdCents: 0, reserveAudCents: 1000, growthPercent: 30,
+  } });
+  withFinanceDatabase((db, finance) => {
+    finance.saveBudget({ seedCents: 1000, reserveCents: 1000, reinvestPercent: 30, minimumReturnPercent: 200 });
+    finance.saveBank({ name: "Fixture", bsb: "123456", accountNumber: "123456789" });
+    finance.confirm({ reference: "sale", agent: "chief-of-staff", statementId: "sale-statement",
+      amountCents: 2_000_000, receivedAt: now });
+    const growth = growthAccounting(db);
+    growth.accept({ reference: "sale", customerId: "buyer", kind: "audit", period: null,
+      evidence: "accepted", acceptedAt: now, deliveryCostCents: 0, gstCents: 0 });
+    growth.reconcile({ evidence: "reconciled", cashExpensesCents: 0, laborCents: 0, holdsCents: 0,
+      otherCommitmentsCents: 0, reconciledAt: now, sourceFingerprint: growthCostFingerprint()!, usdRateCents: 150 });
+  });
+  const base = { transferId: "transfer", destination: "123456:123456789", currency: "AUD", amountCents: 120000, at: now };
+  const record = (kind: string, statementId: string, amountCents = 120000) => {
+    const row = { ...base, kind, statementId, amountCents };
+    return reconcileOwnerPayout({ verifiedOwnerDestination: () => base.destination,
+      businessStatement: () => row, ownerStatement: () => row }, kind === "debit" ? "business" : "owner", statementId);
+  };
+  record("debit", "out");
+  expect(liveFeed().events).toContainEqual(expect.objectContaining({ kind: "payout-debit" }));
+  expect(liveFeed().events).not.toContainEqual(expect.objectContaining({ kind: "payout-credit" }));
+  expect(() => record("credit", "bad", 120001)).toThrow();
+  record("credit", "in");
+  record("credit", "in");
+  pauseFleet(true);
+  record("return", "returned", 30000);
+  record("return", "returned", 30000);
+  const feed = liveFeed();
+  expect(feed.events.filter(event => event.kind.startsWith("payout-"))).toHaveLength(3);
+  expect(feed.events).toContainEqual(expect.objectContaining({ kind: "payout-return", amountCents: 30000 }));
+  expect(feed.controls).toContainEqual(expect.objectContaining({ id: "fleet-pause" }));
+  expect(liveFeed("alpha").events).toEqual([]);
+  expect(JSON.stringify(feed)).not.toContain(base.destination);
+});
