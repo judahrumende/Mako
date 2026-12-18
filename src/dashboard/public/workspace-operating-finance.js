@@ -80,6 +80,16 @@ export async function operatingFinance() {
         meta(`Milestone ${new Date(allocation.deadline).toLocaleDateString()} · ${audNumber(allocation.minimumCents).textContent || ""}`),
         moneyRow("Growth allocation", allocation.growthCents), moneyRow("Additional reserve", allocation.reserveCents));
     }
+    if (position.pendingPayoutCents) panel.append(moneyRow("Payout awaiting receipt or recovery", position.pendingPayoutCents));
+    if (position.restorationCents) panel.append(moneyRow("Returned payouts to restore", position.restorationCents));
+    if (position.legacyPayoutCents) panel.append(status("Earlier payouts need independent statement verification.", "attention"));
+    if (position.calendar?.length) {
+      panel.append(el("details", "", el("summary", "", "Owner payout calendar"),
+        ...position.calendar.map(milestone => card(
+          meta(`${new Date(milestone.deadline).toLocaleDateString()} · ${milestone.status}`),
+          moneyRow("Cumulative minimum", milestone.minimumCents), moneyRow("Confirmed by deadline", milestone.receivedCents),
+          moneyRow("Shortfall", milestone.shortfallCents)))));
+    }
     panel.append(moneyRow("Available operating funds", position.availableCents),
       moneyRow("Reserved expenses", position.reservedCents), moneyRow("Settled operating expenses", position.spentCents),
       inline(grow("Estimated funded days"), Number.isFinite(position.fundedDays) ? String(position.fundedDays) : "Insufficient evidence"),
@@ -122,21 +132,9 @@ export async function operatingFinance() {
     if (position.payouts?.length) {
       panel.append(el("details", "", el("summary", "", "Verified Owner payouts"),
         ...position.payouts.map(payout => card(moneyRow("Received", payout.amountCents),
-          meta(new Date(payout.at).toLocaleDateString()))),
-        evidenceForm("Record a verified payout reversal", [
-          ["id", "Original receiving bank transaction identifier", "text"],
-          ["evidence", "Reversal statement evidence reference", "text"],
-        ], "Record payout reversal", values => post({ action: "reverse-payout", id: values.id,
-          evidence: values.evidence, verified: true }), refresh)));
+          meta(new Date(payout.at).toLocaleDateString())))));
     }
-    if (allocation && allocation.ownerCents > position.verifiedPayoutCents) {
-      panel.append(evidenceForm("Record a verified Owner payout", [
-        ["id", "Receiving bank transaction identifier", "text"], ["amount", "Amount in AUD", "number"],
-        ["date", "Date received", "date"], ["evidence", "Receiving statement evidence reference", "text"],
-      ], "Record verified receipt", values => post({ action: "payout", id: values.id,
-        amountCents: Math.round(Number(values.amount) * 100), at: Date.parse(values.date), evidence: values.evidence, verified: true }), refresh),
-      meta("A bank transfer must be completed through an authorised route. This form records a verified receipt only."));
-    }
+    panel.append(meta("Independent business and receiving statements are required to confirm an Owner payout."));
     return panel;
   } catch {
     return card(el("h2", "", "Operating funds and payouts"), status("Financial evidence unavailable", "attention"));

@@ -5,33 +5,28 @@ import { growthAccountingReads } from "./growth-accounting.js";
 import { activeMandate, requireDispatch, withUsdReservation } from "./operating-mandate.js";
 import { businessSalesStatus } from "./integrations/business-sales.js";
 import { text } from "./finance-fields.js";
-import { claimExpenseEvidence, expenseReads, initializeExpenses, payoutAllocation, type Expense } from "./operating-expenses.js";
+import { claimExpenseEvidence, expenseReads, initializeExpenses, payoutCalendar, type Expense } from "./operating-expenses.js";
 import { checkedFinancePostings } from "./finance-history.js";
+import { installPayoutStatements, payoutHash, payoutStatementState, statementEntry, type PayoutStatements } from "./owner-payout-evidence.js";
+import { payoutLaunchTime } from "./launch-deadline.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-function startAt(db: Database.Database, now: number) {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='capital_changes'").get()) return now;
-  return db.prepare<[], number>("SELECT MIN(at) FROM capital_changes").pluck().get() ?? now;
-}
-
 function position(db: Database.Database, now: number) {
   const { budget, capital } = financeOverview(db, growthAccountingReads(db)).cashCapital(undefined, now);
-  const { expenses, payouts, reversals } = expenseReads(db);
+  const { expenses, reversals } = expenseReads(db);
   const rows = expenses();
-  const paid = payouts().filter(row => row.at <= now).reduce((sum, row) => sum + row.amountCents, 0);
+  const payoutState = expenseReads(db).payoutState(now);
+  const paid = payoutState.confirmedCents;
   const refunds = reversals().filter(row => row.at <= now);
   const spent = rows.filter(row => row.status === "settled" && !refunds.some(refund => refund.id === row.id)).reduce((sum, row) => sum + row.audCents, 0);
   const reserved = rows.filter(row => row.status === "reserved").reduce((sum, row) => sum + row.audCents, 0);
-  const allocation = payoutAllocation({ startedAt: startAt(db, now), now,
-    eligibleCents: capital.reconciled ? Math.max(0, capital.contributionCents - (capital.review?.holdsCents ?? 0)) : 0,
-    verifiedPayoutCents: paid, growthPercent: Math.min(budget.reinvestPercent, activeMandate()?.terms.growthPercent ?? budget.reinvestPercent),
-    growthSpentCents: spent + reserved });
+  const allocation = capital.payout;
   const payoutHistory = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='owner_payouts'").get()
     && db.prepare("SELECT 1 FROM owner_payouts LIMIT 1").get();
   const selfFunded = Boolean(payoutHistory) || rows.some(row => row.funding === "growth") || capital.growthAvailableCents > 0;
   const available = budget.configured ? Math.max(0, Math.min(capital.availableCents,
     selfFunded ? capital.growthAvailableCents : capital.unusedSeedCents)) : 0;
-  return { budget, capital, rows, refunds, payouts: payouts().filter(row => row.at <= now), paid, spent, reserved, allocation, available, selfFunded };
+  return { budget, capital, rows, refunds, payouts: payoutState.payouts, payoutState, paid, spent, reserved, allocation, available, selfFunded };
 }
 
 export function operatingExpensePosition(now = Date.now()) {
@@ -74,6 +69,9 @@ export function operatingExpensePosition(now = Date.now()) {
       } catch { /* Incomplete history remains unknown. */ }
     }
     return { configured: p.budget.configured, reconciled: p.capital.reconciled, allocation: p.allocation,
+      calendar: payoutCalendar(payoutLaunchTime(db, now), now, p.payoutState),
+      pendingPayoutCents: p.payoutState.pendingCents, restorationCents: p.payoutState.restorationCents,
+      legacyPayoutCents: p.payoutState.legacyCents,
       verifiedPayoutCents: p.paid, availableCents: p.available, reservedCents: p.reserved, spentCents: p.spent,
       monthly, fundedDays, earningsCoveragePercent, renewals, payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
       expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
@@ -199,41 +197,41 @@ export function reverseOperatingExpense(input: { id: string; amountCents: number
   }).immediate());
 }
 
-export function recordOwnerPayout(input: { id: string; amountCents: number; at: number; evidence: string; verified: boolean }) {
-  if (input.verified !== true) throw new Error("Verify the receiving bank statement first.");
-  const id = hash(text(input.id, "bank transaction identifier", 128));
-  const evidence = hash(text(input.evidence, "receiving bank evidence", 500));
-  const amount = cents(input.amountCents);
-  if (!Number.isSafeInteger(input.at) || input.at <= 0 || input.at > Date.now()) throw new Error("Invalid receipt date.");
-  return withFinanceDatabase(db => db.transaction(() => {
+export function reconcileOwnerPayout(provider: PayoutStatements, source: "business" | "owner", id: string) {
+  const now = Date.now(), entry = statementEntry(provider, source, id, now);
+  return withFinanceDatabase((db, finance) => db.transaction(() => {
     initializeExpenses(db);
-    if (!db.prepare("SELECT 1 FROM bank_details JOIN bank_confirmation USING(id)").get()) throw new Error("Verify the receiving bank details first.");
-    const existing = db.prepare<[string], { id: string; amountCents: number; at: number; evidence: string }>("SELECT * FROM owner_payouts WHERE id=?").get(id);
-    if (existing) {
-      if (existing.amountCents !== amount || existing.at !== input.at || existing.evidence !== evidence) throw new Error("Payout identity has different evidence.");
+    installPayoutStatements(db);
+    const bank = finance.bank();
+    if (!bank || !db.prepare("SELECT 1 FROM bank_confirmation").get() ||
+        hash(bank.bsb + ":" + bank.accountNumber) !== entry.destination) {
+      throw new Error("The verified Owner destination does not match the saved receiving account.");
+    }
+    const state = payoutStatementState(db, now);
+    const prior = state.rows.find(row => row.statementId === entry.statementId);
+    if (prior) {
+      if (Object.entries(entry).some(([key, value]) => Reflect.get(prior, key) !== value)) throw new Error("Conflicting payout statement.");
       return { recorded: true };
     }
-    const p = position(db, Date.now());
-    if (!p.capital.reconciled || amount > Math.max(0, p.allocation.ownerCents - p.paid)) throw new Error("Payout exceeds the reconciled Owner allocation.");
-    if (amount > p.capital.unrestrictedCashCents - p.paid - p.spent - p.reserved - p.allocation.reserveCents) {
-      throw new Error("The payout would consume protected reserves or commitments.");
+    if (state.rows.some(row => row.destination !== entry.destination)) throw new Error("Payout destination changed.");
+    const bankIds = db.prepare<[], string>("SELECT statementId FROM bank_receipts UNION ALL SELECT statementId FROM bank_card_adjustments").pluck().all();
+    if (bankIds.some(id => payoutHash(id.trim().toUpperCase()) === entry.statementId)) {
+      throw new Error("Bank statement already assigned to a customer payment.");
     }
-    claimExpenseEvidence(db, evidence, "payout:" + id);
-    db.prepare("INSERT INTO owner_payouts VALUES (?,?,?,?)").run(id, amount, input.at, evidence);
+    if (entry.kind === "debit") {
+      const p = position(db, now);
+      if (!p.capital.reconciled || entry.at < (p.capital.review?.reconciledAt ?? Infinity) ||
+          entry.amountCents > p.allocation.ownerCents - p.paid - p.payoutState.pendingCents ||
+          entry.amountCents > p.capital.unrestrictedCashCents - p.payoutState.outgoingCents -
+            p.payoutState.legacyCents - p.spent - p.reserved - p.allocation.reserveCents) {
+        throw new Error("Cannot establish a payout from reconciled earnings and protected cash.");
+      }
+    }
+    const proof = "statement:" + entry.statementId;
+    claimExpenseEvidence(db, proof, "payout-statement:" + entry.statementId);
+    db.prepare("INSERT INTO owner_payout_statements VALUES (@statementId,@transferId,@destination,@kind,@amountCents,@at)").run(entry);
+    payoutStatementState(db, now);
     return { recorded: true };
-  }).immediate());
-}
-
-export function reverseOwnerPayout(id: string, evidence: string) {
-  const key = hash(text(id, "bank transaction identifier", 128)), proof = hash(text(evidence, "reversal evidence", 500));
-  return withFinanceDatabase(db => db.transaction(() => {
-    initializeExpenses(db);
-    if (!db.prepare("SELECT 1 FROM owner_payouts WHERE id=?").get(key)) throw new Error("Payout not found.");
-    const previous = db.prepare<[string], string>("SELECT evidence FROM owner_payout_reversals WHERE id=?").pluck().get(key);
-    if (previous && previous !== proof) throw new Error("Different reversal evidence already recorded.");
-    claimExpenseEvidence(db, proof, "payout-reversal:" + key);
-    db.prepare("INSERT OR IGNORE INTO owner_payout_reversals VALUES (?,?)").run(key, proof);
-    return { reversed: true };
   }).immediate());
 }
 

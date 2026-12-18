@@ -10,7 +10,7 @@ import { agentDirectory, createConfiguredAgent, stateFile } from "../local-confi
 import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
-import { recordOwnerPayout } from "../operating-expense-service.js";
+import { recordFixtureOwnerPayout as recordOwnerPayout } from "./fixtures/owner-payout.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { addSalesLead, claimSalesMail, defaultSalesDraft, draftSalesMail, finishSalesMail, qualifySalesLead, salesLead } from "../sales.js";
