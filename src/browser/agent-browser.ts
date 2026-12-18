@@ -18,6 +18,7 @@ import { publicBrowserUrl, publicTransport, type BrowserTransport } from "./netw
 import { openBrowserRecords, requestBrowserRegistration, browserRegistrationRequests, type BrowserScope, type BrowserGrant } from "./records.js";
 import { verificationRequired, type Verification } from "./verification.js";
 import { savedBrowserGuide } from "./screen-history.js";
+import { startBrowserRelay } from "./browser-relay.js";
 
 export type BrowserViewScope = BrowserScope & { generation: number };
 export type BrowserView = {
@@ -33,6 +34,7 @@ export type BrowserInput = { type: "click"; x: number; y: number } | { type: "sc
 type Session = {
   scope: BrowserScope; context: BrowserContext; page: Page; generation: number;
   dispose?: () => Promise<void>;
+  stopRelay?: () => void;
   tabs: { id: string; page: Page }[]; tabLimit: number;
   requestOrigins: Set<string>; safeGetUrl: string | null; loginGate: { url: string; digest: string; used: boolean } | null;
   signedInOrigin: string | null; readableSignedInPage: boolean; redactions: string[]; watchTab?: (page: Page) => void;
@@ -69,8 +71,8 @@ export function readBrowserView(agentId: string): BrowserView {
   const queued = [...waiting.values()].find(scope => scope.agentId === agentId);
   if (queued) return { ...queued, generation: 0, status: "queued", site: null, sensitive: false,
     control: "waiting", pointer: null, teaching: false, teachingSince: null, actions: [] };
-  // Browser sessions live in their executing process. A separate supervisor
-  // cannot expose its page or controls through this dashboard process.
+  // The dashboard resolves this lock through the private viewer relay.
+  // Keep the unavailable state if the owning process cannot be reached.
   try {
     const owner = JSON.parse(fs.readFileSync(path.join(fleetDirectory(), "browser", "active.lock", "owner.json"), "utf8")) as { pid: number; profile: string };
     if (owner.pid !== process.pid && Number.isSafeInteger(owner.pid) && owner.pid > 1 &&
@@ -237,6 +239,7 @@ async function routeRequest(session: Session, route: Route) {
 async function closeSession(session: Session) {
   if (current !== session) return;
   current = undefined;
+  session.stopRelay?.();
   if (session.timer) clearTimeout(session.timer);
   if (session.watchdog) clearTimeout(session.watchdog);
   try { if (session.dispose) await session.dispose(); else await session.context.close(); } finally { session.release(); }
@@ -333,6 +336,10 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
       sensitive: true, origins, requestOrigins, safeGetUrl: null, loginGate: null,
       dispose: isolated?.close, signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
     current = session;
+    session.stopRelay = await startBrowserRelay(scope, {
+      read: readBrowserView, attention: browserAttention, frame: captureBrowserFrame,
+      control: browserControl, input: browserInput,
+    });
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
     await context.route("**/*", route => routeRequest(session, route));
@@ -368,7 +375,13 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
       }
     } catch { session.status = "blocked"; } finally { db.close(); }
     return session;
-  } catch (error) { await isolated?.close().catch(() => {}); proxy?.close(); release(); throw error; }
+  } catch (error) {
+    if (current?.scope === scope) {
+      const failed = current;
+      await closeSession(failed).catch(() => {});
+    } else { await isolated?.close().catch(() => {}); proxy?.close(); release(); }
+    throw error;
+  }
 }
 
 export async function closeBrowserForJob(scope: BrowserScope): Promise<void> {
