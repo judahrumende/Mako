@@ -58,7 +58,9 @@ export function ambitiousRevenueGap(now = Date.now()) {
       const taxed = new Set(db.prepare<[], string>(schema.sql("SELECT reference FROM growth_sale_tax")).pluck().all());
       const accepted = growthAccountingReads(db, schema.sql, true).accepted(now).filter(sale => {
         const payment = payments.get(sale.reference);
-        if (!taxed.has(sale.reference)) throw new Error("Revenue tax treatment is unverified.");
+        if (!taxed.has(sale.reference) || typeof sale.gstCents !== "number" || !Number.isSafeInteger(sale.gstCents)) {
+          throw new Error("Revenue tax treatment is unverified.");
+        }
         return payment && payment.receivedAt >= start && payment.receivedAt <= Math.min(now, deadline) &&
           sale.acceptedAt >= start && sale.acceptedAt <= Math.min(now, deadline);
       });
@@ -66,7 +68,7 @@ export function ambitiousRevenueGap(now = Date.now()) {
     });
     if (evidence) {
       startedAt = evidence.start;
-      verifiedCents = evidence.accepted.reduce((sum, sale) => sum + sale.amountCents - sale.gstCents, 0);
+      verifiedCents = evidence.accepted.reduce((sum, sale) => sum + sale.amountCents - (sale.gstCents ?? 0), 0);
       acceptedOrders = evidence.accepted.length;
       receiptDays = new Set(evidence.accepted.map(sale =>
         Math.floor(evidence.payments.get(sale.reference)!.receivedAt / day))).size;
