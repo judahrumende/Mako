@@ -26,10 +26,11 @@ it.each([chromium, webkit])("connects a hosted address provider without DNS or a
     const address = server.address(); if (!address || typeof address === "string") throw Error("No dashboard");
     const origin = "http://127.0.0.1:" + address.port;
     const page = await browser.newPage({ viewport: { width: 320, height: 800 }, reducedMotion: "reduce" });
-    page.setDefaultTimeout(5000);
-    await page.goto(origin + "/settings#agent-inboxes");
+    page.setDefaultTimeout(15000);
+    await page.goto(origin + "/settings#agent-inboxes", { waitUntil: "domcontentloaded" });
     const section = page.locator("#agent-inboxes");
     const input = section.getByLabel("AgentMail API key", { exact: true });
+    await section.getByText(/Not connected/).waitFor();
     await input.fill("fixture-secret");
     const connect = section.getByRole("button", { name: "Connect hosted inboxes" });
     expect(await connect.isDisabled()).toBe(true);

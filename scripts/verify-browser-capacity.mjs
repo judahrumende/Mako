@@ -1,7 +1,7 @@
 // Run with Node 22 and --import tsx. All site traffic stays in the fixture.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
@@ -67,8 +67,11 @@ try {
   while (readBrowserView(scope.agentId).status !== "idle" && performance.now() - lastAction < 25000) await delay(200);
   assert.equal(readBrowserView(scope.agentId).status, "idle");
   const idleMs = Math.round(performance.now() - lastAction);
-  await delay(1000);
-  const released = childMemory();
+  // Idle detaches the viewer first. Capacity is released after Chromium has flushed the profile.
+  const lock = join(home, "browser", "active.lock");
+  while (existsSync(lock) && performance.now() - lastAction < 30000) await delay(100);
+  assert.equal(existsSync(lock), false);
+  const released = { ...childMemory(), releaseMs: Math.round(performance.now() - lastAction) };
   if (dockerMode) {
     released.containerRemoved = !docker("ps", "-a", "--format", "{{.Names}}").split("\n").includes(name);
     assert.ok(released.containerRemoved);

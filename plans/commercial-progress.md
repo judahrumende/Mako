@@ -82,8 +82,13 @@ These rules bind every subsequent unit.
 
 - Node 22 typecheck and workspace build passed. The full working-tree run passed 1,438 tests. The opt-in public read passed separately with Chromium and WebKit. The 256 report payment traces and related checkout tests passed.
 - Cloud verified 520 layouts per engine. WebKit screenshot injection triggered a CSP warning. Separate layout-only verification and a test-only capture run allowing the empty stylesheet hash passed. The normal dashboard policy remains unchanged.
-- A 16 GiB Mac released all browser child processes after idle. Keep one slot until measuring the target 8 GB Mac mini. OS-enforced host filesystem isolation remains open. A second macOS sandbox failed Chromium startup.
-- Next live checks require an authorised domain and mail provider, Keychain access and an approved settlement route. No live registration, send, deployment, purchase, payment or transfer was made. The public browser read used the Playwright demo. No live acceptance or issue closure is claimed.
+### Follow-up verification on 2026-12-18
+
+- The native launcher now prepares a mount-free Colima VM. The isolated Chromium profile survives graceful shutdown and reopening. A second agent saw only the signed-out fixture. The capacity script observed 206–245 MiB container memory on a 16 GiB host, excluding VM overhead. Keep one browser slot on the unmeasured 8 GB Mac mini.
+- With no Cloudflare domain, Settings now offers an optional receive-only hosted connection. A temporary Keychain round trip, Worker/D1 routing simulation and hosted provider fixtures passed. Live delivery still needs an authorised provider. Finance uses manual bank transfers and retains the reservation until statement reconciliation.
+- Home and the agent viewer report verification. The site must clear its own check. No real account creation, outbound message, deployment, purchase or payment occurred.
+- The attached checkout passed the build, startup doctor, 15 Docker and dashboard checks and 17 mailbox, setup and isolation checks. Chromium and WebKit each displayed the public Playwright demo via Node 22 with tsx. Each engine passed 520 layout checks with the WebKit screenshot caveat above. The separate WebKit run passed seven viewer, public browsing and expense checks.
+- The integrated working tree passed typecheck. Its full run passed 1,446 tests and skipped the opt-in public check covered separately. One sign-in draft assertion ran before the returned model picker was confirmed. The test now waits for the connected model before checking the restored draft. Two targeted reruns passed. No production change to sign-in was made.
 
 ## Owner decisions, 2026-12-17
 
