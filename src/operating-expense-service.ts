@@ -73,10 +73,12 @@ export function operatingExpensePosition(now = Date.now()) {
         }
       } catch { /* Incomplete history remains unknown. */ }
     }
+    const manual = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='manual_expense_transfers'").get()
+      ? db.prepare<[], { id: string }>("SELECT id FROM manual_expense_transfers").all() : [];
     return { configured: p.budget.configured, reconciled: p.capital.reconciled, allocation: p.allocation,
       verifiedPayoutCents: p.paid, availableCents: p.available, reservedCents: p.reserved, spentCents: p.spent,
       monthly, fundedDays, earningsCoveragePercent, renewals, payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
-      expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
+      expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, awaitingStatement: manual.some(item => item.id === row.id), reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
         availableCents: p.available, gapCents: Math.max(0, row.audCents - p.available) })) };
   }) ?? null;
 }
@@ -313,9 +315,22 @@ export function cancelExpenseReservation(id: string, noPaymentInitiated: boolean
     initializeExpenses(db);
     const row = expenseReads(db).expenses().find(item => item.id === id);
     if (!row) throw new Error("Expense not found.");
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='manual_expense_transfers'").get() &&
+        db.prepare("SELECT 1 FROM manual_expense_transfers WHERE id=?").get(id)) throw new Error("Check the statement before releasing this reservation.");
     if (row.status === "cancelled") return { cancelled: true };
     if (row.status !== "reserved") throw new Error("Only an unspent reservation can be released.");
     db.prepare("UPDATE operating_expenses SET status='cancelled' WHERE id=?").run(id);
     return { cancelled: true };
+  }).immediate());
+}
+
+export function awaitExpenseStatement(id: string) {
+  return withFinanceDatabase(db => db.transaction(() => {
+    initializeExpenses(db);
+    const row = expenseReads(db).expenses().find(item => item.id === id);
+    if (!row || row.status !== "reserved") throw new Error("A reserved expense is required.");
+    db.exec("CREATE TABLE IF NOT EXISTS manual_expense_transfers (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    db.prepare("INSERT OR IGNORE INTO manual_expense_transfers VALUES (?,?)").run(id, Date.now());
+    return { awaitingStatement: true };
   }).immediate());
 }

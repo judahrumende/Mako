@@ -1,4 +1,4 @@
-import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, reverseOperatingExpense, recordOwnerPayout, reverseOwnerPayout, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation } from "../operating-expense-service.js";
+import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, reverseOperatingExpense, recordOwnerPayout, reverseOwnerPayout, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation, awaitExpenseStatement } from "../operating-expense-service.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 
 export const operatingExpenseRoutes: RouteHandler = async ({ request, response, pathname }) => {
@@ -14,6 +14,9 @@ export const operatingExpenseRoutes: RouteHandler = async ({ request, response, 
     if (!body || typeof body !== "object") throw new Error("Invalid request.");
     const input = body as Record<string, unknown>;
     if (input.confirm !== true) throw new Error("Confirm the recorded decision first.");
+    if (input.action === "await-statement" && typeof input.id === "string" && input.initiated === true) {
+      return sendJson(response, 200, awaitExpenseStatement(input.id));
+    }
     if (input.action === "decide" && typeof input.id === "string" && (input.decision === "approved" || input.decision === "declined")) {
       return sendJson(response, 200, decideOperatingExpense(input.id, input.decision));
     }

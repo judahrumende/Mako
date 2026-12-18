@@ -42,6 +42,30 @@ function evidenceForm(title, fields, submitText, save, refresh) {
   return el("details", "", el("summary", "", title), form);
 }
 
+function manualTransfer(row, refresh) {
+  if (row.awaitingStatement) return meta("Awaiting statement evidence.");
+  const amount = `${row.currency} ${(row.amountCents / 100).toFixed(2)}`;
+  const reference = row.id;
+  const notice = el("p", "ws-meta");
+  notice.setAttribute("role", "status");
+  const copy = button("Copy transfer details", async () => {
+    try { await navigator.clipboard.writeText(`${row.service} · ${amount} · Reference ${reference}`); notice.textContent = "Details copied."; }
+    catch { notice.textContent = "Copy the details shown above."; }
+  });
+  const check = el("input", ""); check.type = "checkbox";
+  const mark = button("Mark awaiting statement", async () => {
+    mark.disabled = true;
+    try { await post({ action: "await-statement", id: row.id, initiated: true }); await refresh(); }
+    catch (error) { notice.textContent = error.message; }
+  });
+  mark.disabled = true;
+  check.onchange = () => { mark.disabled = !check.checked; };
+  return el("details", "", el("summary", "", "Manual transfer checklist"),
+    meta(`${row.service} · ${amount} · Reference ${reference}`),
+    meta("Verify the vendor bank details independently, then transfer through your bank. Record the statement transaction after payment clears."),
+    copy, el("label", "", check, " I initiated this exact transfer."), mark, notice);
+}
+
 function releaseReservation(id, refresh) {
   const check = el("input", "");
   check.type = "checkbox";
@@ -84,7 +108,7 @@ export async function operatingFinance() {
         moneyRow("Growth allocation", position.reconciled ? allocation.growthCents : null),
         moneyRow("Additional reserve", position.reconciled ? allocation.reserveCents : null));
     }
-    panel.append(meta("No automatic vendor payment route is connected. Reserve funds here and record payment after checking the statement."));
+    panel.append(meta("Transfer reserved expenses through your bank. Record payment after checking the statement."));
     panel.append(moneyRow("Available operating funds", position.availableCents),
       moneyRow("Reserved expenses", position.reservedCents), moneyRow("Settled operating expenses", position.spentCents),
       inline(grow("Estimated funded days"), Number.isFinite(position.fundedDays) ? String(position.fundedDays) : "Insufficient evidence"),
@@ -115,9 +139,10 @@ export async function operatingFinance() {
         ...position.expenses.map(row => card(el("h3", "", row.service), meta(`${row.agent} · ${row.scope}`),
           meta(row.purpose), status(row.reversedAt ? "Refund recorded" : row.status, row.status === "settled" ? "success" : "neutral"),
           inline(grow("Amount"), row.currency === "AUD" ? audNumber(row.amountCents) : `USD ${(row.amountCents / 100).toFixed(2)}`),
+          row.status === "reserved" ? manualTransfer(row, refresh) : null,
           row.status === "reserved" ? evidenceForm("Record verified payment", [["evidence", "Statement transaction identifier", "text"]],
             "Record payment evidence", values => post({ action: "settle", id: row.id, evidence: values.evidence, verified: true }), refresh) : null,
-          row.status === "reserved" ? releaseReservation(row.id, refresh) : null,
+          row.status === "reserved" && !row.awaitingStatement ? releaseReservation(row.id, refresh) : null,
           row.status === "settled" && !row.reversedAt ? evidenceForm("Record a full verified refund", [
             ["date", "Date refund received", "date"], ["evidence", "Refund statement transaction identifier", "text"],
           ], "Record full refund", values => post({ action: "reverse-expense", id: row.id,

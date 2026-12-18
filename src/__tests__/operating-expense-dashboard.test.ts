@@ -68,7 +68,7 @@ it("shows one durable funding gap on Home and records a decline without paying",
     await page.getByText("Expenses by service and agent").click();
     await page.getByText("declined", { exact: true }).waitFor();
     expect(await page.getByText("Additional Owner share", { exact: true }).count()).toBe(1);
-    expect(await page.getByText(/No automatic vendor payment route/).count()).toBe(1);
+    expect(await page.getByText(/Transfer reserved expenses through your bank/).count()).toBe(1);
     const denied = await fetch(`${origin}/api/operating-expenses`, { method: "POST",
       headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
       body: JSON.stringify({ action: "decide", id: "hosting", decision: "approved", confirm: true }) });
@@ -98,3 +98,36 @@ it("records a verified full expense refund from Finance", async () => {
     expect(operatingExpensePosition()?.spentCents).toBe(0);
   } finally { await browser.close(); }
 }, 30_000);
+
+it("marks a manual transfer awaiting evidence and records it once", async () => {
+  requestOperatingExpense({ id: "manual-100", service: "Storage", purpose: "Store files", scope: "fleet",
+    agent: "chief-of-staff", currency: "AUD", amountCents: 100, capCents: 100 });
+  expect(decideOperatingExpense("manual-100", "approved").status).toBe("reserved");
+  const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 700 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(8000);
+    await page.goto(`${origin}/finance`);
+    await page.getByText("Expenses by service and agent").click();
+    await page.getByText("Manual transfer checklist").click();
+    await page.getByText("Storage · AUD 1.00 · Reference manual-100").waitFor();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => (window as unknown as { archipelagoTheme: { setPreference: (value: string) => void } }).archipelagoTheme.setPreference(value), theme);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+    await page.getByLabel("I initiated this exact transfer.").check();
+    await page.getByRole("button", { name: "Mark awaiting statement" }).click();
+    await page.getByText("Expenses by service and agent").click();
+    await page.getByText("Awaiting statement evidence.").waitFor();
+    const denied = await fetch(`${origin}/api/operating-expenses`, { method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify({ action: "release", id: "manual-100", noPaymentInitiated: true, confirm: true }) });
+    expect(denied.status).toBe(400);
+    await page.getByText("Record verified payment").click();
+    await page.getByLabel("Statement transaction identifier").fill("manual statement 100");
+    await page.getByLabel("I checked the exact amount and transaction").check();
+    await page.getByRole("button", { name: "Record payment evidence" }).click();
+    await page.getByText("Expenses by service and agent").click();
+    await page.getByText("settled", { exact: true }).waitFor();
+    expect(settleOperatingExpense("manual-100", "manual statement 100").status).toBe("settled");
+  } finally { await browser.close(); }
+}, 30000);
