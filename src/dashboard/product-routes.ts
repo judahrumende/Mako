@@ -8,6 +8,8 @@ import {
 } from "../commerce/product-workflow.js";
 import { localReadOrMutation, readJsonBody, sendJson, send, type RouteContext } from "./dashboard-http.js";
 import { products } from "../commerce/products/index.js";
+import { workspacePage } from "./workspace-shell.js";
+import { readFinancePayments } from "../manual-finance.js";
 import { productReadiness } from "../commerce/product-readiness-local.js";
 
 const esc=(s:unknown)=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
@@ -36,21 +38,37 @@ function buyerPage(id?:string){
     `<h1>Download offers</h1>${all.map(p=>`<p><a href="/services/${p.id}">${esc(p.brand)} · ${esc(p.name)}</a> · A$${(p.priceCents/100).toFixed(2)}</p>`).join("")}`;
   const nonce=randomBytes(18).toString("base64");
   const html=`<!doctype html><html lang="en-AU"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Download offers</title><style nonce="${nonce}">:root{color-scheme:light dark;font:17px system-ui}body{max-width:40rem;margin:8vh auto;padding:1rem;line-height:1.5}label{display:block;margin:1rem 0}input:not([type=checkbox]),textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.5rem}textarea{min-height:8rem}button{font:inherit;border-radius:2rem;padding:.6rem 1.2rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
-  <main id="main">${content}</main><p id="status" role="status"></p><section id="order"></section>
+  <title>Download offers</title><style nonce="${nonce}">
+  :root{color-scheme:light dark;font:17px/1.55 system-ui}*{box-sizing:border-box}body{max-width:44rem;margin:6vh auto;padding:1rem}
+  main,#order:not(:empty){border:1px solid #8886;border-radius:20px;padding:clamp(1rem,4vw,2rem)}
+  h1,h2{line-height:1.2;overflow-wrap:anywhere}label{display:block;margin:1rem 0;font-weight:600}
+  input:not([type=checkbox]),textarea{display:block;width:100%;font:inherit;padding:.65rem;border:1px solid #888;border-radius:10px;margin-top:.35rem}
+  textarea{min-height:9rem}button{font:600 1rem system-ui;border:1px solid #888;border-radius:24px;padding:.7rem 1.15rem;margin:.3rem .4rem .3rem 0;cursor:pointer}
+  button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #648aff;outline-offset:2px}
+  .muted{opacity:.8}.invoice{white-space:pre-wrap;overflow-wrap:anywhere}a{color:inherit}#status:empty{display:none}
+  </style>
+  <main id="main">${content}</main><p id="status" role="status"></p><section id="order" aria-label="Your order"></section>
   <script nonce="${nonce}">
   const main=document.querySelector('#main'),statusLine=document.querySelector('#status'),order=document.querySelector('#order');
   let token=location.hash.slice(1);
-  async function post(path,body){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Request unavailable. Check your order link.');return r.json()}
-  async function refresh(){if(!token)return;main.hidden=true;order.replaceChildren();const v=await post('view',{token});
-    const pre=document.createElement('pre');pre.textContent=v.quote?JSON.stringify(v.quote,null,2):'Awaiting quote approval.';order.append(pre);
-    function button(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=()=>fn().catch(e=>statusLine.textContent=e.message);order.append(b)}
-    if(v.quote&&!v.accepted)button('Accept exact quote',async()=>{await post('accept',{token,hash:v.hash,confirmed:true});await refresh()});
-    if(v.invoice){const x=document.createElement('pre');x.textContent=v.invoice;order.append(x)}
-    if(v.ready)button('Download file',async()=>{const f=await post('download',{token});const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([f.content],{type:f.mime}));a.download=f.filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)});
+  function add(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;order.append(n);return n}
+  async function post(path,body){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Request unavailable. Check your order link or the supplied input.');return r.json()}
+  async function refresh(){if(!token)return;const v=await post('view',{token});main.hidden=true;order.replaceChildren();statusLine.textContent='';
+    function button(label,fn){const b=add('button',label);b.type='button';b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){statusLine.textContent=e.message}finally{b.disabled=false}}}
+    add('h1','Your order');add('p','Keep this private address to return to your order.','muted');
+    if(v.quote){
+      add('h2',v.quote.product);add('p',v.quote.brand);add('p',v.quote.scope);
+      add('p','AUD $'+(v.quote.priceCents/100).toFixed(2)+' · Due '+v.quote.dueDate+' (UTC)');
+      if(!v.accepted)button('Accept exact quote',async()=>{await post('accept',{token,hash:v.hash,confirmed:true});await refresh()});
+      else add('p','Quote accepted.');
+    }else add('p','Awaiting quote approval.');
+    if(v.invoice){add('h2','Invoice and payment details');add('p',v.invoice,'invoice')}
+    if(v.ready)button('Download file',async()=>{const f=await post('download',{token});const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([f.content],{type:f.mime}));a.download=f.filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);statusLine.textContent='Download started.'});
+    else if(v.accepted)add('p','The file will be available after the bank receipt is confirmed.','muted');
     button('Refresh order',refresh);
   }
-  document.querySelector('#enquiry')?.addEventListener('submit',async e=>{e.preventDefault();try{const f=new FormData(e.target);const r=await post('enquiry',{copyId:${JSON.stringify(id??"")},buyer:f.get('buyer'),email:f.get('email'),input:f.get('input'),permission:f.has('permission')});token=r.token;location.hash=token;statusLine.textContent='Keep this private link to return to your order.';await refresh()}catch(err){statusLine.textContent=err.message}});
+  document.querySelector('#enquiry')?.addEventListener('submit',async e=>{e.preventDefault();const submit=e.target.querySelector('button');submit.disabled=true;
+    try{const f=new FormData(e.target);const r=await post('enquiry',{copyId:${JSON.stringify(id??"")},buyer:f.get('buyer'),email:f.get('email'),input:f.get('input'),permission:f.has('permission')});token=r.token;location.hash=token;await refresh();statusLine.textContent='Keep this private link to return to your order.'}catch(err){statusLine.textContent=err.message}finally{submit.disabled=false}});
   if(token)refresh().catch(e=>statusLine.textContent=e.message);
   </script></html>`;
   return {html,nonce};
@@ -89,17 +107,34 @@ export function productRoutes(){
   async function owner({request,response,pathname}:RouteContext):Promise<void|false>{
     if(pathname==="/product-workflows" && request.method==="GET"){
       if(!localReadOrMutation(request))return sendJson(response,403,{error:"Local access only."});
-      return send(response,200,ownerPage(),"text/html; charset=utf-8");
+      return send(response,200,workspacePage("Settings", `<link rel="stylesheet" href="/product-workflows.css">
+      <div class="product-workflows"><header class="ws-heading"><div><h1>Product workflows</h1>
+      <p>Prepare a download, review buyer quotes and confirm settlement before delivery.</p></div>
+      <a class="button button-quiet" href="/settings#products">Back to Settings</a></header>
+      <p id="result" role="status" aria-live="polite"></p><div id="app"></div></div>`, "product-workflows.js")
+      .replace("<title>Settings · Archipelago</title>","<title>Product workflows · Archipelago</title>"),"text/html; charset=utf-8");
     }
-    if(pathname==="/product-workflows.js" && request.method==="GET"){
+    if((pathname==="/product-workflows.js" || pathname==="/product-workflows.css") && request.method==="GET"){
       if(!localReadOrMutation(request))return sendJson(response,403,{error:"Local access only."});
       const {readFile}=await import("node:fs/promises");
-      return send(response,200,await readFile(new URL("./public/product-workflows.js",import.meta.url)),"text/javascript; charset=utf-8");
+      const css=pathname.endsWith(".css");
+      return send(response,200,await readFile(new URL("./public/"+(css?"product-workflows.css":"product-workflows.js"),import.meta.url)),css?"text/css; charset=utf-8":"text/javascript; charset=utf-8");
     }
     if(pathname!=="/api/product-workflows")return false;
     if(!localReadOrMutation(request))return sendJson(response,403,{error:"Local access only."});
     try{
-      if(request.method==="GET")return sendJson(response,200,{...productWorkspace(),listener:!!starting,configured:!!config()});
+      if(request.method==="GET"){
+        const workspace=productWorkspace();
+        const enquiries=workspace.enquiries.map(q=>{
+          const copy=workspace.copies.find(c=>c.id===q.copyId);
+          const amount=copy?.plan.productTerms?.priceCents;
+          const paid=q.reference&&typeof amount==="number" ? readFinancePayments(f=>f.exactPayment({
+            reference:q.reference!,agent:"chief-of-staff",amountCents:amount,rail:"bank"
+          })) : false;
+          return {...q,paid:!!paid};
+        });
+        return sendJson(response,200,{...workspace,enquiries,listener:!!starting,configured:!!config(),origin:config()?.origin??null});
+      }
       if(request.method!=="POST")return sendJson(response,405,{error:"Use GET or POST."});
       const b=fields(await readJsonBody(request,100000));
       let result:unknown;
@@ -124,7 +159,3 @@ export function productRoutes(){
   }
   return {owner,close(){listener?.close();listener?.closeAllConnections();}};
 }
-function ownerPage(){return `<!doctype html><html lang="en-AU"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Product workflows</title>
-<link rel="stylesheet" href="/workspace-theme.css"><body><main class="product-workflows"><a href="/settings">Settings</a>
-<h1>Product workflows</h1><p>Prepare a branded download, review publication and buyer quotes, then match the bank receipt before fulfilment.</p>
-<section id="app"></section><pre id="result" role="status"></pre></main><script type="module" src="/product-workflows.js"></script></body></html>`;}
