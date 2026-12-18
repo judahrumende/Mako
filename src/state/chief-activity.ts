@@ -97,6 +97,7 @@ export class JobActivity {
   private available = true;
   private draft = "";
   private lastDraftAt = 0;
+  private draftTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly db: Database.Database, private readonly jobId: string) {
     try { this.available = hasTable(db, "chief_activity") && hasTable(db, "chief_response_draft"); }
@@ -110,6 +111,12 @@ export class JobActivity {
     try { this.record(kind); } catch { this.available = false; }
   };
 
+  private flushDraft() {
+    this.draftTimer = undefined;
+    this.lastDraftAt = Date.now();
+    try { saveResponseDraft(this.db, this.jobId, this.draft); } catch { /* Display telemetry only. */ }
+  }
+
   textStream(enabled: boolean): ((delta: string) => void) | undefined {
     if (!enabled || !this.available) return undefined;
     return delta => {
@@ -117,16 +124,22 @@ export class JobActivity {
       this.draft = (this.draft + delta).slice(0, 24_000);
       if (!this.draft.trim()) return;
       const now = Date.now();
-      if (this.lastDraftAt && now - this.lastDraftAt < 120) return;
-      this.lastDraftAt = now;
-      try {
-        saveResponseDraft(this.db, this.jobId, this.draft);
-        if (firstText) this.record("writing");
-      } catch { /* Display telemetry only. */ }
+      if (this.lastDraftAt && now - this.lastDraftAt < 120) {
+        if (!this.draftTimer) {
+          this.draftTimer = setTimeout(() => this.flushDraft(), 120 - (now - this.lastDraftAt));
+          this.draftTimer.unref();
+        }
+        return;
+      }
+      clearTimeout(this.draftTimer);
+      this.flushDraft();
+      if (firstText) this.recordBestEffort("writing");
     };
   }
 
   readonly clearDraft = () => {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
     if (!this.draft) return;
     this.draft = "";
     this.lastDraftAt = 0;
@@ -134,6 +147,8 @@ export class JobActivity {
   };
 
   finish(hasOutput: () => boolean) {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
     if (!this.draft.trim()) return;
     try {
       if (hasOutput()) this.db.prepare("DELETE FROM chief_response_draft WHERE job_id=?").run(this.jobId);
