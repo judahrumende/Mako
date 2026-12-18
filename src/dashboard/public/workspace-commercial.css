@@ -1,0 +1,55 @@
+.ws-guided .work-sheet {
+  min-height: 100dvh;
+  max-width: none;
+  padding: 0;
+}
+#work-sample { min-height: inherit; display: flex; flex-direction: column; }
+.ws-practice-content { width: min(100%, 50rem); }
+.ws-practice-content h1 { margin-block: 0 1rem; }
+.ws-practice-content .work-files { margin-block: .5rem; }
+.ws-decision-list { display: grid; gap: .5rem; }
+.ws-decision-list > li + li { border: 0; }
+.ws-decision-list .ws-row { padding: .75rem 1rem; background: var(--ws-chart-surface); }
+.ws-decision-reason { display: grid; gap: .25rem; }
+.ws-receipt-trend { margin-bottom: 1.25rem; }
+.ws-receipt-trend h2 { text-wrap: balance; }
+.ws-receipt-period { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--ws-muted); }
+.workspace-ui .ws-receipt-plot > .ws-money-value { color: var(--ws-ink); }
+.ws-chart-axes { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: .5rem; margin-top: .75rem; }
+.ws-receipt-plot svg { display: block; width: 100%; height: clamp(6rem, 17vw, 10rem); color: var(--ws-chart-fill); cursor: crosshair; }
+.ws-receipt-plot :is(path,polyline) { fill: none; stroke: currentColor; vector-effect: non-scaling-stroke; }
+.ws-receipt-plot .ws-chart-guide { color: var(--ws-chart-track); }
+.ws-receipt-line { stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.ws-receipt-cursor { stroke-dasharray: 3 4; }
+.ws-receipt-marker { fill: currentColor; stroke: var(--ws-chart-surface); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ws-chart-scale, .ws-chart-dates { display: flex; justify-content: space-between; gap: .5rem; color: var(--ws-muted); font-size: var(--text-label); }
+.ws-chart-scale { flex-direction: column; text-align: end; max-width: 6.5rem; padding-block: 0 1.5rem; overflow-wrap: anywhere; }
+.ws-chart-dates { padding-inline: .25rem; }
+.ws-receipt-picker { display: grid; margin-block: .75rem; gap: .125rem; }
+.workspace-ui .ws-receipt-picker input[type="range"] { width: 100%; padding: 0; border: 0; background: transparent; appearance: none; cursor: pointer; }
+.ws-receipt-picker input::-webkit-slider-runnable-track { height: .25rem; border-radius: var(--radius-tags); background: var(--ws-chart-track); }
+.ws-receipt-picker input::-webkit-slider-thumb { appearance: none; width: 1rem; height: 1rem; margin-top: -.375rem; border-radius: 50%; background: var(--ws-chart-fill); }
+.ws-receipt-picker input::-moz-range-track { height: .25rem; border-radius: var(--radius-tags); background: var(--ws-chart-track); }
+.ws-receipt-picker input::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 50%; background: var(--ws-chart-fill); }
+@media (forced-colors: active) {
+  .workspace-ui .ws-receipt-picker input[type="range"] { appearance: auto; }
+}
+.ws-receipt-value { font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
+.ws-receipt-plot summary { min-height: 44px; align-content: center; cursor: pointer; }
+.sales-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; padding: .7rem 0; }
+.sales-counts > div { display: grid; gap: .2rem; }
+.sales-counts strong { font-size: var(--text-subheading, 1.5rem); font-weight: 500; font-variant-numeric: tabular-nums; }
+.sales-lead > summary { display: flex; align-items: center; justify-content: space-between; gap: .75rem; overflow-wrap: anywhere; cursor: pointer; }
+.sales-lead-body { margin-top: 1rem; overflow-wrap: anywhere; }
+.sales-message { padding: .9rem 0; border-top: 1px solid var(--ws-line); }
+.sales-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sales-lead form, #sales-connections form, #sales-add-form form { max-width: 44rem; }
+#sales-page .payment-check { display: flex; align-items: flex-start; gap: .6rem; min-height: 44px; }
+#sales-page .payment-check input { width: auto; flex: 0 0 auto; margin-top: .25rem; }
+#sales-connections details > summary { margin-bottom: .4rem; }
+#sales-connections details:not([open]) > summary { margin-bottom: 0; }
+.sales-lead .ws-status { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .sales-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sales-lead > summary { align-items: flex-start; flex-wrap: wrap; }
+}

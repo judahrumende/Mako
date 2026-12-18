@@ -15,7 +15,7 @@ export async function composerUtilities() {
     .replace(/^\.([\w-]+) \{/gm, `${scope}.$1 {`);
 }
 
-export async function checkoutStyles() {
+export async function checkoutStyleParts() {
   const files = [
     "components/ContactlessPayment.tsx",
     "components/ReceiptPrinter.tsx",
@@ -30,7 +30,13 @@ export async function checkoutStyles() {
     '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="3" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#grain)"/></svg>',
   ).toString("base64");
   const tw = await compile(theme + read("react/checkout/theme.css") + "\n@tailwind utilities;");
-  return read("react/checkout/host.css") + "\n" + tw.build([...classes, ...composerClasses])
+  const utilities = tw.build([...classes, ...composerClasses])
     .replaceAll("/textures/plastic-noise.webp", texture)
     .replaceAll("/textures/receipt-paper.webp", texture);
+  return { host: read("react/checkout/host.css"), utilities };
+}
+
+export async function checkoutStyles() {
+  const { host, utilities } = await checkoutStyleParts();
+  return host + "\n" + utilities;
 }

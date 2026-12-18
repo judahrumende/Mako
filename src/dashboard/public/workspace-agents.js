@@ -1,16 +1,15 @@
+import { renderAgentInspector } from "./workspace-agent-inspector.js";
+import { renderAgentObservation } from "./workspace-agent-observation.js";
+export { teamDirectory } from "./workspace-agent-directory.js";
 import { metricText } from "./workspace-dom.js";
 import { currentChiefOverview, observeChiefOverview } from "./workspace-activity.js";
 import { setNumber } from "./workspace-numbers.js";
-import { horizon, businessName } from "./coast.js";
-import { aud, workspaceIcon, agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, fileWorkPath, get, jobEvidenceNotices, jobPath, jobTime, link, localTime, recordedTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
-import { action, card, expandable, segments, searchField, icon as ph, meta, status as evidenceStatus } from "./workspace-library.js";
-import { dispatchLabel } from "./workspace-agent-cards.js";
+import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, button, el, get, jobPath, jobTime, link, localTime, retainDelegatedOutput, retainJobEvidence } from "./workspace-ui.js";
+import { action, expandable, icon as ph, meta } from "./workspace-library.js";
 import { createRunActivity, executionPresentation, durationLabel, providerLabel, runnerMark } from "./workspace-run-activity.js";
 import { renderConversationAnswer } from "./job-export.js";
-import { braveConnectionDetails, braveConnectionPath, gmailConnectionDetails, gmailConnectionPath } from "./workspace-connectors.js";
 import { createFileExplorer } from "./workspace-files.js";
 import { mountWorkerChat } from "./workspace-worker-chat.js";
-import { createChatPages } from "./workspace-chat-pages.js";
 import { hasPendingConversation } from "./workspace-conversation.js";
 import { pinControl } from "./workspace-sidebar.js";
 import { profileUrl } from "./profile-navigation.js";
@@ -485,185 +484,16 @@ export async function mountAgents(root) {
   });
   function renderInspector() {
     if (!selected) return;
-    renderScope();
-    const { work } = workContext();
-    const snapshot = contextSnapshot();
-    const data = snapshot?.data;
-    const unavailable = snapshot?.error || data?.available === false;
-    const evidenceUnavailable = category => unavailable || data?.evidenceAvailability?.[category] === "unavailable";
-    const evidenceNotices = category => jobEvidenceNotices(data ?? {}, [category]);
-    const notApplicable = category => data?.evidenceAvailability?.[category] === "not-applicable";
-    const profile = key(link(identityAvatar(selected), profileUrl(selected.id, !runId && conversationView), "agents-profile-link"), "agent-profile");
-    profile.dataset.profileKey = "inspector";
-    profile.append(el("span", "agents-bot-copy", el("strong", "agents-truncate", selected.name), meta(agentLabel(selected))));
-    profile.title = "View profile";
-    refreshChildren(identity, [
-      profile,
-      profileControl,
-      key(link(ph("gear"), agentPath(selected.id), "agents-mini-action"), "agent-settings"),
-    ].filter(Boolean));
-    identity.querySelector('[data-agents-key="agent-settings"]').setAttribute("aria-label", "Agent details");
-    const detailLink = (label, suffix) => key(link(label, `${agentPath(selected.id)}${suffix}`, "agents-task-row"), suffix);
-    const fallback = unavailable ? "Status unavailable." : !data ? "Checking work context…" : "Nothing recorded.";
-    const attentionPartial = data?.decisionUnavailable.length || (!work && (detailStale || !detail));
-    const pending = (data?.pendingMessages ?? []).map(message => {
-      const state = message.dispatchError ? "attention" : data.pauseReason ? "blocked" : "queued";
-      const row = key(link(el("span", "", mark(state),
-        el("span", "agents-truncate", title(message)), meta(stateLabels[state])),
-        route(selected.id, { chat: message.conversationId }), "agents-task-row"), `message-${message.id}`);
-      row.title = message.dispatchError || data.pauseReason || "Message accepted; no job recorded yet.";
-      return { failed: Boolean(message.dispatchError), node: row };
+    const next = renderAgentInspector({
+      selected, renderScope, workContext, contextSnapshot, key, link, identityAvatar,
+      runId, conversationView, el, agentLabel, meta, refreshChildren, identity, profileControl, empty, mark, title,
+      route, stateLabels, group, jobRow, reviewRows, sourceButton, researchSources, verified,
+      businessSources, overview, stale, attemptLabel, results, research, researchRow,
+      mailRow, detail, providerLabel, chatsFor, renderInspector, activeWork, chatAction,
+      files, chips, detailStale, chatPages, requestedFile, currentContext, inspectorBody, connections, connectionError, workerChats, workerChatsError,
     });
-    const jobGroup = (name, extra = []) => {
-      const entry = data?.groups.find(group => group.name === name);
-      const group = { review: "review", active: "active", planned: "all", closed: "finished" }[name];
-      return [...(entry?.jobs.map(job => jobRow(job)) ?? []), ...extra,
-        ...(entry?.count > entry?.jobs.length ? [key(link(`View agent job history · ${entry.count - entry.jobs.length} more ${work ? "in this context" : "jobs"}`,
-          `/jobs?agent=${encodeURIComponent(selected.id)}&group=${group}`, "agents-task-row"), `more-${name}`)] : [])];
-    };
-    const workGroup = (label, rows) => rows.length || unavailable || !data ? group(label, rows, fallback) : null;
-    let content;
-    switch (currentContext) {
-      case "Sources": content = [
-        ...evidenceNotices("sources").map(empty),
-        group("Discovered", [
-          ...researchSources().filter(source => !verified(source)).map(source => sourceButton(source)),
-        ], evidenceUnavailable("sources") || !data
-          ? "Source status unavailable." : notApplicable("sources") ? "Source evidence does not apply to this work."
-            : researchSources().length ? "All recorded sources have been read." : work ? "No sources linked to this work." : "No sources recorded."),
-        ...(!work && selected.id === "chief-of-staff" ? [group("Historical business discovery", businessSources().map(source => sourceButton(source)),
-          overview?.searchUnavailable || stale ? "Business discovery status unavailable." : "No business discovery results recorded.")] : []),
-        ...(work && selected.id === "chief-of-staff" ? [empty("For earlier discoveries without linked work, select All agent work.")] : []),
-        group("Verified reads", researchSources().filter(verified).map(source => sourceButton(source)),
-          evidenceUnavailable("sources") || !data ? "Source status unavailable." : notApplicable("sources") ? "Page reads do not apply to this work." : "No verified page reads recorded."),
-        ...(data?.sourceEvidence?.unassociated.length ? [group("Unassociated access attempts", data.sourceEvidence.unassociated.map(attempt =>
-          key(el("div", "agents-research-row", meta(attemptLabel(attempt)), meta(attempt.detail),
-            link("View originating job", route(attempt.agentId, { run: attempt.jobId }), "agents-task-row")), `source-attempt-${attempt.id}`)), "")] : []),
-        ...evidenceNotices("files").map(empty),
-        group("File inputs read", (data?.files ?? []).filter(file => file.operation === "read_file").map(file =>
-          key(link(el("div", "agents-bot-copy", el("strong", "agents-file-path", file.path),
-            meta(`Read in recorded job · ${localTime(file.at)} · Current contents checked on open`)),
-          fileWorkPath(file), "agents-task-row"), `input-${file.jobId}-${file.path}`)),
-        evidenceUnavailable("files") || !data ? "File input records unavailable." : notApplicable("files") ? "File evidence does not apply to this work." : "No file reads recorded in this context."),
-        group("Generated results", results(), unavailable || !data ? fallback : "No generated results recorded."),
-      ]; break;
-      case "Connectors": {
-        content = [...evidenceNotices("research").map(empty), group("Ordinary research usage", research().map(researchRow),
-          evidenceUnavailable("research") || !data ? "Research usage unavailable." : notApplicable("research") ? "Research does not apply to this work." : "No research requests recorded in this context."),
-          ...evidenceNotices("mail").map(empty),
-          group("Gmail usage", (data?.mail ?? []).map(mailRow),
-            evidenceUnavailable("mail") || !data ? "Mail usage unavailable." : notApplicable("mail") ? "Gmail does not apply to this work." : "No Gmail work recorded in this context."),
-          empty("Fleet-wide connection settings."),
-          ...(detail?.credentials ?? []).map(item => el("div", "agents-task-row",
-          ph("plug"), providerLabel(item.provider), meta(item.configured ? "Configured" : "Not configured")))];
-        if (connections) {
-          content.push(key(el("div", "ws-stack-small", ...braveConnectionDetails(connections.brave, connectionError),
-            link("Manage shared Brave Search", braveConnectionPath, "agents-task-row")), "brave-connection"));
-          content.push(key(el("div", "ws-stack-small", ...gmailConnectionDetails(connections.gmail, connectionError),
-            link("Manage shared Gmail", gmailConnectionPath, "agents-task-row")), "gmail-connection"));
-          if (selected.id === "chief-of-staff") {
-            content.push(link(el("span", "agents-truncate", ph("plug"), " Business tools"),
-              "/jobs/sales#sales-connections", "agents-task-row"));
-            content.at(-1).append(meta(connections.business.configured ? "Configured" : "Not configured"));
-          }
-        } else content.push(empty(connectionError ? "Shared connection status unavailable." : "Checking shared connections…"),
-          link("Manage shared Brave Search", braveConnectionPath, "agents-task-row"),
-          link("Manage shared Gmail", gmailConnectionPath, "agents-task-row"));
-        if (connectionError && connections) content.push(empty("Last confirmed connection records. Current status unavailable."));
-        content.push(detailLink("Manage inference connections", "?tab=settings"));
-        if (!detail || detailStale) content.push(empty(detail ? "Last confirmed inference connection records. Current status unconfirmed." : "Inference connection status unavailable."));
-        break;
-      }
-      case "Chats": {
-        const records = chatsFor(selected);
-        const chatUnavailable = selected.id === "chief-of-staff" ? !overview || overview.stale || overview.conversationsUnavailable : !workerChats || workerChatsError;
-        if (!chatPages) chatPages = createChatPages(
-          selected.id === "chief-of-staff" ? "/api/chief/conversations" : `/api/agents/${encodeURIComponent(selected.id)}/conversations`, renderInspector);
-        if (!chatUnavailable) chatPages.update(records);
-        const allChats = [...chatPages.page(false).rows, ...chatPages.page(true).rows];
-        const chats = work ? (data?.conversation ? [allChats.find(chat => chat.id === data.conversation.id) ?? data.conversation] : []) : allChats;
-        content = [
-          ...chats.map(chat => {
-            const row = key(link(el("div", "agents-bot-copy", el("strong", "agents-truncate", chat.title),
-              meta(`${chat.origin === "owner" ? "Owner" : chat.origin === "delegation" ? "Chief of Staff" : "Origin unavailable"} · ${localTime(chat.updatedAt)}${chat.archived ? " · Archived" : ""}`)),
-              route(selected.id, { chat: chat.id }), "agents-task-row agents-chat-row"), `chat-${chat.id}`);
-            if (activeWork()?.kind === "conversation" && activeWork().id === chat.id) row.setAttribute("aria-current", "location");
-            return row;
-          }),
-          ...(chats.length ? [] : [empty(chatUnavailable || unavailable || (work && !data) ? "Chat status unavailable." : work ? "No conversation linked to this work." : "No conversations yet.")]),
-          ...(chats.length && chatUnavailable ? [empty("Last confirmed conversations. Current status unconfirmed.")] : []),
-          ...(work ? [chatAction("View all chats", "all-chats")] : [false, true].flatMap(archived => {
-            const page = chatPages.page(archived);
-            const more = chatAction(page.loading ? "Loading older chats…" : archived ? "Load older archived chats" : "Load older chats", `older-chats-${archived}`);
-            more.disabled = page.loading;
-            return [page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
-          })),
-        ];
-        break;
-      }
-      case "Files": {
-        const pendingOutput = data?.groups.some(item => ["active", "planned"].includes(item.name) && item.count > 0)
-          || data?.pendingMessages.some(item => !item.dispatchError);
-        const linkedFile = requestedFile && work?.kind === "job" && data && !unavailable;
-        const exactFile = linkedFile && data.files?.some(file => file.path === requestedFile && file.jobId === work.id && ["write_file", "read_file"].includes(file.operation));
-        const fileRecords = data?.files;
-        files.update(selected.id, work, evidenceUnavailable("files") && !fileRecords?.length ? undefined : fileRecords,
-          work ? evidenceUnavailable("files") && !fileRecords?.length ? "File provenance unavailable for selected work."
-          : !data ? "Checking file provenance…"
-          : fileRecords?.length ? null
-          : notApplicable("files") ? "File provenance does not apply to this work."
-          : pendingOutput ? "Work is pending. No linked file output has been recorded."
-          : "No file provenance was recorded for this work." : null, exactFile ? requestedFile : null);
-        content = [
-          ...evidenceNotices("files").map(empty),
-          ...(linkedFile && !exactFile ? [empty("File reference unavailable for this job.")] : []),
-          files.element,
-          ...(selected.id === "chief-of-staff" ? [...evidenceNotices("delegatedOutputs").map(empty), group("Delegated Worker outputs", (data?.delegatedOutputs ?? []).map(output =>
-            key(el("div", "agents-research-row",
-              el("strong", "", output.workerName),
-              ...(output.files.length ? [meta(output.status === "unavailable" || data.staleEvidence?.includes("delegatedOutputs")
-                ? "Last confirmed writes · Current references unavailable" : "Recorded writes · Contents verified when opened"),
-                ...output.files.map(file => el("div", "agents-file-path", link(file.path, fileWorkPath(file))))] :
-                [empty(output.status === "unavailable" ? "Output references unavailable."
-                  : output.status === "restricted" ? "Output references are not authorized." : "No output file recorded.")]),
-              output.workerConversationId ? link("View Worker conversation", route(output.workerId, { chat: output.workerConversationId }), "ws-link") : null),
-            `delegated-files-${output.delegationId}`)),
-          evidenceUnavailable("delegatedOutputs") || !data ? "Delegated output references unavailable." :
-            notApplicable("delegatedOutputs") ? "Delegated output evidence does not apply to this work." : "No delegated output references recorded.")] : []),
-          group("Recorded results (not files)", results(), unavailable || !data ? fallback : "No generated results recorded.")];
-        if (exactFile) requestedFile = null;
-        break;
-      }
-      default: {
-        const activity = [workGroup("Needs you", jobGroup("review", [
-          ...pending.filter(item => item.failed).map(item => item.node), ...reviewRows(work, data),
-          ...(attentionPartial ? [empty("Some decision records unavailable.")] : []), ...evidenceNotices("chargeReviews").map(empty),
-          ...(notApplicable("chargeReviews") ? [empty("No model charge reviews available for this work.")] : []),
-        ])),
-        workGroup("In progress", jobGroup("active")),
-        workGroup("Planned", jobGroup("planned", pending.filter(item => !item.failed).map(item => item.node))),
-        workGroup("Closed", jobGroup("closed"))].filter(Boolean);
-        content = [
-        ...(activity.length ? activity : [empty("No activity yet.")]),
-        ...evidenceNotices("schedules").map(empty),
-        group("Automations", (data?.schedules ?? []).map(item => {
-          const row = key(el("div", "agents-task-row", el("span", "agents-truncate", title(item))), `schedule-${item.id}`);
-          row.prepend(ph("calendar-dots"));
-          row.append(meta(`${item.enabled ? data.pauseReason ? "Dispatch paused" : `Due ${new Date(item.nextDueAt).toLocaleDateString()}` : "Paused"}${data.staleEvidence?.includes("schedules") ? " · Last confirmed" : ""}`));
-          row.title = `${item.id} · ${item.enabled ? `Next due ${localTime(item.nextDueAt)}${data.pauseReason ? ` · ${data.pauseReason}` : ""}` : "Schedule paused"}`;
-          return row;
-        }), evidenceUnavailable("schedules") || !data ? "Schedule records unavailable." : notApplicable("schedules") ? "Schedules do not apply to this work." :
-          work ? "No recurring jobs linked to this work." : "No recurring jobs scheduled.")]; break;
-      }
-    }
-    refreshChildren(inspectorBody, [
-      snapshot?.error ? empty(`Current status unconfirmed.${data ? ` Last checked ${localTime(data.checkedAt)}.` : ""}`) : null,
-      data?.available === false ? empty("Selected work is unavailable.") : null,
-      !data && !snapshot?.error ? empty("Checking work context…") : null,
-      data?.historicalPartial ? empty("Some historical completion times were not recorded.") : null,
-      ...content,
-    ].filter(Boolean));
-    if (chips) refreshChildren(chips, !activeWork() && businessSources().length ? [meta("Historical business discovery · Read unverified"), ...businessSources().slice(0, 3).map(source => sourceButton(source, true))] : []);
+    chatPages = next.chatPages;
+    requestedFile = next.requestedFile;
   }
   for (const [name, symbol] of contextTabs) {
     const item = button(el("span", "", ph(symbol), name), () => {
@@ -721,91 +551,11 @@ export async function mountAgents(root) {
   }
   dock.addEventListener("change", syncContext);
   function renderObservation() {
-    if (!observation) return;
-    const snapshot = contextSnapshot();
-    const data = snapshot?.data;
-    const current = data?.available !== false ? data : null;
-    const counts = Object.fromEntries((current?.groups ?? []).map(item => [item.name, item]));
-    const chiefAgent = fleet.agents.find(agent => agent.id === "chief-of-staff");
-    const workers = fleet.agents.filter(agent => agent.id !== "chief-of-staff");
-    const member = (agent, role) => {
-      const item = key(link("", route(agent.id), "agents-observation-member"), `member-${agent.id}`);
-      item.append(identityAvatar(agent), el("span", "agents-bot-copy", el("strong", "", agent.name),
-        meta(`${role} · ${agentLabel(agent)}`)));
-      if (agent.id === selected.id) item.setAttribute("aria-current", "true");
-      return item;
-    };
-    const scope = selected.taskSummary;
-    const earnings = stale ? "Receipt status unconfirmed" : {
-      earning: "Confirmed receipts recorded",
-      "not-earning": "No confirmed receipts",
-      unavailable: "Receipt status unavailable",
-    }[selected.earnings] ?? "Receipt status unavailable";
-    const number = value => Number.isFinite(value) ? value.toLocaleString() : "Unavailable";
-    const charges = detail && !detailStale && detail.providers.every(provider => Number.isFinite(provider.costNanos))
-      && !detail.unresolvedUsage ? new Intl.NumberFormat(undefined, {
-        style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 6,
-      }).format(detail.providers.reduce((sum, provider) => sum + provider.costNanos, 0) / 1e9) : "Unconfirmed";
-    const metric = (label, value) => el("div", "agents-metric", el("dt", "", label),
-      el("dd", "", metricText(value)));
-    const currentRecords = [
-      ...(counts.active?.jobs ?? []),
-      ...(counts.planned?.jobs ?? []).filter(job => new Date(job.dueAt).getTime() <= Date.now()),
-    ];
-    const pending = failed => (current?.pendingMessages ?? []).filter(message => Boolean(message.dispatchError) === failed).map(message =>
-      key(link(el("span", "", failed ? "Needs review · " : "Queued · ", title(message)), route(selected.id, { chat: message.conversationId }),
-        "agents-task-row"), `message-${message.id}`));
-    const rows = (records, fallback) => records.length ? el("div", "agents-observation-rows", ...records) : empty(fallback);
-    const block = (label, content, action) => key(el("section", "agents-observation-card cloud-glass",
-      el("div", "agents-observation-heading", el("h3", "", label), action), content), label);
-    const lastConfirmed = snapshot?.error || isStale(selected) || selected.state === "unavailable";
-    const unavailable = !current || current.available === false || snapshot?.error;
-    const noRecords = unavailable ? "Activity records unavailable." : "No work recorded in this group.";
-    const activity = job => {
-      const state = stateOf(job, unavailable, current?.pauseReason);
-      const phase = state === "running" || state === "waiting" ? job.activity : null;
-      const row = key(link(el("span", "agents-bot-copy", el("strong", "", title(job)),
-        meta([stateLabels[state], phase, jobTime(job)].filter(Boolean).join(" · "))), jobHref(job),
-        "agents-task-row"), `job-${job.id}`);
-      row.prepend(mark(state));
-      return row;
-    };
-    const review = [...(counts.review?.jobs ?? []).map(job => jobRow(job)), ...pending(true), ...reviewRows(null, current)];
-    const results = (counts.closed?.jobs ?? []).slice(0, 6).map(job =>
-      key(link(el("span", "agents-bot-copy", el("strong", "", title(job)),
-        meta(`${stateLabels[stateOf(job, snapshot?.error)]} · ${jobTime(job)}`)), jobHref(job),
-        "agents-task-row"), `job-${job.id}`));
-    const dispatcher = overview?.stale ? null : overview?.dispatcher?.agents.find(item => item.agentId === selected.id);
-    refreshChildren(observation, [
-      el("header", "agents-observation-header", el("h2", "", "Chief of Staff"), meta(businessName)),
-      el("div", "agents-observation-team cloud-glass", chiefAgent ? el("div","coast-banner", horizon(),member(chiefAgent, "Chief of Staff")) : empty("No Chief of Staff recorded."),
-        el("div", "agents-observation-workers", meta(chiefAgent ? "Workers" : "Agents"),
-          ...(workers.length ? workers.map(agent => member(agent, chiefAgent ? "Worker" : "Agent")) : [empty("No Workers recorded.")]))),
-      el("header", "agents-observation-header", link(el("div", "agents-observation-identity", identityAvatar(selected),
-        el("div", "agents-bot-copy", el("h2", "", selected.name), meta(`${selected.id === "chief-of-staff" ? "Chief of Staff" : chiefAgent ? "Worker" : "Agent"} · ${agentLabel(selected)}`))), profileUrl(selected.id), "agents-profile-link"),
-        link("Agent details", agentPath(selected.id), "ac-button")),
-      lastConfirmed ? evidenceStatus(`Some information is unavailable.${snapshot?.data ? ` Last checked ${localTime(snapshot.data.checkedAt)}.` : ""}`, "waiting") : null,
-      block("Business", el("div", "agents-observation-rows",
-        el("p", "agents-observation-scope", scope ?? "Business scope unavailable."),
-        meta(earnings),
-        meta(dispatchLabel(dispatcher))), link("Money", `${agentPath(selected.id)}?tab=money`, "ws-link")),
-      review.length ? key(card(el("h3", "", "Needs you"), rows(review, noRecords)), "Needs you") : null,
-      block("Current activity", el("div", "agents-observation-rows",
-        current?.pauseReason ? meta(current.pauseReason) : null,
-        rows([...currentRecords.map(activity), ...pending(false)], unavailable ? "Current activity unavailable." : "No work running or due."),
-        counts.active?.count > counts.active?.jobs.length ? link("Open active work records", `/jobs?agent=${encodeURIComponent(selected.id)}&group=active`) : null)),
-      block("Performance", el("div", "agents-observation-rows",
-        el("dl", "agents-metrics",
-          metric("Recorded results", number(current?.results?.count)),
-          metric("Closed jobs", number(counts.closed?.count)),
-          metric("Provider calls this month", number(selected.state === "unavailable" ? null : selected.callsThisMonth)),
-          metric("Tokens this month", number(selected.state === "unavailable" ? null : selected.monthTokens)),
-          metric("Model charges this month", !detail || detailStale ? "Unavailable" : charges)),
-        current?.historicalPartial ? meta("Some historical completion times were not recorded.") : null,
-        detail?.unresolvedUsage > 0 ? meta("Some model charges remain unconfirmed.") : null)),
-      block("Recent outcomes", rows(results, unavailable ? "Result history unavailable." : "No completed or failed jobs recorded."),
-        counts.closed?.count > results.length ? link("More records", `${agentPath(selected.id)}?tab=jobs`, "ws-link") : null),
-    ].filter(Boolean));
+    renderAgentObservation({
+      observation, contextSnapshot, fleet, empty, key, link, route, identityAvatar, el, meta,
+      agentLabel, selected, stale, detail, detailStale, title, jobHref, mark, stateOf,
+      stateLabels, jobTime, jobRow, reviewRows, overview, isStale, refreshChildren,
+    });
   }
   function mountStage() {
     if (chief()) {
@@ -1025,85 +775,4 @@ export async function mountAgents(root) {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
   await refresh();
   setInterval(refresh, 2500);
-}
-
-// BoardUI Badge and Chip adapted to the shared DOM library. © 2026 Mertcan Dundar Esmergul, MIT.
-// https://github.com/BoardUI/boardui/blob/main/LICENSE
-function fleetBadge(count) {
-  return el("span", "fleet-badge", metricText(count.toLocaleString()));
-}
-
-function fleetChip(agent) {
-  const chip = el("span", "fleet-chip", agentStatus(agent).textContent);
-  chip.dataset.color = agent.state === "running" && agent.fresh === true ? "lime" :
-    agent.needsKey || agent.attentionCount || agent.state === "unavailable" ? "yellow" : "neutral";
-  return chip;
-}
-
-export function teamDirectory(roster, local) {
-  const directory = el("section", "fleet-roster");
-  const head = el("header", "fleet-roster-head", el("div", "", el("h2", "", businessName),
-    local ? link(el("span", "", "Receipts · ", Number.isFinite(local.grossCents) ? metricText(aud(local.grossCents)) : "Unavailable"), "/finance") : null),
-    link("Overview", "/agents"));
-  directory.append(head);
-  if (!roster?.agents.length) {
-    directory.append(roster ? agentSetupEmpty() : empty("Agent status unavailable."));
-    return directory;
-  }
-  const members = [...roster.agents].sort((a,b) =>
-    Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff") || a.name.localeCompare(b.name));
-  const working = agent => agent.state === "running" && agent.fresh === true;
-  const filters = {
-    All: () => true,
-    Working: working,
-    "Needs attention": agent => agent.attentionCount > 0 || agent.needsKey ||
-      agent.state === "unavailable" || (agent.state === "running" && !working(agent)),
-  };
-  const list = el("div", "fleet-list");
-  const message = el("p", "ar-meta");
-  message.role = "status";
-  const search = searchField("Find an agent", "", "Search agents");
-  search.querySelector("ui-field-label").classList.add("visually-hidden");
-  const input = search.querySelector("input");
-  let filter = "All";
-  function update() {
-    const query = input.value.trim().toLocaleLowerCase();
-    let shown = 0;
-    members.forEach((agent, i) => {
-      const visible = filters[filter](agent) && (agent.name + " " + agent.id).toLocaleLowerCase().includes(query);
-      list.children[i].hidden = !visible;
-      if (visible) shown++;
-    });
-    message.hidden = shown > 0;
-    message.textContent = shown ? "" : query ? "No matching agents." :
-      filter === "Working" ? "No confirmed activity." : "No agents need attention.";
-  }
-  const options = segments("Filter agents", Object.keys(filters), filter, value => { filter = value; update(); });
-  Object.values(filters).forEach((match,i) => options.children[i].append(fleetBadge(members.filter(match).length)));
-  input.addEventListener("input", update);
-  directory.append(el("div", "fleet-filters", options, search), list, message);
-  const stat = (label,value) => el("div","",el("dt","",label),el("dd","",value));
-  for (const agent of members) {
-    const chief = agent.id === "chief-of-staff";
-    const id = encodeURIComponent(agent.id);
-    const summary = el("summary", "", agentAvatar(agent, chief ? local?.avatar ?? agent.avatar : agent.avatar),
-      el("span", "fleet-copy", el("strong", "", agent.name), meta(chief ? "Chief of Staff" : "Worker")),
-      fleetChip(agent), ph("caret-down"));
-    const format = value => agent.state !== "unavailable" && Number.isFinite(value) ? value.toLocaleString() : "Unavailable";
-    const detail = el("div", "fleet-info",
-      agent.taskSummary ? el("p", "", agent.taskSummary) : null,
-      el("dl", "",
-        stat("Calls this month", metricText(format(agent.callsThisMonth))),
-        stat("Tokens this month", metricText(format(agent.monthTokens))),
-        stat("Next job", agent.state === "unavailable" ? "Unavailable" : recordedTime(agent.nextJobAt) || "None scheduled")),
-      el("nav", "", link("Profile", profileUrl(agent.id)), link("Activity", "/agents?bot=" + id + "&view=overview"),
-        link("Jobs", "/jobs?agent=" + id), link("Money", agentPath(agent.id) + "?tab=money")));
-    detail.querySelector("nav").setAttribute("aria-label", agent.name);
-    const chat = link(workspaceIcon("chief"), chief ? "/chief" : "/agents?bot=" + id, "fleet-chat");
-    chat.setAttribute("aria-label", "Chat with " + agent.name);
-    chat.title = "Chat with " + agent.name;
-    list.append(el("article", "fleet-entry", el("details", "", summary, detail), chat));
-  }
-  update();
-  return directory;
 }

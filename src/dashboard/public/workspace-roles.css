@@ -1,0 +1,30 @@
+/* Shared design-system treatments for the existing page components. */
+body.workspace-ui { letter-spacing: var(--ac-heading-track); line-height: var(--ac-prose-line); --working: var(--ac-working); }
+.workspace-ui .button { min-height: var(--ac-row); border-radius: var(--ac-r-control); }
+.workspace-ui :is(input:not([type=checkbox],[type=radio]),select) { min-height: var(--ac-row); }
+.workspace-ui .ws-navigation a[aria-current] { background: var(--ac-selected); }
+.workspace-ui .ws-navigation a[aria-current]::before { content: none; }
+.workspace-ui .ws-sidebar-search { background: var(--ac-raised); }
+.workspace-ui .ws-status[data-tone=active] { color: var(--ac-working); }
+.workspace-ui .ws-status[data-tone=warn] { color: var(--ac-attention); }
+@media (pointer: coarse), (max-width: 767px) {
+  .workspace-ui .button, .workspace-ui :is(input:not([type=checkbox],[type=radio]),select) { min-height: var(--ac-touch); }
+}
+
+/* Keep the outgoing frame over the live destination only during bootstrap.
+   No crossfade. Release immediately on readiness, with a slow-network cap. */
+@view-transition { navigation: auto; }
+::view-transition-group(root),
+::view-transition-new(root),
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html:has(#workspace-view[aria-busy="true"], #finance-overview [aria-busy="true"], [data-screen-starting])::view-transition-old(root) {
+  z-index: 1;
+  animation: retain-screen 240ms steps(1, end);
+}
+@keyframes retain-screen {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
