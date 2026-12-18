@@ -52,7 +52,7 @@ The disposable `browser-process.test.ts` starts a separate worker fixture
 using the normal browser runtime and a separate dashboard server. It checks
 scoped frames, takeover, handback, sensitive-page suppression, lock turnover,
 and lease expiry after dashboard shutdown. Its site responses are fixtures.
-Run it serially with `pnpm exec vitest run src/__tests__/browser-process.test.ts --maxWorkers=1 --minWorkers=1`
+Run it serially with `pnpm exec vitest run src/__tests__/browser-process.test.ts --maxWorkers=1`
 under Node 22. It does not establish live site or target-device clearance.
 
 ## Implementation and verification map
