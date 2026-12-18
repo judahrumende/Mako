@@ -190,6 +190,69 @@ function insertDraft(db: Database.Database, id: string, subject: unknown, body: 
   return { id: messageId, leadId: id, subject: threadSubject, body: content };
 }
 
+function staleReply(message: Message, reply?: Reply) {
+  return Boolean(reply && message.replyId !== reply.id && (message.kind === "quote" || message.kind === "repeat"));
+}
+
+function staleOffer(message: Message, version: AuditVersion) {
+  return message.kind === "quote" && message.quoteVersion !== null &&
+    (message.quoteVersion !== version || (message.quoteExpiresAt ?? 0) <= Date.now());
+}
+
+function draftReview(db: Database.Database, lead: SalesLead) {
+  const draft = lead.messages.at(-1);
+  if (!draft || draft.state !== "draft" || (draft.kind !== "quote" && draft.kind !== "repeat")) return null;
+  const { demand } = leadDemand(db, lead.id);
+  const trial = demand.current();
+  const reply = lead.replies.at(-1);
+  const staleReplyAnchor = staleReply(draft, reply);
+  const staleTerms = staleOffer(draft, trial?.offerVersion ?? "standard");
+  const eligible = draft.kind === "repeat" ? lead.stage === "invoiced" :
+    lead.stage === "qualified" && liveQuotePermission(lead) && !trial?.blocker;
+  const blocked = !eligible || !lead.email || !lead.consentAt || demand.organizationSuppressed(lead.id) ||
+    draft.account !== null || draft.sentAt !== null || draft.providerId !== null || draft.threadId !== null ||
+    lead.messages.some(message => message.state === "sending" || message.state === "unconfirmed");
+  return { draft, trial, reply, staleReplyAnchor, staleTerms, blocked };
+}
+
+export function salesDraftReviews(leads: SalesLead[]) {
+  return withSales(db => leads.map(lead => ({ lead, review: draftReview(db, lead) })));
+}
+
+export function replaceSalesDraft(id: string, draftId: string) {
+  return withSales(db => db.transaction(() => {
+    const lead = leadView(db, requireLead(db, id));
+    const review = draftReview(db, lead);
+    if (!review || review.draft.id !== draftId || review.blocked || !(review.staleTerms || review.staleReplyAnchor)) {
+      throw new Error("Check the current draft and recipient permission before replacing it.");
+    }
+    const { draft, trial, reply } = review;
+    if (draft.kind === "quote") leadDemand(db, id, true);
+    const replacementId = `mail-${digest(draftId)}`;
+    if (review.staleTerms) {
+      if (!draft.quoteCurrency || trial?.serviceId) throw new Error("Review the original offer terms.");
+      // Regenerate under the original drafting checks. Roll back the removal on any failure.
+      db.prepare("DELETE FROM sales_messages WHERE id=? AND state='draft'").run(draftId);
+      const fresh = insertDefaultDraft(db, id, draft.quoteCurrency);
+      db.prepare("UPDATE sales_messages SET id=? WHERE id=?").run(replacementId, fresh.id);
+    } else if (reply) {
+      if (trial?.serviceId) {
+        checkServiceQuote(db, draft, trial.id, trial.serviceId);
+        // Preserve the pinned service and edition while rotating the approval identity.
+        db.exec("PRAGMA defer_foreign_keys = ON");
+        db.prepare("UPDATE service_edition_quotes SET messageId=? WHERE messageId=?").run(replacementId, draftId);
+        db.prepare("UPDATE service_quotes SET messageId=? WHERE messageId=?").run(replacementId, draftId);
+      }
+      db.prepare("UPDATE sales_messages SET id=?, replyId=?, createdAt=? WHERE id=? AND state='draft'")
+        .run(replacementId, reply.id, Date.now(), draftId);
+    }
+    const updated = leadView(db, lead);
+    const current = draftReview(db, updated);
+    if (current?.draft.id !== replacementId) throw new Error("Check the updated offer before continuing.");
+    return { lead: updated, review: current };
+  }).immediate());
+}
+
 export function defaultSalesDraft(id: string, currency: CatalogCurrency = "USD") {
   return withSales(db => db.transaction(() => insertDefaultDraft(db, id, currency)).immediate());
 }
@@ -268,11 +331,14 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const prior = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? AND state = 'sent' ORDER BY createdAt DESC LIMIT 1").get(lead.id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(lead.id);
     if (prior && prior.account !== account || enquiry && enquiry.account !== account) throw new Error("Use the original mailbox to continue this conversation.");
+    const reply = db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId=? ORDER BY receivedAt DESC, rowid DESC LIMIT 1").get(lead.id);
+    if (staleReply(message, reply)) throw new Error("Review the latest buyer reply and replace the draft before sending.");
     if (!message.orderId && !message.repeatOffer) {
       if (!liveQuotePermission(lead)) throw new Error("Record current permission for this offer.");
       const { demand, parallel } = leadDemand(db, lead.id, true);
       if (demand.organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
       const test = demand.current();
+      if (staleOffer(message, test?.offerVersion ?? "standard")) throw new Error("Review and replace the outdated draft before sending.");
       if (test?.blocker) throw new Error(test.blocker);
       const business = businessSalesStatus();
       // An approved digital quote may use the parent's single shared

@@ -60,13 +60,14 @@ function fieldGroup(title, ...children) {
   return el("fieldset", "sales-field-group ws-stack-small", el("legend", "", title), ...children);
 }
 
-async function perform(control, action) {
+async function perform(control, action, onSuccess) {
   if (busy) return;
   busy = control.disabled = true;
   $("sales-status").textContent = "Working…";
   try {
-    await action();
-    await load();
+    const result = await action();
+    if (onSuccess) onSuccess(result);
+    else await load();
     $("sales-status").textContent = "Saved.";
   } catch (error) {
     $("sales-status").textContent = error.message;
@@ -451,7 +452,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       action("Prepare standard offer", { action: "draft", id: lead.id }, "primary"),
       action("Prepare AUD price list offer", { action: "draft", id: lead.id, currency: "AUD" }));
   }
-  for (const message of lead.messages) {
+  function messagePanel(message) {
     const item = el("div", "sales-message ws-stack-small",
       inline(grow(el("strong", "", message.subject)), message.state === "sending" ? status("Unconfirmed", "waiting") : status(message.state)),
       el("p", "sales-message-text", message.body));
@@ -468,7 +469,19 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       (message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
-    if (message.state === "draft" && connected && allowed) {
+    if (message.actions?.includes("replace")) {
+      const replace = () => post({ action: "replace-draft", id: lead.id, draftId: message.id });
+      item.append(button(message.staleReplyAnchor ? "Refresh buyer reply" : "Replace outdated draft", event =>
+        perform(event.currentTarget, replace, fresh => {
+          const replacement = messagePanel(fresh);
+          item.replaceWith(replacement);
+          const terms = replacement.querySelector(".sales-message-text");
+          terms.tabIndex = -1;
+          terms.focus();
+        }), "quiet"));
+    } else if (message.actions?.includes("blocked")) {
+      item.append(el("p", "ws-meta", "Review contact permission and offer terms before sending."));
+    } else if (message.actions ? message.actions.includes("send") : message.state === "draft" && connected && allowed) {
       item.append(form("Approve and send email", [
         field(`I approve this exact message to ${lead.email}.`, "approved", { type: "checkbox" }),
         ...(!service && demand && !demand.blocker && !message.orderId && !message.repeatOffer ? [
@@ -477,15 +490,16 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         ] : []),
       ], values => post({ action: "send", id: message.id, approved: values.has("approved"), qualifiedQuote: values.has("qualifiedQuote"),
         currency: values.get("currency") ?? undefined })));
-    } else if (message.state === "draft" && !connected) {
+    } else if (message.actions ? message.actions.includes("mailbox-needed") : message.state === "draft" && !connected) {
       item.append(el("p", "ws-meta", "Connect the original business mailbox to send this message."));
     }
     if (message.state === "unconfirmed" || message.state === "sending") {
       item.append(el("p", "ws-meta", "Check your sent mail. Mako will not automatically resend an unconfirmed message."));
       if (connected) item.append(action("Check sent mail", { action: "check-sent", id: message.id }));
     }
-    body.append(item);
+    return item;
   }
+  for (const message of lead.messages) body.append(messagePanel(message));
   for (const reply of lead.replies) {
     body.append(el("div", "sales-message ws-stack-small", el("strong", "", `Reply · ${localTime(reply.receivedAt)}`),
       el("p", "sales-message-text", reply.text)));
