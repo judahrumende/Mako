@@ -274,7 +274,7 @@ function requireCurrentAuthority(creation: WorkerCreation) {
     throw new WorkerApprovalConflict("The recorded Worker approval needs owner resolution. Review its funding before resuming.");
   }
   requireChiefDispatch({ monthlyAudCents: snapshot.monthlyAudCents, remainingCashCents: snapshot.remainingCashCents },
-    { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: activeMandate() || creation.legacyEligibleCents == null
+    { growthCommittedCents: snapshot.growthCommittedCents, growthAllocationCents: snapshot.payoutBlocked || activeMandate() || creation.legacyEligibleCents == null
       ? snapshot.growthAllocationCents
       : Math.max(snapshot.growthAllocationCents, Math.min(Math.floor(creation.legacyEligibleCents * snapshot.legacyGrowthPercent / 100),
         Math.floor(snapshot.legacyEligibleCents * snapshot.legacyGrowthPercent / 100))) });

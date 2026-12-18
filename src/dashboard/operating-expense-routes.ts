@@ -1,4 +1,4 @@
-import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, reverseOperatingExpense, recordOwnerPayout, reverseOwnerPayout, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation } from "../operating-expense-service.js";
+import { operatingExpensePosition, decideOperatingExpense, settleOperatingExpense, reverseOperatingExpense, approveRecurringExpense, cancelExpenseRenewal, cancelExpenseReservation } from "../operating-expense-service.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 
 export const operatingExpenseRoutes: RouteHandler = async ({ request, response, pathname }) => {
@@ -35,13 +35,8 @@ export const operatingExpenseRoutes: RouteHandler = async ({ request, response, 
       return sendJson(response, 200, reverseOperatingExpense({ id: input.id, amountCents: input.amountCents,
         currency: input.currency, at: input.at, evidence: input.evidence, verified: true }));
     }
-    if (input.action === "payout" && typeof input.id === "string" && typeof input.amountCents === "number" &&
-        typeof input.at === "number" && typeof input.evidence === "string" && input.verified === true) {
-      return sendJson(response, 200, recordOwnerPayout({ id: input.id, amountCents: input.amountCents,
-        at: input.at, evidence: input.evidence, verified: true }));
-    }
-    if (input.action === "reverse-payout" && typeof input.id === "string" && typeof input.evidence === "string" && input.verified === true) {
-      return sendJson(response, 200, reverseOwnerPayout(input.id, input.evidence));
+    if (input.action === "payout" || input.action === "reverse-payout") {
+      return sendJson(response, 503, { error: "An independent payout statement connection is required." });
     }
     throw new Error("Invalid expense action.");
   } catch (error) {

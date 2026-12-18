@@ -2,19 +2,33 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { fleetDirectory } from "./fleet-paths.js";
+import { launchDeadline } from "./launch-deadline.js";
+import { payoutStatementState } from "./owner-payout-evidence.js";
 
-const day = 86_400_000;
 export const payoutMilestones = [
-  { days: 7, cents: 100_000 }, { days: 30, cents: 1_000_000 },
-  { days: 180, cents: 10_000_000 }, { days: 365, cents: 100_000_000 },
+  { months: 0, cents: 100_000 }, { months: 1, cents: 1_000_000 },
+  { months: 6, cents: 10_000_000 }, { months: 12, cents: 100_000_000 },
 ] as const;
+
+export function payoutCalendar(startedAt: number, now: number, state: ReturnType<typeof payoutStatementState>) {
+  return payoutMilestones.map(milestone => {
+    const deadline = launchDeadline(startedAt, milestone.months);
+    const credits = new Set(state.rows.filter(row => row.kind === "credit" && row.at <= deadline && row.at <= now)
+      .map(row => row.transferId));
+    const receivedCents = state.rows.reduce((sum, row) => !credits.has(row.transferId) || row.at > now ? sum :
+      sum + (row.kind === "credit" ? row.amountCents : row.kind === "return" ? -row.amountCents : 0), 0);
+    const shortfallCents = Math.max(0, milestone.cents - receivedCents);
+    return { deadline, minimumCents: milestone.cents, receivedCents, shortfallCents,
+      status: shortfallCents === 0 ? "met" : now > deadline ? "missed" : "pending" };
+  });
+}
 
 export function payoutAllocation(input: {
   startedAt: number; now: number; eligibleCents: number; verifiedPayoutCents: number;
   growthPercent: number; growthSpentCents?: number;
 }) {
   const { startedAt, now, verifiedPayoutCents } = input;
-  const milestone = payoutMilestones.find(row => now <= startedAt + row.days * day) ?? payoutMilestones[3];
+  const milestone = payoutMilestones.find(row => now <= launchDeadline(startedAt, row.months)) ?? payoutMilestones[3];
   const minimumCents = milestone.cents;
   const eligible = Math.max(0, Math.floor(input.eligibleCents));
   const outstandingCents = Math.max(0, minimumCents - verifiedPayoutCents);
@@ -23,7 +37,7 @@ export function payoutAllocation(input: {
   const growthCents = Math.floor(surplus * Math.max(0, Math.min(30, input.growthPercent)) / 100);
   const reserveCents = Math.floor(surplus * 20 / 100);
   const ownerCents = minimumAllocation + Math.floor(surplus * 50 / 100);
-  return { minimumCents, deadline: startedAt + milestone.days * day, outstandingCents, ownerCents,
+  return { minimumCents, deadline: launchDeadline(startedAt, milestone.months), outstandingCents, ownerCents,
     growthCents, reserveCents, shortfallCents: Math.max(0, minimumCents - eligible),
     discretionaryCents: verifiedPayoutCents < minimumCents ? 0 : Math.max(0, growthCents - (input.growthSpentCents ?? 0)) };
 }
@@ -40,11 +54,16 @@ export function expenseReads(db: Database.Database) {
   const exists = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
   const expenses = () => exists("operating_expenses")
     ? db.prepare<[], Expense>("SELECT * FROM operating_expenses ORDER BY createdAt,id").all() : [];
-  const payouts = () => exists("owner_payouts")
-    ? db.prepare<[], { id: string; amountCents: number; at: number }>("SELECT id,amountCents,at FROM owner_payouts WHERE id NOT IN (SELECT id FROM owner_payout_reversals) ORDER BY at,id").all() : [];
+  const payoutState = (now = Date.now()) => {
+    const state = payoutStatementState(db, now);
+    const legacyCents = exists("owner_payouts")
+      ? db.prepare<[], number>("SELECT COALESCE(SUM(amountCents),0) FROM owner_payouts").pluck().get() ?? 0 : 0;
+    return { ...state, legacyCents };
+  };
+  const payouts = (now = Date.now()) => payoutState(now).payouts;
   const reversals = () => exists("operating_expense_reversals")
     ? db.prepare<[], { id: string; at: number; audCents: number }>("SELECT id,at,audCents FROM operating_expense_reversals ORDER BY at,id").all() : [];
-  return { expenses, payouts, reversals };
+  return { expenses, payouts, payoutState, reversals };
 }
 
 export function claimExpenseEvidence(db: Database.Database, proof: string, owner: string) {

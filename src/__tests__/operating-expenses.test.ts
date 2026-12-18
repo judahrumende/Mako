@@ -62,7 +62,7 @@ import { withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { growthProposalAuthority } from "../commerce/growth-service.js";
-import { recordOwnerPayout, reverseOwnerPayout } from "../operating-expense-service.js";
+import { recordFixtureOwnerPayout as recordOwnerPayout, reverseFixtureOwnerPayout as reverseOwnerPayout } from "./fixtures/owner-payout.js";
 
 it("protects the Owner allocation when a funded expense settles, and restores the gate after a reversal", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "payout-test-"));
