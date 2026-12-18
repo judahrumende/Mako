@@ -20,18 +20,18 @@ let salesOffset = 0;
 // has already moved to another part of the page.
 const connectionFragment = ["#brave-connection", "#gmail-connection"].includes(location.hash) ? location.hash : "";
 let connectionNavigationInterrupted = false;
-let connectionLocation;
-const connectionScrollY = window.scrollY;
 if (connectionFragment) {
   const url = new URL(location.href);
   url.hash = "";
   history.replaceState(history.state, "", url);
-  connectionLocation = location.href;
   for (const event of ["pointerdown", "keydown", "wheel", "touchstart", "popstate", "hashchange"]) {
     window.addEventListener(event, () => { connectionNavigationInterrupted = true; }, { once: true, passive: true });
   }
 }
 let gmailNotice = gmailReturnNotice();
+const connectionLocation = location.href;
+const connectionScrollY = window.scrollY;
+const connectionBodyScrollTop = document.body.scrollTop;
 let sharedPanels;
 const connectorRevision = { brave: 0, gmail: 0 };
 addEventListener("pagehide", () => {
@@ -398,7 +398,8 @@ addEventListener("pagehide", () => {
 load().then(() => {
   $("sales-status").textContent = "";
   if (connectionFragment && !connectionNavigationInterrupted &&
-      location.href === connectionLocation && window.scrollY === connectionScrollY) {
+      location.href === connectionLocation && window.scrollY === connectionScrollY &&
+      document.body.scrollTop === connectionBodyScrollTop) {
     $(connectionFragment.slice(1))?.scrollIntoView({ block: "start", behavior: "instant" });
   }
 }).catch(error => {
