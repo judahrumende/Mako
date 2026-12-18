@@ -152,6 +152,15 @@ function identityOperations(db: Database.Database, legacy: () => BusinessIdentit
   return {
     tradingIdentity: db.transaction(tradingIdentity).deferred,
     businessIdentity: db.transaction(() => invoiceBusiness(tradingIdentity())).deferred,
+    invoiceTaxEvidence: db.transaction(() => {
+      const snapshot = tradingIdentity();
+      const identity = invoiceBusiness(snapshot);
+      const { revision, external, professional } = snapshot.tradingIdentity;
+      if (!identity || !revision || external?.status !== "verified" || external.expired ||
+          professional?.status !== "reviewed" || professional.expired) return;
+      return { identity, revision, registerReference: external.reference, registerCheckedAt: external.checkedAt,
+        adviserReference: professional.reference, adviserCheckedAt: professional.checkedAt };
+    }).deferred,
     importTradingEvidence: db.transaction(importEvidence).immediate,
     saveBusinessIdentity: db.transaction((input: Record<string, unknown>) => {
       if (input.approved !== true) throw new Error("Confirm the business identity and invoice tax treatment.");

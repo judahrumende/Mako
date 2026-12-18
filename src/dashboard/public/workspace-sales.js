@@ -639,6 +639,11 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     const correction = message.id.startsWith("correction-");
     const messageOrder = orders.get(message.orderId);
     if (message.orderId) item.prepend(el("p", "ws-meta", `Order ${message.orderId}`));
+    if (message.state === "draft" && !message.orderId && (message.kind === "quote" || message.kind === "repeat")) {
+      item.append(form("Save quote payment due date", [
+        field("Proposed payment due date (UTC)", "dueDate", { type: "date", value: message.quoteDueDate ?? "" }),
+      ], values => post({ action: "set-quote-due-date", id: lead.id, draftId: message.id, dueDate: values.get("dueDate") })));
+    }
     if (bounce && message.state === "draft") {
       item.append(status("Sending blocked", "attention"));
       return item;
@@ -942,7 +947,7 @@ async function load() {
   const offerOpen = $("sales-offer")?.open;
   const offerPanel = disclosure(el("span", "", "Supplier price-change audit"),
     el("p", "", offer.scope),
-    !state.businessIdentityConfigured ? el("p", "ws-meta", "Set the business identity before issuing invoices. ", link("Billing settings", "/finance?tab=checkout")) : null);
+    !state.businessIdentityConfigured ? el("p", "ws-meta", "Confirm the business identity and current signed register and adviser evidence before issuing invoices. ", link("Billing settings", "/finance?tab=checkout")) : null);
   offerPanel.id = "sales-offer";
   offerPanel.querySelector("summary").append(el("strong", "", aud(offer.amountCents)));
   offerPanel.open = offerOpen ?? false;

@@ -326,7 +326,9 @@ export async function commercialReadiness(chief: ChiefStatus, connections: Conne
     research,
     contact,
     invoice: stage("Prepare a bank invoice after buyer agreement and input checks", [configured,
-      permission("invoice-policy", t => t.supplierAudits, "Supplier audits are not authorised."), identity, bank, ...drafts]),
+      permission("invoice-policy", t => t.supplierAudits, "Supplier audits are not authorised."), identity,
+      independent("Register evidence", trading?.external ?? null), independent("Adviser review", trading?.professional ?? null),
+      bank, ...drafts]),
     settlement: stage("Confirm a bank transfer against the statement", [bank]),
     delivery,
   };

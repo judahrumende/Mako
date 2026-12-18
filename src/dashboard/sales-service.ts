@@ -3,9 +3,10 @@ import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
+import { agreedDueDate, acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales, salesDraftContext } from "../sales-store.js";
 import { verifyReportMail } from "../sales-orders.js";
+import { setDraftPaymentDueDate } from "../sales.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
@@ -271,7 +272,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   }
   if (contract && contract.currency !== currency) throw new Error("The approved contract and invoice currency must match.");
   if (input.approved !== true) throw new Error("Confirm that the buyer accepted the exact scope, price and terms.");
-  if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
+  if (!withFinance(finance => finance.invoiceTaxEvidence())) throw new Error("Confirm your business identity and GST treatment with current signed register and adviser evidence in Billing first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   const files = supplierFiles(input);
   const { before, after, fingerprint } = compareOrderExports(files, currency, contract);
@@ -290,7 +291,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     }
   }
   const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint,
-    sourceDigest: files.sourceDigest, priorFingerprints, currency, contract, version });
+    sourceDigest: files.sourceDigest, priorFingerprints, currency, contract, version, dueDate: input.dueDate });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({
     id: acceptance.orderId, recipient: lead.email, optedIn: true, amountAud: (acceptance.amountCents / 100).toFixed(2),
@@ -299,14 +300,16 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
     catalog: { before, after, maxDirectCostAud: "10.00", currency, contract, sourceDigest: files.sourceDigest },
   });
   markSalesInvoiced(acceptance, order);
-  const invoiceDraft = salesLead(id).messages.find(message =>
+  const updatedLead = salesLead(id);
+  const issued = updatedLead.orderHistory.find(row => row.orderId === acceptance.orderId && row.issuedAt !== null);
+  const invoiceDraft = updatedLead.messages.find(message =>
     message.orderId === acceptance.orderId && message.kind === "invoice");
   const taxEvidence = salesTaxEvidence().find(evidence => evidence.orderId === acceptance.orderId);
   return {
     ...order,
     currency: "AUD" as const,
     gstCents: taxEvidence?.gstCents ?? null,
-    dueDate: null,
+    dueDate: issued ? agreedDueDate(issued.agreementText) : null,
     paymentRoute: invoiceDraft?.paymentRoute ?? null,
   };
 }
@@ -414,7 +417,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(), opportunities: salesOpportunities(),
       cardCheckoutEnabled: process.env.ARCHIPELAGO_ONLINEPAY_LIVE === "1",
-      businessIdentityConfigured: Boolean(withFinance(finance => finance.businessIdentity())),
+      businessIdentityConfigured: Boolean(withFinance(finance => finance.invoiceTaxEvidence())),
       orders: withFinance(finance => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);
         return { id: order.id, state: order.state, amountCents: order.amountCents,
@@ -483,7 +486,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
-    if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency));
+    if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency), typeof input.dueDate === "string" ? input.dueDate : null);
+    if (input.action === "set-quote-due-date") return setDraftPaymentDueDate(id, salesText(input.draftId, "draft ID", 80), input.dueDate);
     if (input.action === "replace-draft") {
       const draftId = salesText(input.draftId, "draft ID", 80);
       const sender = salesMessageKind(draftId) === "repeat" ? verifiedMailbox(salesMailAccount(draftId)).email : null;
@@ -497,7 +501,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-repeat") {
       if (input.approved !== true) throw new Error("Confirm the buyer requested another offer.");
-      return repeatSalesDraft(id, salesOfferTerms(input.offer, input.period), catalogCurrency(input.currency));
+      return repeatSalesDraft(id, salesOfferTerms(input.offer, input.period), catalogCurrency(input.currency), typeof input.dueDate === "string" ? input.dueDate : null);
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);

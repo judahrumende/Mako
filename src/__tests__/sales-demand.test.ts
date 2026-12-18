@@ -30,7 +30,7 @@ function buyer(index: number) {
 }
 
 function sendQuote(id: string, index: number) {
-  const draft = defaultSalesDraft(id);
+  const draft = defaultSalesDraft(id, "USD", "2027-01-15");
   claimSalesMail(draft.id, "fixture-mail@example.net", true, true);
   finishSalesMail(draft.id, { id: `sent-${index}`, threadId: `thread-${index}` });
   return draft.id;
@@ -40,13 +40,25 @@ function conversation(threadId: string) {
   return { account: "fixture-mail@example.net", threadId, mode: "all" } as const;
 }
 
+it("requires an explicitly accepted payment date for a new order", () => {
+  const person = buyer(1);
+  const draft = defaultSalesDraft(person.id);
+  claimSalesMail(draft.id, "fixture-mail@example.net", true);
+  finishSalesMail(draft.id, { id: "undated-quote", threadId: "undated-thread" });
+  recordSalesReply(person.id, { id: "undated-reply", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("undated-thread"));
+  expect(() => approvedSalesOrder({ id: person.id, replyId: "undated-reply", approved: true,
+    terms: salesOfferTerms("audit", null), sourceDigest: "source", inputFingerprint: "fingerprint",
+    priorFingerprints: new Map() })).toThrow(/explicit payment due date/);
+  expect(salesLead(person.id).orderHistory).toEqual([]);
+});
+
 it("does not count a superseded experiment quote as acceptance of a different revision", () => {
   restartSalesDemandTest({ hypothesis: "Test an audit", approved: true });
   const { id, email } = buyer(1);
   sendQuote(id, 1);
   recordSalesReply(id, { id: "request-aud", from: email, text: "Please quote AUD files instead.", receivedAt: Date.now() }, conversation("thread-1"));
   qualifySalesLead(id, email, "Buyer requested a revised quote for AUD files.", { requestedAt: Date.now() }, "fixture-mail@example.net");
-  const draft = defaultSalesDraft(id, "AUD");
+  const draft = defaultSalesDraft(id, "AUD", "2027-01-15");
   claimSalesMail(draft.id, "fixture-mail@example.net", true);
   finishSalesMail(draft.id, { id: "sent-revised", threadId: "thread-1" });
   recordSalesReply(id, { id: "accept-aud", from: email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("thread-1"));
@@ -123,7 +135,7 @@ it("does not attribute a permission or reply from before the experiment window",
 it("pins a reduced paid scope only after a changed, approved experiment", () => {
   restartSalesDemandTest({ hypothesis: "Smaller scope for a price objection", offerVersion: "small", approved: true });
   const person = buyer(1);
-  const draft = defaultSalesDraft(person.id, "AUD");
+  const draft = defaultSalesDraft(person.id, "AUD", "2027-01-15");
   expect(draft.body).toContain("AUD $99.00");
   expect(draft.body).toContain("up to 100 rows");
   claimSalesMail(draft.id, "fixture-mail@example.net", true, true, "AUD");
@@ -138,7 +150,7 @@ it("pins a reduced paid scope only after a changed, approved experiment", () => 
 it("recovers recognizable legacy terms without rewriting the sent quote or admitting an unknown scope", () => {
   restartSalesDemandTest({ hypothesis: "Small AUD scope", offerVersion: "small", approved: true });
   const person = buyer(1);
-  const draft = defaultSalesDraft(person.id, "AUD");
+  const draft = defaultSalesDraft(person.id, "AUD", "2027-01-15");
   claimSalesMail(draft.id, "fixture-mail@example.net", true, true, "AUD");
   finishSalesMail(draft.id, { id: "legacy-receipt", threadId: "legacy-thread" });
   recordSalesReply(person.id, { id: "legacy-acceptance", from: person.email, text: `I accept quote ${draft.id}`, receivedAt: Date.now() }, conversation("legacy-thread"));

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -362,7 +363,7 @@ it("allows supervised bank invoices but invalidates disputed and expired trading
   const identity = { name: "Fixture", tradingName: "Wholesale", abn: "51824753556", contact: "fixture@example.org",
     gst: "not-registered", approved: true };
   withFinance(finance => finance.saveBusinessIdentity(identity));
-  expect((await capabilities()).invoice.state).toBe("manual");
+  expect((await capabilities()).invoice.state).toBe("blocked");
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   vi.stubEnv("ARCHIPELAGO_REGISTER_PUBLIC_KEY", publicKey.export({ type: "spki", format: "pem" }).toString());
   function register(reference: string, gstRegistered: boolean) {
@@ -373,6 +374,8 @@ it("allows supervised bank invoices but invalidates disputed and expired trading
   register("fixture-secret", true);
   expect(await capabilities()).toMatchObject({ invoice: { state: "blocked" }, settlement: { state: "manual" } });
   register("correct", false);
+  expect((await capabilities()).invoice.state).toBe("blocked");
+  verifyFixtureTradingIdentity(identity);
   expect((await capabilities()).invoice.state).toBe("manual");
   clock.mockReturnValue(now + 180 * day);
   mandate();
@@ -381,6 +384,6 @@ it("allows supervised bank invoices but invalidates disputed and expired trading
     expect.objectContaining({ source: "Trading identity", freshness: "stale", lastSuccessAt: now }),
   ]) });
   withFinance(finance => finance.saveBusinessIdentity({ ...identity, contact: "updated@example.org" }));
-  expect((await capabilities()).invoice.state).toBe("manual");
+  expect((await capabilities()).invoice.state).toBe("blocked");
   expect(provider).not.toHaveBeenCalled();
 });
