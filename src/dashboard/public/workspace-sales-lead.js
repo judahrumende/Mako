@@ -58,6 +58,11 @@ export function leadPanel(lead, orders, demand, outcomes, page, versions) {
   details.classList.add("sales-lead");
   const summary = details.querySelector("summary");
   summary.append(status(available.stage, attention ? "attention" : "neutral"));
+  summary.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    summary.focus({ preventScroll: true });
+  });
   summary.addEventListener("click", event => {
     event.preventDefault();
     details.open = !details.open;

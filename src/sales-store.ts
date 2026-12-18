@@ -42,7 +42,7 @@ export type ResponsePermission = {
   requestedAt: number; expiresAt: number;
 };
 export type MailNotice = Pick<Inbound, "id" | "account" | "threadId" | "receivedAt"> & { kind: "bounce" | "service" | "complaint" };
-export type SalesLead = Lead & { messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; notices: MailNotice[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
+export type SalesLead = Lead & { lastSentId?: string | null; messages: (Message & { permission: ResponsePermission | null })[]; replies: Reply[]; notices: MailNotice[]; enquiry: Inbound | null; orderHistory: SalesAcceptance[] };
 export type SalesOutcome = {
   id: string; orderId: string; kind: "feedback" | "correction" | "resolved";
   followUpRequestedAt: number | null; followUpSender: string | null; followUpRecipient: string | null;
@@ -453,12 +453,14 @@ export function replyOnThread(db: Database.Database, replyId: string, message: M
       .get(replyId, message.account, message.threadId);
 }
 
+export function lastSentMail(db: Database.Database, id: string) {
+  return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1").get(id);
+}
+
 export function salesDraftContext(db: Database.Database, id: string) {
   const latest = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1").get(id);
   const enquiry = latestEnquiry(db, id);
-  const thread = latest?.state === "sent" ? latest : db.prepare<[string], Message>(
-    "SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1",
-  ).get(id) ?? latestEnquiry(db, id);
+  const thread = latest?.state === "sent" ? latest : lastSentMail(db, id) ?? latestEnquiry(db, id);
   let reply: Reply | undefined;
   if (thread && hasReplyThreads(db)) {
     const scope = { id, account: thread.account, threadId: thread.threadId, enquiryAt: enquiry?.receivedAt ?? null };
@@ -493,6 +495,7 @@ export function leadView(db: Database.Database, lead: Lead): SalesLead {
   const byMessage = new Map(permissions.map(permission => [permission.messageId, permission]));
   return {
     ...lead,
+    lastSentId: lastSentMail(db, lead.id)?.id ?? null,
     messages: db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? ORDER BY createdAt, rowid").all(lead.id)
       .map(message => ({ ...message, permission: byMessage.get(message.id) ?? null })),
     replies: db.prepare<[string], Reply>("SELECT * FROM sales_replies WHERE leadId = ? ORDER BY receivedAt, rowid").all(lead.id),

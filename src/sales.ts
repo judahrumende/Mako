@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { queueIncomingReview, queueSalesReview } from "./sales-review.js";
-import { liveQuotePermission, mayDraftQuote, mayClaimMessage } from "./sales-policy.js";
+import { currentQuotePermission, liveQuotePermission, mayDraftQuote, mayClaimMessage } from "./sales-policy.js";
 import { requireOnline } from "./state/connectivity.js";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -20,7 +20,7 @@ import { verifyReportMail, requireInvoiceIdentity } from "./sales-orders.js";
 import { permissionTiming, recordNotice, suppressContact, suppressed, threadOwner, withdrawn } from "./sales-permission.js";
 import { agreementHistory, bindReplyQuote, offeredAgreement, orderCancellation, orderDueDate, paymentDueDate, pendingRenewal, quoteExpiryDate, renewalBody, requireCurrentAgreement } from "./sales-agreement.js";
 import {
-  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, salesText, salesEmail, salesDate,
+  withSales, readSales, requireLead, orderHistory, leadView, digest, publicSource, repeatTermsEqual, salesDraftContext, lastSentMail, salesText, salesEmail, salesDate,
   salesScope, savedRepeatTerms, auditVersion, auditOfferVersions, latestEnquiry, replyOnThread, type Lead, type Message, type Reply,
   type OfferTerms, type SalesLead, type ResponsePermission, type MailNotice,
 } from "./sales-store.js";
@@ -294,10 +294,6 @@ function requireMailAgreement(db: Database.Database, message: Message) {
   }
 }
 
-function lastSentMail(db: Database.Database, leadId: string) {
-  return db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND state='sent' ORDER BY sentAt DESC, rowid DESC LIMIT 1").get(leadId);
-}
-
 function requireOwnedThread(db: Database.Database, lead: Lead, account: string | null, threadId: string) {
   const owner = account && threadOwner(db, account, threadId);
   if (!owner || owner.kind !== "owned" || owner.leadId !== lead.id || !lead.email ||
@@ -362,7 +358,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     requireSalesContact(contact);
     const permission = responsePermission(db, lead, message, account, request);
     if (!message.orderId && !message.repeatOffer) {
-      if (lead.consentAfter !== (prior?.id ?? null)) throw new Error("Record fresh permission for this quote.");
+      if (!currentQuotePermission(lead, prior?.id ?? null)) throw new Error("Record fresh permission for this quote.");
       const demand = demandStore(db);
       const test = demand.current();
       if (test?.blocker) throw new Error(test.blocker);
