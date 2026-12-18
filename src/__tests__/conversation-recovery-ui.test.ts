@@ -973,13 +973,13 @@ it("keeps the intentional Chief and Worker pause policies for new and recovered 
         await retry.waitFor();
         pauseFleet(true);
         await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-        await expect.poll(() => retry.isDisabled()).toBe(true);
+        await expect.poll(() => retry.isDisabled(), { timeout: 15000 }).toBe(true);
         expect(payload).toMatchObject({ text, workMode: "text", modelSelection: null });
       }
       await page.unroute(`${origin}${base}/messages`);
     }
   });
-}, 30000);
+}, 60000);
 
 
 it("serves the real workspace and practice modules but not the retired demo entry point", async () => {

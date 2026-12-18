@@ -69,6 +69,10 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
       const scenario = review ? (reviewTask ? reviewScenarios.get(reviewTask) : {}) : scenarios.get(text);
       if (!scenario) throw new Error(`No model fixture for ${text}`);
       expect(data.tools.map((item: { function: { name: string } }) => item.function.name)).toContain("gmail_send");
+      const names = data.tools.map((item: { function: { name: string } }) => item.function.name);
+      for (const name of ["read_worker_retention_cases", "start_worker_remediation", "submit_worker_retention_case", "retire_reviewed_worker"]) {
+        expect(names).not.toContain(name);
+      }
       expect(String(init?.body)).not.toContain(secret);
       const seen = results.get(text) ?? [];
       const last = data.messages.at(-1);

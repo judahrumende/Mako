@@ -1,4 +1,5 @@
 import { readWorkerRetentionCases, submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker, startWorkerRemediation } from "../worker-retirement.js";
+import { activeMandate } from "../operating-mandate.js";
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { assessWorkerPerformance } from "../worker-performance.js";
@@ -87,14 +88,16 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     return entries;
   }
   if (context.kind !== "assignment") return entries;
-  register(definition("read_worker_retention_cases",
+  // Retention operations require a confirmed mandate with Team management enabled.
+  const retentionAllowed = activeMandate()?.terms.manageTeams === true;
+  if (retentionAllowed) register(definition("read_worker_retention_cases",
     "Read the recorded Retention cases available to this Chief. Consider the managing Chief's strongest reason to retain, verified evidence and obligations. A closed Business alone cannot justify Retirement.",
     [], {}), raw => {
     if (raw.length > 200 || Object.keys(JSON.parse(raw)).length) throw new Error("Use an empty request.");
     return JSON.stringify(readWorkerRetentionCases(db, scope));
   });
   if (principal) {
-    register(definition("rule_worker_retention_case",
+    if (retentionAllowed) register(definition("rule_worker_retention_case",
       "Rule on a recorded Retention case after considering the managing Chief's defense. Retain on a tie or weak evidence. An adverse ruling stops new work; only the managing Chief may retire after obligations settle.",
       ["caseId", "decision", "reason"], { caseId: { type: "string" },
         decision: { type: "string", enum: ["retain", "adverse"] }, reason: { type: "string" } }), raw => {
@@ -156,7 +159,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     requireManager(db, scope.agentId, scope.jobId, value.workerId);
     return JSON.stringify(assessWorkerPerformance({ managerId: scope.agentId, workerId: value.workerId }));
   });
-  register(definition("start_worker_remediation",
+  if (retentionAllowed) register(definition("start_worker_remediation",
     "Record an improvement or reassignment period for this assigned Worker after reviewing comparable evidence. Explain the intervention and set a future review deadline in Unix milliseconds. Time alone cannot justify Retirement.",
     ["workerId", "action", "reviewAfter", "reason"], { workerId: worker, action: { type: "string", enum: ["improvement", "reassignment"] },
       reviewAfter: { type: "integer" }, reason: { type: "string" } }), raw => {
@@ -166,14 +169,14 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
         !("reason" in value) || typeof value.reason !== "string") throw new Error("Provide the intervention and review deadline.");
     return JSON.stringify(startWorkerRemediation(db, scope, value.workerId, value.action, value.reviewAfter, value.reason, beforeEffect));
   });
-  register(definition("submit_worker_retention_case",
+  if (retentionAllowed) register(definition("submit_worker_retention_case",
     "Record the managing Chief's strongest reason to retain or reassign this Worker. The service requires repeated comparable verified findings before and after remediation. Exclude lack of work, outages and upstream failures. Without a Principal, defer any adverse case.",
     ["workerId", "defense"], { workerId: worker, defense: { type: "string" } }), raw => {
     const value = argumentsFor(raw);
     if (!("defense" in value) || typeof value.defense !== "string") throw new Error("Record the strongest reason to retain.");
     return JSON.stringify(submitWorkerRetentionCase(db, scope, value.workerId, value.defense, beforeEffect));
   });
-  register(definition("retire_reviewed_worker",
+  if (retentionAllowed) register(definition("retire_reviewed_worker",
     "Execute an adverse Principal ruling for an assigned Worker after outstanding obligations settle. Active access is removed and required history is preserved.",
     ["caseId"], { caseId: { type: "string" } }), raw => {
     if (raw.length > 2000) throw new Error("Tool arguments exceed the limit.");

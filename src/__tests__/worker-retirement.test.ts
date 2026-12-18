@@ -15,6 +15,7 @@ import { delegateWork, reconcileDelegations, reviseDelegatedWork } from "../conv
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { agentDirectory, createConfiguredAgent, setUnattended } from "../local-config.js";
 import { conversationFileExecutor } from "../agent/conversation-files.js";
+import { delegationTools } from "../agent/delegation-tools.js";
 import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
 import { conversationJobKind, JobStore } from "../state/jobs.js";
 
@@ -78,6 +79,18 @@ function assignment(corrections: { id: string; value: string }[]) {
   complete(chief, row.resultMessageId, "Reviewed.");
   return row;
 }
+
+it("offers retention tools to a managing Chief with a confirmed Team mandate", () => {
+  const message = randomUUID();
+  submitAutomaticAgentMessage(chief, { id: message, text: "Review this Worker.", workMode: "files" });
+  complete(chief, message, "Reviewed.", (db, scope) => {
+    const tools = delegationTools(db, scope, () => {});
+    expect([...tools.keys()]).toEqual(expect.arrayContaining([
+      "read_worker_retention_cases", "start_worker_remediation", "submit_worker_retention_case", "retire_reviewed_worker",
+    ]));
+    expect(tools.has("rule_worker_retention_case")).toBe(false);
+  });
+});
 
 it("retains a Worker without comparable evidence and cannot retire on Business closure or a tie", () => {
   const message = randomUUID();
