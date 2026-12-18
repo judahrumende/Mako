@@ -12,9 +12,16 @@ These rules bind every subsequent unit.
 4. Use Node 22, pnpm and the repository's existing checks. Run targeted behavior tests and pnpm typecheck for application changes. For UI follow AGENTS.md, DESIGN.md and ANIMATION.md, inspect the live Cloud reference, reuse real components, rebuild affected assets and run the required Chromium/WebKit checks in both themes. Cover narrow layout, keyboard, reduced motion, empty, loaded, stale and error states. For settlement or report queue changes read the report-order-pay-gate skill and run its invariant checks.
 5. Before claiming completion exercise the normal entry point and at least one failure case. Record changed paths, commands, results, unresolved risks and next unit in the tracker. Separate local verification, owner checks and live proof. If blocked, finish independent local work and name the exact blocker. Keep the tracker free of secrets and private customer information.
 
-## PRD #158 · In progress on commercial68/integrated-dec17
+## PRD #158 · Local implementation reviewed on commercial68/integrated-dec17
 
-Local implementation and disposable verification only. [Scope and acceptance](https://github.com/judahrumende/Mako/issues/158).
+[Scope and acceptance](https://github.com/judahrumende/Mako/issues/158) · [Implementation, checks and open limits](../docs/agents/isolated-browser.md)
+
+2026-12-18 · The local browser, viewer, mail gateway, account tools, reconnect handling and operating ledger are implemented across the 30 planned slices. Source is in `src/browser`, `src/agent`, `src/integrations`, `src/dashboard`, `src/operating-expense*` and `infrastructure/agent-mail`. The guide maps each group to evidence.
+
+- Node 22 typecheck and workspace build passed. The full working-tree run passed 1,438 tests. The opt-in public read passed separately with Chromium and WebKit. The 256 report payment traces and related checkout tests passed.
+- Cloud verified 520 layouts per engine. WebKit screenshot injection triggered a CSP warning. Separate layout-only verification and a test-only capture run allowing the empty stylesheet hash passed. The normal dashboard policy remains unchanged.
+- A 16 GiB Mac released all browser child processes after idle. Keep one slot until measuring the target 8 GB Mac mini. OS-enforced host filesystem isolation remains open. A second macOS sandbox failed Chromium startup.
+- Next live checks require an authorised domain and mail provider, Keychain access and an approved settlement route. No live registration, send, deployment, purchase, payment or transfer was made. The public browser read used the Playwright demo. No live acceptance or issue closure is claimed.
 
 ## Owner decisions, 2026-12-17
 
