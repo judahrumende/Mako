@@ -467,3 +467,35 @@ export function assessWorkerPerformance(input: { managerId: string; workerId: st
     return { ...base, status: sustained && low ? "needs-remediation" : low || recentLow.some(Boolean) ? "monitoring" : "healthy", score };
   });
 }
+
+// Retirement requires separate, comparable evidence before and after remediation.
+export function retirementEvidence(db: Database.Database, managerId: string, workerId: string, now: number) {
+  schema(db);
+  const current = workerResponsibilityInLedger(db, workerId);
+  if (current.managerId !== managerId) throw new Error("Only the responsible Chief may review Worker performance.");
+  const remediation = db.prepare<[string, string, number, number], {
+    id: string; startedAt: number; reviewAfter: number; action: RemediationAction;
+  }>(`SELECT id,startedAt,reviewAfter,action FROM worker_performance_remediation
+     WHERE workerId=? AND managerId=? AND responsibilityRevision=? AND reviewAfter<=?
+     ORDER BY startedAt DESC LIMIT 1`).get(workerId, managerId, current.revision, now);
+  if (!remediation) return null;
+  const rows = observedAssignments(managerId, workerId, current.revision, remediation.startedAt - reviewPeriodMs, now);
+  const latest = rows[0];
+  if (!latest) return null;
+  const comparable = rows.filter(row => row.role === latest.role && row.workload === latest.workload);
+  const weights = weightsFor(latest.assignmentKind);
+  const low = (row: typeof latest) => {
+    let weight = 0, score = 0;
+    for (const dimension of performanceDimensions) {
+      const value = row.metrics[dimension];
+      if (value !== null) { weight += weights[dimension]; score += weights[dimension] * value; }
+    }
+    return weight >= minimumWeightedMetricCoverage && score / weight < 0.55;
+  };
+  const before = comparable.filter(row => row.observedAt < remediation.startedAt).slice(0, requiredAssignments);
+  const after = comparable.filter(row => row.observedAt > remediation.startedAt).slice(0, requiredAssignments);
+  if (before.length < requiredAssignments || after.length < requiredAssignments ||
+      !before.every(low) || !after.every(low)) return null;
+  return { revision: current.revision, role: latest.role, workload: latest.workload, remediation,
+    before: before.map(row => row.id), after: after.map(row => row.id) };
+}

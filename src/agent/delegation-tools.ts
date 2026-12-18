@@ -1,3 +1,4 @@
+import { readWorkerRetentionCases, submitWorkerRetentionCase, ruleWorkerRetentionCase, retireReviewedWorker } from "../worker-retirement.js";
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { assessWorkerPerformance } from "../worker-performance.js";
@@ -86,7 +87,21 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     return entries;
   }
   if (context.kind !== "assignment") return entries;
+  register(definition("read_worker_retention_cases",
+    "Read the recorded Retention cases available to this Chief. Consider the managing Chief's strongest reason to retain, verified evidence and obligations. A closed Business alone cannot justify Retirement.",
+    [], {}), raw => {
+    if (raw.length > 200 || Object.keys(JSON.parse(raw)).length) throw new Error("Use an empty request.");
+    return JSON.stringify(readWorkerRetentionCases(db, scope));
+  });
   if (principal) {
+    register(definition("rule_worker_retention_case",
+      "Rule on a recorded Retention case after considering the managing Chief's defense. Retain on a tie or weak evidence. An adverse ruling stops new work; only the managing Chief may retire after obligations settle.",
+      ["caseId", "decision", "reason"], { caseId: { type: "string" },
+        decision: { type: "string", enum: ["retain", "adverse"] }, reason: { type: "string" } }), raw => {
+      if (raw.length > 20000) throw new Error("Tool arguments exceed the limit.");
+      const value = JSON.parse(raw) as { caseId: string; decision: "retain" | "adverse"; reason: string };
+      return JSON.stringify(ruleWorkerRetentionCase(db, scope, value.caseId, value.decision, value.reason, beforeEffect));
+    });
     const chiefs = [principal.firstChief, principal.secondChief];
     const recall = principalRecall(db, scope);
     if (recall) register(definition("recall_company",
@@ -140,6 +155,21 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     if (Object.keys(value).length !== 1) throw new Error("Choose one Worker.");
     requireManager(db, scope.agentId, scope.jobId, value.workerId);
     return JSON.stringify(assessWorkerPerformance({ managerId: scope.agentId, workerId: value.workerId }));
+  });
+  register(definition("submit_worker_retention_case",
+    "Record the managing Chief's strongest reason to retain or reassign this Worker. The service requires repeated comparable verified findings before and after remediation. Exclude lack of work, outages and upstream failures. Without a Principal, defer any adverse case.",
+    ["workerId", "defense"], { workerId: worker, defense: { type: "string" } }), raw => {
+    const value = argumentsFor(raw);
+    if (!("defense" in value) || typeof value.defense !== "string") throw new Error("Record the strongest reason to retain.");
+    return JSON.stringify(submitWorkerRetentionCase(db, scope, value.workerId, value.defense, beforeEffect));
+  });
+  register(definition("retire_reviewed_worker",
+    "Execute an adverse Principal ruling for an assigned Worker after outstanding obligations settle. Active access is removed and required history is preserved.",
+    ["caseId"], { caseId: { type: "string" } }), raw => {
+    if (raw.length > 2000) throw new Error("Tool arguments exceed the limit.");
+    const value = JSON.parse(raw) as { caseId: string };
+    if (typeof value.caseId !== "string") throw new Error("Choose a Retention case.");
+    return JSON.stringify(retireReviewedWorker(db, scope, value.caseId, beforeEffect));
   });
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +

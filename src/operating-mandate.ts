@@ -1,3 +1,4 @@
+import { workerRetired } from "./worker-retirement-state.js";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -163,6 +164,7 @@ function currentPauses(agentId: string) {
 
 export function requireDispatch(agentId: string, ...requirements: Requirement[]) {
   requireExecutionHost();
+  if (workerRetired(agentId)) throw new MandateError("Worker retired. Active access has been removed.", 403);
   if (fleetPaused()) throw new MandateError("Fleet paused. Resume operations on Home.", 403);
   const pauses = currentPauses(agentId);
   if (pauses?.agent) throw new MandateError("Agent paused. Check the agent’s details.", 403);
