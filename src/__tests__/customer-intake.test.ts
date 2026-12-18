@@ -229,3 +229,103 @@ it("retries an interrupted upload without creating a partial or duplicate file",
   expect(await (await post("/api/customer-intake/upload", upload, cookie)).json()).toEqual({ saved: true, replay: true });
   expect(await (await get("/api/customer-intake", cookie)).json()).toMatchObject({ uploads: [{ side: "before", name: "Old.csv" }] });
 });
+
+it("records separate buyer acceptance of the delivered revision and blocks acceptance after reversal", async () => {
+  const { orderOperations } = await import("../order-operations.js");
+  const a = await buyer("alpha");
+  const cookie = await login(await invite(a));
+  const orders = orderOperations("chief-of-staff");
+  const premature = { requestId: "acceptance-001", revision: "unavailable" };
+  expect((await post("/api/customer-intake/acceptance", premature, cookie)).status).toBe(404);
+  await orders.settle(a.orderId, { statementId: "fixture-alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await orders.prepareDelivery(a.orderId);
+  await orders.recordDelivery(a.orderId, "fixture-receipt");
+  const view = await (await get("/api/customer-intake", cookie)).json() as { reports: { revision: string }[] };
+  expect(view.reports).toHaveLength(1);
+  const acceptance = { requestId: "acceptance-001", revision: view.reports[0].revision };
+  expect(await (await post("/api/customer-intake/acceptance", acceptance, cookie)).json()).toMatchObject({ accepted: true, replay: false });
+  expect(await (await post("/api/customer-intake/acceptance", acceptance, cookie)).json()).toMatchObject({ accepted: true, replay: true });
+  expect(await (await get("/api/customer-intake", cookie)).json()).toMatchObject({ reports: [{ accepted: true }] });
+  await orders.reverse(a.orderId, "Fixture reversal");
+  expect((await post("/api/customer-intake/acceptance", acceptance, cookie)).status).toBe(404);
+});
+
+it("lists and downloads only sent verified correction revisions and accepts the selected revision", async () => {
+  const { orderOperations } = await import("../order-operations.js");
+  const a = await buyer("alpha");
+  const cookie = await login(await invite(a));
+  const orders = orderOperations("chief-of-staff");
+  await orders.settle(a.orderId, { statementId: "fixture-alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await orders.prepareDelivery(a.orderId);
+  await orders.recordDelivery(a.orderId, "fixture-receipt");
+  const original = (await (await get("/api/customer-intake", cookie)).json() as { reports: { revision: string }[] }).reports[0];
+  await salesService({ action: "record-outcome", id: a.leadId, orderId: a.orderId, requestId: "correction-fixture",
+    kind: "correction", evidence: "Buyer requested corrected prices.", minutes: 0, approved: true,
+    correctionDeadline: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    agreementEvidence: "Buyer agreed to correct the prices." });
+  const correction = await salesService({ action: "draft-correction", id: a.leadId, orderId: a.orderId,
+    evidence: "Buyer approved corrected prices.", approved: true, approvedFiles: true,
+    beforeName: "old.csv", afterName: "new.csv", before: "sku,unit_price\nalpha,10", after: "sku,unit_price\nalpha,13" });
+  const message = correction as { id: string; correctionVersion: string };
+  expect((await (await get("/api/customer-intake", cookie)).json() as { reports: unknown[] }).reports).toHaveLength(1);
+  claimSalesMail(message.id, "sales@example.net", true);
+  finishSalesMail(message.id, { id: "correction-sent", threadId: "thread-alpha" });
+  const view = await (await get("/api/customer-intake", cookie)).json() as { reports: { revision: string }[] };
+  expect(view.reports.map(report => report.revision)).toEqual([original.revision, message.correctionVersion]);
+  expect((await post("/api/customer-intake/acceptance", { requestId: "accept-outdated", revision: original.revision }, cookie)).status).toBe(404);
+  expect(await (await get("/api/customer-intake/download?format=csv&revision=" + message.correctionVersion, cookie)).text()).toContain("13.00");
+  expect((await post("/api/customer-intake/acceptance", { requestId: "accept-corrected", revision: message.correctionVersion }, cookie)).status).toBe(200);
+  await orders.reverse(a.orderId, "Fixture reversal");
+  expect((await get("/api/customer-intake/download?format=csv&revision=" + message.correctionVersion, cookie)).status).toBe(404);
+});
+
+it("retains order requests and acceptance after a fresh invitation without creating a repeat order", async () => {
+  const owner = origin;
+  const { orderOperations } = await import("../order-operations.js");
+  const a = await buyer("alpha");
+  const first = await invite(a);
+  const cookie = await login(first);
+  const orders = orderOperations("chief-of-staff");
+  await orders.settle(a.orderId, { statementId: "fixture-alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await orders.prepareDelivery(a.orderId);
+  await orders.recordDelivery(a.orderId, "fixture-receipt");
+  const view = await (await get("/api/customer-intake", cookie)).json() as { reports: { revision: string }[] };
+  await post("/api/customer-intake/acceptance", { requestId: "accept-original", revision: view.reports[0].revision }, cookie);
+  await post("/api/customer-intake/request", { requestId: "repeat-request", kind: "repeat_order", body: "Please quote next month." }, cookie);
+  origin = owner;
+  const second = await invite(a);
+  const fresh = await login(second);
+  expect((await get("/api/customer-intake", cookie)).status).toBe(404);
+  expect(await (await get("/api/customer-intake", fresh)).json()).toMatchObject({
+    reports: [{ accepted: true }], requests: [{ kind: "repeat_order" }],
+  });
+  expect(salesLead(a.leadId).orderHistory).toHaveLength(1);
+});
+
+it.each([
+  ["Chromium", "light"], ["Chromium", "dark"],
+  ["WebKit", "light"], ["WebKit", "dark"],
+] as const)("accepts the delivered report in the %s portal with %s theme", async (name, theme) => {
+  const { orderOperations } = await import("../order-operations.js");
+  const a = await buyer("alpha");
+  const invitation = await invite(a);
+  const orders = orderOperations("chief-of-staff");
+  await orders.settle(a.orderId, { statementId: "fixture-alpha", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await orders.prepareDelivery(a.orderId);
+  await orders.recordDelivery(a.orderId, "fixture-receipt");
+  const browser = await (name === "Chromium" ? chromium : webkit).launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 760 }, colorScheme: theme, reducedMotion: "reduce" });
+    page.on("dialog", dialog => { void dialog.accept(); });
+    await page.goto(invitation.link);
+    await page.getByLabel("Access code").fill(invitation.code);
+    await page.getByRole("button", { name: "Open intake" }).click();
+    await page.getByRole("heading", { name: "Original report" }).waitFor();
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download CSV" }).click();
+    expect((await downloadPromise).suggestedFilename()).toBe("supplier-audit.csv");
+    await page.getByRole("button", { name: "Accept this report" }).click();
+    await page.locator("#report-list").getByText("Acceptance recorded.").waitFor();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await browser.close(); }
+}, 45_000);

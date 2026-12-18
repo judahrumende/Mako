@@ -28,12 +28,11 @@
           <button>Upload file</button>
         </form><p id="validation" role="status"></p>
       </section>
-      <section id="downloads" hidden><h2>Verified report</h2>
-        <a href="/api/customer-intake/download?format=csv">Download CSV</a>
-        <a href="/api/customer-intake/download?format=printable">Download text</a>
-        <a href="/api/customer-intake/download?format=json">Download JSON</a>
+      <section id="downloads" hidden><h2>Delivered reports</h2>
+        <p>Review each delivered version before recording acceptance.</p>
+        <div id="report-list"></div>
       </section>
-      <section><h2>Requests</h2>
+      <section><h2>Requests and history</h2><p>Repeat requests ask for a new quote. They create no order or debit.</p>
         <form id="request"><label for="kind">Request type</label>
           <select id="kind"><option value="quote_acknowledgement">Acknowledge quote</option><option value="correction">Correction</option><option value="support">Support</option><option value="repeat_order">Repeat order</option><option value="privacy">Privacy</option></select>
           <label for="body">Details</label><textarea id="body" maxlength="2000"></textarea>

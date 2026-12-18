@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   IntakeError, inviteIntake, revokeIntake, openIntake, intakeView, uploadIntake,
-  intakeAction, intakeValidation, intakeInvoice, intakeDownload, intakePort, saveIntakePort, reviewIntake, type IntakeDelivery,
+  acceptIntakeReport, intakeAction, intakeValidation, intakeInvoice, intakeDownload, intakePort, saveIntakePort, reviewIntake, type IntakeDelivery,
 } from "../customer-intake.js";
 import { localHost, sameLocalOrigin, readJsonBody, send, sendJson, type RouteContext } from "./dashboard-http.js";
 
@@ -55,7 +55,7 @@ export function customerIntakePilot(delivery?: IntakeDelivery) {
       if (request.method === "GET" && pathname === "/api/customer-intake/invoice") return sendJson(response, 200, await intakeInvoice(cookie(request)));
       if (request.method === "GET" && pathname === "/api/customer-intake/download") {
         const format = searchParams.get("format");
-        const result = await intakeDownload(cookie(request), format);
+        const result = await intakeDownload(cookie(request), format, searchParams.get("revision"));
         response.setHeader("Content-Disposition", `attachment; filename="supplier-audit.${format === "printable" ? "txt" : format}"`);
         return send(response, 200, result, "text/plain; charset=utf-8");
       }
@@ -67,6 +67,7 @@ export function customerIntakePilot(delivery?: IntakeDelivery) {
           response.setHeader("Set-Cookie", `intake_session=${session}; HttpOnly; SameSite=Strict; Path=/api/customer-intake; Max-Age=1800`);
           return sendJson(response, 200, { opened: true });
         }
+        if (pathname === "/api/customer-intake/acceptance") return sendJson(response, 200, await acceptIntakeReport(cookie(request), input));
         if (pathname === "/api/customer-intake/upload") return sendJson(response, 200, await uploadIntake(cookie(request), input));
         if (pathname === "/api/customer-intake/request") return sendJson(response, 200, await intakeAction(cookie(request), input));
       }
