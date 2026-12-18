@@ -57,12 +57,15 @@ export function operatingExpensePosition(now = Date.now()) {
         for (const row of dated) if (row.type === "payment" || row.type === "reversal" || row.type === "expense") months.add(new Date(row.at).toISOString().slice(0, 7));
         for (const row of paidExpenses) months.add(new Date(row.settledAt!).toISOString().slice(0, 7));
         for (const row of p.refunds) months.add(new Date(row.at).toISOString().slice(0, 7));
+        for (const row of p.payoutState.rows) if (row.kind === "fee" && row.at <= now) months.add(new Date(row.at).toISOString().slice(0, 7));
         monthly = [...months].sort().reverse().map(month => {
           const records = dated.filter(row => new Date(row.at).toISOString().slice(0, 7) === month);
           const receiptsCents = records.filter(row => row.type === "payment" || row.type === "reversal").reduce((n, row) => n + row.amountCents, 0);
           const expensesCents = -records.filter(row => row.type === "expense").reduce((n, row) => n + row.amountCents, 0) +
             paidExpenses.filter(row => new Date(row.settledAt!).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0) -
-            p.refunds.filter(row => new Date(row.at).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0);
+            p.refunds.filter(row => new Date(row.at).toISOString().slice(0, 7) === month).reduce((n, row) => n + row.audCents, 0) +
+            p.payoutState.rows.filter(row => row.kind === "fee" && new Date(row.at).toISOString().slice(0, 7) === month && row.at <= now)
+              .reduce((n, row) => n + row.amountCents, 0);
           return { month, receiptsCents, expensesCents: complete ? expensesCents : null,
             profitCents: complete ? receiptsCents - expensesCents : null };
         });
@@ -83,13 +86,21 @@ export function operatingExpensePosition(now = Date.now()) {
       distributableOwnerCents: mandate ? distributableOwnerCents(p, mandate) : 0,
       calendar: payoutCalendar(payoutLaunchTime(db, now), now, p.payoutState),
       pendingPayoutCents: p.payoutState.pendingCents, restorationCents: p.payoutState.restorationCents,
+      payoutFeeCents: p.payoutState.feeCents,
+      payoutHistory: p.payoutState.rows.map(({ statementId, transferId, kind, amountCents, at }) => ({ statementId, transferId, kind, amountCents, at })),
       legacyPayoutCents: p.payoutState.legacyCents,
       verifiedPayoutCents: p.paid, availableCents: p.available, reservedCents: p.reserved, spentCents: p.spent,
       monthly, fundedDays, earningsCoveragePercent, renewals,
       simulatedPayouts: db.prepare("SELECT 1 FROM sqlite_schema WHERE name='simulated_owner_payouts'").get()
         ? db.prepare<[], Pick<SimulatedPayout, "id" | "amountCents" | "status" | "preparedAt" | "submittedAt">>(
           "SELECT id,amountCents,status,preparedAt,submittedAt FROM simulated_owner_payouts ORDER BY preparedAt,id"
-        ).all().map(row => ({ ...row, mode: "simulation" as const })) : [],
+        ).all().map(row => {
+          const evidence = p.payoutState.rows.filter(entry => entry.transferId === payoutHash(row.id.trim().toUpperCase()) && entry.at <= now);
+          const credit = evidence.filter(entry => entry.kind === "credit").reduce((sum, entry) => sum + entry.amountCents, 0);
+          const returned = evidence.filter(entry => entry.kind === "return").reduce((sum, entry) => sum + entry.amountCents, 0);
+          const status = credit ? returned === credit ? "returned" : returned ? "partially returned" : "confirmed" : row.status;
+          return { ...row, status, mode: "simulation" as const };
+        }) : [],
       payouts: p.payouts.map(({ amountCents, at }) => ({ amountCents, at })),
       expenses: p.rows.map(({ evidence: _evidence, ...row }) => ({ ...row, reversedAt: p.refunds.find(refund => refund.id === row.id)?.at ?? null,
         availableCents: p.available, gapCents: Math.max(0, row.audCents - p.available) })) };
@@ -231,6 +242,15 @@ export function reconcileOwnerPayout(provider: PayoutStatements, source: "busine
       return { recorded: true };
     }
     if (state.rows.some(row => row.destination !== entry.destination)) throw new Error("Payout destination changed.");
+    if (entry.kind === "debit" && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='simulated_owner_payouts'").get()) {
+      const submitted = db.prepare<[], SimulatedPayout>("SELECT * FROM simulated_owner_payouts").all()
+        .find(row => payoutHash(row.id.trim().toUpperCase()) === entry.transferId);
+      if (submitted && (submitted.status !== "pending" || submitted.submittedAt === null ||
+          entry.at < submitted.submittedAt || entry.amountCents !== submitted.amountCents ||
+          entry.destination !== submitted.destination)) {
+        throw new Error("Statement does not match a submitted payout.");
+      }
+    }
     const bankIds = db.prepare<[], string>("SELECT statementId FROM bank_receipts UNION ALL SELECT statementId FROM bank_card_adjustments").pluck().all();
     if (bankIds.some(id => payoutHash(id.trim().toUpperCase()) === entry.statementId)) {
       throw new Error("Bank statement already assigned to a customer payment.");
@@ -372,7 +392,9 @@ function validateSimulatedPayout(db: Database.Database, finance: Pick<ReturnType
   const other = db.prepare<[string], SimulatedPayout>(
     "SELECT * FROM simulated_owner_payouts WHERE id<>?"
   ).all(excludeId ?? "");
-  const held = other.reduce((sum, row) => sum + row.amountCents, 0);
+  const debited = new Set(p.payoutState.rows.filter(row => row.kind === "debit").map(row => row.transferId));
+  const held = other.filter(row => !debited.has(payoutHash(row.id.trim().toUpperCase())))
+    .reduce((sum, row) => sum + row.amountCents, 0);
   const day = new Date(now).toISOString().slice(0, 10);
   const submittedToday = other.filter(row => row.submittedAt !== null && new Date(row.submittedAt).toISOString().slice(0, 10) === day)
     .reduce((sum, row) => sum + row.amountCents, 0);
@@ -397,6 +419,13 @@ export function prepareOwnerPayout(input: { id: string; amountCents: number; con
         throw new Error("Payout identity already has different terms.");
       }
       return { id, amountCents: amount, status: prior.status, mode: "simulation" as const };
+    }
+    if (db.prepare<[], { id: string }>("SELECT id FROM simulated_owner_payouts").all()
+      .some(row => payoutHash(row.id.trim().toUpperCase()) === payoutHash(id.trim().toUpperCase()))) {
+      throw new Error("Payout identity already exists.");
+    }
+    if (payoutStatementState(db, Date.now()).rows.some(row => row.transferId === payoutHash(id.trim().toUpperCase()))) {
+      throw new Error("Payout identity already has statement evidence.");
     }
     const authority = validateSimulatedPayout(db, finance, bank, amount);
     db.prepare(`INSERT INTO simulated_owner_payouts VALUES (@id,@amountCents,@destination,@mandateRevision,'prepared',@preparedAt,NULL)`)
