@@ -13,6 +13,7 @@ import { beginFileOperation, finishFileOperation, currentFileWrite } from "../st
 import type Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { macBrowserEnvironment } from "./mac-isolation.js";
+import { browserIsolationMode, launchIsolatedBrowser } from "./docker-isolation.js";
 import { publicBrowserUrl, publicTransport, type BrowserTransport } from "./network.js";
 import { openBrowserRecords, requestBrowserRegistration, browserRegistrationRequests, type BrowserScope, type BrowserGrant } from "./records.js";
 import { savedBrowserGuide } from "./screen-history.js";
@@ -29,6 +30,7 @@ export type BrowserInput = { type: "click"; x: number; y: number } | { type: "sc
   { type: "key"; key: string } | { type: "text"; text: string };
 type Session = {
   scope: BrowserScope; context: BrowserContext; page: Page; generation: number;
+  dispose?: () => Promise<void>;
   tabs: { id: string; page: Page }[]; tabLimit: number;
   requestOrigins: Set<string>; safeGetUrl: string | null; loginGate: { url: string; digest: string; used: boolean } | null;
   signedInOrigin: string | null; readableSignedInPage: boolean; redactions: string[]; watchTab?: (page: Page) => void;
@@ -224,7 +226,7 @@ async function closeSession(session: Session) {
   current = undefined;
   if (session.timer) clearTimeout(session.timer);
   if (session.watchdog) clearTimeout(session.watchdog);
-  try { await session.context.close(); } finally { session.release(); }
+  try { await session.context.close(); } finally { try { await session.dispose?.(); } finally { session.release(); } }
 }
 
 function idle(session: Session) {
@@ -294,11 +296,14 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     queue.close();
   }
   let proxy: Awaited<ReturnType<typeof denyProxy>> | undefined;
+  let isolated: Awaited<ReturnType<typeof launchIsolatedBrowser>> | undefined;
   try {
     fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(path.dirname(profile)).isDirectory() || !fs.lstatSync(profile).isDirectory()) throw new Error("Invalid browser profile.");
     proxy = await denyProxy();
-    const context = await chromium.launchPersistentContext(profile, {
+    const context = browserIsolationMode() === "docker"
+      ? (isolated = await launchIsolatedBrowser(profile)).context
+      : await chromium.launchPersistentContext(profile, {
       env: macBrowserEnvironment(profile), headless: true, chromiumSandbox: true, acceptDownloads: false, serviceWorkers: "block",
       proxy: { server: proxy.address, bypass: "<-loopback>" },
       viewport: { width: 960, height: 720 },
@@ -313,7 +318,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
     const ownedProxy = proxy;
     const session: Session = { scope, context, page, tabs: [{ id: randomUUID(), page }], tabLimit: Math.max(1, Math.min(3, options.tabLimit ?? 3)), generation: randomInt(1, 2 ** 48), control: "agent", status: "loading",
       sensitive: true, origins, requestOrigins, safeGetUrl: null, loginGate: null,
-      signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
+      dispose: isolated?.close, signedInOrigin: null, readableSignedInPage: false, redactions: [], active, transport, release: () => { ownedProxy.close(); releaseLock(); }, busy: Promise.resolve(), grant: null, beforeEffect: null, teachingSince: null, repeat: null, pointer: null, protected: false, reloads: 0, needsInspection: false };
     current = session;
     session.watchdog = setTimeout(() => { void serial(session, async () => closeSession(session)); }, 600_000);
     session.watchdog.unref();
@@ -350,7 +355,7 @@ export async function browserForJob(scope: BrowserScope, task: string, active: (
       }
     } catch { session.status = "blocked"; } finally { db.close(); }
     return session;
-  } catch (error) { proxy?.close(); release(); throw error; }
+  } catch (error) { await isolated?.close().catch(() => {}); proxy?.close(); release(); throw error; }
 }
 
 export async function closeBrowserForJob(scope: BrowserScope): Promise<void> {
