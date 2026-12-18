@@ -413,6 +413,7 @@ try {
         const backup = join(scratch, "backup");
         const restored = join(scratch, "restored");
         const runBackup = async (...args) => exec(process.execPath, [resolve("scripts/backup-restore.mjs"), ...args], {
+          env,
           timeout: 15_000,
         });
         const workspaceFile = `agents/${id}/workspace/report-notes.txt`;
