@@ -303,3 +303,20 @@ independent receipt evidence remain separate prerequisites.
 - **Local implementation.** `src/orders.ts` rechecks the current successful, non-owner-resolved Job output against the verified catalog revision when preparing, releasing or recording a report. The sales send check reads the current Job evidence through `src/order-operations.ts` immediately before dispatch. `src/customer-records.ts` exposes the separately recorded delivery receipt and revision alongside quote acceptance, preserving the receipt after a reversal.
 - **Verification.** Node 22 targeted orders and customer-records tests cover changed output, owner resolution, permission withdrawal, settlement reversal, receipt history and idempotent recovery after a lost connector response. The report payment gate, bank reconciliation, OnlinePay, manual finance and order reads suites also passed. Run `pnpm typecheck` and `pnpm exec vitest run --maxWorkers=1 --minWorkers=1 src/__tests__/{orders,customer-records,report-order-pay-gate,bank-reconciliation,onlinepay,manual-finance,order-reads}.test.ts` for the local checks.
 - **Limits.** Delivery acceptance still requires a separate explicit buyer confirmation through the existing growth action. Connector recovery depends on the connector's durable idempotency contract. No live mail, payment, bank access or customer data was used. Continue with the next unblocked issue.
+
+### #104 · Refunds and disputes, local service verification
+
+The local finance service records policy-authorised claims against the original
+bank or merchant route. It serialises competing claims, protects reconciled
+funds and reserves, and holds disputed or uncertain effects. Verified return
+evidence records bank refunds or existing card adjustments once. Confirmed
+returns invalidate exact payment authority and appear in finance history.
+Dispute and uncertain-claim release require verified resolution evidence.
+
+Disposable fixtures cover partial returns, duplicate callbacks, redirection,
+competing processes, dispute holds, no-effect recovery and card adjustments.
+Run `pnpm exec vitest run src/__tests__/refund-resolution.test.ts src/__tests__/manual-finance.test.ts src/__tests__/report-order-pay-gate.test.ts src/__tests__/onlinepay.test.ts`
+and `pnpm typecheck` under Node 22. No live provider adapter, refund dispatch,
+bank transfer or customer communication was exercised. A production adapter
+must independently verify policy, provider authority and authenticated return
+or resolution evidence before these service operations can be used.

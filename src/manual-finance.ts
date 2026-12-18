@@ -12,6 +12,7 @@ import { text } from "./finance-fields.js";
 import { tradingIdentityStore } from "./trading-identity.js";
 import { assertBankDebitUnused, bankReconciliation } from "./bank-reconciliation.js";
 import { assertPayoutStatementUnused } from "./owner-payout-evidence.js";
+import { initializeRefunds, refundResolution, type RefundAuthority } from "./refund-resolution.js";
 
 const maxCents = 100_000_000;
 
@@ -123,7 +124,8 @@ function financePaymentReads(db: Database.Database, sql = (query: string) => que
     orderPayments: (agent: string, now = Date.now()) => activePayments(db, now, { agent }, sql),
     exactPayment: (terms: Parameters<typeof exactPayment>[1], now = Date.now()) =>
       exactPayment(activePayments(db, now, terms, sql), terms),
-    orderReversals: (agent: string, now = Date.now()) => new Set([...reversed(agent), ...cards.reversed(agent, now).map(row => row.reference)]),
+    orderReversals: (agent: string, now = Date.now()) => new Set([...reversed(agent), ...cards.reversed(agent, now).map(row => row.reference),
+      ...db.prepare<[string], string>(sql("SELECT DISTINCT reference FROM refund_claims WHERE agent=? AND state='confirmed'")).pluck().all(agent)]),
     cardRefundEntries: (agent: string, now = Date.now()) => cards.refundEntries(agent, now),
     reversed,
   };
@@ -146,7 +148,8 @@ function baseBudget(db?: Database.Database, sql = (query: string) => query, rece
     COALESCE(SUM(CASE WHEN status = 'approved' THEN amountCents ELSE actualCents END), 0) AS committed,
     COALESCE(SUM(actualCents), 0) AS paid FROM purchase_requests`)).get();
   const cardDebitsCents = db?.prepare<[], { cents: number }>(sql("SELECT COALESCE(SUM(refundCents+feeCents),0) AS cents FROM bank_card_adjustments WHERE batchReference IS NULL")).get()?.cents ?? 0;
-  const revenueCents = (paid?.revenue ?? 0) - cardDebitsCents;
+  const bankRefundsCents = db?.prepare<[], number>(sql("SELECT COALESCE(SUM(amountCents),0) FROM bank_refunds")).pluck().get() ?? 0;
+  const revenueCents = (paid?.revenue ?? 0) - cardDebitsCents - bankRefundsCents;
   const committedCents = spent?.committed ?? 0;
   return {
     ...policy, configured: Boolean(saved), revenueCents, cardDebitsCents, committedCents, spentCents: spent?.paid ?? 0,
@@ -293,6 +296,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'paid', 'declined')), createdAt INTEGER NOT NULL,
       actualCents INTEGER, CHECK ((status = 'paid') = (actualCents IS NOT NULL)));
   `);
+  initializeRefunds(db);
   const receipt = db.prepare<[string], Receipt>("SELECT * FROM bank_receipts WHERE reference = ?");
   const cards = cardSettlement(db);
   const purchase = db.prepare<[string], Purchase>("SELECT * FROM purchase_requests WHERE id = ?");
@@ -318,6 +322,14 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       })();
     },
     budget, cashCapital,
+    refunds: (authority: RefundAuthority) => refundResolution(db, authority,
+      () => {
+        const { capital } = cashCapital();
+        if (!capital.reconciled || capital.reserveShortfallCents) return 0;
+        return capital.unrestrictedCashCents;
+      },
+      input => finance.recordCardAdjustment(input),
+      agent => requireDispatch(agent)),
     ...financePaymentReads(db),
     bindCardRoute: db.transaction((route: CardRoute) => cards.bind(route)).immediate,
     releaseFailedCardRoute: db.transaction((reference: string, merchantReference: string) => cards.releaseFailed(reference, merchantReference)).immediate,
@@ -390,6 +402,9 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       if (cards.route(reference)) throw new Error("Review the card reversal through the merchant settlement records.");
       if (reference.startsWith("CARD-")) throw new Error("Record the actual merchant adjustment instead of reversing a batch.");
       if (receipt.get(reference)?.agent !== agent) throw new Error("The invoice has no confirmed deposit.");
+      if (db.prepare("SELECT 1 FROM bank_refunds WHERE reference=? UNION ALL SELECT 1 FROM refund_claims WHERE reference=? AND state<>'released' UNION ALL SELECT 1 FROM refund_disputes WHERE reference=? AND resolution IS NULL").get(reference, reference, reference)) {
+        throw new Error("Resolve the existing refund or hold before reversing this payment.");
+      }
       const note = text(reason, "reversal reason", 500);
       db.prepare("INSERT INTO bank_reversals VALUES (?, ?, ?) ON CONFLICT(reference) DO NOTHING").run(reference, note, Date.now());
     }).immediate,
@@ -416,6 +431,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       if (db.prepare("SELECT 1 FROM bank_receipts WHERE statementId = ?").get(statementId)) {
         throw new Error("That bank transaction is already assigned to an invoice.");
       }
+      if (db.prepare("SELECT 1 FROM bank_refunds WHERE statementId=?").get(statementId)) throw new Error("That bank transaction is already assigned to a refund.");
       if (db.prepare("SELECT 1 FROM bank_card_adjustments WHERE statementId=?").get(statementId)) throw new Error("That bank transaction is already assigned to a card adjustment.");
       const row = { ...input, statementId, confirmedAt: now };
       db.prepare("INSERT INTO bank_receipts VALUES (@reference, @agent, @statementId, @amountCents, @receivedAt, @confirmedAt)").run(row);
