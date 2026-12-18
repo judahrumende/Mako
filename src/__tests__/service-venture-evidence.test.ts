@@ -60,7 +60,7 @@ it("counts exact service quotes and holds attribution until verified download, c
   confirmServicePayment(settle(reference));
   fulfilServiceOrders();
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
-  downloadServiceOrder(token);
+  downloadServiceOrder(token).complete();
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   recordServiceCost(reference,400,"Confirmed fixture cost");
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});

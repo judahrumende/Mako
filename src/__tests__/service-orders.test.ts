@@ -67,16 +67,32 @@ it("replays one invoice, fulfils only exact bank payment, distinguishes preview 
   const file=previewServiceOrder(token);
   expect(file.content.match(/Perth/g)).toHaveLength(1);
   expect(serviceOrders()[0].downloadedAt).toBeNull();
-  expect(downloadServiceOrder(token)).toEqual(file);
+  const first=downloadServiceOrder(token);
+  expect(first.file).toEqual(file);
+  expect(serviceOrders()[0].downloadedAt).toBeNull();
+  first.complete();
   const stamp=serviceOrders()[0].downloadedAt;
   expect(stamp).toBeGreaterThan(0);
-  expect(downloadServiceOrder(token)).toEqual(file);
+  const retry=downloadServiceOrder(token);
+  expect(retry.file).toEqual(file);
+  retry.complete();
   expect(serviceOrders()[0].downloadedAt).toBe(stamp);
   expect(JSON.stringify(serviceOrders())).not.toContain("Perth");
   expect(reverseServicePayment({reference,approved:true,reason:"Fixture reversal"})).toMatchObject({paid:false,reversed:true,ready:false});
   expect(()=>downloadServiceOrder(token)).toThrow();
   expect(()=>previewServiceOrder(token)).toThrow();
   expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
+it("withholds completion and retry access when settlement reverses during transmission",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  fulfilServiceOrders();
+  const transfer=downloadServiceOrder(token);
+  reverseServicePayment({reference,approved:true,reason:"Fixture reversal during download"});
+  expect(()=>transfer.complete()).toThrow("Active service payment required.");
+  expect(()=>downloadServiceOrder(token)).toThrow("Active service payment required.");
+  expect(serviceOrders()[0]).toMatchObject({downloadAttempts:1,downloadedAt:null,accepted:false,reversed:true});
 });
 
 it("rejects mismatched approvals, input, sender, amount and scope",()=>{

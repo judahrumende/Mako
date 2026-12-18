@@ -22,7 +22,7 @@ type Order = {
   reference:string; leadId:string; replyId:string; experimentId:number; serviceId:string;
   priceCents:number; issuedAt:number; gstCents:number; downloadedAt:number|null;
 };
-export type ServiceStatus = Order & { paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
+export type ServiceStatus = Order & { downloadAttempts:number; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
 type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
   scope:string; messageId:string; review:number;
@@ -41,7 +41,7 @@ function schema(db:Database.Database){
     messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
     priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
     scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, review INTEGER NOT NULL DEFAULT 0
   )`);
 }
 
@@ -137,10 +137,15 @@ export function issueServiceOrder(req:ServiceRequest){
 }
 
 export function serviceOrders():ServiceStatus[]{
-  const rows=readSales(db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_orders'").get()
-    ? db.prepare<[],Order & {ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
-      priceCents,issuedAt,gstCents,downloadedAt,review,output IS NOT NULL AS ready FROM service_orders ORDER BY issuedAt,reference`).all()
-    : [])??[];
+  const rows=readSales(db=>{
+    const columns=db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all();
+    if(!columns.length)return [];
+    // Older fleets have no attempt history. Upgrade only on a buyer write.
+    const attempts=columns.some(c=>c.name==="downloadAttempts")?"downloadAttempts":"0";
+    return db.prepare<[],Order & {downloadAttempts:number;ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
+      priceCents,issuedAt,gstCents,downloadedAt,${attempts} AS downloadAttempts,review,output IS NOT NULL AS ready
+      FROM service_orders ORDER BY issuedAt,reference`).all();
+  })??[];
   if(!rows.length)return [];
   const payments=readFinancePayments(f=>({
     amounts:new Map(f.orderPayments(chief).filter(p=>p.rail==="bank").map(p=>[p.reference,p.amountCents])),
@@ -236,7 +241,7 @@ export function fulfilServiceOrders(limit=20){
   }
   return count;
 }
-function release(token:string,buyer:boolean):ReturnType<typeof fulfilService>{
+function release(token:string,buyer:boolean){
   if(typeof token!=="string" || !/^SV[0-9A-F]{14}\.[a-zA-Z0-9_-]{43}$/.test(token))throw Error("Invalid delivery token.");
   const reference=token.slice(0,16);
   const candidate=readSales(db=>lookup(db,reference));
@@ -245,11 +250,28 @@ function release(token:string,buyer:boolean):ReturnType<typeof fulfilService>{
   return paidResult(reference,(db,row)=>{
     if(!row.output || digest(row.output)!==row.checksum || row.review || ticket(row,false).token!==token)
       throw Error("Verified service output unavailable.");
-    const artifact=JSON.parse(row.output);
-    if(buyer)db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?) WHERE reference=?").run(Date.now(),reference);
-    return artifact;
+    const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
+    if(buyer){
+      if(!("downloadAttempts" in row))
+        db.exec("ALTER TABLE service_orders ADD COLUMN downloadAttempts INTEGER NOT NULL DEFAULT 0");
+      db.prepare("UPDATE service_orders SET downloadAttempts=downloadAttempts+1 WHERE reference=?").run(reference);
+    }
+    return {file,checksum:row.checksum,reference};
   });
 }
 
-export function previewServiceOrder(token:string){return release(token,false);}
-export function downloadServiceOrder(token:string){return release(token,true);}
+export function previewServiceOrder(token:string){return release(token,false).file;}
+
+export function downloadServiceOrder(token:string){
+  const {file,checksum,reference}=release(token,true);
+  // Only the transport can report a finished transmission. This does not
+  // establish receipt by the buyer or acceptance of the work.
+  function complete(){
+    paidResult(reference,(db,row)=>{
+      if(row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
+        throw Error("Verified service output unavailable.");
+      db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?) WHERE reference=?").run(Date.now(),reference);
+    });
+  }
+  return {file,complete};
+}
