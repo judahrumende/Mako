@@ -23,10 +23,27 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 import { connectivityRoutes } from "./connectivity.js";
 import { systemNetwork, type Network } from "../network-path.js";
+import { acquireHostAuthority } from "../host-authority.js";
+import Database from "better-sqlite3";
+import { join } from "node:path";
+import { fleetDirectory } from "../fleet-paths.js";
+import fs from "node:fs";
 import { requireExecutionHost } from "../state/fleet-state.js";
 
 export function createDashboardServer(network?: Network, intakeDelivery?: IntakeDelivery) {
   requireExecutionHost();
+  const releaseAuthority = acquireHostAuthority();
+  let dashboardLock: Database.Database | undefined;
+  try {
+    fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+    dashboardLock = new Database(join(fleetDirectory(), "dashboard.lock.db"), { timeout: 0 });
+    dashboardLock.exec("BEGIN DEFERRED");
+    dashboardLock.prepare("SELECT name FROM sqlite_schema").all();
+  } catch (error) {
+    dashboardLock?.close();
+    releaseAuthority();
+    throw error;
+  }
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
@@ -41,6 +58,14 @@ export function createDashboardServer(network?: Network, intakeDelivery?: Intake
     void handleRequest({ request, response, pathname, searchParams });
   });
   routes.unshift(connectivityRoutes(server, network));
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    dashboardLock?.close(); releaseAuthority();
+  };
+  server.once("close", release);
+  server.once("error", release);
   server.once("close", sandbox.close);
   server.once("close", intake.close);
   startDashboardRuntime(server, pendingUpgrades);

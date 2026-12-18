@@ -323,6 +323,16 @@ export function verifyReportMail(db: Database.Database, order: SalesAcceptance, 
   else checkCorrectionBody(db, order, email, message);
 }
 
+// Recheck the actual sent message against the pinned, delivered report.
+export function verifiedSentCommercialDelivery(order: SalesAcceptance, recipient: string, message: Message) {
+  if (message.kind !== "delivery" || message.state !== "sent" || !message.providerId ||
+      !message.account || !message.threadId || !message.sentAt) return false;
+  const report = verifiedSalesReport(order.orderId, recipient, order.inputFingerprint, "delivered");
+  if (!report) return false;
+  checkReportBody(message.body, deliveryBody(order, report.audit, report.artifact), report);
+  return message.reportDigest === reportDigest(order.orderId, recipient, message.subject, message.body);
+}
+
 export function draftSalesDelivery(id: string, orderId: string, recipient: string, audit: SupplierReport, artifact: string) {
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);

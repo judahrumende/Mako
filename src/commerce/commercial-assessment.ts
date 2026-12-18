@@ -1,6 +1,12 @@
 import { readFinanceDatabase } from "../manual-finance.js";
 import { financeReadSchema } from "../finance-read-schema.js";
 import { growthAccountingReads } from "../growth-accounting.js";
+import { readSales, type SalesAcceptance, type Message } from "../sales-store.js";
+import { requireCurrentAgreement } from "../sales-agreement.js";
+import { verifiedCommercialDelivery } from "../order-operations.js";
+import { verifiedSentCommercialDelivery } from "../sales-orders.js";
+import { financePosition } from "../finance-position.js";
+import { readSignedCommercialEvidence } from "./signed-commercial-evidence.js";
 
 type Source = "live" | "fixture" | "recorded";
 type Sale = {
@@ -71,19 +77,69 @@ export function assessCommercialEvidence(evidence: Evidence, now = Date.now()) {
   };
 }
 
-// Existing acceptance records are useful leads for review. They lack independent
-// provenance and continuous operating and period-profit evidence, so cannot
-// establish live success on their own.
+// The normal service follows recorded provenance across the sales, finance and
+// report stores. A quote, payment or delivery alone cannot establish a sale.
+// Complete operating days need independent continuous evidence. The current
+// runtime does not retain that evidence, so the day gate remains closed.
 type EvidenceReader = (now: number) => { sales: Sale[]; days: Day[]; recordedAcceptedOrders: number };
 
-// The adapter is supplied by trusted application code only. HTTP callers cannot
-// supply evidence or select an adapter.
 function readRecordedEvidence(now: number) {
-  const recordedAcceptedOrders = readFinanceDatabase(db => {
+  let signed: ReturnType<typeof readSignedCommercialEvidence> = null;
+  const accepted = readFinanceDatabase(db => {
+    signed = readSignedCommercialEvidence(db, now);
     const schema = financeReadSchema(db);
-    return growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable).accepted(now).length;
-  }) ?? 0;
-  return { sales: [], days: [], recordedAcceptedOrders };
+    return growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable).accepted(now);
+  }) ?? [];
+  const byReference = new Map(accepted.map(row => [row.reference, row]));
+  const result: Sale[] = [];
+  if (accepted.length && !process.env.ARCHIPELAGO_FIXTURE_URL) readSales(db => {
+    const required = ["demand_organizations", "sales_reply_threads", "sales_response_permissions"];
+    if (required.some(name => !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name))) return;
+    const orders = db.prepare<[number], SalesAcceptance & { email: string; organizationId: string; organizationEvidence: string }>(`
+      SELECT o.*, l.email, g.organizationId, g.evidence AS organizationEvidence
+      FROM sales_orders o JOIN sales_leads l ON l.id=o.leadId
+      JOIN demand_organizations g ON g.leadId=o.leadId
+      WHERE o.issuedAt IS NOT NULL AND o.issuedAt<=? AND o.currency='AUD'
+    `).all(now);
+    for (const order of orders) {
+      if (!order.email || !order.organizationId?.trim() || !order.organizationEvidence?.trim() ||
+          !order.quoteId || !order.inputFingerprint || !order.agreementText) continue;
+      try {
+        requireCurrentAgreement(db, order);
+        const delivery = db.prepare<[string, number, string], Message>(`
+          SELECT m.* FROM sales_messages m
+          JOIN sales_response_permissions p ON p.messageId=m.id AND p.sender=m.account
+          WHERE m.orderId=? AND m.kind='delivery' AND m.state='sent'
+            AND m.providerId IS NOT NULL AND m.account IS NOT NULL AND m.threadId IS NOT NULL
+            AND m.sentAt<=? AND p.purpose='delivery' AND p.recipient=?
+        `).get(order.orderId, now, order.email);
+        if (!delivery || !delivery.sentAt || !verifiedSentCommercialDelivery(order, order.email, delivery)) continue;
+        const buyerAcceptance = db.prepare<[string, string, string, number, number, string, string], { id: string }>(`
+          SELECT r.id FROM sales_replies r JOIN sales_reply_threads t ON t.replyId=r.id
+          WHERE r.leadId=? AND lower(r."from")=? AND t.account=? AND r.receivedAt>=? AND r.receivedAt<=?
+            AND r.text=? AND t.threadId=?
+        `)
+          .get(order.leadId, order.email.toLowerCase(), delivery.account!, delivery.sentAt, now,
+            delivery.threadId!, `I accept delivery ${order.orderId}`);
+        if (!buyerAcceptance) continue;
+        const invoice = verifiedCommercialDelivery(order.orderId, order.email, order.inputFingerprint);
+        const payment = invoice && byReference.get(invoice);
+        if (!payment || payment.customerId !== order.organizationId.toLowerCase() || payment.acceptedAt > now ||
+            order.acceptedAt > delivery.sentAt || payment.acceptedAt > delivery.sentAt) continue;
+        const position = financePosition();
+        const contribution = "results" in position ? position.results.orders.find(row => row.reference === invoice)?.contributionCents ?? null : null;
+        result.push({ reference: invoice, organization: order.organizationId, at: delivery.sentAt,
+          source: "live", independence: order.organizationEvidence, agreement: order.quoteId,
+          settlement: invoice, delivery: delivery.providerId!, acceptance: buyerAcceptance.id,
+          reversed: false, contributionCents: contribution });
+      } catch { /* Missing or conflicting provenance cannot establish a live sale. */ }
+    }
+  });
+  const attested = signed as ReturnType<typeof readSignedCommercialEvidence>;
+  const matches = (a: Sale, b: Sale) => (["reference", "organization", "at", "source", "independence", "agreement",
+    "settlement", "delivery", "acceptance", "reversed", "contributionCents"] as const).every(key => a[key] === b[key]);
+  return { sales: attested ? result.filter(row => attested.sales.some(proof => matches(row, proof))) : [],
+    days: attested?.days ?? [], recordedAcceptedOrders: accepted.length };
 }
 
 export function commercialAssessment(supervisedReady: boolean, now = Date.now(), read: EvidenceReader = readRecordedEvidence) {

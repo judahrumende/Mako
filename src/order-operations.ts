@@ -1,4 +1,5 @@
 import path from "node:path";
+import { withHostAuthority } from "./host-authority.js";
 import { connectivity, onlineFetch } from "./state/connectivity.js";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -226,6 +227,24 @@ export function verifiedSalesReport(id: string, recipient: string, fingerprint: 
     db => readOrderStore(db, agent).verifiedReport(id, recipient, fingerprint, state, getJob));
 }
 
+// Read only a delivered, currently paid catalog whose pinned artifact still
+// verifies against its approved inputs. The sales reader supplies the recipient.
+export function verifiedCommercialDelivery(orderId: string, recipient: string, fingerprint: string | null) {
+  const file = path.join(agentDirectory("chief-of-staff"), "bank-orders.db");
+  return readOrdersDb(file, db => {
+    if (!hasTable(db, "bank_report_orders")) return;
+    const row = db.prepare<[string], { invoiceId: string }>("SELECT invoiceId FROM bank_report_orders WHERE id=?").get(orderId);
+    if (!row || reportEvidence(db, "chief-of-staff", row.invoiceId)?.state !== "delivered") return;
+    const getJob = (jobId: string) => {
+      const state = stateFile(agentDirectory("chief-of-staff"));
+      if (!fs.existsSync(state)) return undefined;
+      return readLocalDb(state, db => reportJobEvidence(db, jobId));
+    };
+    const report = readOrderStore(db, "chief-of-staff").verifiedReport(orderId, recipient, fingerprint, "delivered", getJob);
+    return report ? row.invoiceId : undefined;
+  });
+}
+
 function reportJobEvidence(db: Database.Database, jobId: string) {
   return hasTable(db, "agent_jobs")
     ? db.prepare<[string], Pick<Job, "state" | "output" | "error" | "failureKind" | "resolution">>(
@@ -287,7 +306,7 @@ async function writeOrders<T>(agent: string, action: (context: OrderWriteContext
 }
 
 export function orderOperations(agent: string) {
-  const write = <T>(action: (context: OrderWriteContext) => T | Promise<T>) => writeOrders(agent, action);
+  const write = <T>(action: (context: OrderWriteContext) => T | Promise<T>) => withHostAuthority(() => writeOrders(agent, action));
   const read = async <T>(action: (orders: ReturnType<typeof readOrderStore>, db: Database.Database, directory: string) => T) => {
     const directory = agentDirectory(agent);
     loadAgent(directory);

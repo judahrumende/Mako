@@ -63,6 +63,20 @@ export function hostMayDispatch() {
 }
 // Hold a shared database lock across execution. Cutover needs an exclusive lock,
 // so it cannot race an in-flight operation. An unavailable coordinator fails closed.
+// Long-lived dispatchers retain a shared coordinator lock until shutdown.
+export function acquireHostAuthority(): () => void {
+  const identity = hostIdentity();
+  if (!identity) return () => {};
+  const db = coordinator(identity.coordinator);
+  try {
+    db.exec("BEGIN DEFERRED");
+    assertAuthority(db, identity);
+    return () => db.close();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
 export async function withHostAuthority<T>(action: () => Promise<T>): Promise<T> {
   const identity = hostIdentity();
   if (!identity) return action();

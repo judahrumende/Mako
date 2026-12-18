@@ -1,7 +1,7 @@
+import { assertBankEvidenceAvailable } from "./bank-evidence-identity.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { text } from "./finance-fields.js";
-import { assertPayoutStatementUnused } from "./owner-payout-evidence.js";
 
 export type BankStatementEntry = {
   kind: "credit" | "debit";
@@ -83,7 +83,7 @@ export function bankReconciliation(db: Database.Database, finance: {
         outcome = "conflict";
       } else {
         try {
-          assertPayoutStatementUnused(db, entry.statementId);
+          assertBankEvidenceAvailable(db, entry.statementId, "reversal");
           finance.reverse(entry.reference, agent, `Bank debit ${entry.statementId} reverses ${entry.reversesStatementId}.`);
           outcome = "reversed";
         } catch (error) {

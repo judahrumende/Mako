@@ -164,3 +164,25 @@ it("replays settlement through the order service and blocks stale inputs and rev
   expect(reportJobExecutionBlock("alpha", invoice.invoiceId)).toMatch(/reversed|settlement/);
   await expect(service.settle("catalog", payment)).rejects.toThrow();
 });
+
+it("does not reuse a reversed debit as another receipt or adjustment", () => {
+  const invoice = orders.create({ id: "audit", optedIn: true, recipient: "fixture", amountAud: "12.50", prompt: "Audit." });
+  const base = { reference: invoice.invoiceId, amountCents: 1250, receivedAt: 1700000000000 };
+  orders.reconcileBankStatement([{ ...base, kind: "credit", statementId: "credit" }]);
+  expect(orders.reconcileBankStatement([{ ...base, kind: "debit", statementId: "debit",
+    reversesStatementId: "credit", receivedAt: 1700000001000 }])).toMatchObject([{ outcome: "reversed" }]);
+  withFinance(finance => {
+    expect(() => finance.confirm({ ...base, reference: "other", agent: "alpha", statementId: "debit" })).toThrow();
+    expect(() => finance.recordCardAdjustment({ reference: "other", statementId: "debit", refundCents: 1,
+      feeCents: 0, receivedAt: base.receivedAt, evidence: "fixture" })).toThrow();
+  });
+});
+
+it("prevents a receipt ID from becoming a reversed debit", () => {
+  const invoice = orders.create({ id: "audit", optedIn: true, recipient: "fixture", amountAud: "12.50", prompt: "Audit." });
+  const base = { reference: invoice.invoiceId, amountCents: 1250, receivedAt: 1700000000000 };
+  orders.reconcileBankStatement([{ ...base, kind: "credit", statementId: "credit" }]);
+  withFinance(finance => finance.confirm({ ...base, reference: "other", agent: "alpha", statementId: "other-credit" }));
+  expect(orders.reconcileBankStatement([{ ...base, kind: "debit", statementId: "other-credit",
+    reversesStatementId: "credit", receivedAt: 1700000001000 }])).toMatchObject([{ outcome: "conflict" }]);
+});

@@ -20,7 +20,10 @@ private directory. The coordinator must be a new file outside the fleet.
 2. On an empty target staging home, run `host pair` and supply the invitation
    on standard input. `host status` shows the owner, epoch, phase and whether
    this home has dispatch authority.
-3. On the source, run `host quiesce`. Active execution locks prevent quiescing.
+3. Stop the source dashboard and standalone supervisor before running
+   `host quiesce`. Both retain coordinator leases for their lifetimes, so
+   quiescing waits for them to stop. Active execution and order writes also
+   hold authority leases and prevent quiescing.
    Run `host export FILE` to create an authenticated AES-256-GCM bundle.
    Running or uncertain Jobs, charges and pending external effects block export.
    The existing backup verifier checks the restored databases and assignments.
@@ -70,3 +73,12 @@ The exporter also blocks fleets containing an agent inbox database, assigned
 legacy provider keys, or OnlinePay merchant records. These stores need a
 verified migration and reconnection path before transfer. Worker performance
 evidence keys are carried inside the encrypted bundle.
+
+
+Browser records and persistent browser profiles are excluded from fleet backups.
+A fleet containing either cannot be exported until a verified migration exists.
+Browser sessions live in the process that runs the Job. A dashboard can view
+its own sessions, while a standalone supervisor or another process has its own
+browser viewer boundary. Stop that process before transferring the fleet.
+Existing per-agent worker locks prevent simultaneous execution of the same
+agent when the dashboard and supervisor coexist.

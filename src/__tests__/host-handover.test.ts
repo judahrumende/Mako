@@ -56,6 +56,11 @@ it("transfers a verified fleet once and keeps the source fenced after a lost ack
   await withHostReconnect(async () => {
     expect(() => requireExecutionHost()).toThrow(/dispatch disabled/i);
   });
+  const injected = path.join(restored, "agents", "rogue");
+  fs.mkdirSync(injected);
+  fs.writeFileSync(path.join(injected, "state.db"), "unexpected");
+  expect(() => activateHost()).toThrow(/unexpected|changed/i);
+  fs.rmSync(injected, { recursive: true });
   activateHost();
   expect(() => requireExecutionHost()).not.toThrow();
   expect(hostStatus().canDispatch).toBe(true);
@@ -154,4 +159,39 @@ it("keeps a copied host identity fenced and leaves a cancelled handover paused",
   cancelHandover();
   expect(() => requireExecutionHost()).not.toThrow();
   expect(fleetPaused()).toBe(true);
+});
+
+it("refuses to export browser state without a verified migration", async () => {
+  const { source, target, coordinator } = fixture();
+  const { quiesceHost, exportHostBundle } = await import("../host-handover.js");
+  enrollHost(coordinator);
+  const invitation = inviteHost();
+  vi.stubEnv("ARCHIPELAGO_HOME", target);
+  acceptHost(invitation);
+  vi.stubEnv("ARCHIPELAGO_HOME", source);
+  fs.mkdirSync(path.join(source, "browser"));
+  fs.writeFileSync(path.join(source, "browser", "records.db"), "unmigrated");
+  quiesceHost();
+  await expect(exportHostBundle(path.join(root, "transfer.enc"))).rejects.toThrow(/browser/i);
+});
+
+
+it("fences the normal orders CLI after quiescing", async () => {
+  const { source, target, coordinator } = fixture();
+  const { initializeAgent } = await import("../local-config.js");
+  const { quiesceHost } = await import("../host-handover.js");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { fileURLToPath } = await import("node:url");
+  await initializeAgent("alpha", "Review the fixture.");
+  enrollHost(coordinator);
+  const invitation = inviteHost();
+  vi.stubEnv("ARCHIPELAGO_HOME", target);
+  acceptHost(invitation);
+  vi.stubEnv("ARCHIPELAGO_HOME", source);
+  quiesceHost();
+  const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
+  await expect(promisify(execFile)(process.execPath, ["--import", "tsx", entry, "orders", "alpha", "tick"],
+    { env: { ...process.env, ARCHIPELAGO_HOME: source } })).rejects.toMatchObject({ stderr: expect.stringMatching(/dispatch disabled/i) });
+  expect(fs.existsSync(path.join(source, "agents", "alpha", "bank-orders.db"))).toBe(false);
 });

@@ -150,7 +150,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       workflow.replaceChildren();
     }
     const available = ["live", "paused"].includes(view.status);
-    const state = view.status === "queued" ? "Waiting for browser capacity" :
+    const state = view.external ? "Browser viewer unavailable for a separate process" : view.status === "queued" ? "Waiting for browser capacity" :
       view.status === "loading" ? "Loading…" : view.status === "blocked" ? "Browser blocked" : view.sensitive ? "Private step" : view.control === "waiting" ? "Waiting for handback" :
       view.control === "owner" ? (owns ? "You’re in control" : "Owner in control") :
       ({ idle: "Browser idle", blocked: "Browser blocked", loading: "Loading…", live: "Live", unavailable: "Unavailable" })[view.status] || "Paused";
@@ -254,7 +254,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
 
   let polling = false, suspended = false, readController;
   async function refresh() {
-    if (polling || suspended || !trigger.isConnected) return;
+    if (polling || suspended || document.hidden || !trigger.isConnected) return;
     polling = true;
     const controller = new AbortController();
     readController = controller;
@@ -284,7 +284,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
         lastFrame = id;
       } finally { bitmap.close(); }
     } catch (error) {
-      if (suspended) return;
+      if (suspended || document.hidden) return;
       clear("Screen unavailable");
       take.hidden = saveFrame.hidden = hand.hidden = teach.hidden = registration.hidden = true;
       if (error.status === 404) {
@@ -299,7 +299,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       readController = undefined;
       polling = false;
       clearTimeout(scheduled);
-      if (!suspended) scheduled = setTimeout(refresh, controller.signal.aborted ? 0 : dialog.open ? 320 : view?.jobId ? 1250 : 3500);
+      if (!suspended && !document.hidden && trigger.isConnected) scheduled = setTimeout(refresh, controller.signal.aborted ? 0 : dialog.open ? 320 : view?.jobId ? 1250 : 3500);
     }
   }
   setInterval(() => { if (owns && !document.hidden) send("heartbeat"); }, 4000);
@@ -321,7 +321,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     void refresh();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { revision++; clear("Paused preview"); disconnect(); }
+    if (document.hidden) { revision++; clearTimeout(scheduled); readController?.abort(); clear("Paused preview"); disconnect(); }
     else void refresh();
   });
   clear("Connecting…");
