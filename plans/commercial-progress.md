@@ -2,6 +2,18 @@
 
 **Current unit: 01, Business readiness.** Follow the approved [GitHub implementation dependencies](https://github.com/judahrumende/Mako/issues/68) across 73 tickets. The [build pack](archipelago-build-prompts.md) gives background for each unit. No operating mode has live clearance. The biggest unknown is whether a reachable distributor will pay AUD 299 for checked exceptions rather than use an existing spreadsheet or inventory system.
 
+### #80 · Eligible surplus, local service verification
+
+The existing growth ledger and payout calendar remain the allocation authority.
+The disposable service test covers AUD 4,000 and AUD 20,000 at month one,
+unaccepted receipts, verified minimum receipt, a settled expense, replay,
+a lower growth cap, insufficient remaining funds and reversals. At AUD 20,000
+the allocation is AUD 15,000 Owner, AUD 3,000 growth and AUD 2,000 reserve.
+The AUD 300 expense leaves AUD 2,700 growth, and lowering the cap to 10%
+leaves AUD 700. A returned payout or reversed receipt blocks further growth.
+These are fixture results. No bank transfers or live spending were performed.
+Run `pnpm exec vitest run src/__tests__/eligible-surplus.test.ts` under Node 22.
+
 ## Execution rules
 
 These rules bind every subsequent unit.
