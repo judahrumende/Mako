@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
-import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
+import { assessWorkerPerformance } from "../worker-performance.js";
+import { delegateWork, validateQualityChecks, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { delegationContext, stableDelegationId } from "../conversations/delegation-records.js";
 import { agentIds } from "../fleet-paths.js";
 import { chiefPromotion, requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
@@ -25,6 +26,9 @@ const reviewDefinition = {
     role: { type: "string", description: "Stable role label, not a Worker name." },
     workload: { type: "string", description: "Comparable task type and quantity. No customer details." },
     allowanceMs: { type: "integer", minimum: 1, description: "Time allowed from result arrival to finished review, in milliseconds." },
+    qualityChecks: { type: "array", maxItems: 50, description: "For QA only, independently established source values and expected values. Include only verified checks.",
+      items: { type: "object", additionalProperties: false, required: ["id", "actual", "expected"],
+        properties: { id: { type: "string" }, actual: { type: "string" }, expected: { type: "string" } } } },
   },
 };
 
@@ -34,7 +38,8 @@ function reviewTerms(value: unknown) {
       !("workload" in value && typeof value.workload === "string" && value.workload.trim() && value.workload.length <= 80) ||
       !("allowanceMs" in value && typeof value.allowanceMs === "number" &&
         Number.isSafeInteger(value.allowanceMs) && value.allowanceMs > 0)) throw new Error("Invalid review terms.");
-  return { role: value.role.trim(), workload: value.workload.trim(), allowanceMs: value.allowanceMs };
+  return { role: value.role.trim(), workload: value.workload.trim(), allowanceMs: value.allowanceMs,
+    ...("qualityChecks" in value ? { qualityChecks: validateQualityChecks(value.qualityChecks) } : {}) };
 }
 
 function definition(name: string, description: string, required: string[], properties: Record<string, object>): InferenceToolDefinition {
@@ -126,6 +131,15 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     if (!topic || Object.keys(value).length !== 2) throw new Error("Choose a public Team topic.");
     const id = stableDelegationId([scope.agentId, scope.jobId, value.workerId, topic]);
     return JSON.stringify(requestTeamHelp({ id, requester: scope.agentId, workerId: value.workerId, topic }, beforeEffect));
+  });
+  register(definition("assess_worker_performance",
+    "Read the assigned Worker's role-specific performance evidence. Insufficient evidence cannot establish poor performance. " +
+    "Review verified outcomes and remediation history before proposing changes.",
+    ["workerId"], { workerId: worker }), raw => {
+    const value = argumentsFor(raw);
+    if (Object.keys(value).length !== 1) throw new Error("Choose one Worker.");
+    requireManager(db, scope.agentId, scope.jobId, value.workerId);
+    return JSON.stringify(assessWorkerPerformance({ managerId: scope.agentId, workerId: value.workerId }));
   });
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +

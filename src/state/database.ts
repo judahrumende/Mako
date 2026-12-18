@@ -225,6 +225,14 @@ function applyMigrations(db: DatabaseType): void {
         )`);
       },
     },
+    {
+      version: 18,
+      apply: () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS delegation_quality_checks (
+          delegationId TEXT PRIMARY KEY REFERENCES chief_delegations(id), checks TEXT NOT NULL
+        )`);
+      },
+    },
   ];
 
   for (const m of migrations) {
