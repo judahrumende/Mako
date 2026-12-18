@@ -317,16 +317,16 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       FROM refund_claims WHERE state IN ('claimed','uncertain','disputed')`)).pluck().get() ?? 0;
     const holdsCents = (review?.holdsCents ?? 0) + refundHoldsCents;
     const otherCommitmentsCents = review?.otherCommitmentsCents ?? 0;
-    const contributionCents = acceptedCents - gstCents - Math.max(directCostCents, expenseCents + policy.spentCents) - laborCents - cardFeesCents - seedPaid;
+    const payoutState = expenseRecords.payoutState(now);
+    const contributionCents = acceptedCents - gstCents - Math.max(directCostCents, expenseCents + policy.spentCents) - laborCents - cardFeesCents - seedPaid - payoutState.feeCents;
     const mandate = activeMandate();
     const protectedReserve = Math.max(policy.reserveCents, mandate?.terms.reserveAudCents ?? 0);
     const seedRiskCents = Math.max(0, policy.seedCents - protectedReserve);
     const cashAfterReserveCents = policy.seedCents + acceptedCents - gstCents - protectedReserve -
-      policy.committedCents - expenseCents - holdsCents - otherCommitmentsCents - workerReservedCents - cardFeesCents;
+      policy.committedCents - expenseCents - holdsCents - otherCommitmentsCents - workerReservedCents - cardFeesCents - payoutState.feeCents;
     const unrestrictedCashCents = Math.max(0, cashAfterReserveCents);
     const reserveShortfallCents = Math.max(0, -cashAfterReserveCents);
     const share = Math.min(policy.reinvestPercent, mandate?.terms.growthPercent ?? policy.reinvestPercent);
-    const payoutState = expenseRecords.payoutState(now);
     const verifiedPayoutCents = payoutState.confirmedCents;
     const outgoingPayoutCents = payoutState.outgoingCents + payoutState.legacyCents;
     const startedAt = payoutLaunchTime(db, now);
@@ -357,7 +357,7 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
       Boolean(sourceFingerprint?.startsWith("activity:") && !reconciled);
     return {
       acceptedCents, contributionCents, unrestrictedCashCents, growthAllocationCents, payout, verifiedPayoutCents,
-      outgoingPayoutCents, payoutBlocked: protectedPayout && payoutBlocked,
+      outgoingPayoutCents, payoutFeeCents: payoutState.feeCents, payoutBlocked: protectedPayout && payoutBlocked,
       operatingReservedCents, operatingPaidCents, unusedSeedCents: unusedSeedCents,
       growthCommittedCents, reserveShortfallCents, operatingExpenseCents, workerPaidCents, workerReservedCents,
       availableCents: requiresReview ? 0 : Math.max(0, Math.min(policy.availableCents, spendableCash,

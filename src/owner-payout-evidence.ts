@@ -27,20 +27,30 @@ export function assertPayoutStatementUnused(db: Database.Database, id: string) {
 }
 
 export function installPayoutStatements(db: Database.Database) {
+  const existing = db.prepare<[], string>("SELECT sql FROM sqlite_schema WHERE type='table' AND name='owner_payout_statements'").pluck().get();
+  // Older databases restrict the kind with a CHECK constraint.
+  if (existing && !existing.includes("'fee'")) {
+    db.exec(`ALTER TABLE owner_payout_statements RENAME TO owner_payout_statements_previous;
+      DROP INDEX IF EXISTS owner_payout_transfer;`);
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS owner_payout_statements (
     statementId TEXT PRIMARY KEY, transferId TEXT NOT NULL, destination TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('debit','credit','return','recovered')),
+    kind TEXT NOT NULL CHECK(kind IN ('debit','credit','return','recovered','fee')),
     amountCents INTEGER NOT NULL CHECK(amountCents>0), at INTEGER NOT NULL
   );
   CREATE UNIQUE INDEX IF NOT EXISTS owner_payout_transfer ON owner_payout_statements(transferId,kind)
     WHERE kind IN ('debit','credit');`);
+  if (existing && !existing.includes("'fee'")) {
+    db.exec(`INSERT INTO owner_payout_statements SELECT * FROM owner_payout_statements_previous ORDER BY at,rowid;
+      DROP TABLE owner_payout_statements_previous;`);
+  }
 }
 
 export function payoutStatementState(db: Database.Database, now: number) {
   const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='owner_payout_statements'").get();
   const rows = exists ? db.prepare<[], Entry>("SELECT * FROM owner_payout_statements ORDER BY at,rowid").all() : [];
   const transfers = new Map<string, { debit: number; credit: number; returned: number; recovered: number; at: number }>();
-  let destination: string | undefined, confirmedCents = 0, outgoingCents = 0, peakCents = 0;
+  let destination: string | undefined, confirmedCents = 0, outgoingCents = 0, peakCents = 0, feeCents = 0;
   for (const row of rows) {
     if (!Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 || !Number.isSafeInteger(row.at) ||
         (destination && destination !== row.destination)) throw new Error("Inconsistent payout evidence.");
@@ -55,6 +65,8 @@ export function payoutStatementState(db: Database.Database, now: number) {
       transfer.at = row.at;
       confirmedCents += row.amountCents;
       peakCents = Math.max(peakCents, confirmedCents);
+    } else if (row.kind === "fee" && transfer) {
+      feeCents += row.amountCents;
     } else if (row.kind === "return" && transfer && transfer.returned + row.amountCents <= transfer.credit) {
       transfer.returned += row.amountCents;
       confirmedCents -= row.amountCents;
@@ -65,7 +77,7 @@ export function payoutStatementState(db: Database.Database, now: number) {
   }
   const payouts = [...transfers.entries()].filter(([, row]) => row.credit > row.returned)
     .map(([id, row]) => ({ id, amountCents: row.credit - row.returned, at: row.at }));
-  return { rows, payouts, confirmedCents, outgoingCents, restorationCents: Math.max(0, peakCents - confirmedCents),
+  return { rows, payouts, confirmedCents, outgoingCents, feeCents, restorationCents: Math.max(0, peakCents - confirmedCents),
     pendingCents: Math.max(0, outgoingCents - confirmedCents) };
 }
 
@@ -74,7 +86,7 @@ export function statementEntry(provider: PayoutStatements, source: "business" | 
   const destination = provider.verifiedOwnerDestination();
   const row = source === "business" ? provider.businessStatement(id) : provider.ownerStatement(id);
   if (!destination || !row || row.destination !== destination || row.currency !== "AUD" ||
-      !(source === "business" ? ["debit", "recovered"].includes(row.kind) : ["credit", "return"].includes(row.kind)) ||
+      !(source === "business" ? ["debit", "recovered", "fee"].includes(row.kind) : ["credit", "return"].includes(row.kind)) ||
       identity(row.statementId) !== statementId || !Number.isSafeInteger(row.at) || row.at <= 0 || row.at > now ||
       !Number.isSafeInteger(row.amountCents) || row.amountCents <= 0 || row.amountCents > 100_000_000) {
     throw new Error("No matching verified AUD payout statement.");

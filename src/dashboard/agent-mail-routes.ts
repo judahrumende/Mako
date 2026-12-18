@@ -17,6 +17,15 @@ export async function agentMailRoutes({ request, response, pathname }: RouteCont
     if (process.env.ARCHIPELAGO_FIXTURE_URL) return sendJson(response, 409, { error: "Live inbox connections are disabled in fixture mode." });
     try {
       const body = await readJsonBody(request, 8192);
+      if (body && typeof body === "object" && "provider" in body && body.provider === "hosted") {
+        if (!("token" in body) || typeof body.token !== "string" || !("confirmFree" in body) || body.confirmFree !== true)
+          return sendJson(response, 400, { error: "Enter a key and confirm a free AgentMail account." });
+        try {
+          return sendJson(response, 200, await agentMail().connectHosted(body.token, true));
+        } catch {
+          return sendJson(response, 400, { error: "Check your AgentMail key, existing inboxes and Keychain access. Saved addresses must stay with their original provider." });
+        }
+      }
       if (!body || typeof body !== "object" || !("endpoint" in body) || !("token" in body) ||
           typeof body.endpoint !== "string" || typeof body.token !== "string") throw new Error();
       return sendJson(response, 200, await agentMail().connect(body.endpoint, body.token));

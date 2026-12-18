@@ -120,3 +120,47 @@ it("streams a real tab, fences competing input, and keeps the job open when the 
     }
   });
 }, 45000);
+
+it("surfaces a verification request on Home, hides codes, and waits for the site to clear it without replay", async () => {
+  const { browserForJob, closeBrowserForJob, performBrowserAction, readBrowserView } = await import("../browser/agent-browser.js");
+  const scope = { agentId: "alpha", jobId: "website-access" };
+  const url = "https://catalogue.example.com/access";
+  await fleet(async origin => {
+    const browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
+    const calls: string[] = [];
+    const session = await browserForJob(scope, url, () => {}, async request => {
+      calls.push(request.method);
+      return { status: 200, headers: { "content-type": "text/html" },
+        body: Buffer.from('<h1>Enter verification code</h1><input autocomplete="one-time-code" value="987654"><p>987654</p>') };
+    });
+    const running = performBrowserAction(scope, url, () => {}, { action: "navigate", url });
+    try {
+      await vi.waitFor(() => expect(readBrowserView("alpha")).toMatchObject({ status: "paused", sensitive: true, verification: "authentication" }));
+      const page = await browser.newPage({ viewport: { width: 390, height: 830 } });
+      page.setDefaultTimeout(7000);
+      await page.goto(origin + "/workspace");
+      const link = page.getByRole("link", { name: "Review verification" });
+      await link.waitFor();
+      expect(await link.getAttribute("href")).toContain("run=website-access");
+      await link.click();
+      const viewer = page.getByRole("dialog", { name: "Alpha’s screen" });
+      await viewer.getByText(/trusted device/).waitFor();
+      expect(await viewer.innerText()).not.toContain("987654");
+      expect(await viewer.getByRole("button", { name: "Save screenshot" }).count()).toBe(0);
+      const v = readBrowserView("alpha");
+      const api = origin + "/api/agent-screen/alpha";
+      expect((await fetch(api + "?job=website-access&frame=" + v.generation)).status).toBe(409);
+      await session.page.setContent("<h1>Catalogue</h1>");
+      const result = await running;
+      expect(result).toContain("Inspect");
+      expect(result).not.toContain("987654");
+      expect(calls).toEqual(["GET"]);
+      expect(readBrowserView("alpha").control).toBe("agent");
+      expect((await (await fetch(origin + "/api/browser-attention")).json()).requests).toEqual([]);
+    } finally {
+      await closeBrowserForJob(scope);
+      await running;
+      await browser.close();
+    }
+  });
+}, 30000);

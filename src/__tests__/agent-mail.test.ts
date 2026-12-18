@@ -119,3 +119,53 @@ it("uses only the confirmed account for the exact agent and service, with bounde
   await expect(mail.withVerifiedAccount("alpha", "https://service.example.com", "job-4", use)).rejects.toThrow();
   mail.close();
 });
+
+it("links hosted inboxes without a domain and reconciles a lost create response without spending or cross-reading", async () => {
+  const f = fixture();
+  const inboxes: { email: string; inbox_id: string; client_id: string }[] = [];
+  let posts = 0;
+  const mail = new AgentMail({ ...f.options, fetcher: async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://api.agentmail.to");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-token");
+    if (init?.method === "POST") {
+      posts++;
+      const { username, client_id } = JSON.parse(String(init.body));
+      const row = { email: username + "@agentmail.to", inbox_id: "box-" + posts, client_id };
+      inboxes.push(row);
+      if (posts === 1) throw Error("Lost reply");
+      return Response.json(row);
+    }
+    if (url.pathname === "/v0/inboxes") return Response.json({ inboxes, count: inboxes.length });
+    if (url.pathname === "/v0/inboxes/box-1/messages") return Response.json({ messages: [
+      { inbox_id: "box-1", message_id: "m1" }, { inbox_id: "box-2", message_id: "m2" },
+    ] });
+    if (url.pathname === "/v0/inboxes/box-1/messages/m1") return Response.json({ inbox_id: "box-1", message_id: "m1",
+      from: "A Sender <a@example.com>", to: [inboxes[0].email], subject: "Hello", text: "Private message" });
+    throw Error("Unexpected route");
+  } });
+  try {
+    const connected = await mail.connectHosted("fixture-token", true);
+    expect(connected).toMatchObject({ configured: true, domain: "agentmail.to", outbound: false });
+    expect(posts).toBe(0);
+    await expect(mail.ensureInbox("alpha")).rejects.toThrow();
+    expect((await mail.ensureInbox("alpha")).email).toBe(inboxes[0].email);
+    await mail.ensureInbox("beta");
+    expect(posts).toBe(2);
+    expect(await mail.read("alpha")).toMatchObject([{ sender: "a@example.com", body: "Private message" }]);
+    expect(await mail.read("alpha")).toHaveLength(1);
+    await expect(mail.connectHosted("fixture-token", false)).rejects.toThrow();
+  } finally { mail.close(); }
+});
+
+it("keeps a hosted key separate from another fleet's gateway in the same Keychain", async () => {
+  const first = fixture(), second = fixture();
+  const gateway = new AgentMail(first.options);
+  const hosted = new AgentMail({ ...second.options, vault: first.options.vault,
+    fetcher: async () => Response.json({ inboxes: [] }) });
+  try {
+    await gateway.connect("https://mail.example.com", "fixture-token");
+    await hosted.connectHosted("hosted-fixture", true);
+    expect((await gateway.ensureInbox("alpha")).email).toMatch(/@agents.example.com$/);
+  } finally { hosted.close(); gateway.close(); }
+});

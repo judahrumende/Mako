@@ -1,7 +1,16 @@
 name: Archipelago CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Feature branches are checked through pull_request. Main is checked after merge.
+concurrency:
+  group: archipelago-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   build-and-test:
+    timeout-minutes: 90
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,8 +31,11 @@ jobs:
           node packages/cli/dist/index.js --version | grep -F 'Archipelago creator CLI v'
       - name: Install Chromium and WebKit for browser checks
         run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Verify CI workflow contract
+        run: node --test scripts/verify-ci-workflow.test.mjs
       - name: Run tests
-        timeout-minutes: 10
+        # Run 50231344424 stopped at 10 minutes with most files still pending.
+        timeout-minutes: 60
         run: pnpm test
       - name: Verify standalone jobs, fleet dispatch, and fleet restore
         timeout-minutes: 5

@@ -1,7 +1,7 @@
 import { browserRegistrationRequests, decideBrowserRegistration } from "../browser/records.js";
 import { saveBrowserGuide, saveScreenshot, deleteScreenshots, screenHistory, screenshot } from "../browser/screen-history.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
-import { browserControl, browserInput, captureBrowserFrame, idleBrowserView, readBrowserView,
+import { browserAttention, browserControl, browserInput, captureBrowserFrame, idleBrowserView, readBrowserView,
   type BrowserInput, type BrowserViewScope } from "../browser/agent-browser.js";
 import { localReadOrMutation, readJsonBody, send, sendJson, type RouteHandler } from "./dashboard-http.js";
 
@@ -45,11 +45,16 @@ function validInput(input: BrowserInput) {
 
 export const agentScreenRoutes: RouteHandler = async ({ request, response, pathname, searchParams }) => {
   const match = /^\/api\/agent-screen\/([^/]+)$/.exec(pathname);
-  if (!match) return false;
-  const agentId = match[1];
+  const attention = pathname === "/api/browser-attention";
+  if (!match && !attention) return false;
+  const agentId = match?.[1] ?? "";
   const site = request.headers["sec-fetch-site"];
   if (!localReadOrMutation(request) || (site && site !== "same-origin" && site !== "none")) {
     return sendJson(response, 403, { error: "Open the local dashboard." });
+  }
+  if (attention) {
+    if (request.method !== "GET") return sendJson(response, 405, {});
+    return sendJson(response, 200, { requests: browserAttention() });
   }
   if (!isAgentId(agentId) || !agentIds().includes(agentId)) return sendJson(response, 404, {});
   try {
@@ -75,7 +80,7 @@ export const agentScreenRoutes: RouteHandler = async ({ request, response, pathn
         } });
       }
       const generation = Number(searchParams.get("frame"));
-      if (!job || generation !== view.generation || view.sensitive) return sendJson(response, 409, {});
+      if (!job || generation !== view.generation || view.sensitive || view.verification === "authentication") return sendJson(response, 409, {});
       const frame = await captureBrowserFrame({ agentId, jobId: job, generation });
       if (!frame) return sendJson(response, 409, {});
       return send(response, 200, frame, "image/png");
@@ -104,6 +109,7 @@ export const agentScreenRoutes: RouteHandler = async ({ request, response, pathn
       return sendJson(response, 200, current);
     }
     if (action === "save-screenshot") {
+      if (current.verification) return sendJson(response, 409, { error: "Verification cannot be recorded." });
       const frame = await captureBrowserFrame(scope);
       if (!frame) return sendJson(response, 409, { error: "This frame cannot be saved." });
       saveScreenshot(scope, frame);

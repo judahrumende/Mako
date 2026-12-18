@@ -4,6 +4,7 @@ import { capacityNotice, observeWorking, workingLabel } from "./workspace-activi
 import { receiptLine } from "./workspace-receipt-chart.js";
 import { agentPath, agentSetupEmpty, agentStatus, aud, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { agent, card, disclosure, grow, icon, label, meta, row as inline, stack } from "./workspace-library.js";
+import { screenPath } from "./workspace-screen.js";
 import { expenseRequests } from "./workspace-expense-requests.js";
 
 const executionFreshMs = 20_000;
@@ -296,6 +297,24 @@ export async function mountHome(root) {
   const host = el("footer", "owner-home-host",
     el("span", "", "Local operation"), meta("You can close this tab. Work can continue while this Mac stays awake and connected."));
   const scope = el("p", "ws-warning owner-home-notice");
+  const browserRequests = el("div", "");
+  browserRequests.hidden = true;
+  async function refreshBrowserRequests() {
+    if (browserRequests.contains(document.activeElement)) return;
+    try {
+      const { requests } = await get("/api/browser-attention");
+      if (browserRequests.contains(document.activeElement)) return;
+      browserRequests.replaceChildren(...requests.map(item => {
+        const registration = item.kind === "registration";
+        return card(el("h2", "", registration ? "Account registration" : "Verification needed"),
+          meta([item.agentId, item.site].filter(Boolean).join(" · ")),
+          link(registration ? "Review registration" : "Review verification", screenPath(item.agentId, item.jobId)));
+      }));
+      browserRequests.hidden = requests.length === 0;
+    } catch {
+      if (!browserRequests.hidden) browserRequests.replaceChildren(meta("Browser status unavailable. Check Agents."));
+    }
+  }
   const fundingRequests = el("div", "");
   fundingRequests.hidden = true;
   scope.hidden = true;
@@ -571,7 +590,7 @@ export async function mountHome(root) {
         update("chiefWork", () => get("/api/chief-work")),
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
-        readPause(),
+        readPause(), refreshBrowserRequests(),
       ];
       if (chartUnavailable || Date.now() - lastFinanceRead >= financeInterval) {
         reads.push(update("growth", () => get("/api/growth")), update("position", () => get("/api/finance-position")), refreshTrend());
@@ -583,7 +602,7 @@ export async function mountHome(root) {
       }
       await Promise.all(reads);
       render();
-      if (!dashboard.isConnected) root.append(scope, setup, fundingRequests, chiefWork.node, financialOverview, dashboard, host);
+      if (!dashboard.isConnected) root.append(scope, setup, browserRequests, fundingRequests, chiefWork.node, financialOverview, dashboard, host);
     } finally {
       refreshing = false;
     }

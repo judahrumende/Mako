@@ -22,8 +22,9 @@ it("releases an idle slot, preserves one agent's sign-in across relaunch and kee
   const active = () => {};
   const visit = { action: "navigate", url } as const;
   try {
-    await browserForJob(alpha, url, active, site);
+    const original = await browserForJob(alpha, url, active, site);
     expect(await performBrowserAction(alpha, url, active, visit)).toContain("Public catalogue");
+    expect((await original.context.cookies()).map(c => c.name)).toContain("member");
     const old = readBrowserView("alpha");
     const waiting = browserForJob(beta, url, active, site);
     await vi.waitFor(() => expect(readBrowserView("beta").status).toBe("queued"));
@@ -32,7 +33,8 @@ it("releases an idle slot, preserves one agent's sign-in across relaunch and kee
     await expect(captureBrowserFrame({ ...alpha, generation: old.generation })).rejects.toThrow();
     expect(await performBrowserAction(beta, url, active, visit)).toContain("Public catalogue");
     await closeBrowserForJob(beta);
-    await browserForJob(alpha, url, active, site);
+    const relaunched = await browserForJob(alpha, url, active, site);
+    expect((await relaunched.context.cookies()).map(c => c.name)).toContain("member");
     expect(await performBrowserAction(alpha, url, active, { action: "inspect" })).toContain("Private catalogue");
     expect(requests).toContain("member");
   } finally {
