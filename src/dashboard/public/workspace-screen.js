@@ -90,7 +90,10 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
   }
   history.addEventListener("toggle", () => { if (history.open) void refreshHistory(); });
 
+  let reviewedId;
   function review(proposal) {
+    if (reviewedId === proposal.id && !workflow.hidden) return;
+    reviewedId = proposal.id;
     const save = action("Save workflow", () => send("save-guide"), "secondary");
     save.disabled = !proposal.steps.length;
     workflow.replaceChildren(el("strong", "", "Review workflow for " + proposal.site),
@@ -107,7 +110,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
   let pending = Promise.resolve();
   let openRequested = new URLSearchParams(location.search).get("screen") === "open";
   const key = value => value?.jobId + "/" + value?.generation;
-  const scope = () => ({ jobId: view.jobId, generation: view.generation, client });
+  const scope = () => ({ jobId: view.jobId, generation: view.generation, client, teachingId: view.teachingId });
   function expand() {
     if (dialog.open) return;
     panel.append(surface);
@@ -149,6 +152,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       workflow.hidden = true;
       workflow.replaceChildren();
     }
+    if (owns && next.proposal) review(next.proposal);
     const available = ["live", "paused"].includes(view.status);
     const state = view.external ? "Browser viewer unavailable for a separate process" : view.status === "queued" ? "Waiting for browser capacity" :
       view.status === "loading" ? "Loading…" : view.status === "blocked" ? "Browser blocked" : view.sensitive ? "Private step" : view.control === "waiting" ? "Waiting for handback" :
@@ -217,7 +221,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
         if (action === "takeover") owns = true;
         if (action !== "heartbeat") alert.textContent = "";
         if (action === "save-screenshot") await refreshHistory();
-        if (action === "teach-end" && next.proposal) review(next.proposal);
+        if (next.proposal) review(next.proposal);
         if (action === "save-guide" || action === "teach-discard") {
           workflow.hidden = true;
           workflow.replaceChildren();

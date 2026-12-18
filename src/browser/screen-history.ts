@@ -26,11 +26,6 @@ export function savedBrowserGuide(agentId: string, site: string): string[] {
   });
 }
 
-export function saveBrowserGuide(agentId: string, site: string, steps: string[]) {
-  if (!steps.length || steps.length > 50 || steps.some(step => step.length > 200)) throw Error("Invalid workflow.");
-  history(db => db.prepare("INSERT OR REPLACE INTO browser_guides_v1 VALUES(?,?,?)").run(agentId, site, JSON.stringify(steps)));
-}
-
 export function saveScreenshot(scope: BrowserScope, image: Buffer) {
   if (image.length > 4_000_000) throw Error("Capture too large.");
   history(db => db.transaction(() => {

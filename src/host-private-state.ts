@@ -43,7 +43,7 @@ export function inspectPrivateState(root: string): { files: string[]; inboxIdent
       const db = new Database(file, { readonly: true, fileMustExist: true });
       try {
         if ((db.pragma("quick_check", { simple: true }) as unknown) !== "ok" ||
-            Number(db.pragma("user_version", { simple: true })) !== 4 ||
+            ![4, 5].includes(Number(db.pragma("user_version", { simple: true }))) ||
             db.prepare("SELECT 1 FROM grants WHERE state IN ('submitted','uncertain') LIMIT 1").get() ||
             db.prepare("SELECT 1 FROM teaching WHERE state='recording' LIMIT 1").get() ||
             db.prepare("SELECT 1 FROM browser_queue LIMIT 1").get()) throw new Error("Unreconciled browser activity.");
