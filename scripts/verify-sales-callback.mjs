@@ -44,6 +44,23 @@ try {
       });
     }
   }
+  for (const target of ["gmail-connection", "brave-connection"]) {
+    await page.goto(`${origin}/`);
+    await page.goto(`${origin}/work?view=sales#${target}`);
+    await page.locator(`#${target}`).waitFor();
+    assert.equal(new URL(page.url()).hash, "");
+    await page.reload();
+    await page.locator(`#${target}`).waitFor();
+    assert.equal(await page.locator("#legacy-sales-connections").getAttribute("open"), "");
+    if (target === "gmail-connection") {
+      assert.equal(await page.locator("#gmail-connection").getAttribute("open"), "");
+    }
+    await page.goto(`${origin}/`);
+    await page.goBack();
+    await page.locator(`#${target}`).waitFor();
+    assert.equal(await page.locator("#legacy-sales-connections").getAttribute("open"), "");
+    assert.equal(new URL(page.url()).hash, "");
+  }
   console.log(engine.name(), "Sales callback passed");
 } finally {
   await fixture.dispose();
