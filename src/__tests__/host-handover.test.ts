@@ -146,6 +146,8 @@ it("keeps a copied host identity fenced and leaves a cancelled handover paused",
   fs.copyFileSync(path.join(source, "execution-host.json"), path.join(target, "execution-host.json"));
   fs.chmodSync(path.join(target, "execution-host.json"), 0o600);
   expect(() => requireExecutionHost()).toThrow(/dispatch disabled/i);
+  fs.rmSync(path.join(target, "execution-host.json"));
+  expect(() => requireExecutionHost()).toThrow(/dispatch disabled/i);
   vi.stubEnv("ARCHIPELAGO_HOME", source);
   quiesceHost();
   expect(() => requireExecutionHost()).toThrow(/dispatch disabled/i);
