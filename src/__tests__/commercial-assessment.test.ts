@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assessCommercialEvidence } from "../commerce/commercial-assessment.js";
+import { assessCommercialEvidence, commercialAssessment } from "../commerce/commercial-assessment.js";
 
 const day = 86_400_000;
 const now = 100 * day;
@@ -37,4 +37,15 @@ it("rejects simulated evidence, duplicate buyers, reversals, missing costs and i
     days: fixture.days.map(d => ({ ...d, source: "fixture" as const })) };
   expect(assessCommercialEvidence(simulated, now).decisions).toMatchObject({ unattended: "no-go", expansion: "no-go" });
   expect(assessCommercialEvidence(simulated, now).reviews.firstSale).toBe(false);
+});
+
+it("uses the service entry point with a disposable trusted evidence adapter", () => {
+  const fixture = evidence();
+  const result = commercialAssessment(true, now, () => ({ ...fixture, recordedAcceptedOrders: 11 }));
+  expect(result.decisions).toEqual({ supervised: "go", unattended: "go", expansion: "go" });
+  const reversed = { ...fixture, sales: fixture.sales.map(s => ({ ...s, reversed: true })) };
+  expect(commercialAssessment(true, now, () => ({ ...reversed, recordedAcceptedOrders: 11 })).decisions)
+    .toEqual({ supervised: "go", unattended: "no-go", expansion: "no-go" });
+  expect(commercialAssessment(true, now, () => { throw new Error("unavailable"); }).decisions)
+    .toEqual({ supervised: "no-go", unattended: "no-go", expansion: "no-go" });
 });

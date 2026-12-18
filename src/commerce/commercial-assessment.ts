@@ -12,7 +12,8 @@ type Day = {
   at: number; source: Source; continuous: boolean; intervention: boolean;
   commitmentsMet: boolean; profitCents: number | null;
 };
-type Evidence = { sales: Sale[]; days: Day[]; supervisedReady: boolean };
+export type CommercialEvidence = { sales: Sale[]; days: Day[]; supervisedReady: boolean };
+type Evidence = CommercialEvidence;
 const day = 86_400_000;
 
 export function assessCommercialEvidence(evidence: Evidence, now = Date.now()) {
@@ -73,14 +74,24 @@ export function assessCommercialEvidence(evidence: Evidence, now = Date.now()) {
 // Existing acceptance records are useful leads for review. They lack independent
 // provenance and continuous operating and period-profit evidence, so cannot
 // establish live success on their own.
-export function commercialAssessment(supervisedReady: boolean, now = Date.now()) {
+type EvidenceReader = (now: number) => { sales: Sale[]; days: Day[]; recordedAcceptedOrders: number };
+
+// The adapter is supplied by trusted application code only. HTTP callers cannot
+// supply evidence or select an adapter.
+function readRecordedEvidence(now: number) {
+  const recordedAcceptedOrders = readFinanceDatabase(db => {
+    const schema = financeReadSchema(db);
+    return growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable).accepted(now).length;
+  }) ?? 0;
+  return { sales: [], days: [], recordedAcceptedOrders };
+}
+
+export function commercialAssessment(supervisedReady: boolean, now = Date.now(), read: EvidenceReader = readRecordedEvidence) {
   try {
-    const recorded = readFinanceDatabase(db => {
-      const schema = financeReadSchema(db);
-      return growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable).accepted(now).length;
-    }) ?? 0;
-    const result = assessCommercialEvidence({ sales: [], days: [], supervisedReady }, now);
-    return { ...result, recordedAcceptedOrders: recorded, evidenceState: "independent live evidence unavailable" };
+    const evidence = read(now);
+    const result = assessCommercialEvidence({ ...evidence, supervisedReady }, now);
+    return { ...result, recordedAcceptedOrders: evidence.recordedAcceptedOrders,
+      evidenceState: evidence.sales.length || evidence.days.length ? "provided" : "independent live evidence unavailable" };
   } catch {
     return { ...assessCommercialEvidence({ sales: [], days: [], supervisedReady: false }, now),
       recordedAcceptedOrders: null, evidenceState: "finance evidence unavailable" };
