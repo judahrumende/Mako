@@ -115,8 +115,10 @@ try {
     await page.getByText("Reverse a bank receipt").click();
     await page.getByLabel("Reversal reason").fill("Fixture refund");
     await page.getByRole("button",{name:"Reverse receipt"}).click();
+    await page.getByRole("status").filter({hasText:"Receipt reversed."}).waitFor();
     await buyer.getByRole("button",{name:"Refresh order"}).click();
-    await buyer.getByRole("status").getByText("Request unavailable.",{exact:false}).waitFor();
+    await buyer.getByText("The bank receipt was reversed. File access has ended.",{exact:true}).waitFor();
+    assert.equal(await buyer.getByRole("button",{name:"Download file"}).count(),0);
     await buyer.close();
   }
   assert.deepEqual(errors,[]);
