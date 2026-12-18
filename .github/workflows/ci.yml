@@ -42,7 +42,7 @@ jobs:
         # Run 50231344424 stopped at 10 minutes with most files still pending.
         timeout-minutes: 60
         # Bound concurrent browser processes on the hosted runner.
-        run: pnpm test --maxWorkers=2 --minWorkers=2
+        run: pnpm test --maxWorkers=2
       - name: Verify standalone jobs, fleet dispatch, and fleet restore
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         timeout-minutes: 5
@@ -58,7 +58,7 @@ jobs:
       - name: Verify delegated business in WebKit
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         timeout-minutes: 5
-        run: PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1 --minWorkers=1
+        run: PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1
 
   security-audit:
     runs-on: ubuntu-latest
@@ -69,4 +69,6 @@ jobs:
           node-version: 22
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
-      - run: pnpm audit --audit-level=high || true
+      - run: pnpm audit --audit-level=high
+      - run: npm audit --audit-level=high --prefix design-reference/library/react/checkout
+      - run: npm audit --audit-level=high --prefix infrastructure/agent-mail
