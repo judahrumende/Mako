@@ -62,7 +62,8 @@ export function expenseReads(db: Database.Database) {
   };
   const payouts = (now = Date.now()) => payoutState(now).payouts;
   const reversals = () => exists("operating_expense_reversals")
-    ? db.prepare<[], { id: string; at: number; audCents: number }>("SELECT id,at,audCents FROM operating_expense_reversals ORDER BY at,id").all() : [];
+    ? db.prepare<[], { id: string; at: number; audCents: number; amountCents: number; currency: "AUD" | "USD" }>(
+      "SELECT id,at,audCents,amountCents,currency FROM operating_expense_reversals ORDER BY at,id").all() : [];
   return { expenses, payouts, payoutState, reversals };
 }
 

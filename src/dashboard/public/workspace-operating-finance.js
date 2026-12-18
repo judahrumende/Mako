@@ -4,6 +4,7 @@ import { card, grow, meta, row as inline, status } from "./workspace-library.js"
 import { expenseDecisionCard } from "./workspace-expense-requests.js";
 
 const moneyRow = (title, amount) => inline(grow(title), Number.isFinite(amount) ? audNumber(amount) : "Unknown");
+const identified = (node, id) => { node.id = id; return node; };
 const post = (body) => get("/api/operating-expenses", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ ...body, confirm: true }) });
 
@@ -86,6 +87,7 @@ export async function operatingFinance() {
   try {
     const position = await get("/api/operating-expenses");
     const panel = card();
+    panel.id = "operating-funds";
     async function refresh() {
       const next = await operatingFinance();
       panel.replaceWith(next);
@@ -145,9 +147,10 @@ export async function operatingFinance() {
     const pending = position.expenses.filter(row => row.status === "requested");
     if (pending.length) panel.append(el("h3", "", "Funding requests"), ...pending.map(row => expenseDecisionCard(row, refresh)));
     if (position.expenses.length) {
-      panel.append(el("details", "", el("summary", "", "Expenses by service and agent"),
-        ...position.expenses.map(row => card(el("h3", "", row.service), meta(`${row.agent} · ${row.scope}`),
+      const history = el("details", "", el("summary", "", "Expenses by service and agent"),
+        ...position.expenses.map(row => identified(card(el("h3", "", row.service), meta(`${row.agent} · ${row.scope}`),
           meta(row.purpose), status(row.reversedAt ? "Refund recorded" : row.status, row.status === "settled" ? "success" : "neutral"),
+          row.reversedAt ? meta(`Full refund recorded ${new Date(row.reversedAt).toLocaleString()}`) : null,
           inline(grow("Amount"), row.currency === "AUD" ? audNumber(row.amountCents) : `USD ${(row.amountCents / 100).toFixed(2)}`),
           row.status === "reserved" ? manualTransfer(row, refresh) : null,
           row.status === "reserved" ? evidenceForm("Record verified payment", [["evidence", "Statement transaction identifier", "text"]],
@@ -157,12 +160,24 @@ export async function operatingFinance() {
             ["date", "Date refund received", "date"], ["evidence", "Refund statement transaction identifier", "text"],
           ], "Record full refund", values => post({ action: "reverse-expense", id: row.id,
             amountCents: row.amountCents, currency: row.currency, at: values.date === new Date(row.settledAt).toISOString().slice(0, 10) ? row.settledAt : Date.parse(values.date),
-            evidence: values.evidence, verified: true }), refresh) : null))));
+            evidence: values.evidence, verified: true }), refresh) : null), `expense-${row.id}`)));
+      history.open = location.hash.startsWith("#expense-");
+      panel.append(history);
     }
     if (position.payouts?.length) {
       panel.append(el("details", "", el("summary", "", "Verified Owner payouts"),
         ...position.payouts.map(payout => card(moneyRow("Received", payout.amountCents),
           meta(new Date(payout.at).toLocaleDateString())))));
+    }
+    if (position.payoutHistory?.length) {
+      const names = { debit: "Business debit", credit: "Owner receipt", return: "Owner return",
+        recovered: "Recovered to business", fee: "Payout fee" };
+      const history = el("details", "", el("summary", "", "Payout statement history"),
+        ...position.payoutHistory.map(row => identified(card(moneyRow(names[row.kind] ?? row.kind, row.amountCents),
+          meta(new Date(row.at).toLocaleString()), meta(`Statement ${row.statementId.slice(0, 12)}`)), `payout-${row.statementId}`)));
+      history.id = "payout-history";
+      history.open = location.hash.startsWith("#payout-");
+      panel.append(history);
     }
     panel.append(meta("Independent business and receiving statements are required to confirm an Owner payout."));
     return panel;

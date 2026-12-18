@@ -289,3 +289,15 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
   }
   [data-spectator] #working { max-height: 65vh; overflow-y: auto; }
 }
+
+#live-continue:not([hidden]) { margin-block: var(--space-3); }
+.live-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--ws-line);
+  overflow-wrap: anywhere;
+}
