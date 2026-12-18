@@ -78,7 +78,7 @@ const creationDates = agentSummaryIndex(id => ({
   value: loadAgent(agentDirectory(id)).createdAt, expiresAt: Infinity,
 }), "profile");
 
-export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = availableHistory(now) }: {
+export function getRevenueMilestones(now = Date.now(), { readOnly = false, ledger = availableHistory(now) }: {
   readOnly?: boolean; ledger?: FinanceHistory | null;
 } = {}) {
   let firstAgentAt: number | null = null;
@@ -118,7 +118,7 @@ export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = a
     .filter(receipt => startedAt !== null && receipt.settledAt >= startedAt)
     .sort((a, b) => a.settledAt - b.settledAt);
   return {
-    startedAt, targets, historyComplete, ambition: ambitiousRevenueGap(now),
+    startedAt, targets, historyComplete,
     milestones: forecastMilestones({ startedAt, now, targets, agents, historyComplete }).map(row => {
       if (row.status !== "met") return { ...row, achievedAt: null };
       let remaining = BigInt(row.targetAud) * 100n;
@@ -129,4 +129,8 @@ export function getRevenueGoals(now = Date.now(), { readOnly = false, ledger = a
       return { ...row, achievedAt: null };
     }),
   };
+}
+
+export function getRevenueGoals(now = Date.now(), options: Parameters<typeof getRevenueMilestones>[1] = {}) {
+  return { ...getRevenueMilestones(now, options), ambition: ambitiousRevenueGap(now) };
 }
