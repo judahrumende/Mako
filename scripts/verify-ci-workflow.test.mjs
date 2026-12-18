@@ -11,7 +11,6 @@ test('browser checks use a supported sandbox host and bounded suite concurrency'
   assert.equal(build['runs-on'], 'ubuntu-22.04');
   const suite = steps.find(step => typeof step.run === 'string' && step.run.startsWith('pnpm test'));
   assert.ok(suite?.run.includes('--maxWorkers=2'));
-  assert.ok(suite?.run.includes('--minWorkers=2'));
 });
 
 test('CI runs once for a pull request and on pushes to main', () => {
@@ -31,7 +30,7 @@ test('CI retains full checks and bounded time for the suite and rehearsals', () 
     'node scripts/verify-standalone.mjs --fleet --reports',
     'node scripts/verify-commercial-pilot.mjs',
     'node --import tsx scripts/verify-dashboard-audit.mjs',
-    'PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1 --minWorkers=1',
+    'PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1',
   ]) assert.ok(steps.some(step => step.run === command), command);
   assert.ok(steps.some(step => step.name === 'Check built commands' && step.run.includes('packages/cli/dist/index.js --version')));
   assert.ok(workflow.jobs['security-audit']);
@@ -63,5 +62,23 @@ test('rehearsals run independently after a completed suite only when prerequisit
   }
   for (const step of steps.filter(step => !rehearsals.includes(step.name))) {
     assert.ok(!step.if, 'Prerequisites and suite must use default success gating');
+  }
+});
+
+test('dependency audits fail CI for high findings in every installed lockfile', () => {
+  const audit = workflow.jobs['security-audit'];
+  assert.ok(!audit['continue-on-error']);
+  const runs = audit.steps.map(step => step.run).filter(Boolean);
+  assert.ok(runs.includes('pnpm audit --audit-level=high'));
+  assert.ok(runs.includes('npm audit --audit-level=high --prefix design-reference/library/react/checkout'));
+  assert.ok(runs.includes('npm audit --audit-level=high --prefix infrastructure/agent-mail'));
+  for (const step of audit.steps) assert.ok(!step['continue-on-error']);
+});
+
+test('Vitest commands use supported worker options', () => {
+  for (const step of steps) {
+    if (typeof step.run === 'string' && /(?:pnpm test|vitest run)/.test(step.run)) {
+      assert.ok(!step.run.includes('--minWorkers'), step.run);
+    }
   }
 });
