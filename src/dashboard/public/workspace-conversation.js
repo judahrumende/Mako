@@ -314,7 +314,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     const here = pendingHere();
     const archived = Boolean(conversation?.archived);
     const active = Boolean(conversation?.messages.some(message => ["queued", "running"].includes(message.state)));
-    const editorDisabled = (!ready || archived) && !here;
+    const editorDisabled = (!initialized || !ready || archived) && !here;
     const pauseBlocks = paused && !allowPaused;
     const workMode = state.workMode ?? (subscriptionFirst || !canAuthorize ? "text" : "files");
     const blockedWork = workMode === "files" && !canAuthorize;
@@ -323,7 +323,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       editorDisabled, editorReadOnly: Boolean(here), modeLocked: Boolean(editorDisabled || here),
       workMode, blockedWork, active, recoveryNotice,
       retryAllowed: Boolean(recoveryNotice.retryVisible && (recoveryNotice.checkOnly ? canCheck : canRetry && !pauseBlocks)),
-      sendAllowed: Boolean(ready && observed && canSend && !pauseBlocks && !historyError && (!selection.id || conversation) && !archived &&
+      sendAllowed: Boolean(initialized && ready && observed && canSend && !pauseBlocks && !historyError && (!selection.id || conversation) && !archived &&
         !blockedWork && !busy && !stored.pending.length && !awaiting && (selection.automatic || !active) && state.draft.trim()),
     };
   }

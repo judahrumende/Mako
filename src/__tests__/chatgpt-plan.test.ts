@@ -292,14 +292,27 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     // The disconnected composer uses the existing account sign-in and restores
     // the draft on return. The API and plan can offer the same model separately.
     fs.renameSync(sessionPath, `${sessionPath}.fixture-backup`);
+    // A partial overview may contain a profile before the conversation store
+    // has been read. Do not accept edits until the draft controller is ready.
+    await page.route("**/api/chief/overview", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({ response, json: { ...data, conversationsUnavailable: true } });
+    });
     await page.goto(`${origin}/agents?bot=chief-of-staff&new=1`);
+    await page.getByRole("heading", { name: "What can I help with?" }).waitFor();
     const composer = page.getByLabel("Message your Chief of Staff");
+    expect(await composer.isDisabled()).toBe(true);
+    await page.unroute("**/api/chief/overview");
+    await page.reload();
     await composer.fill("Review the model selection.");
+    expect(await composer.inputValue()).toBe("Review the model selection.");
     const picker = page.locator("#chief-model-trigger");
     await picker.click();
     const pickerDialog = page.getByRole("dialog", { name: "Choose model" });
     await pickerDialog.getByRole("button", { name: "Use configured default" }).click();
     await expect.poll(() => picker.getAttribute("aria-label")).toContain("OpenAI API · GPT-6 Luna");
+    expect(await composer.inputValue()).toBe("Review the model selection.");
     await picker.click();
     await pickerDialog.getByRole("button", { name: "Connect ChatGPT" }).click();
     // The outgoing picker can still be visible during the account redirect.
