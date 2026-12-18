@@ -408,6 +408,10 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       amountCents: 29_900, currency: "AUD", gstCents: 2718, dueDate: "2027-01-15", paymentRoute: "bank",
     });
     await page.getByRole("link", { name: "Open invoice and confirm payment" }).waitFor();
+    await page.getByRole("heading", { name: "Repeat business" }).waitFor();
+    await page.getByText("Record cancellation", { exact: true }).click();
+    expect(await page.getByLabel("Buyer cancellation evidence").isVisible()).toBe(true);
+    await page.getByText("Record cancellation", { exact: true }).click();
     const record = (await sales()).leads[0];
     expect(record.stage).toBe("invoiced");
     await page.getByText("Accepted terms", { exact: true }).click();

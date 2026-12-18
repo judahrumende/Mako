@@ -3,13 +3,14 @@ import { connectivity } from "../state/connectivity.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { acceptedAgreement, agreementHistory, AgreementReview, pendingRenewal, renewAgreement } from "../sales-agreement.js";
+import { acceptedAgreement, agreementHistory, AgreementReview, orderCancellation, pendingRenewal, renewAgreement } from "../sales-agreement.js";
 import { readSales, salesDraftContext } from "../sales-store.js";
 import { verifyReportMail } from "../sales-orders.js";
 import { setDraftPaymentDueDate } from "../sales.js";
 import { salesOpportunities } from "../sales-opportunities.js";
 import { supplierAuditOffer } from "../supplier-audit-offer.js";
 import { previewRetention, removeSalesRecords } from "../sales-retention.js";
+import { cancelSalesOrder, repeatBusinessSummary } from "../sales-repeat-business.js";
 import {
   addSalesLead, approvedSalesOrder, claimSalesMail, closeSalesLead, defaultSalesDraft, discoverSalesLeads, draftSalesDelivery,
   finishSalesMail, releaseUndispatchedMail, markSalesInvoiced, noteSalesThreadCheck, qualifySalesLead, queueSalesReview, recordSalesReply, salesLeads,
@@ -330,6 +331,7 @@ export async function salesTick() {
 
 export async function salesService(payload?: unknown, origin?: string, query?: URLSearchParams) {
   if (payload === undefined) {
+    if (query?.has("retention")) return repeatBusinessSummary(await reports.list());
     if (query?.has("offer")) {
       if (query.get("offer") !== "audit") throw new Error("Choose the Supplier audit offer.");
       return supplierAuditOffer(catalogCurrency(query.get("currency") ?? undefined));
@@ -370,14 +372,15 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
         }),
         orderHistory: lead.orderHistory.map(order => {
           const history = agreementHistory(db, order);
-          const pending = history.activeTerms ? null : pendingRenewal(db, order, history.renewals.at(-1));
+          const cancellation = orderCancellation(db, order.orderId);
+          const pending = history.activeTerms || cancellation ? null : pendingRenewal(db, order, history.renewals.at(-1));
           const manualCorrections = db.prepare<[string], { revision: string; evidence: string }>(`
             SELECT revision,evidence FROM sales_corrections WHERE orderId=? AND revision IS NOT NULL ORDER BY createdAt,rowid`).all(order.orderId);
           const correctionHistory = db.prepare<[string], { revision: string; predecessorRevision: string | null;
             agreementText: string | null; deadline: string | null; agreementEvidence: string | null; createdAt: number }>(`
             SELECT revision,predecessorRevision,agreementText,deadline,agreementEvidence,createdAt
             FROM sales_correction_history WHERE orderId=? ORDER BY createdAt,rowid`).all(order.orderId);
-          return { ...order, ...history, manualCorrections, correctionHistory, agreementStatus: acceptedAgreement(order).status,
+          return { ...order, ...history, cancellation, manualCorrections, correctionHistory, agreementStatus: acceptedAgreement(order).status,
             renewalQuoteId: pending?.quote?.id, renewalReplyId: pending?.reply?.id };
         }),
       };
@@ -410,7 +413,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
     return {
-      leads, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
+      leads, summary: salesSummary(), retention: repeatBusinessSummary(orders), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, experimentComparison: salesExperimentComparison, auditOfferVersions,
       customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
@@ -485,6 +488,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "decline") return closeSalesLead(id);
     if (input.action === "record-opportunity") return records.recordOpportunity(id, input);
+    if (input.action === "cancel-order") return cancelSalesOrder(id, salesText(input.orderId, "order ID", 64), input);
     if (input.action === "draft") return defaultSalesDraft(id, catalogCurrency(input.currency), typeof input.dueDate === "string" ? input.dueDate : null);
     if (input.action === "set-quote-due-date") return setDraftPaymentDueDate(id, salesText(input.draftId, "draft ID", 80), input.dueDate);
     if (input.action === "replace-draft") {

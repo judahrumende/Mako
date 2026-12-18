@@ -1497,3 +1497,133 @@ it("blocks an approved delivery when settlement is reversed before dispatch", as
   expect(() => claim.beforeSend()).toThrow();
   expect(await reports.deliveryEvidence(key.orderId, "alpha@example.org")).toBeNull();
 });
+
+it("reports retained buyers separately from paid cash and holds cancelled work", async () => {
+  const { key } = await issue("retention");
+  const reports = orderOperations("chief-of-staff");
+  await reports.settle(key.orderId, { statementId: "retention-bank", amountCents: 29900, receivedAt: Date.now() - 1 });
+  const query = () => salesService(undefined, undefined, new URLSearchParams({ retention: "1" }));
+  await expect(query()).resolves.toMatchObject({
+    firstBuyers: 0, repeatBuyers: 0, contractedRecurringCents: 0, collectedCents: 29900,
+  });
+  const cancel = { action: "cancel-order", id: key.leadId, orderId: key.orderId,
+    approved: true, evidence: "Buyer requested cancellation", requestId: "cancel-1" };
+  await expect(salesService({ ...cancel, approved: false })).rejects.toThrow();
+  await salesService(cancel);
+  await salesService(cancel);
+  await expect(query()).resolves.toMatchObject({ cancelled: 1, collectedCents: 29900 });
+  await expect(reports.prepareDelivery(key.orderId)).rejects.toThrow(/cancel/i);
+  await expect(salesService({ action: "draft-renewal", id: key.leadId, orderId: key.orderId })).rejects.toThrow(/cancel/i);
+});
+
+it("requires fresh files and a separate payment for each accepted monitoring period", async () => {
+  const { lead, email, invoice } = buyer("monitor");
+  await salesService(invoice);
+  const first = salesLead(lead.id).orderHistory[0];
+  const invoiceDraft = salesLead(lead.id).messages.at(-1)!;
+  claimSalesMail(invoiceDraft.id, "sales@example.net", true);
+  finishSalesMail(invoiceDraft.id, { id: "monitor-invoice", threadId: "thread-monitor" });
+  const period = new Date().toISOString().slice(0, 7);
+  recordSalesReply(lead.id, { id: "monitor-request", from: email, receivedAt: Date.now(),
+    text: "Please send a monitoring quote." }, conversation("thread-monitor"));
+  const offer = { action: "draft-repeat", id: lead.id, approved: true, offer: "monitoring", period, dueDate: "2027-01-15" };
+  await salesService(offer);
+  const draft = salesLead(lead.id).messages.at(-1)!;
+  claimSalesMail(draft.id, "sales@example.net", true);
+  finishSalesMail(draft.id, { id: "monitor-quote", threadId: "thread-monitor" });
+  recordSalesReply(lead.id, { id: "monitor-accept", from: email, receivedAt: Date.now(),
+    text: `I accept quote ${draft.id}` }, conversation("thread-monitor"));
+  const repeat = { ...invoice, replyId: "monitor-accept", offer: "monitoring", period };
+  await expect(salesService(repeat)).rejects.toThrow(/fresh comparison/i);
+  await expect(salesService({ ...repeat, before: "" })).rejects.toThrow();
+  await salesService({ ...repeat, before: "sku,unit_price\nnew,10", after: "sku,unit_price\nnew,14" });
+  const second = salesLead(lead.id).orderHistory[1];
+  expect(second.orderId).not.toBe(first.orderId);
+  const reports = orderOperations("chief-of-staff");
+  await expect(reports.prepareDelivery(second.orderId)).rejects.toThrow(/payment|paid|deposit/i);
+  const summary = await salesService(undefined, undefined, new URLSearchParams({ retention: "1" }));
+  expect(summary).toMatchObject({ contractedRecurringCents: 24900, collectedCents: 0 });
+  await expect(salesService(offer)).rejects.toThrow();
+  const colleague = await issue("colleague");
+  await salesService({ action: "link-demand-organization", leadId: colleague.key.leadId,
+    organizationId: lead.id, evidence: "Same verified business", approved: true });
+  const colleagueInvoice = salesLead(colleague.key.leadId).messages.at(-1)!;
+  claimSalesMail(colleagueInvoice.id, "sales@example.net", true);
+  finishSalesMail(colleagueInvoice.id, { id: "colleague-invoice", threadId: "thread-colleague" });
+  recordSalesReply(colleague.key.leadId, { id: "colleague-request", from: colleague.actor.email,
+    receivedAt: Date.now(), text: "Please quote monitoring." }, conversation("thread-colleague"));
+  await expect(salesService({ ...offer, id: colleague.key.leadId })).rejects.toThrow(/month already/);
+  for (const [index, orderId] of [first.orderId, second.orderId].entries()) {
+    await reports.settle(orderId, { statementId: `monitor-bank-${index}`, amountCents: index ? 24900 : 29900, receivedAt: Date.now() - 1 });
+    await reports.prepareDelivery(orderId);
+    await reports.recordDelivery(orderId, `monitor-delivery-${index}`);
+    growthService({ action: "accept", id: orderId, customerId: "monitor-buyer",
+      evidence: "Buyer accepted this period", deliveryCostCents: 0, approved: true });
+  }
+  await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({
+    firstBuyers: 1, repeatBuyers: 1, renewed: 1, collectedCents: 54800,
+  });
+  const secondInvoice = salesLead(lead.id).messages.at(-1)!;
+  claimSalesMail(secondInvoice.id, "sales@example.net", true);
+  finishSalesMail(secondInvoice.id, { id: "second-invoice", threadId: "thread-monitor" });
+  recordSalesReply(lead.id, { id: "early-request", from: email, receivedAt: Date.now(),
+    text: "Please quote next month." }, conversation("thread-monitor"));
+  const next = new Date();
+  next.setUTCDate(1);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  const nextPeriod = next.toISOString().slice(0, 7);
+  await salesService({ ...offer, period: nextPeriod });
+  const early = salesLead(lead.id).messages.at(-1)!;
+  claimSalesMail(early.id, "sales@example.net", true);
+  finishSalesMail(early.id, { id: "early-quote", threadId: "thread-monitor" });
+  recordSalesReply(lead.id, { id: "early-accept", from: email, receivedAt: Date.now(),
+    text: `I accept quote ${early.id}` }, conversation("thread-monitor"));
+  await expect(salesService({ ...repeat, period: nextPeriod, replyId: "early-accept",
+    before: "sku,unit_price\nnext,10", after: "sku,unit_price\nnext,15" })).rejects.toThrow(/calendar month/);
+  next.setUTCHours(12);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(next);
+  try {
+    await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({ lapsed: 1 });
+    recordSalesReply(lead.id, { id: "return-request", from: email, receivedAt: Date.now(),
+      text: "Please resume monitoring this month." }, conversation("thread-monitor"));
+    await salesService({ ...offer, period: nextPeriod });
+    const resumed = salesLead(lead.id).messages.at(-1)!;
+    claimSalesMail(resumed.id, "sales@example.net", true);
+    finishSalesMail(resumed.id, { id: "resumed-quote", threadId: "thread-monitor" });
+    recordSalesReply(lead.id, { id: "return-accept", from: email, receivedAt: Date.now(),
+      text: `I accept quote ${resumed.id}` }, conversation("thread-monitor"));
+    await salesService({ ...repeat, period: nextPeriod, replyId: "return-accept",
+      before: "sku,unit_price\nreturn,10", after: "sku,unit_price\nreturn,15" });
+    await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({
+      lapsed: 0, contractedRecurringCents: 24900, collectedCents: 54800,
+    });
+  } finally { vi.useRealTimers(); }
+});
+
+it("records buyer satisfaction and reported savings separately from receipts", async () => {
+  const { key, actor } = await issue("satisfied");
+  const reports = orderOperations("chief-of-staff");
+  const paid = await reports.settle(key.orderId, { statementId: "satisfied-bank", amountCents: 29900, receivedAt: Date.now() - 1 });
+  await reports.prepareDelivery(key.orderId);
+  await reports.recordDelivery(key.orderId, "satisfied-delivery");
+  growthService({ action: "accept", id: key.orderId, customerId: "satisfied",
+    evidence: "Buyer accepted the report", deliveryCostCents: 0, approved: true });
+  const outcome = { action: "record-outcome", id: key.leadId, orderId: key.orderId, requestId: "satisfaction",
+    kind: "feedback", evidence: "Buyer reports satisfaction and AUD 125.50 in savings.", minutes: 0,
+    satisfaction: "satisfied", reportedSavingsAud: "125.50", approved: true,
+    nextUpdateOn: new Date().toISOString().slice(0, 10), followUpRequestedAt: Date.now(),
+    followUpPermission: "Buyer requested a reminder today." };
+  await expect(salesService(outcome)).resolves.toMatchObject({ satisfaction: "satisfied", reportedSavingsCents: 12550 });
+  const summary = await salesService(undefined, undefined, new URLSearchParams({ retention: "1" }));
+  expect(summary).toMatchObject({ firstBuyers: 1, repeatBuyers: 0, collectedCents: 29900, due: 1,
+    rows: [{ orderId: key.orderId, satisfaction: "satisfied", reportedSavingsCents: 12550 }] });
+  expect(paid.invoiceId).toBeTruthy();
+  await expect(salesService({ ...outcome, reportedSavingsAud: "999" })).rejects.toThrow(/different evidence/);
+  customerRecords(actor).withdrawPermission();
+  await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({ due: 0 });
+  await reports.reverse(key.orderId, "Verified bank reversal");
+  await expect(salesService(undefined, undefined, new URLSearchParams({ retention: "1" }))).resolves.toMatchObject({
+    collectedCents: 0, refunded: 1, due: 0,
+  });
+});
