@@ -1,10 +1,11 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
+import { inspectPrivateState } from "../host-private-state.js";
 
 function message(child: ChildProcess): Promise<any> {
   return Promise.race([
@@ -16,6 +17,7 @@ function message(child: ChildProcess): Promise<any> {
 it("shows and controls a separately running worker browser through the dashboard", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "browser-process-"));
   const env = { ...process.env, ARCHIPELAGO_HOME: home, ARCHIPELAGO_BROWSER_ISOLATION: "local", ARCHIPELAGO_ALLOW_PAID: "0", ARCHIPELAGO_FIXTURE_URL: "http://127.0.0.1:1" };
+  const auxiliary = mkdtempSync(path.join(tmpdir(), "browser-handover-"));
   const old = process.env.ARCHIPELAGO_HOME;
   process.env.ARCHIPELAGO_HOME = home;
   const children: ChildProcess[] = [];
@@ -30,6 +32,9 @@ it("shows and controls a separately running worker browser through the dashboard
     await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Inspect a catalogue", openRouterKey: "fixture" });
     const worker = start("worker");
     await message(worker);
+    // A live browser owns the relay and active.lock. Handover cannot snapshot
+    // its private state while that process can still act.
+    expect(() => inspectPrivateState(home)).toThrow(/Browser is active/);
     const dashboard = start("dashboard");
     const { port } = await message(dashboard);
     const origin = "http://127.0.0.1:" + port;
@@ -83,6 +88,16 @@ it("shows and controls a separately running worker browser through the dashboard
     await new Promise(resolve => setTimeout(resolve, 13000));
     worker.send("state");
     expect((await message(worker)).view).toMatchObject({ control: "waiting", status: "paused" });
+    const { enrollHost, inviteHost, acceptHost, quiesceHost, exportHostBundle } = await import("../host-handover.js");
+    enrollHost(path.join(auxiliary, "coordinator.db"));
+    const invitation = inviteHost();
+    const staging = path.join(auxiliary, "staging");
+    mkdirSync(staging);
+    process.env.ARCHIPELAGO_HOME = staging;
+    acceptHost(invitation);
+    process.env.ARCHIPELAGO_HOME = home;
+    quiesceHost();
+    await expect(exportHostBundle(path.join(auxiliary, "transfer.enc"))).rejects.toThrow(/browser/i);
   } finally {
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null && child.connected) {
@@ -95,5 +110,6 @@ it("shows and controls a separately running worker browser through the dashboard
     }
     if (old === undefined) delete process.env.ARCHIPELAGO_HOME; else process.env.ARCHIPELAGO_HOME = old;
     rmSync(home, { recursive: true, force: true });
+    rmSync(auxiliary, { recursive: true, force: true });
   }
 }, 60000);
