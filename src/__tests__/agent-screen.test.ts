@@ -164,3 +164,38 @@ it("surfaces a verification request on Home, hides codes, and waits for the site
     }
   });
 }, 30000);
+
+it("cancels a pending screen read when the dashboard leaves and resumes it when restored", async () => {
+  await fleet(async origin => {
+    const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
+    const browser = await engine.launch();
+    const page = await browser.newPage();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    try {
+      let requests = 0;
+      await page.route("**/api/agent-screen/alpha", async route => {
+        requests++;
+        if (requests === 1) {
+          await held;
+          await route.abort().catch(() => {});
+        } else await route.continue();
+      });
+      const started = page.waitForRequest("**/api/agent-screen/alpha");
+      await page.goto(origin + "/agents?bot=alpha");
+      await started;
+      const failed = page.waitForEvent("requestfailed", {
+        predicate: request => request.url().endsWith("/api/agent-screen/alpha"), timeout: 3000,
+      });
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+      await failed;
+      release();
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      await page.getByRole("button", { name: "Alpha’s screen", exact: true }).getByText("Browser idle", { exact: true }).waitFor();
+      expect(requests).toBeGreaterThan(1);
+    } finally {
+      release();
+      await browser.close();
+    }
+  });
+}, 15000);

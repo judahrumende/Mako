@@ -252,20 +252,24 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     event.preventDefault();
   });
 
-  let polling = false;
+  let polling = false, suspended = false, readController;
   async function refresh() {
-    if (polling || !trigger.isConnected) return;
+    if (polling || suspended || !trigger.isConnected) return;
     polling = true;
+    const controller = new AbortController();
+    readController = controller;
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       if (document.hidden || busy) return;
       const read = revision;
-      const next = await get(endpoint + (job ? "?job=" + encodeURIComponent(job) : ""));
+      const next = await get(endpoint + (job ? "?job=" + encodeURIComponent(job) : ""),
+        { mode: "same-origin", signal: controller.signal });
       if (busy || read !== revision) return;
       render(next);
       if (!view.jobId || !surface.getClientRects().length || view.sensitive || !["live","paused"].includes(view.status)) return;
       const id = key(next);
       const result = await fetch(endpoint + "?" + new URLSearchParams({ job: next.jobId, frame: next.generation }),
-        { cache: "no-store", signal: AbortSignal.timeout(4500) });
+        { cache: "no-store", mode: "same-origin", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) });
       if (!result.ok) throw Error("Frame unavailable");
       const bitmap = await createImageBitmap(await result.blob());
       try {
@@ -280,6 +284,7 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
         lastFrame = id;
       } finally { bitmap.close(); }
     } catch (error) {
+      if (suspended) return;
       clear("Screen unavailable");
       take.hidden = saveFrame.hidden = hand.hidden = teach.hidden = registration.hidden = true;
       if (error.status === 404) {
@@ -290,9 +295,11 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
       triggerText.textContent = error.status === 404 ? "No active tab" : "Browser unavailable";
       detail.textContent = triggerText.textContent;
     } finally {
+      clearTimeout(timeout);
+      readController = undefined;
       polling = false;
       clearTimeout(scheduled);
-      scheduled = setTimeout(refresh, dialog.open ? 320 : view?.jobId ? 1250 : 3500);
+      if (!suspended) scheduled = setTimeout(refresh, controller.signal.aborted ? 0 : dialog.open ? 320 : view?.jobId ? 1250 : 3500);
     }
   }
   setInterval(() => { if (owns && !document.hidden) send("heartbeat"); }, 4000);
@@ -301,7 +308,18 @@ export function mountAgentScreen({ agentId, name, job, identity, top, reveal }) 
     owns = false;
     navigator.sendBeacon(endpoint, new Blob([JSON.stringify({ ...scope(), action: "disconnect" })], { type: "application/json" }));
   }
-  window.addEventListener("pagehide", disconnect);
+  window.addEventListener("pagehide", () => {
+    suspended = true;
+    revision++;
+    clearTimeout(scheduled);
+    readController?.abort();
+    disconnect();
+  });
+  window.addEventListener("pageshow", () => {
+    if (!suspended) return;
+    suspended = false;
+    void refresh();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { revision++; clear("Paused preview"); disconnect(); }
     else void refresh();
