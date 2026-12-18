@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
+import { growthAccountingReads } from "../growth-accounting.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
 import { withFinance } from "../manual-finance.js";
 import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
@@ -28,11 +31,50 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
+it("restores product records and repairs interrupted finance commits without duplicating evidence",()=>{
+  const saved=JSON.parse(productTool({action:"save",template:"colouring",brand:"Recovery Reef"},()=>{}));
+  approveProductCopy(saved.id,true);
+  const {token}=submitProductEnquiry({copyId:saved.id,buyer:"Buyer",email:"buyer@example.net",input:products.get("colouring")!.example,permission:true});
+  const id=JSON.parse(productTool({action:"discover"},()=>{}))[0].id;
+  draftProductQuote(id,new Date(Date.now()+7*86400000).toISOString().slice(0,10));
+  const q=quoteDigest(id); approveProductQuote(id,q.hash!,true); acceptProductQuote(token,q.hash,true);
+  const {reference}=issueProductInvoice(id,true);
+  const price=productServices.find(s=>s.id==="colouring")!.priceCents;
+  confirmProductPayment(reference,"recovery-deposit",(price/100).toFixed(2),
+    new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now()),true);
+  fulfilDueProducts(); downloadProduct(token);
+  recordProductOutcome(reference,100,"Cost receipt","Buyer accepted",true);
+  // Simulate a process stopping after the product commit and before the finance commit.
+  const finance=new Database(join(home,"manual-finance.db"));
+  try {
+    finance.prepare("DELETE FROM growth_sale_tax WHERE reference=?").run(reference);
+    finance.prepare("DELETE FROM growth_acceptances WHERE reference=?").run(reference);
+    recordProductOutcome(reference,100,"Cost receipt","Buyer accepted",true);
+    expect(finance.prepare("SELECT count(*) n FROM growth_acceptances WHERE reference=?").get(reference)).toEqual({n:1});
+    expect(growthAccountingReads(finance).accepted()).toHaveLength(1);
+    reverseProductPayment(reference,"Refund evidence",true);
+    finance.prepare("DELETE FROM bank_reversals WHERE reference=?").run(reference);
+    fulfilDueProducts();
+    expect(finance.prepare("SELECT count(*) n FROM bank_reversals WHERE reference=?").get(reference)).toEqual({n:1});
+    expect(growthAccountingReads(finance).accepted()).toHaveLength(0);
+    expect(growthAccountingReads(finance).acceptanceHistory()).toMatchObject([{reference,deliveryCostCents:100}]);
+    expect(()=>downloadProduct(token)).toThrow();
+  } finally { finance.close(); }
+  const backup=home+"-backup", restored=home+"-restore";
+  try {
+    const run=(...args:string[])=>execFileSync(process.execPath,["scripts/backup-restore.mjs",...args],{stdio:"pipe"});
+    run("backup-fleet",home,backup); run("restore-fleet",backup,restored);
+    vi.stubEnv("ARCHIPELAGO_HOME",restored);
+    expect(productWorkspace().enquiries[0]).toMatchObject({reversed:1,acceptance:"Buyer accepted"});
+    expect(()=>downloadProduct(token)).toThrow();
+  } finally {rmSync(backup,{recursive:true,force:true});rmSync(restored,{recursive:true,force:true});}
+},30000);
+
 it("runs every scoped offer through Chief, buyer approval, exact settlement, delivery and reversal",()=>{
   expect(productServices).toHaveLength(50);
   const date=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now());
   const due=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
-  let firstToken="",firstRef="";
+  const orders:{token:string;reference:string}[]=[];
   for(const service of productServices){
     const p=products.get(service.id)!;
     const saved=JSON.parse(productTool({action:"save",template:service.id,brand:"Brand "+service.id},()=>{}));
@@ -56,13 +98,32 @@ it("runs every scoped offer through Chief, buyer approval, exact settlement, del
     fulfilDueProducts();
     expect(downloadProduct(token)).toEqual(p.build(p.example));
     recordProductOutcome(reference,0,"Fixture costs","Separate buyer acceptance "+service.id,true);
-    if(!firstToken){firstToken=token;firstRef=reference;}
+    orders.push({token,reference});
   }
   expect(productWorkspace().enquiries.filter(e=>e.acceptance)).toHaveLength(50);
-  reverseProductPayment(firstRef,"Fixture refund",true);
-  expect(()=>downloadProduct(firstToken)).toThrow();
+  for(const {token,reference} of orders){
+    reverseProductPayment(reference,"Fixture refund",true);
+    reverseProductPayment(reference,"Fixture refund",true);
+    expect(()=>downloadProduct(token)).toThrow();
+  }
+  expect(productWorkspace().enquiries.filter(e=>e.reversed)).toHaveLength(50);
   expect(()=>downloadProduct("invalid")).toThrow();
 },120000);
+
+it("pages actual enquiries and requires scoped inspection before a Chief drafts",()=>{
+  const saved=JSON.parse(productTool({action:"save",template:"colouring",brand:"Review Reef"},()=>{}));
+  approveProductCopy(saved.id,true);
+  for(let i=0;i<51;i++)submitProductEnquiry({copyId:saved.id,buyer:"Buyer",email:"buyer@example.net",
+    input:products.get("colouring")!.example,permission:true});
+  const first=JSON.parse(productTool({action:"discover"},()=>{}));
+  const older=JSON.parse(productTool({action:"discover",id:String(first.at(-1).cursor)},()=>{}));
+  expect(first).toHaveLength(50); expect(older).toHaveLength(1);
+  const review=JSON.parse(productTool({action:"inspect",id:older[0].id},()=>{}));
+  expect(review.untrustedBuyerData.input).toBe(products.get("colouring")!.example);
+  const draft={action:"draft",id:older[0].id,dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10)};
+  expect(()=>productTool(draft,()=>{})).toThrow();
+  expect(JSON.parse(productTool({...draft,reviewHash:review.reviewHash},()=>{})).priceCents).toBe(review.priceCents);
+});
 
 it("keeps branded copies independent and rejects reused names and changed quotes",()=>{
   const a=JSON.parse(productTool({action:"save",template:"colouring",brand:"Blue Reef"},()=>{}));

@@ -106,6 +106,7 @@ const requiredTables = {
   "operating-mandate.db": ["decisions"],
   "manual-finance.db": ["bank_receipts", "bank_reversals", "purchase_requests"],
   "onlinepay.db": ["merchant_invoices"],
+  "product-workflows.db": ["copies", "enquiries", "events"],
   "revenue-goals.db": ["settings"],
   "sales.db": ["sales_leads", "sales_suppressed", "sales_orders"],
   "research.db": ["research_searches"],

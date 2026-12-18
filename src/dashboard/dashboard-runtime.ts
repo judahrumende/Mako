@@ -76,7 +76,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
         const { processExpenseRenewals } = await import("../operating-expense-service.js");
         processExpenseRenewals();
       } catch { /* Renewal records remain available for review. */ }
-      await salesTick();
+      try { await salesTick(); } catch { /* Check connection status in Sales. */ }
       try {
         const { fulfilDueProducts } = await import("../commerce/product-workflow.js");
         fulfilDueProducts();
