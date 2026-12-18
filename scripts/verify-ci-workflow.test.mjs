@@ -7,6 +7,13 @@ const workflow = parse(readFileSync(new URL('../.github/workflows/ci.yml', impor
 const build = workflow.jobs['build-and-test'];
 const steps = build.steps;
 
+test('browser checks use a supported sandbox host and bounded suite concurrency', () => {
+  assert.equal(build['runs-on'], 'ubuntu-22.04');
+  const suite = steps.find(step => typeof step.run === 'string' && step.run.startsWith('pnpm test'));
+  assert.ok(suite?.run.includes('--maxWorkers=2'));
+  assert.ok(suite?.run.includes('--minWorkers=2'));
+});
+
 test('CI runs once for a pull request and on pushes to main', () => {
   assert.deepEqual(workflow.on.push.branches, ['main']);
   assert.ok(Object.hasOwn(workflow.on, 'pull_request'));
@@ -15,7 +22,7 @@ test('CI runs once for a pull request and on pushes to main', () => {
 });
 
 test('CI retains full checks and bounded time for the suite and rehearsals', () => {
-  const suite = steps.find(step => step.run === 'pnpm test');
+  const suite = steps.find(step => typeof step.run === 'string' && step.run.startsWith('pnpm test '));
   assert.ok(suite);
   assert.ok(suite['timeout-minutes'] >= 60 && suite['timeout-minutes'] <= 75);
   assert.ok(build['timeout-minutes'] >= 90 && build['timeout-minutes'] <= 120);

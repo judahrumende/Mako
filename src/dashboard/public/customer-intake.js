@@ -30,6 +30,7 @@ async function refresh() {
     for (const [format, label] of [["csv", "CSV"], ["printable", "Text"], ["json", "JSON"]]) {
       const link = document.createElement("a");
       link.href = "/api/customer-intake/download?" + new URLSearchParams({ format, revision: report.revision });
+      link.download = "supplier-audit." + (format === "printable" ? "txt" : format);
       link.textContent = "Download " + label;
       item.append(link);
     }
