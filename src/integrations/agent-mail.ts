@@ -224,7 +224,10 @@ export class AgentMail {
         const id = digest(message.id);
         if (this.db.prepare("SELECT 1 FROM mail_messages WHERE agent=? AND id=?").get(agent, id)) continue;
         const registrations = this.db.prepare<[string], Registration>("SELECT * FROM registrations WHERE agent=? AND state='pending'").all(agent);
-        let sensitive = /confirm|verify|verification|activate|one.time|password|sign.in code/i.test(message.subject);
+        let sensitive = /confirm|verify|verification|activate|one.time|password|sign.in|account|registration|security|\b(?:code|otp|token)\b/i.test(message.subject) ||
+          /\b(?:password|passcode|verification code|access token|api key)\s*[:=]/i.test(message.text) ||
+          registrations.some(registration => registration.email === email &&
+            message.from.endsWith("@" + new URL(registration.origin).hostname));
         for (const registration of registrations) {
           const host = new URL(registration.origin).hostname;
           if (registration.expires <= Date.now() || registration.email !== email ||
