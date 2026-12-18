@@ -48,6 +48,7 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
 import { growthService } from "../commerce/growth-service.js";
+import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 import { ventureEvidence } from "../commerce/venture-evidence.js";
 import { recordServiceCost } from "../commerce/service-mandate.js";
 
@@ -68,6 +69,39 @@ it("counts exact service quotes and holds attribution until verified download, c
   growthService({action:"reconcile",approved:true,evidence:"Confirmed fixture costs",cashExpensesCents:0,
     laborCents:0,holdsCents:0,otherCommitmentsCents:0});
   expect(evidence()[0]).toMatchObject({pending:false,orders:1,netCents:4500});
+  const review=()=>{
+    const now=Date.now();
+    reconcileVentures(ventureEvidence(now),now);
+    const page=venturePage();
+    expect(page.items).toHaveLength(1);
+    return page.items[0];
+  };
+  const retained=review();
+  expect(retained).toMatchObject({state:"profitable",netCents:4500,
+    reason:expect.stringContaining("Customer acceptances on active payments: 1.")});
+  expect(review()).toEqual(retained);
   reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
+  const held=review();
+  expect(held).toMatchObject({state:"active",netCents:null,
+    reason:expect.stringContaining("Customer acceptances on active payments: 0. Reversed payments: 1.")});
+  expect(review()).toEqual(held);
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
+});
+
+it("keeps interrupted requests distinct from transmitted and customer-accepted orders",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  fulfilServiceOrders();
+  downloadServiceOrder(token);
+  const trial=()=>ventureEvidence(Date.now())[0];
+  expect(trial()).toMatchObject({pending:true,netCents:null,
+    evidence:expect.stringContaining("Download attempts: 1. Orders transmitted: 0. Customer acceptances on active payments: 0.")});
+  const retry=downloadServiceOrder(token);
+  retry.complete();
+  retry.complete();
+  expect(trial()).toMatchObject({pending:true,netCents:null,
+    evidence:expect.stringContaining("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 0.")});
+  recordServiceCost(reference,400,"Confirmed fixture cost");
+  acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
+  expect(trial().evidence).toContain("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 1.");
 });

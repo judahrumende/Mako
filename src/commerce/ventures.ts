@@ -10,7 +10,7 @@ import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 export type VentureInput = {
   key:string; name:string; brief:string; managerId?:string; startedAt:number;
   exposure:number; netCents:number|null; pending:boolean; completed:boolean;
-  priority:number; evidence:string; orders?:number; minutes?:number; endedAt?:number; automatic?:boolean; recommendation?:string; stopped?:boolean; resolved?:boolean;
+  priority:number; evidence:string; deliverySummary?:string; orders?:number; minutes?:number; endedAt?:number; automatic?:boolean; recommendation?:string; stopped?:boolean; resolved?:boolean;
 };
 export type Venture = Omit<VentureInput,"managerId"|"pending"|"completed"> & {
   id:string; managerId:string; state:"active"|"profitable"|"retired"; reason:string;
@@ -65,6 +65,11 @@ export function ventureSummary(){
 }
 
 function evaluate(input:VentureInput, now:number, busy:boolean){
+  const reason=retentionReason(input,now,busy);
+  return reason && input.deliverySummary ? reason+" "+input.deliverySummary : reason;
+}
+
+function retentionReason(input:VentureInput, now:number, busy:boolean){
   const {netCents,startedAt,exposure,completed,pending}=input;
   const age=now-startedAt;
   if(pending || busy) return "Keep open until commitments and work are resolved.";

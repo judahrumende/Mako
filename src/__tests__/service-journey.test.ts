@@ -162,6 +162,14 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await read()).orders[0]).toMatchObject({paid:true,ready:true,downloadAttempts:1,downloadedAt:null,accepted:false});
     expect((await post(services,cost)).status).toBe(409);
     expect((await post(services,accept)).status).toBe(409);
+    const decision=async()=>{
+      await commercialTick();
+      expect((await read(url)).report.error).toBeUndefined();
+      const page=await read(url+"/ventures");
+      return page.items.find((v:{name:string})=>v.name.endsWith("#"+requests[0].experimentId));
+    };
+    expect(await decision()).toMatchObject({state:"active",netCents:null,
+      reason:expect.stringContaining("Download attempts: 1. Orders transmitted: 0.")});
     const delivered=await download();
     expect(delivered.status).toBe(200);
     expect(delivered.headers.get("content-disposition")).toContain("attachment");
@@ -171,6 +179,8 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await read()).orders[0]).toMatchObject({downloadAttempts:2,downloadedAt:expect.any(Number),accepted:false});
     expect(contents.match(/Perth/g)).toHaveLength(1);
     expect((await post(services,accept)).status).toBe(409);
+    expect(await decision()).toMatchObject({state:"active",netCents:null,
+      reason:expect.stringContaining("Orders transmitted: 1. Customer acceptances on active payments: 0.")});
     const result=await action(cost);
     expect(result.orders[0].accepted).toBe(false);
     expect(result.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId).score).toBeLessThan(0);

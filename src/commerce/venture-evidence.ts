@@ -85,13 +85,18 @@ function serviceResults(now:number){
     byTrial.set(q.id,q);
   }
   const costs=serviceCosts();
-  const balances=new Map<number,{pending:boolean;net:number;count:number}>();
+  const balances=new Map<number,{pending:boolean;net:number;count:number;attempts:number;transmitted:number;accepted:number;reversed:number}>();
   for(const o of serviceOrders()){
-    const b=balances.get(o.experimentId)??{pending:false,net:0,count:0};
+    const b=balances.get(o.experimentId)??{pending:false,net:0,count:0,attempts:0,transmitted:0,accepted:0,reversed:0};
     b.count++;
     const cost=costs.get(o.reference);
-    if(!o.paid || !o.accepted || o.reversed || !o.ready || o.review || !o.downloadedAt || o.downloadedAt>now ||
-       o.downloadedAt<o.issuedAt || byTrial.get(o.experimentId)?.serviceId!==o.serviceId ||
+    b.attempts+=o.downloadAttempts;
+    if(o.reversed)b.reversed++;
+    const transmitted=o.downloadAttempts>0 && o.downloadedAt!==null && o.downloadedAt>=o.issuedAt && o.downloadedAt<=now;
+    if(transmitted)b.transmitted++;
+    const accepted=transmitted && o.paid && !o.reversed && o.ready && !o.review && o.accepted;
+    if(accepted)b.accepted++;
+    if(!accepted || byTrial.get(o.experimentId)?.serviceId!==o.serviceId ||
        !Number.isSafeInteger(o.gstCents) || o.gstCents<0 || o.gstCents>o.priceCents ||
        cost===undefined || !Number.isSafeInteger(cost) || cost<0) b.pending=true;
     else b.net+=o.priceCents-o.gstCents-cost;
@@ -163,7 +168,10 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       t.pending+=quotes?.unsettled??0;
       if(!allowed.includes(t.serviceId))t.withdrawn=1;
     }else if(quotes || service.balances.has(t.id))t.pending++;
-    const b = t.serviceId ? service.balances.get(t.id) : balances.get(t.id);
+    const delivery=t.serviceId ? service.balances.get(t.id) : undefined;
+    const b = t.serviceId ? delivery : balances.get(t.id);
+    const summary=delivery ? `Download attempts: ${delivery.attempts}. Orders transmitted: ${delivery.transmitted}. ` +
+      `Customer acceptances on active payments: ${delivery.accepted}. Reversed payments: ${delivery.reversed}.` : "";
     const pending = holds || unresolved.has(t.id) || !!t.pending || !!b?.pending || (b?.count ?? 0) !== t.orders;
     const net = (b?.net ?? 0) - (acquisition.get("test:" + t.id) ?? 0);
     const ended = t.closedAt ?? Math.min(now, t.startedAt + 14 * 86_400_000);
@@ -185,8 +193,9 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       startedAt: t.startedAt, endedAt:ended, exposure: t.offers, pending, orders:t.orders, minutes:t.minutes, automatic:!!t.automatic,
       netCents: verified && !pending && Number.isSafeInteger(net) ? net : null,
       completed: stopped && fair, stopped, priority: stopped ? 0 : 1,
+      deliverySummary: summary || undefined,
       evidence: t.offers + " distinct offers, " + t.orders + " linked orders, " + t.minutes + " minutes. " +
-        (stopped ? "Acquisition stopped." : "Test open."),
+        (stopped ? "Acquisition stopped." : "Test open.") + (summary ? " "+summary : ""),
     });
   }
   // Funded work is an open commitment. Its costs are already attributed to orders
