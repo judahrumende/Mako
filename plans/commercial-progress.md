@@ -370,3 +370,23 @@ suite passed 8 tests, and typecheck and git diff --check passed. Run
 These checks use disposable fixtures. An authenticated independent statement
 adapter and live bank authority remain unverified. No live transfer or account
 access occurred.
+
+### #109 · Local commercial order rehearsal
+
+The disposable customer-record service rehearsal creates one dated quote and
+invoice, checks invalid CSV and short payment holds, replays the invoice and
+settlement, verifies the single pinned report Job, sends the checked report
+through a fixture mailbox and records separate buyer acceptance. It checks
+unknown contribution before cost attribution, then reconciles delivery,
+acquisition and labour costs. A separate process reads the persisted result.
+A bank reversal removes acceptance and blocks further delivery while retaining
+the incurred costs.
+
+Under Node 22, the customer-record suite, payment-gate invariant, OnlinePay,
+manual-finance, bank-reconciliation, orders and order-reads suites passed.
+The existing `node scripts/verify-commercial-pilot.mjs` and `pnpm typecheck`
+also passed. The signed trading identity and all buyer, bank and mailbox
+evidence are local fixtures. Live settlement, delivery, independent demand
+and real profitability remain unverified. The report Job uses the deterministic
+catalog artifact and has no provider attempts. No live operation was performed.
+Next, persist commercial objectives under #110.
