@@ -26,6 +26,11 @@ import { workspaceJobs, workspaceJob } from "../jobs/workspace-reads.js";
 import { financePosition } from "../finance-position.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
 import { fixtureContract } from "./fixtures/supplier-contract.js";
+import { previewEnquiries } from "../public-enquiry.js";
+import { confirmOperatingMandate } from "../operating-mandate.js";
+import { decideOperatingExpense, operatingExpensePosition, requestOperatingExpense, settleOperatingExpense } from "../operating-expense-service.js";
+import { growthProposalAuthority } from "../commerce/growth-service.js";
+import { recordFixtureOwnerPayout, reverseFixtureOwnerPayout } from "./fixtures/owner-payout.js";
 
 let home: string;
 function connectMailbox(email = "sales@example.net") {
@@ -1677,4 +1682,116 @@ it("rehearses one commercial order through acceptance, restart and reversal usin
   await reports.reverse(orderId, "Fixture bank reversal");
   expect(result()).toMatchObject({ accepted: false, contributionCents: -300 });
   await expect(reports.prepareDelivery(orderId)).rejects.toThrow();
+});
+
+it("rehearses public enquiries through protected Owner receipt and bounded reinvestment", async () => {
+  confirmOperatingMandate({ confirm: true, expectedRevision: 0, policyVersion: 3, terms: {
+    research: true, supplierAudits: true, manageTeams: false, customerReplies: true,
+    openAi: true, tavily: false, agentMail: false, inboundOnly: true,
+    monthlyAudCents: 30000, monthlyUsdCents: 0, reserveAudCents: 1000, growthPercent: 30,
+  } });
+  withFinance(finance => finance.saveBudget({ seedCents: 1000, reserveCents: 1000,
+    reinvestPercent: 30, minimumReturnPercent: 200 }));
+  const site = await previewEnquiries();
+  const reports = orderOperations("chief-of-staff");
+  const orders: { orderId: string; invoiceId: string }[] = [];
+  try {
+    const html = await (await fetch(site.origin)).text();
+    const revision = html.match(/name="revision" value="([^"]+)"/)?.[1];
+    if (!revision) throw new Error("Missing public offer revision.");
+    for (const name of ["alpha", "bravo", "charlie", "delta"]) {
+      const email = name + "@example.org";
+      const form = new URLSearchParams({ revision, email, organization: name, contact: "email" });
+      const submit = () => fetch(site.origin + "/enquiries", { method: "POST", headers: { origin: site.origin }, body: form });
+      expect((await submit()).status).toBe(202);
+      expect((await submit()).status).toBe(202);
+      const lead = (await salesService())!.leads.find(row => row.email === email);
+      if (!lead) throw new Error("Missing public enquiry.");
+      expect(lead).toMatchObject({ stage: "found", consent: null });
+      const threadId = "thread-" + name;
+      recordBusinessInbound("sales@example.net", { id: "enquiry-" + name, threadId, from: email,
+        receivedAt: Date.now(), subject: "Supplier audit", text: "Please quote a supplier audit." });
+      qualifySalesLead(lead.id, email, "Fixture buyer confirmed the enquiry", { requestedAt: Date.now() }, "sales@example.net");
+      const quote = defaultSalesDraft(lead.id, "USD", new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+      claimSalesMail(quote.id, "sales@example.net", true);
+      finishSalesMail(quote.id, { id: "quote-" + name, threadId });
+      const replyId = "agreement-" + name;
+      recordSalesReply(lead.id, { id: replyId, from: email, receivedAt: Date.now(),
+        text: "I accept quote " + quote.id }, conversation(threadId));
+      const invoice = { action: "invoice", id: lead.id, replyId, approved: true, approvedFiles: true,
+        contract: fixtureContract, beforeName: "Old.csv", afterName: "New.csv",
+        before: `sku,unit_price\n${name},10`, after: `sku,unit_price\n${name},12` };
+      await salesService(invoice);
+      await salesService(invoice);
+      const history = salesLead(lead.id).orderHistory;
+      expect(history).toHaveLength(1);
+      const { orderId } = history[0];
+      await expect(reports.prepareDelivery(orderId)).rejects.toThrow();
+      const receipt = { statementId: "bank-" + name, amountCents: 29900, receivedAt: Date.now() - 1 };
+      await expect(reports.settle(orderId, { ...receipt, amountCents: 29899 })).rejects.toThrow();
+      const paid = await reports.settle(orderId, receipt);
+      if (!("invoiceId" in paid)) throw new Error("Missing invoice receipt.");
+      const invoiceId = paid.invoiceId;
+      expect(await reports.settle(orderId, receipt)).toMatchObject({ invoiceId });
+      if (!("jobId" in paid) || !paid.jobId) throw new Error("Missing report Job.");
+      expect(workspaceJob("chief-of-staff", paid.jobId)).toMatchObject({
+        state: "succeeded", output: expect.stringContaining(name), attempts: [],
+      });
+      await reports.prepareDelivery(orderId);
+      await expect(reports.recordDelivery(orderId, " ")).rejects.toThrow();
+      expect(() => growthService({ action: "accept", id: orderId, customerId: name, approved: true,
+        deliveryCostCents: 0, evidence: "Premature acceptance" })).toThrow();
+      if (name === "alpha") {
+        await salesService({ action: "draft-delivery", id: lead.id, orderId });
+        const draft = salesLead(lead.id).messages.find(message => message.kind === "delivery");
+        if (!draft) throw new Error("Missing delivery draft.");
+        vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+        try {
+          await expect(salesService({ action: "send", id: draft.id, approved: true })).rejects.toThrow();
+        } finally { vi.unstubAllGlobals(); }
+        await expect(reports.deliveryEvidence(orderId, email)).resolves.toBeNull();
+        expect(await sendReport(lead.id, "delivery")).toContain("alpha,10.00,12.00,Changed");
+      } else {
+        await reports.recordDelivery(orderId, "delivery-" + name);
+      }
+      growthService({ action: "accept", id: orderId, customerId: name, approved: true,
+        deliveryCostCents: name === "alpha" ? 200 : 0, evidence: "Fixture buyer accepted " + name });
+      orders.push({ orderId, invoiceId });
+    }
+  } finally { await site.close(); }
+  expect(financePosition().results?.orders.every(row => row.contributionCents === null)).toBe(true);
+  expect(growthProposalAuthority().growthAllocationCents).toBe(0);
+  growthService({ action: "reconcile", approved: true, evidence: "Fixture cash and cost statement",
+    usdRateCents: null, cashExpensesCents: 200, laborCents: 100, holdsCents: 0, otherCommitmentsCents: 0 });
+  for (const [index, { invoiceId }] of orders.entries()) {
+    for (const [sourceId, category, target, amountCents] of [
+      ["delivery-" + index, "cash", invoiceId, index ? 0 : 200],
+      ["labor-" + index, "labor", invoiceId, index ? 0 : 100],
+      ["acquisition-" + index, "cash", "acquisition:" + invoiceId, 0],
+    ] as const) growthService({ action: "allocate-cost", approved: true, sourceId, category, target,
+      amountCents, evidence: "Fixture cost statement" });
+  }
+  expect(financePosition().results?.orders.reduce((sum, row) => sum + (row.contributionCents ?? 0), 0)).toBe(119300);
+  expect(operatingExpensePosition()?.allocation).toMatchObject({
+    minimumCents: 100000, ownerCents: 109650, growthCents: 5790, reserveCents: 3860,
+  });
+  expect(growthProposalAuthority().growthAllocationCents).toBe(0);
+  recordFixtureOwnerPayout({ id: "owner-receipt", amountCents: 109650, at: Date.now(),
+    evidence: "Fixture independent statements", verified: true });
+  expect(operatingExpensePosition()).toMatchObject({ verifiedPayoutCents: 109650, pendingPayoutCents: 0 });
+  expect(growthProposalAuthority().growthAllocationCents).toBe(5790);
+  const expense = { id: "reinvest", service: "Fixture hosting", purpose: "Report hosting", scope: "fleet",
+    agent: "chief-of-staff", currency: "AUD", amountCents: 1000, capCents: 1000 };
+  requestOperatingExpense(expense);
+  expect(decideOperatingExpense(expense.id, "approved")).toMatchObject({ status: "reserved", funding: "growth" });
+  settleOperatingExpense(expense.id, "fixture-hosting-payment");
+  settleOperatingExpense(expense.id, "fixture-hosting-payment");
+  expect(operatingExpensePosition()?.availableCents).toBe(4790);
+  expect(financePosition()).toMatchObject({ cashCents: 9750, expensesCents: 1200, receiptsCents: 119600 });
+  reverseFixtureOwnerPayout("owner-receipt", "Fixture returned transfer");
+  expect(growthProposalAuthority().growthAllocationCents).toBe(0);
+  await reports.reverse(orders[0].orderId, "Fixture bank reversal");
+  await expect(reports.prepareDelivery(orders[0].orderId)).rejects.toThrow();
+  expect(financePosition().results?.orders.find(row => row.reference === orders[0].invoiceId))
+    .toMatchObject({ accepted: false, contributionCents: -300 });
 });
