@@ -51,6 +51,8 @@ for (const name of ["checkout", "composer", "delete", "background", "notices", "
   assets.set(`/${file}.js`, { file: `${file}.js`, type: "text/javascript; charset=utf-8" });
   assets.set(`/${file}.css`, { file: `${file}.css`, type: "text/css; charset=utf-8" });
 }
+assets.set("/product-workflows.js", { file: "product-workflows.js", type: "text/javascript; charset=utf-8" });
+assets.set("/product-workflows.css", { file: "product-workflows.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-controls.css", { file: "workspace-controls.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-dom.js", { file: "workspace-dom.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-mandate.js", { file: "workspace-mandate.js", type: "text/javascript; charset=utf-8" });
