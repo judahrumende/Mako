@@ -167,6 +167,7 @@ function overview(db: Database.Database) {
     liveEnabled: liveEnabled(),
     ...withFinance(finance => finance.tradingIdentity()),
     adjustments: withFinance(finance => finance.cardAdjustmentHistory()),
+    allocations: withFinance(finance => finance.cardAllocations()),
     connections: db.prepare<[], Pick<Credentials, "mode" | "entityId">>("SELECT mode, entityId FROM credentials.merchant_connections").all(),
     invoices: invoices.map(invoice => ({ ...invoice, settled: Boolean(invoice.orderReference && settled.has(invoice.orderReference)) })),
   };

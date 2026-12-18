@@ -55,6 +55,9 @@ export function cardSettlement(db: Database.Database) {
       refundCents INTEGER NOT NULL, feeCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, evidence TEXT NOT NULL,
       batchReference TEXT REFERENCES bank_receipts(reference)
     );
+    CREATE TABLE IF NOT EXISTS bank_card_batches (
+      reference TEXT PRIMARY KEY REFERENCES bank_receipts(reference), batchId TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS card_adjustment_times (statementId TEXT PRIMARY KEY, at INTEGER NOT NULL);
   `);
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_card_allocations)").all().some(column => column.name === "verifiedAt")) {
@@ -66,6 +69,24 @@ export function cardSettlement(db: Database.Database) {
   const reads = cardSettlementReads(db);
   return {
     ...reads,
+    allocations() {
+      return db.prepare<[], { reference: string; merchantReference: string; transactionId: string; grossCents: number;
+        feeCents: number; netCents: number; batchReference: string; batchId: string | null; statementId: string;
+        receivedAt: number; reversed: number }>(`
+        SELECT a.reference, c.merchantReference, a.transactionId, a.grossCents, a.feeCents,
+          a.grossCents-a.feeCents AS netCents, a.batchReference, b.batchId, r.statementId, r.receivedAt,
+          EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference) AS reversed
+        FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
+        JOIN bank_receipts r ON r.reference=a.batchReference
+        LEFT JOIN bank_card_batches b ON b.reference=a.batchReference
+        ORDER BY r.receivedAt DESC, a.reference
+      `).all();
+    },
+    saveBatchIdentity(reference: string, batchId: string) {
+      db.prepare("INSERT OR IGNORE INTO bank_card_batches VALUES (?,?)").run(reference, batchId);
+      const saved = db.prepare<[string], { batchId: string }>("SELECT batchId FROM bank_card_batches WHERE reference=?").get(reference);
+      if (saved?.batchId !== batchId) throw new Error("This bank settlement has a different merchant batch ID.");
+    },
     releaseFailed(reference: string, merchantReference: string) {
       if (db.prepare("SELECT 1 FROM bank_card_allocations WHERE reference=?").get(reference)) throw new Error("A settled card route cannot be released.");
       db.prepare("DELETE FROM bank_card_routes WHERE reference=? AND merchantReference=?").run(reference, merchantReference);
