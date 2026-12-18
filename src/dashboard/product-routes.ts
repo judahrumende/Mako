@@ -56,6 +56,7 @@ function buyerPage(id?:string){
   async function refresh(){if(!token)return;const v=await post('view',{token});main.hidden=true;order.replaceChildren();statusLine.textContent='';
     function button(label,fn){const b=add('button',label);b.type='button';b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){statusLine.textContent=e.message}finally{b.disabled=false}}}
     add('h1','Your order');add('p','Keep this private address to return to your order.','muted');
+    if(v.reversed){add('p','The bank receipt was reversed. File access has ended.');button('Refresh order',refresh);return}
     if(v.quote){
       add('h2',v.quote.product);add('p',v.quote.brand);add('p',v.quote.scope);
       add('p','AUD $'+(v.quote.priceCents/100).toFixed(2)+' · Due '+v.quote.dueDate+' (UTC)');

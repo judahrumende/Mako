@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import Database from "better-sqlite3";
 import { growthAccountingReads } from "../growth-accounting.js";
 import { confirmOperatingMandate, operatingMandate } from "../operating-mandate.js";
-import { withFinance } from "../manual-finance.js";
+import { withFinance, withFinanceDatabase } from "../manual-finance.js";
+import { bankReconciliation } from "../bank-reconciliation.js";
 import { verifyFixtureTradingIdentity } from "./fixtures/trading-evidence.js";
 import { products, productServices } from "../commerce/products/index.js";
 import { productTool } from "../commerce/chief-product-tools.js";
@@ -175,4 +176,89 @@ it("serves the isolated buyer pages and rejects cross-origin or owner API access
     expect(await view.json()).toMatchObject({quote:null,accepted:false});
   }finally{routes.close();await close(server);}
   function saveForHttp(){return JSON.parse(productTool({action:"save",template:"colouring",brand:"HTTP Reef"},()=>{}));}
+});
+
+it("isolates stale published terms and allows withdrawal without approving stale copies", async()=>{
+  const {publicProducts}=await import("../commerce/product-workflow.js");
+  const save=(brand:string)=>JSON.parse(productTool({action:"save",template:"colouring",brand},()=>{})).id as string;
+  const stale=save("Stale Reef"), valid=save("Current Reef");
+  approveProductCopy(stale,true); approveProductCopy(valid,true);
+  const db=new Database(join(home,"product-workflows.db"));
+  try {
+    const plan=JSON.parse((db.prepare("SELECT plan FROM copies WHERE id=?").get(stale) as {plan:string}).plan);
+    plan.productTerms.scope="Old scope";
+    db.prepare("UPDATE copies SET plan=? WHERE id=?").run(JSON.stringify(plan),stale);
+    expect(publicProducts().map(p=>p.id)).toEqual([valid]);
+    expect(()=>approveProductCopy(stale,true)).toThrow();
+    expect(approveProductCopy(stale,false)).toMatchObject({approved:false});
+    expect(publicProducts().map(p=>p.id)).toEqual([valid]);
+  } finally {db.close();}
+});
+
+it("reflects an independent bank reversal after delivery and replays its reason",()=>{
+  const saved=JSON.parse(productTool({action:"save",template:"colouring",brand:"Bank Reef"},()=>{}));
+  approveProductCopy(saved.id,true);
+  const {token}=submitProductEnquiry({copyId:saved.id,buyer:"Buyer",email:"buyer@example.net",
+    input:products.get("colouring")!.example,permission:true});
+  const id=productWorkspace().enquiries[0].id;
+  draftProductQuote(id,new Date(Date.now()+7*86400000).toISOString().slice(0,10));
+  const q=quoteDigest(id); approveProductQuote(id,q.hash!,true); acceptProductQuote(token,q.hash,true);
+  const {reference}=issueProductInvoice(id,true);
+  const price=productServices.find(s=>s.id==="colouring")!.priceCents;
+  confirmProductPayment(reference,"bank-credit",(price/100).toFixed(2),
+    new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now()),true);
+  fulfilDueProducts(); downloadProduct(token);
+  recordProductOutcome(reference,100,"Cost receipt","Buyer accepted",true);
+  const finance=new Database(join(home,"manual-finance.db"));
+  try {
+    // A product commit survived an interrupted finance commit.
+    finance.prepare("DELETE FROM growth_sale_tax WHERE reference=?").run(reference);
+    finance.prepare("DELETE FROM growth_acceptances WHERE reference=?").run(reference);
+  } finally {finance.close();}
+  const result=withFinanceDatabase((fd,f)=>bankReconciliation(fd,f)("chief-of-staff",
+    [{reference,amountCents:price}],[{kind:"debit",statementId:"bank-debit",reference,
+      reversesStatementId:"bank-credit",amountCents:price,receivedAt:Date.now()}]));
+  expect(result).toMatchObject([{outcome:"reversed"}]);
+  expect(buyerProductView(token)).toMatchObject({reversed:true,ready:false});
+  expect(productWorkspace().enquiries[0]).toMatchObject({reversed:1,reversalReason:"Bank debit BANK-DEBIT reverses BANK-CREDIT."});
+  const restored=new Database(join(home,"manual-finance.db"));
+  try {
+    expect(growthAccountingReads(restored).acceptanceHistory()).toMatchObject([{reference,deliveryCostCents:100}]);
+    expect(growthAccountingReads(restored).accepted()).toHaveLength(0);
+  } finally {restored.close();}
+  expect(()=>downloadProduct(token)).toThrow();
+  expect(()=>confirmProductPayment(reference,"bank-credit",(price/100).toFixed(2),
+    new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now()),true)).toThrow();
+});
+
+it("pins generator versions and preserves valid legacy copies",async()=>{
+  const {publicProducts}=await import("../commerce/product-workflow.js");
+  const save=(brand:string)=>JSON.parse(productTool({action:"save",template:"colouring",brand},()=>{})).id as string;
+  const current=save("Version Reef"), legacy=save("Legacy Reef");
+  const db=new Database(join(home,"product-workflows.db"));
+  try {
+    const read=db.prepare("SELECT plan FROM copies WHERE id=?");
+    const write=db.prepare("UPDATE copies SET plan=? WHERE id=?");
+    const plan=(id:string)=>JSON.parse((read.get(id) as {plan:string}).plan);
+    const newer=plan(current), older=plan(legacy);
+    expect(newer.productTerms.generatorVersion).toBe(1);
+    newer.productTerms.generatorVersion=999;
+    delete older.productTerms.generatorVersion;
+    write.run(JSON.stringify(newer),current);write.run(JSON.stringify(older),legacy);
+    expect(save("Legacy Reef")).toBe(legacy);
+    expect(()=>approveProductCopy(current,true)).toThrow();
+    approveProductCopy(legacy,true);
+    expect(publicProducts().map(p=>p.id)).toEqual([legacy]);
+    const {token}=submitProductEnquiry({copyId:legacy,buyer:"Buyer",email:"buyer@example.net",
+      input:products.get("colouring")!.example,permission:true});
+    const id=productWorkspace().enquiries[0].id;
+    draftProductQuote(id,new Date(Date.now()+7*86400000).toISOString().slice(0,10));
+    const q=quoteDigest(id);approveProductQuote(id,q.hash!,true);acceptProductQuote(token,q.hash,true);
+    const {reference}=issueProductInvoice(id,true);
+    const price=productServices.find(s=>s.id==="colouring")!.priceCents;
+    confirmProductPayment(reference,"legacy-credit",(price/100).toFixed(2),
+      new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now()),true);
+    fulfilDueProducts();
+    expect(downloadProduct(token)).toEqual(products.get("colouring")!.build(products.get("colouring")!.example));
+  } finally {db.close();}
 });
