@@ -597,3 +597,54 @@ fixtures. The public listener is loopback only. No live provider, payment,
 customer or transfer was used. Card and escrow routes are outside this
 bank-only rehearsal. Live demand, bank settlement, provider delivery and
 profitability remain unverified.
+
+### #140 · Integrated fleet scale and recovery rehearsal · 2026-12-18
+
+The disposable service test in `src/__tests__/fleet-scale-recovery.test.ts`
+creates 1 then 25 complete identities. It promotes the original Chief,
+transfers a Worker and checks exclusive management. It exercises the normal
+queue and Worker entry points with distinct fixture provider accounts,
+including duplicate attempts. A simulated low-memory host runs one job at
+a time, a simulated healthy host reaches four simultaneous fixture requests,
+and a hard memory limit stops dispatch. No provider request leaves the test.
+
+The same fleet migrates one older agent database through the startup upgrade,
+queues work across an outage, requires Continue, and preserves the independent
+fleet pause. After resuming the original fleet, the pending job runs once.
+Backup and restore preserve the roster. A fresh process can inspect the
+restored copy, and clearing its Owner pause still cannot grant execution.
+
+One Node 22 run measured the following on the local machine while other
+verification was running. Times include test overhead and are not sustained
+capacity measurements.
+
+| Operation | Observation |
+| --- | --- |
+| First identity setup | 75 ms |
+| Add 24 complete identities | 1,257 ms |
+| Fleet file size at 25 identities | 20,386,688 bytes |
+| Single database upgrade | 4 ms |
+| Promotion | 105 ms |
+| Owner roster read | 90 ms |
+| Queue scan | 58 ms |
+| Job preview read | 3 ms |
+| Enqueue to first fixture request | 135 ms, including inspection and scan |
+| Backup / restore | 2,097 / 1,603 ms |
+| Fresh-process startup and roster read | 1,090 ms, including TypeScript loader |
+| Test process RSS | 154–223 MiB across the rehearsal |
+
+The separate in-memory census exercises idle and synthetic fresh-running
+records at each scheduled milestone through 5,000. At 5,000 the single
+calculation took 3.13 ms idle and 10.8 ms synthetic-running in this run.
+These records do not establish 5,000 working databases or concurrent jobs.
+The existing profile-only roster test provides another bounded observation.
+Full database startup, queue and inspection latency above 25 complete
+identities, sustained live provider throughput, host sleep and actual
+remote migration remain unproven. Do not infer a hardware purchase from
+these results. Resource pressure, funding, provider limits and recovery
+evidence must be measured on the intended host before expanding.
+
+Run `pnpm exec vitest run src/__tests__/fleet-scale-recovery.test.ts --maxWorkers=1 --minWorkers=1`
+and `pnpm typecheck` under Node 22. The test logs measurements for each run.
+All funds, provider responses, identities and outage events are fixtures.
+No live inference, spending, customer contact or host activation occurred.
