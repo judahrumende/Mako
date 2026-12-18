@@ -10,6 +10,8 @@ jobs:
           node-version: 22
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
+      - name: Install locked checkout component dependencies
+        run: npm ci --legacy-peer-deps --prefix design-reference/library/react/checkout
       - run: pnpm run typecheck
       - run: pnpm build
       - name: Check built commands
