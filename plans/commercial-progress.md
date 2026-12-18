@@ -470,3 +470,23 @@ browser checks passed in Chromium and WebKit in both themes, including a
 320 px layout check. Workspace build and typecheck passed. No live payment,
 provider or customer communication was exercised. Live demand, buyer
 satisfaction and recurring receipts remain unverified.
+
+### #124 · Retention cases before Retirement · 2026-12-18
+
+The managing Chief records the strongest case to retain or reassign a Worker.
+The service requires comparable verified role-specific findings before and
+after a recorded improvement or reassignment period. Insufficient evidence,
+including Business closure alone, retains the Worker. A supported case is
+deferred until a Principal exists. The Principal records the ruling, and only
+the managing Chief can execute an adverse ruling. New assignments stop while
+that ruling stands. Jobs, customer reports, financial allocations and
+unconfirmed provider or mail effects must be resolved before active access
+is removed. The identity, records and decision events remain available as
+history.
+
+Node 22 disposable service checks cover weak evidence, no Principal, exclusive
+authority, an adverse ruling, blocked open work, successful retirement and
+subsequent access denial. The worker retirement, performance, quality and
+Team ownership suites passed, along with TypeScript checking. No live
+operation was performed. Obligation transfer is not automated here, so
+outstanding obligations must be settled through their existing workflows.

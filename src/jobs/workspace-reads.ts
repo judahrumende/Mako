@@ -1,3 +1,4 @@
+import { activeAgentIds } from "../worker-retirement-state.js";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { openRouterKeySource } from "../agent/provider.js";
@@ -496,7 +497,7 @@ const routerKeyIndex = agentSummaryIndex((id, now) => {
 }, "openrouter");
 
 export function workspaceRoster() {
-  const ids = agentIds();
+  const ids = activeAgentIds();
   const now = Date.now();
   const activity = activityIndex(ids, now);
   const routerKey = routerKeyIndex(ids, now);
