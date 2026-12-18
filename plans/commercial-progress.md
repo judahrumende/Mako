@@ -299,6 +299,25 @@ Unknown contribution, comparable cost targets and fault attribution remain
 unknown where source evidence is unavailable. No retirement, payment or
 external operation is authorized by an assessment.
 
+2026-12-18 · Independent review corrections. QA source rows now have to match
+the originating Owner's `quality-source` block and a recorded write in the
+active Chief job. The service computes totals independently, rejects invalid
+corrections before recording a successful result, and permits a bounded
+revision of the rejected turn. Historical caller-asserted checks cannot score.
+Verified operational deliverables can establish contribution. An optional
+Owner-supplied `cost-target` block must match the role and workload; cost
+efficiency uses complete, reported OpenRouter usage for the exact Worker job.
+Other costs and fault attribution remain unknown without evidence. A numeric
+correction establishes prevention in the checked result only.
+
+Node 22 offline frozen install, `pnpm typecheck`, and six focused suites
+(worker-quality, worker-performance, team-ownership, automatic-delegation,
+delegation-follow-ups and chief-supervision) passed, with 87 tests. Fixtures
+cover source mismatch, rejected corrections, verified QA and operations,
+reported cost against a target, and linked remediation. No live effects or
+financial authority were exercised. Commercial contribution and provider
+fault attribution still need independent linked evidence.
+
 ### #79 · 2026-12-18
 
 - **Local status.** Calendar and evidence logic implemented against the integrated operating expense ledger. The Chief launch time anchors calendar months, with the earliest capital record used for installations without a Chief. Deadlines are inclusive and month ends clamp to the last UTC day. Cumulative verified credits count once, and returned credits reduce the total.

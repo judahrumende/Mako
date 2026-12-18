@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { agentConversations, agentConversation } from "../conversations/history.js";
 import { assessWorkerPerformance } from "../worker-performance.js";
-import { delegateWork, validateQualityChecks, reviseDelegatedWork } from "../conversations/delegation-service.js";
+import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
 import { delegationContext, stableDelegationId } from "../conversations/delegation-records.js";
 import { agentIds } from "../fleet-paths.js";
 import { chiefPromotion, requestTeamHelp, requireManager, teamTopics } from "../team-ownership.js";
@@ -26,9 +26,7 @@ const reviewDefinition = {
     role: { type: "string", description: "Stable role label, not a Worker name." },
     workload: { type: "string", description: "Comparable task type and quantity. No customer details." },
     allowanceMs: { type: "integer", minimum: 1, description: "Time allowed from result arrival to finished review, in milliseconds." },
-    qualityChecks: { type: "array", maxItems: 50, description: "For QA only, independently established source values and expected values. Include only verified checks.",
-      items: { type: "object", additionalProperties: false, required: ["id", "actual", "expected"],
-        properties: { id: { type: "string" }, actual: { type: "string" }, expected: { type: "string" } } } },
+    qualitySource: { type: "string", description: "Optional workspace path of a source JSON file written in this Chief job and matching the owner request's quality-source block. Rows contain id, amounts and reportedTotal. The service independently checks the sums." },
   },
 };
 
@@ -38,8 +36,10 @@ function reviewTerms(value: unknown) {
       !("workload" in value && typeof value.workload === "string" && value.workload.trim() && value.workload.length <= 80) ||
       !("allowanceMs" in value && typeof value.allowanceMs === "number" &&
         Number.isSafeInteger(value.allowanceMs) && value.allowanceMs > 0)) throw new Error("Invalid review terms.");
+  if (Object.keys(value).some(key => !["role", "workload", "allowanceMs", "qualitySource"].includes(key)) ||
+      ("qualitySource" in value && (typeof value.qualitySource !== "string" || !value.qualitySource))) throw new Error("Invalid review terms.");
   return { role: value.role.trim(), workload: value.workload.trim(), allowanceMs: value.allowanceMs,
-    ...("qualityChecks" in value ? { qualityChecks: validateQualityChecks(value.qualityChecks) } : {}) };
+    ...("qualitySource" in value && typeof value.qualitySource === "string" ? { qualitySource: value.qualitySource } : {}) };
 }
 
 function definition(name: string, description: string, required: string[], properties: Record<string, object>): InferenceToolDefinition {
