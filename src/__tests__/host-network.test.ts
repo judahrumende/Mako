@@ -39,15 +39,28 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     cli(target, ["pair"], invite);
     expect(JSON.parse(cli(target, ["status"])).canDispatch).toBe(false);
     expect(JSON.parse(cli(source, ["status"])).canDispatch).toBe(true);
+    const scope = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import {withHostAuthority, hostMayDispatch} from './src/host-authority.ts';
+      let detached;
+      const inside = await withHostAuthority(async () => {
+        detached = new Promise(resolve => setTimeout(() => resolve(hostMayDispatch()), 0));
+        return hostMayDispatch();
+      });
+      console.log(JSON.stringify([inside, await detached]));
+    `], { env: { ...env, ARCHIPELAGO_HOME: source }, encoding: "utf8" }));
+    // An async callback created inside the lease retains its context, but the
+    // context is revoked once the action completes.
+    expect(scope).toEqual([true, false]);
     // Both actions have acquired authority before the coordinator is partitioned.
     const actions = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import {withHostAuthority} from './src/host-authority.ts';
       let finish;
       const gate = new Promise(resolve => { finish = resolve; });
-      const success = withHostAuthority(async () => { await gate; return 'completed'; });
-      const failure = withHostAuthority(async () => { await gate; throw Error('original failure'); });
+      let started = 0;
+      const ready = () => { if (++started === 2) process.send('ready'); };
+      const success = withHostAuthority(async () => { ready(); await gate; return 'completed'; });
+      const failure = withHostAuthority(async () => { ready(); await gate; throw Error('original failure'); });
       const results = Promise.allSettled([success, failure]);
-      process.send('ready');
       process.once('message', async () => {
         process.send((await results).map(result => result.status === 'fulfilled'
           ? result.value : result.reason.message));
@@ -75,7 +88,7 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     expect(() => cli(source, ["quiesce"])).toThrow();
     for (const lease of stranded) cli(source, ["clear-lease", networkFile, lease.id, "--host-fenced"]);
     const holder = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      "import {acquireHostAuthority} from './src/host-authority.ts'; acquireHostAuthority(); console.log('held'); setInterval(()=>{}, 1000);"],
+      "import {acquireDashboardAuthority} from './src/host-authority.ts'; await acquireDashboardAuthority(); console.log('held'); setInterval(()=>{}, 1000);"],
       { env: { ...env, ARCHIPELAGO_HOME: source }, stdio: ["ignore", "pipe", "pipe"] });
     await new Promise<void>((resolve, reject) => {
       holder.stdout!.once("data", () => resolve());
@@ -93,11 +106,15 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
       { env: { ...env, ARCHIPELAGO_HOME: source }, encoding: "utf8" }).trim());
     const outage = connectivity(`
       import {observePath, connectivityStatus} from './src/state/connectivity.ts';
-      observePath(false); observePath(true); console.log(JSON.stringify(connectivityStatus()));
+      import {withHostAuthority} from './src/host-authority.ts';
+      await withHostAuthority(async () => { observePath(false); observePath(true); console.log(JSON.stringify(connectivityStatus())); });
     `).outage as string;
     const continueOutage = () => connectivity(`
       import {continueOnline} from './src/state/connectivity.ts';
-      console.log(JSON.stringify(continueOnline('${outage}', () => ({checked:true}), () => true)));
+      import {withHostAuthority} from './src/host-authority.ts';
+      let result = false;
+      try { result = await withHostAuthority(async () => continueOnline('${outage}', () => ({checked:true}), () => true)); } catch {}
+      console.log(JSON.stringify(result));
     `);
     // The service preflight rejects an unresolved outage. Simulate the
     // coordinator winning a race after that preflight using its RPC boundary.
@@ -105,7 +122,7 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     connectivity(`
       import {hostIdentity} from './src/host-authority.ts';
       import {remoteCall} from './src/host-network.ts';
-      console.log(JSON.stringify(remoteCall(hostIdentity(), 'quiesce')));
+      console.log(JSON.stringify(await remoteCall(hostIdentity(), 'quiesce')));
     `);
     expect(continueOutage()).toBe(false);
     cli(source, ["cancel"]);
@@ -119,12 +136,20 @@ it("runs a TLS coordinator with separate CLI homes and fences an unreachable hos
     cli(target, ["restore", bundle, restored]);
     // Discard the cutover acknowledgement, then retry. The source stays fenced.
     cli(source, ["transfer"]);
-    expect(() => cli(source, ["transfer"])).toThrow();
+    const retry = JSON.parse(cli(source, ["transfer"]));
+    expect(retry.epoch).toBeGreaterThan(1);
     expect(continueOutage()).toBe(false);
     expect(JSON.parse(cli(source, ["status"])).canDispatch).toBe(false);
     expect(JSON.parse(cli(restored, ["status"])).canDispatch).toBe(false);
+    // Simulate a crash after publishing the manifest and before arming.
+    fs.renameSync(path.join(restored, "restore-rehearsal.json"), path.join(restored, "host-restore-manifest.json"));
     cli(restored, ["activate"]);
     expect(JSON.parse(cli(restored, ["status"])).canDispatch).toBe(true);
+    // Simulate a lost arm acknowledgement with cleanup still pending.
+    const residue = path.join(restored, "host-service-identities.json");
+    fs.writeFileSync(residue, "private fixture");
+    cli(restored, ["activate"]);
+    expect(fs.existsSync(residue)).toBe(false);
     const guide = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
       "import {savedBrowserGuide} from './src/browser/screen-history.ts'; console.log(JSON.stringify(savedBrowserGuide('alpha','https://example.com')));"],
       { env: { ...env, ARCHIPELAGO_HOME: restored }, encoding: "utf8" });

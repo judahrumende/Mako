@@ -95,13 +95,13 @@ it("shows and controls a separately running worker browser through the dashboard
     expect((await message(worker)).view).toMatchObject({ control: "waiting", status: "paused" });
     const { enrollHost, inviteHost, acceptHost, quiesceHost, exportHostBundle } = await import("../host-handover.js");
     enrollHost(path.join(auxiliary, "coordinator.db"));
-    const invitation = inviteHost();
+    const invitation = await inviteHost();
     const staging = path.join(auxiliary, "staging");
     mkdirSync(staging);
     process.env.ARCHIPELAGO_HOME = staging;
-    acceptHost(invitation);
+    await acceptHost(invitation);
     process.env.ARCHIPELAGO_HOME = home;
-    quiesceHost();
+    await quiesceHost();
     await expect(exportHostBundle(path.join(auxiliary, "transfer.enc"))).rejects.toThrow(/browser/i);
   } finally {
     for (const child of children) {

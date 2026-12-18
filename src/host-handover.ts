@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { deviceFingerprint, endpoint, remoteCall, remoteCoordinator } from "./host-network.js";
+import { deviceFingerprint, endpoint, hostCall, remoteCoordinator } from "./host-network.js";
 import { inspectPrivateState, snapshotPrivateFile, restorePrivateState, verifyInboxIdentity } from "./host-private-state.js";
 import path from "node:path";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -23,7 +23,7 @@ import { exportBraveHostSettings, restoreBraveHostSettings } from "./integration
 import { exportHostServiceIdentities, restoreHostServiceIdentities, verifyHostServiceIdentities } from "./host-service-identities.js";
 import { privateRead } from "./private-storage.js";
 import { connectivityStatus } from "./state/connectivity.js";
-import { assertAuthority, authenticated, authority, boundDirectory, coordinator, digest, hostIdentity, hostMayDispatch, newHost, saveHost, secret, type HostIdentity } from "./host-authority.js";
+import { coordinator, digest, hostIdentity, withHostAuthority, newHost, saveHost, secret, type HostIdentity } from "./host-authority.js";
 
 function identity() {
   const host = hostIdentity();
@@ -64,93 +64,48 @@ export function enrollHost(file: string) {
   if (!wasPaused) pauseFleet(false);
   return host.id;
 }
-export function inviteHost() {
+export async function inviteHost() {
   const host = identity(), token = secret();
-  if (remoteCoordinator(host.coordinator)) {
-    remoteCall(host, "invite", { token });
-    saveHost({ ...host, transferKey: token });
-    return Buffer.from(JSON.stringify({ coordinator: host.coordinator, token })).toString("base64url");
-  }
-  const db = coordinator(host.coordinator);
-  try {
-    db.transaction(() => {
-      const current = authority(db);
-      assertAuthority(db, host);
-      db.prepare("DELETE FROM invitations").run();
-      db.prepare("UPDATE authority SET target=NULL,bundleHash=NULL WHERE singleton=1").run();
-      db.prepare("INSERT INTO invitations VALUES (?,?,?,?)").run(digest(token), host.id, current.epoch, Date.now() + 600_000);
-    }).exclusive();
-    saveHost({ ...host, transferKey: token });
-    return Buffer.from(JSON.stringify({ coordinator: host.coordinator, token })).toString("base64url");
-  } finally { db.close(); }
+  await hostCall(host, "invite", { token });
+  saveHost({ ...host, transferKey: token });
+  return Buffer.from(JSON.stringify({ coordinator: host.coordinator, token })).toString("base64url");
 }
-export function acceptHost(invitation: string) {
+export async function acceptHost(invitation: string) {
   if (hostIdentity() || fleetCopyMarker() || (fs.existsSync(fleetDirectory()) && fs.readdirSync(fleetDirectory()).length)) {
     throw new Error("Pair an empty staging home.");
   }
   const { coordinator: file, token } = JSON.parse(Buffer.from(invitation, "base64url").toString()) as { coordinator: string; token: string };
   if (!(path.isAbsolute(file) || remoteCoordinator(file) && !!endpoint(file)) || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid invitation.");
-  if (remoteCoordinator(file)) {
-    const host: HostIdentity = { ...newHost(file), coordinator: endpoint(file), directory: fs.realpathSync(fleetDirectory()), device: deviceFingerprint(), transferKey: token };
-    remoteCall(host, "pair", { token });
-    saveHost(host);
-    return host.id;
-  }
-  const host = { ...newHost(file), transferKey: token }, db = coordinator(file);
-  try {
-    db.transaction(() => {
-      const current = authority(db);
-      const invite = db.prepare<[string], { source: string; epoch: number; expires: number }>("SELECT * FROM invitations WHERE tokenHash=?").get(digest(token));
-      if (!invite || invite.expires < Date.now() || invite.source !== current.owner || invite.epoch !== current.epoch ||
-          current.phase !== "active") throw new Error("Invitation expired or no longer current.");
-      db.prepare("DELETE FROM invitations WHERE tokenHash=?").run(digest(token));
-      db.prepare("INSERT INTO hosts(id,secretHash) VALUES (?,?)").run(host.id, digest(host.secret));
-      db.prepare("UPDATE authority SET target=? WHERE singleton=1").run(host.id);
-    }).exclusive();
-    saveHost(host);
-  } finally { db.close(); }
+  fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+  const host: HostIdentity = remoteCoordinator(file)
+    ? { ...newHost(file), coordinator: endpoint(file), directory: fs.realpathSync(fleetDirectory()), device: deviceFingerprint(), transferKey: token }
+    : { ...newHost(file), transferKey: token };
+  await hostCall(host, "pair", { token });
+  saveHost(host);
   return host.id;
 }
-export function hostStatus() {
+export async function hostStatus() {
   const host = identity();
-  if (remoteCoordinator(host.coordinator)) return { host: host.id, ...remoteCall(host, "check") };
-  const db = coordinator(host.coordinator);
-  try {
-    if (!authenticated(db, host)) throw new Error("Unknown execution host.");
-    const current = authority(db);
-    return { host: host.id, ...current, canDispatch: hostMayDispatch() };
-  } finally { db.close(); }
+  return { host: host.id, ...await hostCall(host, "check") };
 }
-
-export function quiesceHost() {
+export async function quiesceHost() {
   const host = identity();
-  if (remoteCoordinator(host.coordinator)) {
-    if (connectivityStatus().state !== "online") throw new Error("Reconcile connectivity before handover.");
-    remoteCall(host, "quiesce"); pauseFleet(true); return;
-  }
-  const db = coordinator(host.coordinator);
-  try {
-    if (connectivityStatus().state !== "online") throw new Error("Reconcile connectivity before handover.");
-    db.transaction(() => {
-      assertAuthority(db, host);
-      if (!authority(db).target) throw new Error("Pair a target first.");
-      db.prepare("UPDATE authority SET phase='quiescing',bundleHash=NULL WHERE singleton=1").run();
-    }).exclusive();
-  } catch (error) {
-    if (error instanceof Database.SqliteError && error.code === "SQLITE_BUSY") {
-      throw new Error("Wait for active execution to finish before handover.");
-    }
+  let current;
+  try { current = await hostCall(host, "check"); }
+  catch (error) {
+    if (error instanceof Database.SqliteError && error.code === "SQLITE_BUSY") throw new Error("Wait for active execution to finish before handover.");
     throw error;
-  } finally { db.close(); }
-  pauseFleet(true);
-}
-
-function requireQuiesced(host: HostIdentity, db: Database.Database) {
-  const current = authority(db);
-  if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id || current.phase !== "quiescing" || !current.target) {
-    throw new Error("The source must be quiesced with a paired target.");
   }
-  return current;
+  if (current.owner === host.id && current.phase === "quiescing" && current.target) { pauseFleet(true); return; }
+  if (remoteCoordinator(host.coordinator)) {
+    if (await withHostAuthority(async () => connectivityStatus().state) !== "online") throw new Error("Reconcile connectivity before handover.");
+  } else if (connectivityStatus().state !== "online") throw new Error("Reconcile connectivity before handover.");
+  try { await hostCall(host, "quiesce"); }
+  catch (error) {
+    if (error instanceof Database.SqliteError && error.code === "SQLITE_BUSY") throw new Error("Wait for active execution to finish before handover.");
+    throw error;
+  }
+  pauseFleet(true);
 }
 function requireReconciled() {
   if (agentIds().some(id => fs.existsSync(path.join(agentDirectory(id), "browser-profile")))) {
@@ -231,15 +186,9 @@ function decrypt(bundle: Buffer, key: string) {
 }
 export async function exportHostBundle(output: string) {
   const host = identity();
-  let target: string;
-  if (remoteCoordinator(host.coordinator)) {
-    const current = remoteCall(host, "check");
-    if (current.owner !== host.id || current.phase !== "quiescing" || !current.target) throw new Error("The source must be quiesced with a paired target.");
-    target = current.target;
-  } else {
-    const db = coordinator(host.coordinator);
-    try { target = requireQuiesced(host, db).target!; } finally { db.close(); }
-  }
+  const current = await hostCall(host, "check");
+  if (current.owner !== host.id || current.phase !== "quiescing" || !current.target) throw new Error("The source must be quiesced with a paired target.");
+  const target = current.target;
   if (!host.transferKey) throw new Error("Pair a target first.");
   requireReconciled();
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-transfer-"));
@@ -266,26 +215,19 @@ export async function exportHostBundle(output: string) {
       braveSettings: exportBraveHostSettings(), businessState: exportBusinessHostState(), performanceKey: privateRead("worker-performance.key") ?? null }));
     if (payload.length > limit) throw new Error("Transfer exceeds the local bundle size limit.");
     const bundle = encrypt(payload, host.transferKey);
-    if (remoteCoordinator(host.coordinator)) {
-      remoteCall(host, "bundle", { target, hash: digest(bundle) });
-    } else {
-    const ledger = coordinator(host.coordinator);
-    try {
-      ledger.transaction(() => {
-        if (requireQuiesced(host, ledger).target !== target) throw new Error("Target changed.");
-        ledger.prepare("UPDATE authority SET bundleHash=? WHERE singleton=1").run(digest(bundle));
-        ledger.prepare("UPDATE hosts SET verifiedDigest=NULL WHERE id=?").run(target);
-      }).exclusive();
-    } finally { ledger.close(); }
-    }
+    await hostCall(host, "bundle", { target, hash: digest(bundle) });
     fs.writeFileSync(output, bundle, { flag: "wx", mode: 0o600, flush: true });
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 }
 
 const restoredMetadata = ["restore-rehearsal.json", "host-service-identities.json", "business-host-identity.json", "host-brave-settings.json", "worker-performance.key", "agent-inbox-host-identity.json", "agent-mail.db", "browser/records.db"];
 function metadataHashes(root: string) {
-  return Object.fromEntries(restoredMetadata.filter(name => fs.existsSync(path.join(root, name)))
-    .map(name => [name, digest(fs.readFileSync(path.join(root, name)))]));
+  return Object.fromEntries(restoredMetadata.flatMap(name => {
+    const file = path.join(root, name);
+    const published = path.join(root, "host-restore-manifest.json");
+    const actual = name === "restore-rehearsal.json" && !fs.existsSync(file) ? published : file;
+    return fs.existsSync(actual) ? [[name, digest(fs.readFileSync(actual))]] : [];
+  }));
 }
 function verifyRestoredFiles(root: string, salesDigest?: string, healthHashes: Record<string, string> = {}) {
   const marker = fs.existsSync(path.join(root, "restore-rehearsal.json")) ? "restore-rehearsal.json" : "host-restore-manifest.json";
@@ -377,15 +319,6 @@ function verifyRestoredFiles(root: string, salesDigest?: string, healthHashes: R
       fs.existsSync(path.join(root, "sales.db"))) throw new Error("Unexpected restored sales database.");
 }
 
-function reconnectSalesDigest(db: Database.Database, id: string) {
-  db.exec("CREATE TABLE IF NOT EXISTS reconnect_checkpoints(host TEXT PRIMARY KEY,salesDigest TEXT NOT NULL)");
-  return db.prepare<[string], string>("SELECT salesDigest FROM reconnect_checkpoints WHERE host=?").pluck().get(id);
-}
-function reconnectHealthHashes(db: Database.Database, id: string) {
-  db.exec("CREATE TABLE IF NOT EXISTS reconnect_health(host TEXT PRIMARY KEY, hashes TEXT NOT NULL)");
-  const raw = db.prepare<[string], string>("SELECT hashes FROM reconnect_health WHERE host=?").pluck().get(id);
-  return raw ? JSON.parse(raw) as Record<string, string> : {};
-}
 function captureHealth(services: string[], hashes: Record<string, string>) {
   const next = { ...hashes };
   for (const service of services) {
@@ -397,8 +330,8 @@ function captureHealth(services: string[], hashes: Record<string, string>) {
   }
   return next;
 }
-async function checkpointRemoteReconnect<T>(host: HostIdentity, services: string[], salesChanged: boolean, action: () => Promise<T>): Promise<T> {
-  const req = remoteCall(host, "requirements") as { metadata: string; sales?: string; health: Record<string, string> };
+async function checkpointReconnect<T>(host: HostIdentity, services: string[], salesChanged: boolean, action: () => Promise<T>): Promise<T> {
+  const req = await hostCall(host, "requirements");
   if (JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer identity evidence changed.");
   verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
   try { return await action(); }
@@ -407,65 +340,18 @@ async function checkpointRemoteReconnect<T>(host: HostIdentity, services: string
     const sales = salesChanged ? (fs.existsSync(file) ? digest(fs.readFileSync(file)) : undefined) : req.sales;
     const health = captureHealth(services, req.health);
     verifyRestoredFiles(fleetDirectory(), sales, health);
-    remoteCall(host, "checkpoint", { ...(salesChanged ? { sales } : {}), health });
+    await hostCall(host, "checkpoint", { ...(salesChanged ? { sales } : {}), health });
   }
 }
-// Business verification can record a paid search in sales.db. Check the
-// original snapshot before it runs and bind that one permitted mutation to
-// the coordinator, including when the provider fails after dispatch.
+// Bind only the permitted service changes to the coordinator, including when
+// the provider fails after dispatch.
 export async function checkpointHostBusinessReconnect<T>(action: () => Promise<T>): Promise<T> {
-  const host = identity();
-  if (remoteCoordinator(host.coordinator)) {
-    return checkpointRemoteReconnect(host, ["tavily", "agentmail"], true, action);
-  }
-  const db = coordinator(host.coordinator);
-  try {
-    const current = authority(db);
-    if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
-        current.phase !== "active") throw new Error("This host does not own the verified restore.");
-    const metadata = db.prepare<[string], string>("SELECT metadata FROM restored_requirements WHERE host=?").pluck().get(host.id);
-    if (!metadata || JSON.stringify(metadataHashes(fleetDirectory())) !== metadata) {
-      throw new Error("Transfer identity evidence changed.");
-    }
-    const hashes = reconnectHealthHashes(db, host.id);
-    verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id), hashes);
-    try { return await action(); }
-    finally {
-      const file = path.join(fleetDirectory(), "sales.db");
-      const hash = fs.existsSync(file) ? digest(fs.readFileSync(file)) : undefined;
-      const next = captureHealth(["tavily", "agentmail"], hashes);
-      verifyRestoredFiles(fleetDirectory(), hash, next);
-      if (hash) db.prepare("INSERT OR REPLACE INTO reconnect_checkpoints VALUES (?,?)").run(host.id, hash);
-      db.prepare("INSERT OR REPLACE INTO reconnect_health VALUES (?,?)").run(host.id, JSON.stringify(next));
-    }
-  } finally { db.close(); }
+  return checkpointReconnect(identity(), ["tavily", "agentmail"], true, action);
 }
-
-// Only the service being checked may update its diagnostic evidence. Bind the
-// resulting file to the coordinator before allowing another reconnect or arm.
 export async function checkpointHostServiceReconnect<T>(
   service: "openai" | "chatgpt" | "brave" | "gmail" | "agent-inboxes", action: () => Promise<T>,
 ): Promise<T> {
-  const host = identity();
-  if (remoteCoordinator(host.coordinator)) {
-    return checkpointRemoteReconnect(host, [service], false, action);
-  }
-  const db = coordinator(host.coordinator);
-  try {
-    const current = authority(db);
-    if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
-        current.phase !== "active") throw new Error("This host does not own the verified restore.");
-    const metadata = db.prepare<[string], string>("SELECT metadata FROM restored_requirements WHERE host=?").pluck().get(host.id);
-    if (!metadata || JSON.stringify(metadataHashes(fleetDirectory())) !== metadata) throw new Error("Transfer identity evidence changed.");
-    const sales = reconnectSalesDigest(db, host.id), hashes = reconnectHealthHashes(db, host.id);
-    verifyRestoredFiles(fleetDirectory(), sales, hashes);
-    try { return await action(); }
-    finally {
-      const next = captureHealth([service], hashes);
-      verifyRestoredFiles(fleetDirectory(), sales, next);
-      db.prepare("INSERT OR REPLACE INTO reconnect_health VALUES (?,?)").run(host.id, JSON.stringify(next));
-    }
-  } finally { db.close(); }
+  return checkpointReconnect(identity(), [service], false, action);
 }
 function safeEntry(root: string, name: string) {
   if (!name || path.isAbsolute(name) || name.split(/[\\/]/).some(part => !part || part === "." || part === "..")) {
@@ -479,16 +365,8 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
   const bundle = fs.readFileSync(bundleFile);
   if (bundle.length > limit + 32) throw new Error("Transfer exceeds the local bundle size limit.");
   const remote = remoteCoordinator(host.coordinator);
-  const db = remote ? undefined : coordinator(host.coordinator);
-  try {
-    if (remote) remoteCall(host, "restoreCheck", { hash: digest(bundle) });
-    else {
-    const current = authority(db!);
-    const expected = db!.prepare<[], string>("SELECT bundleHash FROM authority").pluck().get();
-    if (!authenticated(db!, host) || current.phase !== "quiescing" || current.target !== host.id || expected !== digest(bundle)) {
-      throw new Error("Transfer is not current for this paired target.");
-    }
-    }
+  await hostCall(host, "restoreCheck", { hash: digest(bundle) });
+  {
     const payload = JSON.parse(decrypt(bundle, host.transferKey).toString()) as {
       files: Array<[string, string]>; directories: string[]; privateFiles?: Array<[string, string]>; inboxIdentity?: unknown;
       evidence: unknown; services: string[]; businessState: string | null; performanceKey: string | null;
@@ -537,104 +415,42 @@ export async function restoreHostBundle(bundleFile: string, destination: string)
       fs.writeFileSync(path.join(destination, "execution-host-required"), "1", { flag: "wx", mode: 0o600, flush: true });
       fs.writeFileSync(path.join(destination, "execution-host.json"),
         JSON.stringify({ ...host, ...(remote ? { directory: fs.realpathSync(destination) } : {}), requiredServices: payload.services }), { flag: "wx", mode: 0o600, flush: true });
-      if (remote) {
-        remoteCall(host, "restored", { hash: digest(bundle), destination: fs.realpathSync(destination),
-          services: payload.services, metadata: metadataHashes(destination) });
-      } else {
-      db!.transaction(() => {
-        const latest = authority(db!);
-        const hash = db!.prepare<[], string>("SELECT bundleHash FROM authority").pluck().get();
-        if (latest.phase !== "quiescing" || latest.target !== host.id || hash !== digest(bundle)) throw new Error("Transfer changed.");
-        db!.exec("CREATE TABLE IF NOT EXISTS restored_requirements(host TEXT PRIMARY KEY, services TEXT NOT NULL, metadata TEXT NOT NULL)");
-        db!.prepare("INSERT OR REPLACE INTO restored_requirements VALUES (?,?,?)")
-          .run(host.id, JSON.stringify(payload.services), JSON.stringify(metadataHashes(destination)));
-        db!.prepare("UPDATE hosts SET verifiedDigest=?,directory=? WHERE id=?").run(hash, fs.realpathSync(destination), host.id);
-      }).exclusive();
-      }
+      await hostCall(host, "restored", { hash: digest(bundle), destination: fs.realpathSync(destination),
+        services: payload.services, metadata: metadataHashes(destination) });
     } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
-  } finally { db?.close(); }
-}
-
-export function transferHost() {
-  const host = identity();
-  if (remoteCoordinator(host.coordinator)) return remoteCall(host, "transfer");
-  const db = coordinator(host.coordinator);
-  try {
-    return db.transaction(() => {
-      const current = requireQuiesced(host, db);
-      const verified = db.prepare("SELECT 1 FROM hosts,authority WHERE hosts.id=authority.target AND verifiedDigest=authority.bundleHash AND bundleHash IS NOT NULL").get();
-      if (!verified) throw new Error("Verify the target restore before transfer.");
-      db.prepare("UPDATE authority SET owner=target,epoch=epoch+1,phase='active',target=NULL,bundleHash=NULL WHERE singleton=1").run();
-      return { owner: current.target!, epoch: current.epoch + 1 };
-    }).exclusive();
-  } finally { db.close(); }
-}
-export function activateHost() {
-  const host = identity();
-  if (remoteCoordinator(host.coordinator)) {
-    if (remoteCall(host, "check").canDispatch) return;
-    const req = remoteCall(host, "requirements");
-    if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
-        !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
-    verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
-    verifyHostServiceIdentities();
-    if (host.requiredServices?.includes("agent-inboxes")) verifyInboxIdentity(fleetDirectory());
-    requireReconnectedBusinessReconciled();
-    if (!req.services || JSON.stringify(host.requiredServices) !== req.services ||
-        JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer service requirements or identity evidence changed.");
-    const health = Object.values(connectionHealth());
-    if (host.requiredServices?.some(id => id !== "agent-inboxes" && !health.some(c => c.id === id && c.state === "verified"))) throw new Error("Reconnect and verify required services before activation.");
-    const marker = path.join(fleetDirectory(), "restore-rehearsal.json");
-    if (fs.existsSync(marker)) fs.renameSync(marker, path.join(fleetDirectory(), "host-restore-manifest.json"));
-    remoteCall(host, "arm");
-    for (const name of ["host-service-identities.json", "business-host-identity.json", "host-brave-settings.json", "agent-inbox-host-identity.json"]) fs.rmSync(path.join(fleetDirectory(), name), { force: true });
-    return;
   }
-  const db = coordinator(host.coordinator);
-  try {
-    db.transaction(() => {
-      const current = authority(db);
-      if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id || current.phase !== "active") throw new Error("This host does not own execution.");
-      const armed = db.prepare<[string], number>("SELECT armedEpoch FROM hosts WHERE id=?").pluck().get(host.id);
-      if (armed === current.epoch) return;
-      if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
-          !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
-      verifyRestoredFiles(fleetDirectory(), reconnectSalesDigest(db, host.id), reconnectHealthHashes(db, host.id));
-      verifyHostServiceIdentities();
-      if (host.requiredServices?.includes("agent-inboxes")) verifyInboxIdentity(fleetDirectory());
-      requireReconnectedBusinessReconciled();
-      const requirements = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='restored_requirements'").get()
-        ? db.prepare<[string], { services: string; metadata: string }>("SELECT services,metadata FROM restored_requirements WHERE host=?").get(host.id)
-        : undefined;
-      const required = (host as HostIdentity & { requiredServices?: string[] }).requiredServices;
-      if (!requirements || !required || JSON.stringify(required) !== requirements.services ||
-          JSON.stringify(metadataHashes(fleetDirectory())) !== requirements.metadata) {
-        throw new Error("Transfer service requirements or identity evidence changed.");
-      }
-      const health = Object.values(connectionHealth());
-      if (required.some(id => id !== "agent-inboxes" && !health.some(c => c.id === id && c.state === "verified"))) {
-        throw new Error("Reconnect and verify required services before activation: " + required.filter(id => !health.some(c => c.id === id && c.state === "verified")).join(", "));
-      }
-      const marker = path.join(fleetDirectory(), "restore-rehearsal.json");
-      if (fs.existsSync(marker)) fs.renameSync(marker, path.join(fleetDirectory(), "host-restore-manifest.json"));
-      db.prepare("UPDATE hosts SET armedEpoch=? WHERE id=? AND verifiedDigest IS NOT NULL").run(current.epoch, host.id);
-    }).exclusive();
-    for (const name of ["host-service-identities.json", "business-host-identity.json", "host-brave-settings.json", "agent-inbox-host-identity.json"]) {
-      fs.rmSync(path.join(fleetDirectory(), name), { force: true });
-    }
-  } finally { db.close(); }
 }
 
-export function cancelHandover() {
+export async function transferHost() {
+  return hostCall(identity(), "transfer");
+}
+function cleanActivation() {
+  if (!fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) return;
+  for (const name of ["host-service-identities.json", "business-host-identity.json", "host-brave-settings.json", "agent-inbox-host-identity.json"]) {
+    fs.rmSync(path.join(fleetDirectory(), name), { force: true });
+  }
+}
+export async function activateHost() {
   const host = identity();
-  if (remoteCoordinator(host.coordinator)) { remoteCall(host, "cancel"); return; }
-  const db = coordinator(host.coordinator);
-  try {
-    db.transaction(() => {
-      requireQuiesced(host, db);
-      db.prepare("UPDATE authority SET phase='active',target=NULL,bundleHash=NULL WHERE singleton=1").run();
-      db.prepare("DELETE FROM invitations").run();
-    }).exclusive();
-    // The fleet remains paused until the owner explicitly resumes it.
-  } finally { db.close(); }
+  if ((await hostCall(host, "check")).canDispatch) { cleanActivation(); return; }
+  const req = await hostCall(host, "requirements");
+  if (!fs.existsSync(path.join(fleetDirectory(), "restore-rehearsal.json")) &&
+      !fs.existsSync(path.join(fleetDirectory(), "host-restore-manifest.json"))) throw new Error("A verified restored fleet is required.");
+  verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
+  verifyHostServiceIdentities();
+  if (host.requiredServices?.includes("agent-inboxes")) verifyInboxIdentity(fleetDirectory());
+  requireReconnectedBusinessReconciled();
+  if (!req.services || JSON.stringify(host.requiredServices) !== req.services ||
+      JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer service requirements or identity evidence changed.");
+  const health = Object.values(connectionHealth());
+  if (host.requiredServices?.some(id => id !== "agent-inboxes" && !health.some(c => c.id === id && c.state === "verified"))) throw new Error("Reconnect and verify required services before activation.");
+  const marker = path.join(fleetDirectory(), "restore-rehearsal.json");
+  if (fs.existsSync(marker)) fs.renameSync(marker, path.join(fleetDirectory(), "host-restore-manifest.json"));
+  await hostCall(host, "arm");
+  cleanActivation();
+}
+
+export async function cancelHandover() {
+  await hostCall(identity(), "cancel");
+  // The fleet remains paused until the owner explicitly resumes it.
 }

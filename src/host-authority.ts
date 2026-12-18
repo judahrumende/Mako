@@ -4,7 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { privateRead, privateWrite } from "./private-storage.js";
 import { fleetDirectory } from "./fleet-paths.js";
-import { endpoint, remoteCall, remoteCoordinator } from "./host-network.js";
+import { endpoint, hostCall, remoteCall, remoteCoordinator } from "./host-network.js";
 
 const identityFile = "execution-host.json";
 export type HostIdentity = { coordinator: string; id: string; secret: string; transferKey?: string; directory?: string; device?: string; requiredServices?: string[] };
@@ -58,59 +58,74 @@ export function assertAuthority(db: Database.Database, identity: HostIdentity) {
   }
   return current;
 }
+// Synchronous consumers may only rely on a currently held execution lease.
+// A remote lease prevents coordinator cutover until it is released or an
+// operator fences the process and clears it. No check result is cached.
+import { AsyncLocalStorage } from "node:async_hooks";
+const scopedLease = new AsyncLocalStorage<{ key: string; active: boolean }>();
+const dashboardLeases = new Map<string, number>();
+function leaseKey(host: HostIdentity) {
+  return JSON.stringify([host.coordinator, host.id, host.secret, host.directory, host.device, fs.realpathSync(fleetDirectory())]);
+}
+function hasRemoteLease(host: HostIdentity) {
+  const key = leaseKey(host);
+  return (scopedLease.getStore()?.active === true && scopedLease.getStore()?.key === key) || (dashboardLeases.get(key) ?? 0) > 0;
+}
 export function hostMayDispatch() {
   try {
     const identity = hostIdentity();
     if (!identity) return false;
-    if (remoteCoordinator(identity.coordinator)) return remoteCall(identity, "check").canDispatch === true;
+    if (remoteCoordinator(identity.coordinator)) return hasRemoteLease(identity);
     const db = coordinator(identity.coordinator);
     try { assertAuthority(db, identity); return true; } finally { db.close(); }
   } catch { return false; }
-}
-// Hold a shared database lock across execution. Cutover needs an exclusive lock,
-// so it cannot race an in-flight operation. An unavailable coordinator fails closed.
-// Long-lived dispatchers retain a shared coordinator lock until shutdown.
-function releaseRemoteAuthority(identity: HostIdentity, id: string) {
-  try { remoteCall(identity, "release", { id }); }
-  catch {
-    // The coordinator may have retained the lease or lost the acknowledgement.
-    // Never repeat the action. A retained lease blocks cutover until the owner
-    // fences this executor and explicitly clears the lease at the coordinator.
-    console.warn("Execution lease release is unconfirmed. Check coordinator leases before handover.");
-  }
 }
 function closeAuthority(db: Database.Database) {
   try { db.close(); }
   catch { console.warn("Execution authority release is unconfirmed. Check the coordinator before handover."); }
 }
+async function releaseRemoteAuthority(identity: HostIdentity, id: string) {
+  try { await remoteCall(identity, "release", { id }); }
+  catch { console.warn("Execution lease release is unconfirmed. Check coordinator leases before handover."); }
+}
+// The dashboard holds a lease for its entire lifetime. Startup must await it.
+export async function acquireDashboardAuthority(): Promise<() => Promise<void>> {
+  const identity = hostIdentity();
+  if (!identity || !remoteCoordinator(identity.coordinator)) return async () => {};
+  const id = await remoteCall(identity, "lease");
+  const key = leaseKey(identity);
+  dashboardLeases.set(key, (dashboardLeases.get(key) ?? 0) + 1);
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    const count = dashboardLeases.get(key) ?? 0;
+    if (count <= 1) dashboardLeases.delete(key); else dashboardLeases.set(key, count - 1);
+    await releaseRemoteAuthority(identity, id);
+  };
+}
 export function acquireHostAuthority(): () => void {
   const identity = hostIdentity();
   if (!identity) return () => {};
   if (remoteCoordinator(identity.coordinator)) {
-    const id = remoteCall(identity, "lease");
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      releaseRemoteAuthority(identity, id);
-    };
+    if (!hasRemoteLease(identity)) throw new Error("A live execution lease is required.");
+    return () => {};
   }
   const db = coordinator(identity.coordinator);
   try {
     db.exec("BEGIN DEFERRED");
     assertAuthority(db, identity);
     return () => closeAuthority(db);
-  } catch (error) {
-    closeAuthority(db);
-    throw error;
-  }
+  } catch (error) { closeAuthority(db); throw error; }
 }
 export async function withHostAuthority<T>(action: () => Promise<T>): Promise<T> {
   const identity = hostIdentity();
   if (!identity) return action();
   if (remoteCoordinator(identity.coordinator)) {
-    const id = remoteCall(identity, "lease");
-    try { return await action(); } finally { releaseRemoteAuthority(identity, id); }
+    const id = await remoteCall(identity, "lease");
+    const lease = { key: leaseKey(identity), active: true };
+    try { return await scopedLease.run(lease, action); }
+    finally { lease.active = false; await releaseRemoteAuthority(identity, id); }
   }
   const db = coordinator(identity.coordinator);
   try {
@@ -125,23 +140,13 @@ export function newHost(coordinatorPath: string): HostIdentity {
 
 // The isolated reconnect listener can verify credentials before dispatch is
 // armed. This context never grants execution authority.
-import { AsyncLocalStorage } from "node:async_hooks";
-const reconnect = new AsyncLocalStorage<boolean>();
-export function reconnectAllowed() { return reconnect.getStore() === true; }
+const reconnect = new AsyncLocalStorage<{ active: boolean }>();
+export function reconnectAllowed() { return reconnect.getStore()?.active === true; }
 export async function withHostReconnect<T>(action: () => Promise<T>): Promise<T> {
   const host = hostIdentity();
   if (!host) throw new Error("Pair and restore this host first.");
-  if (remoteCoordinator(host.coordinator)) {
-    remoteCall(host, "requirements");
-    return reconnect.run(true, action);
-  }
-  const db = coordinator(host.coordinator);
-  try {
-    const current = authority(db);
-    const verified = db.prepare("SELECT 1 FROM hosts WHERE id=? AND verifiedDigest IS NOT NULL").get(host.id);
-    const armed = db.prepare<[string], number | null>("SELECT armedEpoch FROM hosts WHERE id=?").pluck().get(host.id);
-    if (!authenticated(db, host) || !boundDirectory(db, host.id) || current.owner !== host.id ||
-        current.phase !== "active" || !verified || armed === current.epoch) throw new Error("This host does not own an unarmed verified restore.");
-  } finally { db.close(); }
-  return reconnect.run(true, action);
+  await hostCall(host, "requirements");
+  const scope = { active: true };
+  try { return await reconnect.run(scope, action); }
+  finally { scope.active = false; }
 }
