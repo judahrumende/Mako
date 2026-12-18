@@ -822,6 +822,22 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/mandate revision 3.*growth share/i);
     expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
     revise({});
+    // A legacy approval cannot bypass the current minimum payout gate.
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/growth share/i);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    withFinanceDatabase((db, finance) => {
+      finance.confirm({ reference: "fixture-verified-sale", agent: "chief-of-staff", statementId: "fixture-verified-sale",
+        amountCents: 200000, receivedAt: Date.now() });
+      growthAccounting(db).accept({ reference: "fixture-verified-sale", customerId: "fixture-verified-buyer",
+        kind: "audit", period: null, evidence: "Fixture accepted delivery", acceptedAt: Date.now(),
+        deliveryCostCents: 0, gstCents: 0 });
+    });
+    expect((await growth({ action: "reconcile", evidence: "Fixture charges and verified sale", cashExpensesCents: 2200,
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
+    await expect(publishWorkerCreation(prepared, input.openRouterKey)).rejects.toThrow(/growth share/i);
+    expect(fs.existsSync(agentDirectory("fixture-worker"))).toBe(false);
+    recordOwnerPayout({ id: "fixture-owner-receipt", amountCents: 100000, at: Date.now(),
+      evidence: "Fixture receiving statement", verified: true });
     await expect(publishWorkerCreation(prepared, input.openRouterKey)).resolves.toBe("created");
     expect(loadAgent(agentDirectory("fixture-worker")).proposalJobId).toBe(proposalJob);
     expect(growthWorkerActive("fixture-worker")).toBe(true);
@@ -861,18 +877,6 @@ it.each(["legacy", "mandate", "withdrawal", "opt-out", "recovery", "unverified"]
     } finally { retireDb.close(); }
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including the new work", cashExpensesCents: 2200,
       laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
-    // A new Worker needs earnings-funded growth after the protected minimum is received.
-    withFinanceDatabase((db, finance) => {
-      finance.confirm({ reference: "fixture-verified-sale", agent: "chief-of-staff", statementId: "fixture-verified-sale",
-        amountCents: 200000, receivedAt: Date.now() });
-      growthAccounting(db).accept({ reference: "fixture-verified-sale", customerId: "fixture-verified-buyer",
-        kind: "audit", period: null, evidence: "Fixture accepted delivery", acceptedAt: Date.now(),
-        deliveryCostCents: 0, gstCents: 0 });
-    });
-    expect((await growth({ action: "reconcile", evidence: "Fixture charges and verified sale", cashExpensesCents: 2200,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
-    recordOwnerPayout({ id: "fixture-owner-receipt", amountCents: 100000, at: Date.now(),
-      evidence: "Fixture receiving statement", verified: true });
     const retireReview = reviewWorkerProposal(retireJob);
     if (retireReview?.kind !== "business") throw new Error("Expected funded proposal for retirement.");
     const retireApproval = { ...approval, jobId: retireJob, fingerprint: retireReview.fingerprint };
