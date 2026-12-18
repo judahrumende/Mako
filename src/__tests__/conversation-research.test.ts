@@ -7,6 +7,11 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 
+import { parallelHost } from "./fixtures/parallel-host.js";
+
+// Alpha waits for Beta to finish. A single-slot host would intentionally queue Beta.
+parallelHost();
+
 it("shares an owner-approved research allowance and shows scoped, live search evidence", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "conversation-research-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
