@@ -30,7 +30,7 @@ beforeEach(async () => {
   const directory = agentDirectory(agent);
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(path.join(directory, "agent.json"), JSON.stringify({
-    name: "Chief of Staff", instructions: "", keyEnv: "ARCHIPELAGO_KEY_CHIEF",
+    name: "Chief of Staff", instructions: "", keyEnv: "ARCHIPELAGO_KEY_CHIEF", createdAt: 1_700_000_000_000,
     lifetimeLimitNanos: 1000, dailyLimitNanos: 1000, maxTurns: 1,
   }));
   orderFile = path.join(directory, "bank-orders.db");

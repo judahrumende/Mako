@@ -11,7 +11,7 @@ import { createDatabase } from "./state/database.js";
 import { JobStore, jobResolvedByOwner, type Job } from "./state/jobs.js";
 import { readBankReconciliation, type BankStatementEntry, type BankStatements } from "./bank-reconciliation.js";
 import { audCents, readFinanceDatabase, readFinancePayments } from "./manual-finance.js";
-import { createOrderStore, openReportCommitments, readOrderStore, reportEvidence, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
+import { createOrderStore, openReportCommitments, readOrderStore, reportEvidence, requireApprovedCatalog, type CatalogExport, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
 
@@ -141,11 +141,14 @@ export function reportJobPaymentActive(agent: string, jobId: string, purpose: "e
   const file = path.join(agentDirectory(agent), "bank-orders.db");
   return readOrdersDb(file, db => {
     if (!hasTable(db, "bank_report_orders")) return false;
-    const order = db.prepare<[string], ReportEvidence & { catalog: number }>(
+    const order = db.prepare<[string], ReportEvidence & Parameters<typeof requireApprovedCatalog>[0] & { catalog: number }>(
       "SELECT *, catalogArtifact IS NOT NULL AS catalog FROM bank_report_orders WHERE invoiceId=?").get(jobId);
     if (purpose === "execution" && order?.catalog) requireMandate({ auditCents: order.amountCents });
     if (!order || !readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents }))) return false;
-    if (purpose === "execution") requireReportAgreement(agent, order);
+    if (purpose === "execution") {
+      requireReportAgreement(agent, order);
+      requireApprovedCatalog(order);
+    }
     return true;
   }) ?? false;
 }
