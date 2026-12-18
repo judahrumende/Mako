@@ -18,12 +18,16 @@ let salesOffset = 0;
 // The connection targets are rendered after the sales request. Consume the
 // fragment before creating them so WebKit cannot scroll to it after a user
 // has already moved to another part of the page.
-const connectionFragment = ["#brave-connection", "#gmail-connection"].includes(location.hash) ? location.hash : "";
+const connectionTargets = ["#brave-connection", "#gmail-connection"];
+const connectionFragment = connectionTargets.includes(location.hash) ? location.hash : "";
+// Keep the disclosure target on this history entry across reload and back.
+const savedTarget = history.state?.salesConnectionTarget;
+const connectionTarget = connectionFragment || (!location.hash && connectionTargets.includes(savedTarget) ? savedTarget : "");
 let connectionNavigationInterrupted = false;
 if (connectionFragment) {
   const url = new URL(location.href);
   url.hash = "";
-  history.replaceState(history.state, "", url);
+  history.replaceState({ ...history.state, salesConnectionTarget: connectionFragment }, "", url);
   for (const event of ["pointerdown", "keydown", "wheel", "touchstart", "popstate", "hashchange"]) {
     window.addEventListener(event, () => { connectionNavigationInterrupted = true; }, { once: true, passive: true });
   }
@@ -124,12 +128,12 @@ function connectionPanels(state, revision) {
     const mail = el("details", "ws-panel", mailSummary, gmail, replies);
     gmailNotice = "";
     mail.id = "gmail-connection";
-    mail.open = connectionFragment === "#gmail-connection" || !state.gmail.connected && search.configured;
+    mail.open = connectionTarget === "#gmail-connection" || !state.gmail.connected && search.configured;
     const legacy = disclosure("Existing Brave and Gmail connections",
       el("p", "ws-meta", "Manage the fleet's shared Brave Search connection separately from sales discovery. Existing Gmail mailboxes remain available for their sales conversations."),
       brave, business.connected ? null : searchSection, mail);
     legacy.id = "legacy-sales-connections";
-    legacy.open = ["#brave-connection", "#gmail-connection"].includes(connectionFragment) || state.brave.configured || state.gmail.connected;
+    legacy.open = ["#brave-connection", "#gmail-connection"].includes(connectionTarget) || state.brave.configured || state.gmail.connected;
     container.replaceChildren(el("h2", "", "Tools and connections"), managed, legacy);
     container.className = "ws-stack-small";
     sharedPanels = { brave, gmail, mail, mailSummary, replies, managed, searchConfigured: search.configured };
