@@ -70,20 +70,38 @@ export function hostMayDispatch() {
 // Hold a shared database lock across execution. Cutover needs an exclusive lock,
 // so it cannot race an in-flight operation. An unavailable coordinator fails closed.
 // Long-lived dispatchers retain a shared coordinator lock until shutdown.
+function releaseRemoteAuthority(identity: HostIdentity, id: string) {
+  try { remoteCall(identity, "release", { id }); }
+  catch {
+    // The coordinator may have retained the lease or lost the acknowledgement.
+    // Never repeat the action. A retained lease blocks cutover until the owner
+    // fences this executor and explicitly clears the lease at the coordinator.
+    console.warn("Execution lease release is unconfirmed. Check coordinator leases before handover.");
+  }
+}
+function closeAuthority(db: Database.Database) {
+  try { db.close(); }
+  catch { console.warn("Execution authority release is unconfirmed. Check the coordinator before handover."); }
+}
 export function acquireHostAuthority(): () => void {
   const identity = hostIdentity();
   if (!identity) return () => {};
   if (remoteCoordinator(identity.coordinator)) {
     const id = remoteCall(identity, "lease");
-    return () => { remoteCall(identity, "release", { id }); };
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseRemoteAuthority(identity, id);
+    };
   }
   const db = coordinator(identity.coordinator);
   try {
     db.exec("BEGIN DEFERRED");
     assertAuthority(db, identity);
-    return () => db.close();
+    return () => closeAuthority(db);
   } catch (error) {
-    db.close();
+    closeAuthority(db);
     throw error;
   }
 }
@@ -92,14 +110,14 @@ export async function withHostAuthority<T>(action: () => Promise<T>): Promise<T>
   if (!identity) return action();
   if (remoteCoordinator(identity.coordinator)) {
     const id = remoteCall(identity, "lease");
-    try { return await action(); } finally { remoteCall(identity, "release", { id }); }
+    try { return await action(); } finally { releaseRemoteAuthority(identity, id); }
   }
   const db = coordinator(identity.coordinator);
   try {
     db.exec("BEGIN DEFERRED");
     assertAuthority(db, identity);
     return await action();
-  } finally { db.close(); }
+  } finally { closeAuthority(db); }
 }
 export function newHost(coordinatorPath: string): HostIdentity {
   return { coordinator: path.resolve(coordinatorPath), id: randomUUID(), secret: secret() };

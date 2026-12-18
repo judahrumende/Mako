@@ -1,6 +1,8 @@
 # Dependency audit triage
 
-The root pnpm audit on 2026-12-18 reproduced 51 findings from CI run 50262063203 (6 critical, 21 high, 22 moderate and 2 low). Counts are advisory entries, including separate vulnerable versions of the same package. Exposure describes the dependency path, without establishing exploitability.
+The root pnpm audit on 2026-12-18 reproduced 51 severity findings from CI run 50262063203 (6 critical, 21 high, 22 moderate and 2 low). A baseline audit using the manifests and lockfile from 111b8916 returned 47 numeric advisory records and 44 distinct GitHub advisory IDs. The severity totals count vulnerable versions within those records. Exposure describes the dependency path, without establishing exploitability.
+
+The four additional version findings are one each for ws GHSA-58qx-3vcg-4xpx, ws GHSA-96hv-2xvq-fx4p, ws GHSA-37g9-w4hg-h9qr (each found at 8.18.3 and 8.17.1), and uuid GHSA-w5hq-g745-h8pq (8.3.2 and 11.1.0). The ws high advisories also have separate numeric records for 7.5.10. Vitest and its mocker share GHSA-82fw-gwwq-j7x9 across two records. Thus the 47 records contain 44 distinct GHSA IDs, and their version findings total 51.
 
 | Package | Exposure in the original lockfile | Advisories |
 | --- | --- | --- |

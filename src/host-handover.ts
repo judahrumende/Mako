@@ -397,23 +397,26 @@ function captureHealth(services: string[], hashes: Record<string, string>) {
   }
   return next;
 }
+async function checkpointRemoteReconnect<T>(host: HostIdentity, services: string[], salesChanged: boolean, action: () => Promise<T>): Promise<T> {
+  const req = remoteCall(host, "requirements") as { metadata: string; sales?: string; health: Record<string, string> };
+  if (JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer identity evidence changed.");
+  verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
+  try { return await action(); }
+  finally {
+    const file = path.join(fleetDirectory(), "sales.db");
+    const sales = salesChanged ? (fs.existsSync(file) ? digest(fs.readFileSync(file)) : undefined) : req.sales;
+    const health = captureHealth(services, req.health);
+    verifyRestoredFiles(fleetDirectory(), sales, health);
+    remoteCall(host, "checkpoint", { ...(salesChanged ? { sales } : {}), health });
+  }
+}
 // Business verification can record a paid search in sales.db. Check the
 // original snapshot before it runs and bind that one permitted mutation to
 // the coordinator, including when the provider fails after dispatch.
 export async function checkpointHostBusinessReconnect<T>(action: () => Promise<T>): Promise<T> {
   const host = identity();
   if (remoteCoordinator(host.coordinator)) {
-    const req = remoteCall(host, "requirements");
-    if (JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer identity evidence changed.");
-    verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
-    try { return await action(); }
-    finally {
-      const file = path.join(fleetDirectory(), "sales.db");
-      const sales = fs.existsSync(file) ? digest(fs.readFileSync(file)) : undefined;
-      const health = captureHealth(["tavily", "agentmail"], req.health);
-      verifyRestoredFiles(fleetDirectory(), sales, health);
-      remoteCall(host, "checkpoint", { sales, health });
-    }
+    return checkpointRemoteReconnect(host, ["tavily", "agentmail"], true, action);
   }
   const db = coordinator(host.coordinator);
   try {
@@ -445,15 +448,7 @@ export async function checkpointHostServiceReconnect<T>(
 ): Promise<T> {
   const host = identity();
   if (remoteCoordinator(host.coordinator)) {
-    const req = remoteCall(host, "requirements");
-    if (JSON.stringify(metadataHashes(fleetDirectory())) !== req.metadata) throw new Error("Transfer identity evidence changed.");
-    verifyRestoredFiles(fleetDirectory(), req.sales, req.health);
-    try { return await action(); }
-    finally {
-      const health = captureHealth([service], req.health);
-      verifyRestoredFiles(fleetDirectory(), req.sales, health);
-      remoteCall(host, "checkpoint", { health });
-    }
+    return checkpointRemoteReconnect(host, [service], false, action);
   }
   const db = coordinator(host.coordinator);
   try {

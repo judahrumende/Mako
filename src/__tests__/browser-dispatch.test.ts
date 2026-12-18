@@ -4,6 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 
 const fixture = vi.hoisted(() => { vi.resetModules(); return { posts: 0 }; });
 vi.mock("../browser/network.js", async importOriginal => {
@@ -17,7 +20,6 @@ vi.mock("../browser/network.js", async importOriginal => {
 });
 import { createConfiguredAgent, setUnattended, agentDirectory, stateFile } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { work } from "../agent/worker.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { browserRegistrationRequests, decideBrowserRegistration } from "../browser/records.js";
@@ -27,13 +29,22 @@ it("runs an approved registration through conversation and automatic dispatch", 
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   fixture.posts = 0;
+  let standalone = false;
+  let resumeProvider!: () => void;
+  const providerGate = new Promise<void>(resolve => { resumeProvider = resolve; });
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
+    if (req.url === "/browser-event") {
+      fixture.posts++;
+      res.writeHead(200).end();
+      return;
+    }
     const input = JSON.parse(body);
     const results = input.messages.filter((message: { role: string }) => message.role === "tool");
     const prior = input.messages.flatMap((message: { tool_calls?: Array<{ function: { name: string; arguments: string } }> }) => message.tool_calls ?? [])
       .map((call: { function: { arguments: string } }) => JSON.parse(call.function.arguments));
+    if (standalone && prior.length === 1) await providerGate;
     let action: object | undefined;
     if (!prior.length) action = { action: "navigate", url: "https://example.com/" };
     else if (prior.length === 1) action = { action: "request-registration", url: "https://example.com/register", text: "Registration complete" };
@@ -83,21 +94,32 @@ it("runs an approved registration through conversation and automatic dispatch", 
     }, { timeout: 15000 });
     const db = createDatabase(stateFile(agentDirectory("alpha")));
     const jobId = new JobStore(db.raw, false).enqueue("Register a free account at https://example.com/");
-    // Fixture mode deliberately suppresses unattended dashboard dispatch.
-    const running = (async () => {
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const result = await work("alpha", true);
-        if (result.state !== "busy") return result;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      throw Error("Worker remained busy.");
-    })();
+    // Exercise the normal standalone CLI dispatcher in a separate process.
+    standalone = true;
+    const preload = fileURLToPath(new URL("./fixtures/browser-transport-preload.mjs", import.meta.url));
+    const child = spawn(process.execPath, ["--import", "tsx", "--import", preload, "src/index.ts", "work", "alpha", "--unattended"],
+      { env: { ...process.env }, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "", errors = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.on("data", chunk => { errors += chunk; });
+    const exited = once(child, "exit");
     try {
+      try {
+        await vi.waitFor(async () => {
+          const screen = await (await fetch(origin + "/api/agent-screen/alpha")).json() as any;
+          expect(screen).toMatchObject({ jobId, status: "live" });
+          const frame = await fetch(origin + "/api/agent-screen/alpha?job=" + jobId + "&frame=" + screen.generation);
+          expect(frame.status).toBe(200);
+          expect((await fetch(origin + "/api/agent-screen/alpha?job=other&frame=" + screen.generation)).status).toBe(404);
+        }, { timeout: 15000 });
+      } finally { resumeProvider(); }
       await approve(jobId);
-      expect((await running).state).toBe("succeeded");
+      const [code] = await exited;
+      expect(code, errors).toBe(0);
+      expect(JSON.parse(output.trim().split("\n").at(-1)!).state).toBe("succeeded");
       expect(new JobStore(db.raw, false).get(jobId)?.state).toBe("succeeded");
       expect(fixture.posts).toBe(2);
-    } finally { db.close(); }
+    } finally { resumeProvider(); child.kill(); db.close(); }
   } finally {
     for (const server of [dashboard, provider]) await new Promise<void>(resolve => {
       server.close(() => resolve()); server.closeAllConnections();
