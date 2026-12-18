@@ -8,6 +8,7 @@ const status = document.getElementById("feed-status");
 const empty = {
   All: "No activity recorded yet.",
   Money: "No money activity recorded yet.",
+  Costs: "No costs recorded yet.",
   Agents: "No agent activity recorded yet.",
   Customers: "No customer activity recorded yet.",
 };
@@ -18,6 +19,39 @@ let filter = preference("filter", empty, "All");
 let snapshot;
 let offline = false;
 const confirmed = new Map();
+const controlSection = document.getElementById("live-continue");
+const controlRows = document.getElementById("live-continue-rows");
+const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 9 });
+
+function renderControls(controls, stale) {
+  const old = new Map([...controlRows.children].map(node => [node.dataset.id, node]));
+  const ids = new Set(controls.map(control => control.id));
+  for (const [id, node] of old) {
+    if (ids.has(id)) continue;
+    if (node.contains(document.activeElement)) {
+      const heading = document.getElementById("feed-title");
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+    node.remove();
+  }
+  for (const [index, control] of controls.entries()) {
+    let node = old.get(control.id);
+    if (!node) {
+      node = el("div", "live-control", el("span"));
+      node.dataset.id = control.id;
+    }
+    node.querySelector("span").textContent = control.reason + (stale || control.stale ? " · Last confirmed" : "");
+    let anchor = node.querySelector("a");
+    if (control.href) {
+      if (!anchor) { anchor = link(control.action, control.href, "ws-link"); node.append(anchor); }
+      anchor.textContent = control.action;
+      anchor.href = control.href;
+    } else anchor?.remove();
+    if (controlRows.children[index] !== node) controlRows.insertBefore(node, controlRows.children[index] ?? null);
+  }
+  controlSection.hidden = !controls.length;
+}
 
 function render() {
   const events = (snapshot?.events ?? []).filter(event => filter === "All" || event.category === filter);
@@ -52,7 +86,10 @@ function render() {
       node = el("li", "", source);
       node.dataset.id = event.id;
     }
-    const text = event.category === "Money" ? `${event.label} · ${aud(event.amountCents)}` : event.label;
+    const amount = event.category === "Money" ? aud(event.amountCents)
+      : event.kind === "model-cost" ? `${usd.format(event.amountNanos / 1e9)}${event.estimated ? " estimated" : " confirmed"}`
+      : event.category === "Costs" ? (event.currency === "AUD" ? aud(event.amountCents) : usd.format(event.amountCents / 100)) : "";
+    const text = amount ? `${event.label} · ${amount}` : event.label;
     const label = node.querySelector("span");
     if (label.textContent !== text) label.textContent = text;
     if (list.children[index] !== node) list.insertBefore(node, list.children[index] ?? null);
@@ -72,12 +109,31 @@ observeBusinessData("/api/live/feed", {
     snapshot = undefined;
     confirmed.clear();
     offline = false;
+    renderControls([], false);
     render();
   },
   update(data) {
+    if (data && snapshot && data.checkedAt < snapshot.checkedAt) return;
     offline = !data;
-    if (!data) return render();
-    for (const category of ["Money", "Agents", "Customers"]) {
+    if (!data) {
+      renderControls(snapshot?.controls ?? [], true);
+      return render();
+    }
+    const controls = [...(data.controls ?? [])];
+    const ids = new Set(controls.map(control => control.id));
+    for (const control of snapshot?.controls ?? []) {
+      if (!ids.has(control.id) && data.unavailableAgents?.includes(control.agentId)) {
+        controls.push({ ...control, stale: true });
+      }
+    }
+    renderControls(controls, false);
+    const more = document.getElementById("live-continue-more");
+    const extra = data.controlCount > data.limit ? `${data.controlCount - data.limit} more items available in Agents.` : "";
+    if (more.dataset.message !== extra) {
+      more.dataset.message = extra;
+      more.replaceChildren(...(extra ? [extra, " ", link("Open Agents", "/agents", "ws-link")] : []));
+    }
+    for (const category of ["Money", "Agents", "Customers", "Costs"]) {
       if (!data.unavailable.includes(category)) confirmed.set(category, data.checkedAt);
     }
     const focused = document.activeElement.closest("#feed-events li")?.dataset.id;
@@ -97,7 +153,7 @@ observeBusinessData("/api/live/feed", {
       counts.set(event.category, count);
       return count <= data.limit;
     });
-    snapshot = data;
+    snapshot = { ...data, controls };
     render();
   },
 });
