@@ -31,6 +31,7 @@ test('CI retains full checks and bounded time for the suite and rehearsals', () 
     'node scripts/verify-standalone.mjs --fleet --reports',
     'node scripts/verify-commercial-pilot.mjs',
     'node --import tsx scripts/verify-dashboard-audit.mjs',
+    'PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/delegated-business-acceptance.test.ts --maxWorkers=1 --minWorkers=1',
   ]) assert.ok(steps.some(step => step.run === command), command);
   assert.ok(steps.some(step => step.name === 'Check built commands' && step.run.includes('packages/cli/dist/index.js --version')));
   assert.ok(workflow.jobs['security-audit']);
