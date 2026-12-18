@@ -79,12 +79,21 @@ function enquiry(db:Database.Database,id:string) {
   const row=db.prepare<[string],Enquiry>("SELECT * FROM enquiries WHERE id=?").get(id);
   insist(row,"Unknown enquiry."); return row;
 }
-function offer(row:Copy) {
+// Existing orders use the immutable copy terms. Current catalogue terms are
+// checked separately when publishing or admitting new work.
+function pinnedOffer(row:Copy) {
   const s=productServices.find(p=>p.id===row.template);
   insist(s,"Unknown downloadable product.");
   const pinned=JSON.parse(row.plan).productTerms;
-  insist(pinned && pinned.id===s.id && pinned.scope===s.scope && pinned.inputGuide===s.inputGuide &&
-    pinned.priceCents===s.priceCents && supportsServiceGenerator(generatorVersion(row)),
+  insist(pinned && pinned.id===s.id && typeof pinned.scope==="string" && pinned.scope.length>0 &&
+    typeof pinned.inputGuide==="string" && pinned.inputGuide.length>0 &&
+    Number.isSafeInteger(pinned.priceCents) && pinned.priceCents>0 && supportsServiceGenerator(generatorVersion(row)),
+    "Product terms or generator changed. Prepare a new copy for review.");
+  return {...s,scope:pinned.scope as string,inputGuide:pinned.inputGuide as string,priceCents:pinned.priceCents as number};
+}
+function offer(row:Copy) {
+  const pinned=pinnedOffer(row), s=productServices.find(p=>p.id===row.template)!;
+  insist(pinned.scope===s.scope && pinned.inputGuide===s.inputGuide && pinned.priceCents===s.priceCents,
     "Product terms or generator changed. Prepare a new copy for review.");
   return s;
 }
@@ -223,7 +232,13 @@ function buyerRow(db:Database.Database,token:unknown) {
   return row;
 }
 export function buyerProductView(token:unknown) {
-  reconcileProductFinance();
+  insist(typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token),"Record unavailable.");
+  const reference=dbUse(db=>{
+    const row=db.prepare<[string],Enquiry>("SELECT * FROM enquiries WHERE tokenHash=?").get(hash(token));
+    insist(row,"Record unavailable.");
+    return row.reference;
+  });
+  if(reference) reconcileProductFinance(reference);
   return dbUse(db=>{
     insist(typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token),"Record unavailable.");
     const r=db.prepare<[string],Enquiry>("SELECT * FROM enquiries WHERE tokenHash=?").get(hash(token));
@@ -250,7 +265,7 @@ export function issueProductInvoice(id:string,approved:boolean) {
     const r=enquiry(db,id), c=copy(db,r.copyId); available(c);
     insist(r.accepted && r.quoteApproved && r.quote && !r.reversed,"A buyer must accept the approved quote.");
     if(r.reference) return {reference:r.reference,invoice:r.invoice};
-    const s=offer(c), bank=f.bank(), identity=f.businessIdentity();
+    const s=pinnedOffer(c), bank=f.bank(), identity=f.businessIdentity();
     insist(bank && identity,"Confirm seller identity and bank details in Finance.");
     const q=JSON.parse(r.quote);
     insist(q.dueDate && paymentDueDate(q.dueDate) && q.dueDate>=new Date().toISOString().slice(0,10),"The agreed payment due date has passed.");
@@ -273,7 +288,7 @@ export function confirmProductPayment(reference:string,statementId:string,amount
   insist(approved===true,"Confirm the exact bank statement.");
   const payment=bankPayment(statementId,amountAud,date);
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>dbUse(db=>{
-    const r=byRef(db,reference), s=offer(copy(db,r.copyId));
+    const r=byRef(db,reference), s=pinnedOffer(copy(db,r.copyId));
     insist(!r.reversed && payment.amountCents===s.priceCents && payment.receivedAt<=Date.now(),"Match the exact invoice amount.");
     // A date is a local calendar day, so compare against the invoice's local day.
     const local=(n:number)=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(n);
@@ -294,7 +309,7 @@ export function reverseProductPayment(reference:string,reason:string,approved:bo
 }
 function paid<T>(reference:string,fn:(db:Database.Database,r:Enquiry,c:Copy)=>T) {
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>dbUse(db=>db.transaction(()=>{
-    const r=byRef(db,reference), c=copy(db,r.copyId), s=offer(c);
+    const r=byRef(db,reference), c=copy(db,r.copyId), s=pinnedOffer(c);
     insist(!r.reversed && f.exactPayment({reference,agent:chief,amountCents:s.priceCents,rail:"bank"}),
       "Active exact bank payment required.");
     return fn(db,r,c);
@@ -303,7 +318,7 @@ function paid<T>(reference:string,fn:(db:Database.Database,r:Enquiry,c:Copy)=>T)
 export function fulfilProduct(reference:string) {
   authority();
   return paid(reference,(db,r,c)=>{
-    const s=offer(c);
+    const s=pinnedOffer(c);
     insist(r.accepted && r.quote && JSON.parse(r.quote).inputHash===hash(r.input) &&
       JSON.parse(r.quote).scope===s.scope,"The approved input or scope changed.");
     if(r.output) { insist(hash(r.output)===r.outputHash,"Output changed."); return {ready:true}; }
@@ -323,7 +338,7 @@ export function downloadProduct(token:unknown) {
     db.prepare("UPDATE enquiries SET downloaded=COALESCE(downloaded,?) WHERE id=?").run(Date.now(),r.id);
     event(db,r.id,"buyer-downloaded");
     const artifact=JSON.parse(r.output) as ReturnType<typeof fulfilService>;
-    const c=copy(db,r.copyId), s=offer(c);
+    const c=copy(db,r.copyId), s=pinnedOffer(c);
     insist(verifyService(s.id,r.input,artifact,generatorVersion(c)),"Record unavailable.");
     return artifact;
   });
@@ -333,7 +348,7 @@ export function recordProductOutcome(reference:string,cost:number,costEvidence:s
   const ce=plain(costEvidence,"cost evidence",500), ae=plain(acceptance,"separate buyer acceptance evidence",1000);
   reconcileProductFinance();
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>dbUse(db=>db.transaction(()=>{
-    const r=byRef(db,reference), c=copy(db,r.copyId), s=offer(c);
+    const r=byRef(db,reference), c=copy(db,r.copyId), s=pinnedOffer(c);
     insist(!r.reversed && r.downloaded && r.output && hash(r.output)===r.outputHash &&
       f.exactPayment({reference,agent:chief,amountCents:s.priceCents,rail:"bank"}),"Verify paid delivery first.");
     insist(ae!==r.quote && ae!==JSON.parse(r.quote!).accept,"Record separate buyer acceptance.");
@@ -357,15 +372,16 @@ function productAcceptance(r:{reference:string|null;email:string;acceptance:stri
 
 // Product commits can precede the enclosing finance commit. Rebuild the finance
 // evidence from the immutable product record before further effects or dispatch.
-export function reconcileProductFinance() {
+export function reconcileProductFinance(referenceScope?:string) {
   if(!fs.existsSync(join(fleetDirectory(),"product-workflows.db"))) return;
   // A bank statement may reverse a receipt independently of the product workflow.
   // Mirror the ledger before exposing status or replaying product-owned effects.
   let reversalCursor=0;
   for(;;){
-    const refs=dbUse(db=>db.prepare<[number],{cursor:number;reference:string}>(
-      "SELECT rowid AS cursor,reference FROM enquiries WHERE rowid>? AND reference IS NOT NULL ORDER BY rowid LIMIT 200"
-    ).all(reversalCursor));
+    const refs=dbUse(db=>db.prepare<unknown[],{cursor:number;reference:string}>(
+      "SELECT rowid AS cursor,reference FROM enquiries WHERE rowid>? AND reference IS NOT NULL"+
+      (referenceScope===undefined?"":" AND reference=?")+" ORDER BY rowid LIMIT 200"
+    ).all(...(referenceScope===undefined?[reversalCursor]:[reversalCursor,referenceScope])));
     if(!refs.length)break;
     const reversals=readFinanceDatabase(fd=>fd.prepare<string[],{reference:string;reason:string}>(
       `SELECT reference,reason FROM bank_reversals WHERE reference IN (${refs.map(()=>"?").join(",")})`
@@ -379,11 +395,11 @@ export function reconcileProductFinance() {
   type Evidence=Pick<Enquiry,"reference"|"email"|"acceptance"|"outcomeAt"|"downloaded"|"issued"|"cost"|"costEvidence"|"gstCents"|"reversed"|"reversalReason"> & {cursor:number};
   let cursor=0;
   for(;;){
-  const rows=dbUse(db=>db.prepare<[number],Evidence>(
+  const rows=dbUse(db=>db.prepare<unknown[],Evidence>(
     `SELECT rowid AS cursor,reference,email,acceptance,outcomeAt,downloaded,issued,cost,costEvidence,gstCents,reversed,reversalReason
-     FROM enquiries WHERE rowid>? AND reference IS NOT NULL AND (acceptance IS NOT NULL OR reversed=1)
-     ORDER BY rowid LIMIT 200`
-  ).all(cursor));
+     FROM enquiries WHERE rowid>? AND reference IS NOT NULL AND (acceptance IS NOT NULL OR reversed=1)`+
+     (referenceScope===undefined?"":" AND reference=?")+" ORDER BY rowid LIMIT 200"
+  ).all(...(referenceScope===undefined?[cursor]:[cursor,referenceScope])));
   if(!rows.length)return;
   withFinanceDatabase((fd,f)=>fd.transaction(()=>{
     for(const r of rows){
