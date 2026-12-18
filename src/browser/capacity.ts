@@ -31,6 +31,52 @@ export async function denyProxy(): Promise<{ address: string; close: () => void 
   return { address: `http://127.0.0.1:${address.port}`, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
+function removeStaleViewer(dir: string) {
+  const viewer = path.join(dir, "viewer.json");
+  const stat = fs.lstatSync(viewer, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077)))
+    throw new Error("Invalid browser viewer.");
+  if (stat) fs.unlinkSync(viewer);
+}
+
+// Hold the browser's OS lock until the caller finishes inspecting or copying
+// records. A crashed owner is cleared only after its profile is no longer used.
+export function acquireIdleBrowser(root: string): () => void {
+  const dir = path.join(root, "browser");
+  const file = path.join(dir, "capacity.sqlite");
+  try { const fd = fs.openSync(file, "wx", 0o600); fs.closeSync(fd); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077))
+    throw new Error("Browser is active or contains unsupported state.");
+  const db = new Database(file, { timeout: 0, fileMustExist: true });
+  try {
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      const ownerFile = path.join(dir, "capacity-owner.json");
+      if (fs.existsSync(ownerFile)) {
+        const ownerStat = fs.lstatSync(ownerFile);
+        if (!ownerStat.isFile() || ownerStat.nlink !== 1 || ownerStat.uid !== process.getuid?.() || (ownerStat.mode & 0o077))
+          throw new Error("Invalid browser owner.");
+        const owner = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { profile?: unknown };
+        if (typeof owner.profile !== "string" || !owner.profile) throw new Error("Invalid browser owner.");
+        const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
+        if (processes.includes(owner.profile)) throw new Error("Browser process is still active.");
+        // A crashed worker can leave its relay and owner records behind.
+        // Remove them only after acquiring the lock and checking the profile.
+        removeStaleViewer(dir);
+        fs.unlinkSync(ownerFile);
+      }
+    } catch { throw new Error("Browser is active or contains unsupported state."); }
+    return () => { db.close(); };
+  } catch (error) { db.close(); throw error; }
+}
+
+export function withIdleBrowser<T>(root: string, inspect: () => T): T {
+  const release = acquireIdleBrowser(root);
+  try { return inspect(); } finally { release(); }
+}
+
 // SQLite holds an OS-backed lock for the entire browser lifetime. Process
 // termination releases it automatically. The durable profile record lets the
 // next owner detect a browser process left behind by a crashed worker.
@@ -63,6 +109,11 @@ export function lockBrowser(profile: string): () => void {
       if (typeof owner.profile !== "string" || !owner.profile) throw new Error("Unknown browser owner.");
       const processes = execFileSync("/bin/ps", ["-axo", "command="], { timeout: 1500, encoding: "utf8" });
       if (processes.includes(owner.profile)) throw new Error("Browser process is still active.");
+    }
+    // A previous process can leave its relay descriptor behind. The exclusive
+    // lock and profile check above establish that its browser is gone.
+    if (fs.existsSync(ownerFile)) {
+      removeStaleViewer(dir);
     }
     // The record is durable before the caller can launch a browser. Rename
     // avoids exposing a partial record after interruption.
