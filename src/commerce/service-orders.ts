@@ -180,9 +180,9 @@ export function serviceOrders():ServiceStatus[]{
   return rows.map(row=>{
     const currency=proposals.get(row.reference)?.currency??"AUD";
     const checkout=customerCheckout(row.reference);
-    const settlement=checkout?.provider==="stripe"?activeCustomerSettlement(row.reference):null;
+    const settlement=(checkout?.provider==="stripe" || checkout?.provider==="onlinepay")?activeCustomerSettlement(row.reference):null;
     const reversed=!!payments?.reversed.has(row.reference) || checkout?.state==="refunded" || checkout?.state==="disputed";
-    const paid=!reversed && (checkout?.provider==="stripe" ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===currency :
+    const paid=!reversed && ((checkout?.provider==="stripe" || checkout?.provider==="onlinepay") ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===currency :
       currency==="AUD" && payments?.amounts.get(row.reference)===row.priceCents);
     const transmitted=row.transmittedAt!==null && row.transmittedAt>=row.issuedAt && row.transmittedAt<=Date.now();
     const deliveredAccepted=transmitted && (!!accepted?.has(row.reference) || !!deliveryAcceptances?.has(row.reference));
@@ -204,6 +204,7 @@ function paymentAction(reference:string,approved:boolean,action:(order:RecordRow
 }
 export function confirmServicePayment(req:{reference:string;statementId:string;amountAud:string;date:string;approved:boolean}){
   return paymentAction(req.reference,req.approved,row=>{
+    if(["stripe","onlinepay"].includes(customerCheckout(row.reference)?.provider??""))throw Error("Match the hosted payment to existing bank evidence.");
     const payment=bankPayment(req.statementId,req.amountAud,req.date);
     const proposal=acceptedProposals().get(row.reference);
     if(proposal && proposal.currency!=="AUD")throw Error("USD orders require approved hosted settlement.");
@@ -224,8 +225,8 @@ function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordR
     const row=lookup(db,reference);
     const checkout=customerCheckout(reference);
     const proposal=acceptedTerms(db,row);
-    const settlement=checkout?.provider==="stripe"?activeCustomerSettlement(reference):null;
-    const paid=!f.orderReversals(chief).has(reference) && (checkout?.provider==="stripe" ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===(proposal?.currency??"AUD") :
+    const settlement=(checkout?.provider==="stripe" || checkout?.provider==="onlinepay")?activeCustomerSettlement(reference):null;
+    const paid=!f.orderReversals(chief).has(reference) && ((checkout?.provider==="stripe" || checkout?.provider==="onlinepay") ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===(proposal?.currency??"AUD") :
       (proposal?.currency??"AUD")==="AUD" && !!f.exactPayment({reference,agent:chief,amountCents:row.priceCents,rail:"bank"}));
     if(!paid)
       throw Error("Active service payment required.");
@@ -309,7 +310,7 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
       throw Error("Record separate evidence for delivery acceptance.");
-    if(customerCheckout(row.reference)?.provider==="stripe"){
+    if(["stripe","onlinepay"].includes(customerCheckout(row.reference)?.provider??"")){
       // Stripe settlement is not a bank receipt. Keep delivery acceptance
       // separately until the attribution layer reconciles the payment.
       db.exec(`CREATE TABLE IF NOT EXISTS service_delivery_acceptances(
