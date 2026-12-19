@@ -326,10 +326,12 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
   });
 }
 
-export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void) {
+export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void, requireComplete = false) {
   const mailbox = activeMailbox();
   const result = object(await readTool(lease, "AGENT_MAIL_GET_THREAD", { inbox_id: mailbox.id, thread_id: threadId, limit: 100 }));
   if (!Array.isArray(result.messages) || result.messages.length > 100) throw new Error("Invalid business conversation.");
+  if (requireComplete && (result.messages.length >= 100 || result.next_page_token || result.nextPageToken))
+    throw new Error("The complete original conversation could not be verified.");
   for (const value of result.messages) {
     const item = object(value);
     if (item.thread_id !== threadId) throw new Error("Invalid business conversation identity.");

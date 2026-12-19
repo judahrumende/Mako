@@ -1,3 +1,4 @@
+import { recordScopedInbound } from "./commerce/scoped-inbound.js";
 export {
   draftSalesMail, defaultSalesDraft, repeatSalesDraft, replaceSalesDraft, salesDraftReviews,
   claimSalesMail,
@@ -235,6 +236,7 @@ export function requiresCommercialMailReview(mailbox: string, recipient: string,
 }
 
 export function recordBusinessInbound(account: string, message: BusinessInbound) {
+  recordScopedInbound(account, message);
   let email: string;
   try { email = salesEmail(message.from); } catch { return; }
   if (email === account) return;
