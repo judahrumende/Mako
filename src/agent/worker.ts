@@ -16,6 +16,7 @@ import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
+import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from "../skills/shared-learning.js";
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
 import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
@@ -158,7 +159,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const workspace = path.join(directory, "workspace");
         const fleet = fleetDirectory();
         const baseAssignment = roleForAgent(fleet, id);
-        const learned = activeRoleLearning(db.raw, baseAssignment);
+        const learned = activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
         const assignment = learned && baseAssignment
           ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;
         const report = schedule && assignment?.catalogReportSchedule === schedule
@@ -222,6 +223,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
+          chiefLearning: mode.kind === "queue" && id === "chief-of-staff" ? command => sharedLearningCommand(id, command) : undefined,
           managerLearning: mode.kind === "queue" && assignment?.role === "manager" ? {
             targets: () => roleLearningTargets(id),
             list: agent => roleLearningList(id, agent),
@@ -239,6 +241,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
               const writtenFiles = progress.writtenFiles ?? [];
               const verified = report ? report.verifies(writtenFiles) : hasVerifiedArtifact(workspace, artifact, writtenFiles);
+              if (report) recordSharedOutcome(skillSnapshot, job.id, verified);
               if (report && assignment) recordCatalogLearning(db.raw, job.id, assignment, report.fingerprint,
                 progress.catalogPrepared ?? false, verified, progress.skillDraft?.procedure);
               if (report && !verified) { invalidReport = true; return; }
