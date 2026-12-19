@@ -238,7 +238,7 @@ export type ManagerQualification = {
 
 // All sources are ranked before paging. A buyer appears once, using their
 // strongest current evidence. The source table retains the other windows.
-function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100):ManagerQualification[] {
+function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100,buyerId?:string):ManagerQualification[] {
   const exists=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
   if(!exists("finder_handoffs"))return [];
   const source=exists("finder_qualification_sources")
@@ -269,11 +269,11 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
       finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId) status
       FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source
-      WHERE coalesce(v.review,0)=0),
+      WHERE coalesce(v.review,0)=0 AND (@buyer IS NULL OR s.buyer=@buyer)),
     scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
     ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
     SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
-    .all({business:businessId,limit,offset}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+    .all({business:businessId,limit,offset,buyer:buyerId??null}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
@@ -290,6 +290,13 @@ export function managerQualifications(businessId:string,managerId:string,offset=
     if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
     return qualificationsInStore(db,businessId,now,offerId,offset,100);
+  });
+}
+export function managerQualificationById(businessId:string,managerId:string,buyerId:string,offerId:string,now=Date.now()) {
+  return operationStore(false,db=>{
+    if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return qualificationsInStore(db,businessId,now,offerId,0,1,buyerId)[0];
   });
 }
 export function managerProspects(businessId:string,managerId:string,offset=0) {

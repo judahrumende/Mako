@@ -17,11 +17,12 @@ import { readFinanceOverview } from "../manual-finance.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import type { SalesLease } from "../dispatch-lock.js";
 import type { BusinessInbound } from "../integrations/business-sales.js";
+import { introductionSellerRoute, introductionRouteForCopy } from "./introduction-seller.js";
 
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,40);
 const optOut=/\b(?:unsubscribe|stop (?:emailing|contacting|sending)|do not (?:contact|email)|don't (?:contact|email)|not interested|remove (?:me|us))\b|^\s*(?:please\s+)?(?:stop|opt out)[.!\s]*$/i;
 type Event=BusinessInbound & {account:string};
-type Route={businessId:string;brand:string;experimentId:number;offerId:string};
+type Route={businessId:string;brand:string;offerId:string};
 
 // Called only with authenticated provider messages from the original inbox.
 // Save provider identity and thread together before any routing or planning.
@@ -63,7 +64,11 @@ function routeFor(db:Database.Database,event:Event):Route {
   if(!table(db,"business_copies") || !table(db,"demand_parallel_leads") || !table(db,"demand_experiments"))
     throw Error("No assigned Business for this enquiry.");
   const routes=new Map<string,Route>();
-  const add=(r:Route)=>routes.set(r.businessId,r);
+  const add=(r:Route)=>{
+    const bound=introductionRouteForCopy(r.businessId,event.account);
+    const route=bound && bound.offerId===r.offerId?bound:r;
+    routes.set(route.businessId,route);
+  };
   // A sent conversation must belong to exactly one Business and the original
   // mailbox and buyer. Another mailbox or buyer cannot inherit its authority.
   const sent=db.prepare<[string,string,string],Route>(`
@@ -83,6 +88,11 @@ function routeFor(db:Database.Database,event:Event):Route {
     for(const e of effects){
       const s=JSON.parse(e.spec) as EffectSpec, receipt=JSON.parse(e.receipt) as EffectReceipt;
       if(s.mailbox!==event.account || receipt.threadId!==event.threadId)continue;
+      if(s.slot.startsWith("intro:")){
+        const route=introductionSellerRoute(s.businessId,event.account);
+        if(route && route.offerId===s.offerId && s.seller===event.account)routes.set(route.businessId,route);
+        continue;
+      }
       const r=db.prepare<[string,string],Route>(`SELECT c.id businessId,c.brand,c.experimentId,t.serviceId offerId
         FROM business_copies c JOIN demand_experiments t ON t.id=c.experimentId
         WHERE c.id=? AND t.serviceId=? AND t.closedAt IS NULL`).get(s.businessId,s.offerId);

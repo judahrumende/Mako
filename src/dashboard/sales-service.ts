@@ -4,6 +4,7 @@ import { communicationEffects } from "../commerce/communication-effects.js";
 import {dispatchCommunicationEffect,reconcileCommunicationEffect} from "../commerce/communication-effects.js";
 import {queueApprovedProposal,proposalDeliveryEffect,resolveProposalDispatch,releaseBlockedProposal} from "../commerce/proposal-delivery.js";
 import { runScopedInbound, scopedInboundReviews } from "../commerce/scoped-inbound.js";
+import { runScopedIntroductions } from "../commerce/scoped-introductions.js";
 import { communicationMandate, decideCommunication, revokeCommunication, previewCommunication } from "../commerce/communication-mandate.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
@@ -253,7 +254,12 @@ export async function salesTick() {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
     if (!hasEligibleDiscoverySources()) await discoverSalesLeads(lease).catch(() => {});
-    await checkReplies(lease).catch(() => {});
+    let inboxReady=false;
+    try {
+      await checkReplies(lease,!businessSalesStatus().pollComplete);
+      const box=businessSalesStatus();
+      inboxReady=box.pollComplete && !box.pollError && Date.now()-box.lastPoll<=15*60_000;
+    } catch { /* New introductions wait for a complete inbox check. */ }
     await runScopedInbound(lease, {
       readThread: (l,thread,record) => readBusinessThread(l,thread,record,true),
       send: (l,s,id) => {
@@ -263,6 +269,13 @@ export async function salesTick() {
       },
       confirm: (l,s,id) => confirmBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,
         messageId:id+"@archipelago.local",threadId:s.threadId??undefined}),
+    }).catch(() => {});
+    if(inboxReady)await runScopedIntroductions(lease, {
+      send: (l,s,id) => {
+        requireBusinessSendBudget();
+        return sendBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,messageId:id+"@archipelago.local"});
+      },
+      confirm: (l,s,id) => confirmBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,messageId:id+"@archipelago.local"}),
     }).catch(() => {});
   });
 }
