@@ -10,7 +10,7 @@ export type CustomerPaymentTerms={
 export type VerifiedCustomerObservation={
   terms:CustomerPaymentTerms;
   source:Pick<CustomerPaymentTerms,"reference"|"sellerAbn"|"currency"|"amountCents">;
-  paymentId:string;eventId:string;revision:number;paidAt:number;mode:"live"|"test";
+  paymentId:string;eventId:string;revision:number;paidAt:number;timePrecision?:"instant"|"date";mode:"live"|"test";
   independent:boolean;state:PaymentState;capturedCents:number;refundedCents:number;
   reversedCents:number;feeCents:number|null;
   // Only an authorised city and its public centroid. Never a street address.
@@ -34,7 +34,7 @@ export async function recordVerifiedCustomerPayment(adapter:CustomerPaymentAdapt
   if(!t || !s || ![t.reference,t.business,t.cohort,t.sellerAbn,o.paymentId,o.eventId].every(id) ||
     !/^\d{11}$/.test(t.sellerAbn) || !["AUD","USD"].includes(t.currency) ||
     !cents(t.amountCents) || !t.amountCents || !cents(o.revision) ||
-    !cents(o.paidAt) || !o.paidAt || o.paidAt>now || !["live","test"].includes(o.mode) ||
+    !cents(o.paidAt) || !o.paidAt || o.paidAt>now || (o.timePrecision!==undefined && !["instant","date"].includes(o.timePrecision)) || !["live","test"].includes(o.mode) ||
     typeof o.independent!=="boolean" || !["settled","held","disputed","refunded","reversed","unverified","partial","test"].includes(o.state) ||
     !cents(o.capturedCents) || o.capturedCents>t.amountCents || !cents(o.refundedCents) ||
     !cents(o.reversedCents) || o.refundedCents+o.reversedCents>o.capturedCents ||
@@ -51,7 +51,7 @@ export async function recordVerifiedCustomerPayment(adapter:CustomerPaymentAdapt
     sellerAbn:t.sellerAbn,currency:t.currency,amountCents:t.amountCents},paymentId:o.paymentId,eventId:o.eventId,
     revision:o.revision,paidAt:o.paidAt,mode:o.mode,independent:o.independent,state:o.state,
     capturedCents:o.capturedCents,refundedCents:o.refundedCents,reversedCents:o.reversedCents,feeCents:o.feeCents,
-    location:o.location?{city:o.location.city,latitude:o.location.latitude,longitude:o.location.longitude,authorization:o.location.authorization}:null});
+    location:o.location?{city:o.location.city,latitude:o.location.latitude,longitude:o.location.longitude,authorization:o.location.authorization}:null,...(o.timePrecision==="date"?{timePrecision:"date"}:{})});
   const paymentKey=hash(JSON.stringify([adapter.provider,t.sellerAbn,o.mode,o.paymentId]));
   const eventKey=hash(JSON.stringify([adapter.provider,t.sellerAbn,o.mode,o.eventId]));
   const result=withSales(db=>db.transaction(()=>{
@@ -66,7 +66,7 @@ export async function recordVerifiedCustomerPayment(adapter:CustomerPaymentAdapt
     const conflict=(same && same.payload!==payload) || related.some(r=>{
       const p=JSON.parse(r.payload) as VerifiedCustomerObservation;
       return r.paymentKey!==paymentKey || JSON.stringify(p.terms)!==JSON.stringify(JSON.parse(payload).terms) ||
-        (r.revision===o.revision && r.payload!==payload) || p.paidAt!==o.paidAt;
+        (r.revision===o.revision && r.payload!==payload) || p.paidAt!==o.paidAt || (p.timePrecision??"instant")!==(o.timePrecision??"instant");
     });
     if(conflict){
       const reason="Conflicting payment identity or revision.";
@@ -130,8 +130,12 @@ export function readAdapterPayments(now:number,reference?:string):{payments:Cust
     if(["held","disputed","unverified","partial"].includes(current.state))
       review.push({reference:t.reference,reason:"Payment requires review."});
     payments.push({...t,...current,refundedCents:o.refundedCents,reversedCents:o.reversedCents,paidAt:o.paidAt,
-      observedAt:latest.observedAt,timePrecision:"instant",provider:latest.provider,paymentId:o.paymentId,
+      observedAt:latest.observedAt,timePrecision:o.timePrecision??"instant",provider:latest.provider,paymentId:o.paymentId,
       bankStatementId:null,feeCents:o.feeCents,city:o.location?.city??null,
+      independentAt:o.independent && !blocked.has(t.reference)?group.find(e=>{
+        const v=JSON.parse(e.payload) as VerifiedCustomerObservation;
+        return v.independent && (v.state==="settled" || v.state==="refunded");
+      })?.observedAt??null:null,
       cityLocation:o.location?{city:o.location.city,latitude:o.location.latitude,longitude:o.location.longitude}:null,history});
   }
   return {payments,review};

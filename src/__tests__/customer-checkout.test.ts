@@ -285,3 +285,21 @@ it("does not let an older provider revision replace a later one",async()=>{
   await recordVerifiedCustomerPayment(adapter,"old");
   expect(readCustomerPaymentLedger().payments).toMatchObject([{reference:terms.reference,state:"reversed",netCents:0}]);
 });
+
+import {recordCustomerIndependence} from "../commerce/customer-independence.js";
+
+it("requires separate buyer independence evidence for native receipts and retains its correction",async()=>{
+  const reference=order();
+  await startCustomerCheckout({reference,provider:"bank",approved:true});
+  withFinance(f=>f.confirm({reference,agent:"chief-of-staff",statementId:"WESTPAC-2",amountCents:4900,receivedAt:Date.now()}));
+  expect(readCustomerPaymentLedger().payments[0]).toMatchObject({state:"settled",independentAt:null});
+  const input={reference,buyerIdentity:"Independent buyer registration 123",evidence:"Buyer registration checked",
+    independent:true,approved:true,supersedes:null as number|null};
+  expect(()=>recordCustomerIndependence({...input,buyerIdentity:"51824753556"})).toThrow();
+  expect(()=>recordCustomerIndependence({...input,approved:false})).toThrow();
+  const id=recordCustomerIndependence(input);
+  expect(readCustomerPaymentLedger().payments[0].independentAt).toBeGreaterThan(0);
+  expect(()=>recordCustomerIndependence(input)).toThrow();
+  recordCustomerIndependence({...input,independent:false,supersedes:id});
+  expect(readCustomerPaymentLedger().payments[0].independentAt).toBeNull();
+});
