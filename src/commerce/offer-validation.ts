@@ -2,13 +2,14 @@ import {createHash} from "node:crypto";
 import {existsSync} from "node:fs";
 import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
-import {readSales} from "../sales-store.js";
+import {readSales,publicSource} from "../sales-store.js";
 import {operationStore} from "./commercial-mandate.js";
 import {allServices,fulfilService,verifyService} from "./service-catalog.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {matchService} from "./service-discovery.js";
 import {products} from "./products/index.js";
 import {auditOfferVersions,auditVersion} from "../sales-store.js";
+import {saveOfferReviewEvidence,reviewEvidenceFor,type OfferReviewEvidence} from "./offer-review-evidence.js";
 import {compareCatalogs} from "../skills/catalog-report.js";
 
 const freshness=30*86400000;
@@ -22,6 +23,7 @@ export type OfferDecision={
   experimentId:number;decision:Decision;reason:string;nextStep:string;buyer:string;problem:string;
   source:string|null;observedAt:number|null;trigger:string;contact:string;price:string;
   expectedCosts:string;availableSlots:string;sample:string;paymentPath:string;checkedAt:number;
+  commitmentAuthorized:false;reviewEvidence?:ReturnType<typeof reviewEvidenceFor>;
 };
 
 function sample(id:string|null){
@@ -47,6 +49,10 @@ function sample(id:string|null){
   }catch{return "";}
 }
 
+function validSource(source:string|null){
+  try{return !!source && !!publicSource(source);}catch{return false;}
+}
+
 function assess(e:Evidence,now:number,approved:readonly string[],samples:Map<string,string>):OfferDecision{
   const id=e.serviceId;
   const service=allServices.find(s=>s.id===id);
@@ -61,25 +67,47 @@ function assess(e:Evidence,now:number,approved:readonly string[],samples:Map<str
     experimentId:e.experimentId,decision:"defer",reason:"No current supported buyer request.",
     nextStep:"Find a dated buyer request and confirm scope, price and permission to reply.",
     buyer:e.market,problem:e.evidence??"Unconfirmed",source:e.source,observedAt:e.observedAt,
-    trigger:e.kind==="buyer-request" ? "Recorded buyer request"+(details.deadline?" · deadline "+details.deadline:" · deadline unconfirmed") : "Unconfirmed",
+    trigger:e.kind==="buyer-request" ? "Recorded buyer request"+(details.deadline?" · deadline "+details.deadline:" · deadline unconfirmed")+" · workaround unconfirmed" : "Unconfirmed",
     contact:typeof details.responseRoute==="string"?details.responseRoute:"Unconfirmed",
     price:usdHypothesis?"USD 2,500 hypothesis":service?"AUD "+(service.priceCents/100).toFixed(2):"AUD "+auditOfferVersions[version].amountAud,
     expectedCosts:service ? "Estimated delivery effort · "+service.minutes+" minutes. Cash and labour cost unverified." :
       "Delivery cost and labour unverified.",
     availableSlots:"0 confirmed slots. Check capacity before committing delivery resources.",
     sample:output||"No verified sample available.",
-    paymentPath:id?"Approved service invoice and bank settlement":"Existing supplier audit invoice and bank settlement",
-    checkedAt:now,
+    paymentPath:(id?"Service invoice and bank settlement":"Supplier audit invoice and bank settlement")+" · settlement timing unconfirmed",
+    checkedAt:now,commitmentAuthorized:false,
   };
+  const proof=e.observationId ? reviewEvidenceFor(e.experimentId,e.observationId,now) : undefined;
+  if(proof){
+    result.reviewEvidence=proof;
+    if(proof.current){
+      result.problem=proof.buyerProblem;
+      result.trigger=proof.urgency+" · Workaround: "+proof.workaround;
+      result.price+=" · recorded price evidence "+proof.price.currency+" "+(proof.price.amountMinor/100).toFixed(2)+" · "+proof.price.source;
+      result.expectedCosts=proof.cost.currency+" "+(proof.costFloorMinor/100).toFixed(2)+
+        " minimum from recorded cash and labour estimates · "+proof.cost.source;
+      result.paymentPath=proof.payment.terms+" · "+proof.payment.source;
+    }
+  }
   if(usdHypothesis){
     result.decision="reject";
     result.reason="USD 2,500 is unvalidated. Price-list comparison cannot establish savings or margin exposure without validated quantities and costs.";
     result.nextStep="Ask a willing purchasing buyer for quantities, unit costs, a deadline and willingness to pay. Validate scope and delivery cost before proposing a price.";
+  }else if(!validSource(e.source)){
+    result.reason="The original public source is missing or invalid.";
+    result.nextStep="Record the original public HTTPS request.";
+  }else if(proof && !proof.current){
+    result.reason="The price, cost or payment research is stale. Recheck the evidence.";
+    result.nextStep="Refresh the sourced buyer, price, cost and payment evidence.";
+  }else if(proof && service && (proof.price.currency!=="AUD" ||
+    proof.price.amountMinor<service.priceCents || proof.costFloorMinor>service.priceCents)){
+    result.reason="Recorded buyer price or cost floor does not support the proposed price.";
+    result.nextStep="Confirm willingness to pay and actual delivery costs before testing the price.";
   }else if(id && (!service || !approved.includes(id))){
     result.reason="The service or price lacks current approval.";
     result.nextStep="Review the supported service and price in Settings.";
   }else if(e.observedAt===null || e.observedAt>now || now-e.observedAt>=freshness ||
-    (details.deadline && Date.parse(details.deadline)+86400000<=now)){
+    (details.deadline && (!Number.isFinite(Date.parse(details.deadline)) || Date.parse(details.deadline)+86400000<=now))){
     result.reason="Buyer evidence is missing, stale or past its deadline.";
     result.nextStep="Recheck the original source and obtain a current response route.";
   }else if(e.kind!=="buyer-request" || !e.source || details.fit!=="supported" ||
@@ -114,6 +142,18 @@ function readEvidence(now:number,experimentId?:number):Evidence[]{
 
 function fingerprintFor(row:Evidence,decision:OfferDecision){
   return createHash("sha256").update(JSON.stringify([row,{...decision,checkedAt:undefined}])).digest("hex");
+}
+
+// Accept evidence only for the latest open experiment observation. A later
+// observation invalidates this snapshot automatically.
+export function recordOfferReviewEvidence(experimentId:number,e:OfferReviewEvidence,now=Date.now()){
+  if(!Number.isSafeInteger(now) || now<=0 || !Number.isSafeInteger(experimentId) || experimentId<1)
+    throw Error("Invalid review.");
+  const row=readEvidence(now,experimentId)[0];
+  if(!row?.observationId || row.observationId!==e.observationId || row.observedAt===null ||
+    e.observedAt<row.observedAt || e.observedAt>now || now-e.observedAt>=freshness)
+    throw Error("Review the current observation.");
+  saveOfferReviewEvidence(experimentId,e);
 }
 
 // The scheduler records changes only. Replays keep the original decision identity
