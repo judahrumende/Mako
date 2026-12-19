@@ -243,6 +243,21 @@ export type ScopedInboundAdapter = {
   send:(lease:SalesLease,spec:EffectSpec,id:string)=>Promise<EffectReceipt>;
   confirm:(lease:SalesLease,spec:EffectSpec,id:string)=>Promise<EffectReceipt|null>;
 };
+// Exact quote acceptances already enter the Sales reply and order review
+// workflow. Do not also classify them as requests for a new conversation.
+function quoteAcceptance(db:Database.Database,event:Event){
+  if(!table(db,"service_proposals") || !table(db,"service_quotes"))return false;
+  const line=event.text.split(/\r?\n/,1)[0].trim();
+  return !!db.prepare(`SELECT 1 FROM sales_replies r
+    JOIN sales_messages m ON m.leadId=r.leadId AND m.state='sent' AND m.kind='quote'
+    JOIN service_proposals p ON p.messageId=m.id
+    JOIN service_quotes q ON q.messageId=m.id
+    WHERE r.id=? AND lower(r."from")=? AND m.account=? AND m.threadId=?
+      AND r.receivedAt>=m.sentAt AND r.receivedAt<=q.expiresAt
+      AND json_extract(p.terms,'$.acceptance')=?
+      AND p.revision=(SELECT MAX(revision) FROM service_proposals WHERE messageId=m.id)
+  `).get(event.id,event.from,event.account,event.threadId,line);
+}
 function review(db:Database.Database,event:Event,reason:string) {
   db.prepare(`INSERT INTO communication_inbound_reviews VALUES(?,?,?,?)
     ON CONFLICT(account,id) DO UPDATE SET reason=excluded.reason,at=excluded.at`)
@@ -270,6 +285,7 @@ export async function runScopedInbound(lease:SalesLease,adapter:ScopedInboundAda
     const thread=JSON.stringify([event.account,event.threadId]);
     if(processed.has(thread))continue;
     processed.add(thread);
+    if(readSales(db=>quoteAcceptance(db,event)))continue;
     let spec:EffectSpec|undefined;
     try {
       spec=withSales(db=>plan(db,event));
