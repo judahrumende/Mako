@@ -20,6 +20,7 @@ import { linkVentureTrial, markVentureAdmitted, proposeSuccessor, nextVenture, r
 import { ventureEvidence } from "../commerce/venture-evidence.js";
 import { dispatchVenture, ventureJobId, ventureJobPending } from "../commerce/venture-work.js";
 
+import { refreshOfferDecisions, offerDecisionPage } from "../commerce/offer-validation.js";
 import { expandTrials } from "../commerce/parallel-trials.js";
 import { parallelReviews } from "../commerce/parallel-reviews.js";
 
@@ -58,6 +59,7 @@ export async function commercialTick(now=Date.now()){
     const inputs=ventureEvidence(now,growth);
     reconcileVentures(inputs,now,ventureJobPending,revision);
     const intake=expandTrials(now,revision);
+    refreshOfferDecisions(now);
     const current=ventureEvidence(now,growth);
     const reviews=await parallelReviews(current);
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
@@ -127,19 +129,25 @@ function status(clockOnly:boolean){
     if(!progress.available) blockers.push("Check the financial records.");
     const changed=enabled && !blockers.length && binding!==mandate.binding;
     return {...basic,changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
-      ventures:launch?ventureSummary():undefined,teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
+      ventures:launch?ventureSummary():undefined,offerDecisions:offerDecisionPage(),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
   } catch {
     return {...basic,revision,teams:[],channels:[],blockers:["Check sales connections, funded assignments and Finance."]};
   }
 }
 
 export const commercialRoute:RouteHandler=async({request,response,pathname,searchParams})=>{
+  const offers=pathname==="/api/commercial-operation/offer-decisions";
   const clock=pathname==="/api/commercial-operation/clock";
   const ventures=pathname==="/api/commercial-operation/ventures";
-  if(!ventures && !clock && pathname!=="/api/commercial-operation") return false;
-  if(!localReadOrMutation(request) || (request.method!=="GET" && (ventures||clock||request.method!=="POST")))
+  if(!offers && !ventures && !clock && pathname!=="/api/commercial-operation") return false;
+  if(!localReadOrMutation(request) || (request.method!=="GET" && (offers||ventures||clock||request.method!=="POST")))
     return sendJson(response,403,{error:"Local Owner access required."});
   try{
+    if(offers){
+      const offset=Number(searchParams.get("offset")??0);
+      const id=searchParams.get("experimentId");
+      return sendJson(response,200,offerDecisionPage(offset,id===null?undefined:Number(id)));
+    }
     if(ventures){
       const offset=Number(searchParams.get("offset")??0);
       const view=searchParams.get("view")??"active";
