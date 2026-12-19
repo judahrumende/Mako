@@ -371,6 +371,20 @@ function servicePanel(fleetLaunch){
       offerMessage.setAttribute("role","status");
       const currentOffer=disclosure("Current offer evidence",offerContent,offerMessage);
       let offerRead=0;
+      function clearOffer(){
+        offerRead++;
+        offerContent.replaceChildren();
+        offerMessage.textContent="";
+      }
+      journey.addEventListener("toggle",()=>{
+        if(!journey.open){
+          currentOffer.open=false;
+          clearOffer();
+        }
+      });
+      item.addEventListener("toggle",()=>{
+        if(!item.open)journey.open=false;
+      });
       async function loadOffer(){
         const read=++offerRead;
         offerContent.replaceChildren();
@@ -400,7 +414,7 @@ function servicePanel(fleetLaunch){
         journey.lastElementChild.append(currentOffer);
         currentOffer.addEventListener("toggle",()=>{
           if(currentOffer.open)void loadOffer();
-          else{offerRead++;offerContent.replaceChildren();offerMessage.textContent="";}
+          else clearOffer();
         });
       }else journey.lastElementChild.append(note("Current offer evidence unavailable. No experiment is linked."));
       details.append(journey);
