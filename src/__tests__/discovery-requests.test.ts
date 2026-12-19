@@ -1,3 +1,4 @@
+import { buyerCounts } from "../commerce/portfolio-buyers.js";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -60,6 +61,7 @@ it("imports only permitted, relevant public requests and retires withdrawn windo
     await runDiscoverySchedules(now+1000,[requestsSource]);
     expect(managerProspects(businessId,finders[0].managerId)[0]).toMatchObject({contact:"unknown",disposition:"eligible"});
     expect(managerProspectHistory(businessId,finders[0].managerId)).toHaveLength(2);
+    expect(buyerCounts(businessId)).toEqual({firstSeen:1,renewed:1});
     expect(()=>managerProspectHistory(businessId,finders[1].managerId)).toThrow();
     expect(()=>importPublicRequest({...record,url:"https://unapproved.example/post"})).toThrow();
     expect(importPublicRequest({...record,window:"expired",deadline:new Date(now-1000).toISOString()}).disposition).toBe("expired");
