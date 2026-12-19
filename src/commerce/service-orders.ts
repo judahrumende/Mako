@@ -390,3 +390,16 @@ export function downloadServiceOrder(token:string){
   }
   return {file,complete};
 }
+
+// Verify the existing private invoice capability without releasing a file or
+// creating a delivery key. Used by the local storefront checkout projection.
+export function serviceOrderReferenceForToken(token:string):string|null {
+  if (typeof token!=="string" || !/^SV[0-9A-F]{14}\.[a-zA-Z0-9_-]{43}$/.test(token)) return null;
+  try {
+    const reference=token.slice(0,16);
+    const row=readSales(db=>lookup(db,reference));
+    if (!row) return null;
+    const expected=ticket(row,false).token;
+    return timingSafeEqual(Buffer.from(token),Buffer.from(expected)) ? reference : null;
+  } catch { return null; }
+}

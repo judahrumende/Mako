@@ -102,13 +102,13 @@ function status(o:VerifiedCustomerObservation):{state:PaymentState;netCents:numb
   }
   return {state:o.state,netCents:0};
 }
-export function readAdapterPayments(now:number):{payments:CustomerPayment[];review:PaymentReview[]}{
+export function readAdapterPayments(now:number,reference?:string):{payments:CustomerPayment[];review:PaymentReview[]}{
   const payments:CustomerPayment[]=[],review:PaymentReview[]=[];
   const data=readSales(db=>({
-    events:exists(db,"customer_adapter_events")?db.prepare<[number],Stored>(
-      "SELECT * FROM customer_adapter_events WHERE observedAt<=? ORDER BY observedAt,revision").all(now):[],
-    conflicts:exists(db,"customer_adapter_conflicts")?db.prepare<[number],Conflict>(
-      "SELECT * FROM customer_adapter_conflicts WHERE observedAt<=?").all(now):[],
+    events:exists(db,"customer_adapter_events")?db.prepare<[number,string|null,string|null],Stored>(
+      "SELECT * FROM customer_adapter_events WHERE observedAt<=? AND (? IS NULL OR reference=?) ORDER BY observedAt,revision").all(now,reference??null,reference??null):[],
+    conflicts:exists(db,"customer_adapter_conflicts")?db.prepare<[number,string|null,string|null],Conflict>(
+      "SELECT * FROM customer_adapter_conflicts WHERE observedAt<=? AND (? IS NULL OR reference=?)").all(now,reference??null,reference??null):[],
   }));
   if(!data)return {payments,review};
   review.push(...data.conflicts.filter(c=>c.mode==="live").map(({reference,reason})=>({reference,reason})));

@@ -1,4 +1,5 @@
 import { tenderDisposition } from "./discovery-source-tenders.js";
+import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
@@ -50,6 +51,10 @@ function schema(db:Store) {
       AND json_extract(evidence,'$.observedAt') IS NOT NULL;`);
     db.prepare("INSERT OR IGNORE INTO finder_migrations VALUES(1)").run();
   }).immediate();
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='portfolio_buyer_migrations'").get() ||
+     !db.prepare("SELECT 1 FROM portfolio_buyer_migrations WHERE version=1").get())
+    recordBuyerObservationsInStore(db,"migration",[]);
+  acquisitionSchema(db);
 }
 function identity(businessId:string,generation:number) {
   return "finder-"+createHash("sha256").update(JSON.stringify([businessId,generation])).digest("hex").slice(0,24);
@@ -172,7 +177,7 @@ function validText(value:unknown,max:number):value is string {
 
 // The source adapter supplies independently verified evidence and permission.
 // Batches share one authority check. Identity stays stable across replacements.
-export function handoffProspects(businessId:string,finderId:string,prospects:ProspectHandoff[]) {
+export function handoffProspects(businessId:string,finderId:string,prospects:ProspectHandoff[],origin?:AcquisitionOrigin) {
   if (!Array.isArray(prospects) || !prospects.length || prospects.length>500) throw Error("Invalid batch.");
   for (const p of prospects) {
     if (!p || !validText(p.identity,160) || !validText(p.source,500) ||
@@ -205,6 +210,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
         const match=matches[i];
+        recordAcquisition(db,businessId,match.buyer,p,match.disposition,Date.now(),origin);
         const evidence=JSON.stringify({...p,disposition:match.disposition});
         if(match.disposition==="review")continue;
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);

@@ -87,6 +87,16 @@ export const recordedRequestsSource:DiscoverySource={
     return db.prepare<[],{businessId:string}>("SELECT businessId FROM discovery_trial_bindings WHERE enabled=1").all().map(r=>r.businessId);
   }),
   inventory:scopeFor,
+  remaining(businessId,cursor,now){
+    const b=binding(businessId);
+    if(!b)return 0;
+    return readSales(db=>db.prepare<[number,number,number,number],{n:number}>(`
+      SELECT count(*) n FROM demand_observations o JOIN sales_leads l ON l.id=o.leadId
+      WHERE o.experimentId=? AND o.kind='buyer-request' AND o.rowid>? AND o.recordedAt BETWEEN ? AND ?
+      AND l.stage NOT IN ('declined','invoiced')
+      AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE x.email=l.email)`)
+      .get(b.trialId,Number(cursor??0),now-30*day,now)!.n)??0;
+  },
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     const current=scopeFor(businessId,Date.now());
