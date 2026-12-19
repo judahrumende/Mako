@@ -1,3 +1,4 @@
+import {retentionSnapshot} from "../commerce/customer-retention.js";
 import {serviceInput} from "../commerce/service-samples.js";
 import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
 import {customerOnlinePayConfig} from "./onlinepay.js";
@@ -43,7 +44,7 @@ function status(){
         return edition?{...r,reply:edition.title+" · Fixed edition. Leave source text empty.\n"+r.reply}:r;
       });
   });
-  return {...mandate,catalogue:catalogueRevision,services,orders,requests,proposals:proposalReview(),
+  return {...mandate,catalogue:catalogueRevision,services,orders,requests,retention:retentionSnapshot(),proposals:proposalReview(),
     ranks:rankServices(mandate.ids,serviceSignals(mandate.ids)),deliveryConfigured:!!runningDeliveryOrigin()};
 }
 
