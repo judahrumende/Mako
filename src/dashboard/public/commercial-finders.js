@@ -1,3 +1,4 @@
+import { signalPanel } from "./commercial-signals.js";
 import { introductionPanel } from "./commercial-introductions.js";
 import { tenderPanel } from "./commercial-tenders.js";
 import { directoryPanel } from "./commercial-directory.js";
@@ -64,7 +65,7 @@ export function finderPanel() {
         }
         evidence.prepend(acquisitionView(data.acquisition));
         const sourceBinding=data.recordedRequests;
-        binding.replaceChildren(introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),tenderPanel(f.businessId,data.tenders));
+        binding.replaceChildren(signalPanel(f.businessId,data.signals),introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),tenderPanel(f.businessId,data.tenders));
         if(sourceBinding?.binding){
           binding.append(note("Recorded request trial "+sourceBinding.binding.trialId+" · "+sourceBinding.binding.serviceId),
             button("Remove binding",async()=>{

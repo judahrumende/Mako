@@ -1,3 +1,4 @@
+import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
@@ -204,7 +205,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},signals:{records:recentSignalRows(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
@@ -223,6 +224,9 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         if(!commercialEnabled() || !email || channels().length)throw Error("Check inbox");
         const html=publicOffer(email);
         return sendJson(response,200,{html});
+      }
+      if(body.action==="finder-signal-import"){
+        return sendJson(response,200,importSignalSnapshot(body));
       }
       if(body.action==="finder-tender-import"){
         return sendJson(response,200,importTenderSnapshot(body));

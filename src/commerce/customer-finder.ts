@@ -1,3 +1,4 @@
+import { signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
@@ -230,7 +231,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt)};
+  return {...p,...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -264,7 +265,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...signalDisposition(businessId,evidence.source,now,evidence.observedAt),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...(status?{disposition:status}:{})},now,offerId).score;
   });
   const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests}),
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
@@ -277,7 +278,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset,buyer:buyerId??null}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...signalDisposition(businessId,raw.source,now,raw.observedAt),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
