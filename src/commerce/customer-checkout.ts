@@ -7,7 +7,7 @@ import type {Proposal} from "./service-proposals.js";
 
 type Provider="stripe"|"bank";
 type Mode="test"|"live";
-type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"unverified";
+type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
 type Binding={reference:string;business:string;experimentId:number;leadId:string;seller:Proposal["seller"];buyer:string;inputFingerprint:string;
   scope:string;revision:number;amountCents:number;currency:"AUD"|"USD";fulfilment:string;expiresAt:number;acceptedAt:number};
 type Checkout={reference:string;binding:Binding;bindingHash:string;provider:Provider;mode:Mode|"manual";
@@ -52,6 +52,10 @@ function bindingFor(db:Database.Database,reference:string):Binding{
     scope:p.scope,revision:p.revision,amountCents:p.priceCents,currency:p.currency as Binding["currency"],
     fulfilment:p.serviceId,expiresAt:p.expiresAt,acceptedAt:row.acceptedAt};
 }
+// Read-only projection for invoices confirmed before a checkout binding existed.
+export function customerAcceptedBinding(reference:string){
+  try{return readSales(db=>bindingFor(db,reference))??null;}catch{return null;}
+}
 function config(binding:Binding){
   const key=process.env.ARCHIPELAGO_CUSTOMER_STRIPE_KEY??"";
   const account=process.env.ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT??"";
@@ -89,6 +93,15 @@ function saveObservation(reference:string,state:State,evidence:Record<string,unk
     schema(db);
     const row=rowFor(db,reference);
     if(!row)throw Error("Unknown checkout.");
+    // Concurrent polls may finish in the opposite order. Retain their evidence
+    // without allowing an older request to replace a newer verification.
+    const started=evidence.requestStartedAt;
+    const latest=db.prepare<[string],{started:number}>("SELECT MAX(json_extract(evidence,'$.requestStartedAt')) AS started FROM customer_checkout_observations WHERE reference=? AND COALESCE(json_extract(evidence,'$.superseded'),0)=0").get(reference);
+    if(typeof started==="number" && latest && (latest.started??0)>started){
+      db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+        .run(reference,Date.now(),state,JSON.stringify({...evidence,superseded:true}));
+      return;
+    }
     // Once an actual payment identity is observed it must never be replaced.
     if((fields.paymentId && row.paymentId && fields.paymentId!==row.paymentId) ||
       (fields.sessionId && row.sessionId && fields.sessionId!==row.sessionId))throw Error("Conflicting Stripe identity.");
@@ -172,6 +185,7 @@ export async function startCustomerCheckout(input:{reference:string;provider:Pro
 export async function reconcileCustomerCheckout(reference:string){
   const row=customerCheckout(reference);
   if(!row || row.provider!=="stripe" || !row.sessionId)throw Error("No Stripe session to reconcile.");
+  const requestStartedAt=Date.now();
   try{
     const c=config(row.binding);
     if(c.mode!==row.mode || c.account!==row.sellerAccount)throw Error("Stripe configuration changed.");
@@ -180,6 +194,7 @@ export async function reconcileCustomerCheckout(reference:string){
     checkedSession(session,row,c);
     let state:State="open";
     let paymentId:string|undefined, balanceId:string|undefined;
+    let payment:Record<string,unknown>|undefined;
     if(session.payment_intent){
       if(typeof session.payment_intent!=="string" || !/^pi_[a-zA-Z0-9]+$/.test(session.payment_intent))throw Error("Invalid payment identity.");
       const pi=await stripe(c.key,"payment_intents/"+session.payment_intent);
@@ -194,12 +209,29 @@ export async function reconcileCustomerCheckout(reference:string){
         if(charge.object!=="charge" || charge.id!==pi.latest_charge || charge.payment_intent!==pi.id ||
           charge.livemode!==(c.mode==="live") || charge.amount!==row.binding.amountCents ||
           charge.currency!==row.binding.currency.toLowerCase())throw Error("Charge mismatch.");
-        if(charge.disputed)state="disputed";
-        else if(charge.refunded || charge.amount_refunded!==0)state="refunded";
-        else if(charge.captured!==true || charge.paid!==true || charge.status!=="succeeded" ||
+        if(!Number.isSafeInteger(charge.amount_refunded) || charge.amount_refunded<0 ||
+          charge.amount_refunded>row.binding.amountCents || typeof charge.disputed!=="boolean" ||
+          typeof charge.refunded!=="boolean" || (charge.refunded && charge.amount_refunded!==row.binding.amountCents))
+          throw Error("Invalid charge adjustments.");
+        let disputeState:"disputed"|"reversed"|null=null;
+        if(charge.disputed){
+          disputeState="disputed";
+          if(charge.dispute){
+            if(!/^dp_[a-zA-Z0-9]+$/.test(charge.dispute))throw Error("Invalid dispute identity.");
+            const dispute=await stripe(c.key,"disputes/"+charge.dispute);
+            if(dispute.object!=="dispute" || dispute.id!==charge.dispute || dispute.charge!==charge.id ||
+              dispute.amount!==row.binding.amountCents || dispute.currency!==row.binding.currency.toLowerCase())
+              throw Error("Dispute mismatch.");
+            if(dispute.status==="lost")disputeState="reversed";
+            else if(dispute.status==="won")disputeState=null;
+          }
+        }
+        if(charge.captured!==true || charge.paid!==true || charge.status!=="succeeded" ||
           charge.amount_captured!==row.binding.amountCents)state="held";
         else{
           state="captured";
+          payment={chargeId:charge.id,paidAt:Number.isSafeInteger(charge.created)&&charge.created>0?charge.created*1000:null,
+            refundedCents:charge.amount_refunded,feeCents:null,settlementAvailable:false};
           if(charge.balance_transaction){
             if(!/^txn_[a-zA-Z0-9]+$/.test(charge.balance_transaction))throw Error("Invalid balance identity.");
             const balance=await stripe(c.key,"balance_transactions/"+charge.balance_transaction);
@@ -207,17 +239,21 @@ export async function reconcileCustomerCheckout(reference:string){
               balance.source!==charge.id || balance.amount!==row.binding.amountCents ||
               balance.currency!==row.binding.currency.toLowerCase())throw Error("Settlement currency or amount mismatch.");
             balanceId=balance.id;
+            if(Number.isSafeInteger(balance.fee) && balance.fee>=0)payment.feeCents=balance.fee;
+            payment.settlementAvailable=balance.status==="available" && session.payment_status==="paid" && session.status==="complete";
             if(balance.status==="available" && session.payment_status==="paid" && session.status==="complete")state="settled";
             else state="held";
           }
+          if(disputeState)state=disputeState;
+          else if((charge.amount_refunded>0 || charge.refunded) && payment.settlementAvailable)state="refunded";
         }
       }
     }
-    saveObservation(reference,state,{sessionId:row.sessionId,paymentId:paymentId??null,balanceId:balanceId??null},
+    saveObservation(reference,state,{requestStartedAt,sessionId:row.sessionId,paymentId:paymentId??null,balanceId:balanceId??null,payment:payment??null},
       {...(paymentId?{paymentId}:{}),...(balanceId?{balanceId}:{})});
     return customerCheckout(reference)!;
   }catch(error){
-    saveObservation(reference,"unverified",{reason:"Provider verification failed."});
+    saveObservation(reference,"unverified",{requestStartedAt,reason:"Provider verification failed."});
     throw error;
   }
 }
