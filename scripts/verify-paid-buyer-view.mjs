@@ -34,6 +34,7 @@ try{
   for(const theme of ["light","dark"])for(const width of [320,1440]){
     reads.length=0;
     await page.setViewportSize({width,height:900});
+    await page.goto("about:blank");
     await page.goto(origin+"/settings#commercial");
     await page.evaluate(value=>window.archipelagoTheme.setPreference(value),theme);
     await page.waitForLoadState("networkidle");
@@ -52,6 +53,7 @@ try{
     await panel.getByText(/Sourced evidence · Stale/).waitFor();
     assert.deepEqual(reads,["7"]);
     await open("Current offer evidence");
+    await panel.getByText(/Current CSV problem/).waitFor({state:"hidden"});
     await open("Current offer evidence");
     await panel.getByText(/Current CSV problem/).waitFor();
     assert.deepEqual(reads,["7","7"]);
