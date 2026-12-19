@@ -1,4 +1,7 @@
 import { hasEligibleDiscoverySources } from "../commerce/discovery-scheduler.js";
+import { decideCommunicationChannel, revokeCommunicationChannel, communicationChannels } from "../commerce/communication-channel.js";
+import { communicationEffects } from "../commerce/communication-effects.js";
+import { runScopedInbound, scopedInboundReviews } from "../commerce/scoped-inbound.js";
 import { communicationMandate, decideCommunication, revokeCommunication, previewCommunication } from "../commerce/communication-mandate.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
@@ -232,6 +235,16 @@ export async function salesTick() {
   await withSalesLock(fleetDirectory(), async lease => {
     if (!hasEligibleDiscoverySources()) await discoverSalesLeads(lease).catch(() => {});
     await checkReplies(lease).catch(() => {});
+    await runScopedInbound(lease, {
+      readThread: (l,thread,record) => readBusinessThread(l,thread,record,true),
+      send: (l,s,id) => {
+        requireBusinessSendBudget();
+        return sendBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,
+          messageId:id+"@archipelago.local",threadId:s.threadId??undefined,replyId:s.replyId??undefined});
+      },
+      confirm: (l,s,id) => confirmBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,
+        messageId:id+"@archipelago.local",threadId:s.threadId??undefined}),
+    }).catch(() => {});
   });
 }
 
@@ -275,7 +288,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return { ...lead, messages: [...lead.messages.slice(0, -1), draft] };
     });
     return {
-      communicationMandate: communicationMandate(), leads: reviewed, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
+      communicationMandate: communicationMandate(), communicationChannels:communicationChannels(),
+      communicationEffects:communicationEffects(), scopedInboundReviews:scopedInboundReviews(), leads: reviewed, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(),
@@ -290,6 +304,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
   }
   const input = fields(payload);
   const result = await withSalesLock(fleetDirectory(), async lease => {
+    if (input.action === "communication-channel") return decideCommunicationChannel(input);
+    if (input.action === "revoke-communication-channel") return revokeCommunicationChannel(input.businessId,input.seller);
     if (input.action === "preview-communication-mandate") return previewCommunication(input.scope);
     if (input.action === "communication-mandate") return decideCommunication(input.scope, input.revision, input.approved);
     if (input.action === "revoke-communication-mandate") return revokeCommunication(input.businessId, input.seller, input.revision);

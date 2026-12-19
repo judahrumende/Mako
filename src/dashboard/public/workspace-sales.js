@@ -58,7 +58,7 @@ function form(label, children, action) {
   return node;
 }
 
-function renderCommunicationMandate(state) {
+function renderCommunicationMandate(state, channels = []) {
   const scopes = state.scopes;
   const classes = ["introduction", "reply", "follow-up", "sample"];
   function scopeForm(prior) {
@@ -110,11 +110,30 @@ function renderCommunicationMandate(state) {
     node.insertBefore(inspect, node.lastElementChild);
     return node;
   }
+  function channelForm(r) {
+    const previous = channels.filter(c => c.businessId === r.businessId && c.seller === r.seller).at(-1);
+    const current = previous?.enabled && previous.revision === r.revision;
+    const date = new Date(current ? previous.expiresAt : r.scope.expiresAt);
+    const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    return disclosure(el("span", "", "Legal and platform review"),
+      el("p", "ws-meta", current ? "Review recorded · " + localTime(previous.expiresAt) : "Current review required before automatic sending."),
+      current ? el("p", "", previous.lawfulBasis + " · " + previous.platformBasis) : null,
+      form("Save channel review", [
+        field("Jurisdiction and lawful basis", "lawfulBasis", { multiline: true, value: current ? previous.lawfulBasis : "", max: 600 }),
+        field("Provider rules and supporting evidence", "platformBasis", { multiline: true, value: current ? previous.platformBasis : "", max: 600 }),
+        field("Review expires", "expiresAt", { type: "datetime-local", value: localDate }),
+        field("I reviewed the applicable law and provider rules for this scope.", "approved", { type: "checkbox" }),
+      ], values => post({ action: "communication-channel", businessId: r.businessId, seller: r.seller,
+        offerId: r.scope.offerId, revision: r.revision, lawfulBasis: values.get("lawfulBasis"),
+        platformBasis: values.get("platformBasis"), expiresAt: new Date(String(values.get("expiresAt"))).getTime(),
+        approved: values.has("approved") })),
+      current ? action("Revoke channel review", { action: "revoke-communication-channel", businessId: r.businessId, seller: r.seller }) : null);
+  }
   mandateSection.replaceChildren(el("h2", "", "Standing communication authority"),
     el("p", "ws-meta", "Existing messages continue to require approval until a scoped mandate is enabled. Recipient permission and all dispatch checks still apply."),
     ...scopes.map(r => disclosure(el("span", "", `${r.businessId} · ${r.seller} · revision ${r.revision}`),
       status(r.enabled ? "Enabled" : "Revoked", r.enabled ? "neutral" : "waiting"),
-      scopeForm(r), r.enabled ? button("Revoke authority", { action: "revoke-communication-mandate",
+      scopeForm(r), r.enabled ? channelForm(r) : null, r.enabled ? action("Revoke authority", { action: "revoke-communication-mandate",
         businessId: r.businessId, seller: r.seller, revision: r.revision }) : null)),
     disclosure(el("span", "", "Set up a standing scope"), scopeForm(null)),
     disclosure(el("span", "", "Authority history"), ...state.history.map(r => el("p", "ws-meta",
@@ -707,7 +726,26 @@ async function load(onlyNumbers = false) {
   if (selected) params.set("lead", selected);
   const state = await get(`/api/sales?${params}`);
   const { leads, offer } = state;
-  if (!onlyNumbers) renderCommunicationMandate(state.communicationMandate);
+  if (!onlyNumbers) {
+    renderCommunicationMandate(state.communicationMandate, state.communicationChannels);
+    let effects = document.getElementById("sales-communication-effects");
+    if (!effects) {
+      effects = el("section", "ws-stack cloud-glass");
+      effects.id = "sales-communication-effects";
+      mandateSection.after(effects);
+    }
+    effects.replaceChildren(el("h2", "", "Communication activity"),
+      el("p", "ws-meta", "Exact drafts, authority and recorded outcomes."),
+      ...(state.communicationEffects ?? []).slice(0, 100).map(e => disclosure(
+        el("span", "", e.spec.recipient + " · " + e.state),
+        el("p", "ws-meta", e.spec.businessId + " · " + e.spec.seller + " · revision " + e.revision + " · " + e.id),
+        el("strong", "", e.spec.subject), el("pre", "", e.spec.body),
+        el("p", "ws-meta", "Evidence · " + JSON.stringify(e.evidence)),
+        e.receipt ? el("p", "ws-meta", "Provider receipt · " + e.receipt.id + " · " + e.receipt.threadId) : null,
+        ...(e.reasons ?? []).map(reason => el("p", "ws-meta", reason)))),
+      ...(state.scopedInboundReviews ?? []).filter(r => !r.reason.startsWith("Sent")).map(r => disclosure(
+        el("span", "", "Enquiry · " + r.from), el("p", "", r.subject), el("pre", "", r.text), el("p", "ws-meta", r.reason))));
+  }
   const qualified = state.summary.qualified;
   const invoices = state.orders.length;
   const orderMap = new Map(state.orders.map(order => [order.id, order]));
