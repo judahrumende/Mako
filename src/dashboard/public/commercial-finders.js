@@ -6,7 +6,7 @@ import { tenderPanel } from "./commercial-tenders.js";
 import { directoryPanel } from "./commercial-directory.js";
 import { publicRequestPanel } from "./commercial-public-requests.js";
 import {el,get,button} from "./workspace-ui.js";
-import {stack,disclosure,toggle} from "./workspace-library.js";
+import {stack,disclosure,toggle,field} from "./workspace-library.js";
 
 const api="/api/commercial-operation";
 const note=text=>el("p","ws-meta",text);
@@ -75,15 +75,13 @@ export function finderPanel() {
               if(confirmed)await sourceAction("finder-source-unbind");
             }));
         }else if(sourceBinding?.choices?.length){
-          const select=document.createElement("select");
-          select.setAttribute("aria-label","Approved service trial");
-          for(const choice of sourceBinding.choices){
-            const option=document.createElement("option");
-            option.value=String(choice.id);
+          const choiceField=field("Approved service trial",{options:sourceBinding.choices.map(choice=>String(choice.id))});
+          const select=choiceField.querySelector("select");
+          for(const option of select.options){
+            const choice=sourceBinding.choices.find(c=>String(c.id)===option.value);
             option.textContent="Trial "+choice.id+" · "+choice.serviceId;
-            select.append(option);
           }
-          binding.append(note("Bind one approved trial to this Business for public request evidence."),select,
+          binding.append(note("Bind one approved trial to this Business for public request evidence."),choiceField,
             button("Bind trial",async()=>{
               if(window.confirm("Allow this Business to read public requests recorded for the selected trial?"))
                 await sourceAction("finder-source-bind",Number(select.value));
