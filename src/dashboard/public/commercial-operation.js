@@ -308,14 +308,19 @@ function servicePanel(){
           details.append(approval("I approve this seller’s "+o.stripe.mode+" checkout for the exact order.","Prepare hosted checkout",()=>({
             action:"checkout",reference,provider:"stripe",approved:true,
           })));
-        if(o.checkout?.provider==="stripe"){
+        details.append(note("PayPal · "+(o.paypal?.state==="configured"?o.paypal.mode+" configured":"Unavailable")));
+        if(!o.checkout && o.paypal?.state==="configured")
+          details.append(approval("I approve this seller’s "+o.paypal.mode+" PayPal checkout for the exact order.","Prepare PayPal checkout",()=>({
+            action:"checkout",reference,provider:"paypal",approved:true,
+          })));
+        if(o.checkout?.provider==="stripe" || o.checkout?.provider==="paypal"){
           details.append(button("View checkout link",()=>load({action:"invoice",reference})),
-            approval("Check the seller’s Stripe payment evidence.","Verify payment",()=>({
+            approval("Check the seller’s hosted payment evidence.","Verify payment",()=>({
               action:"reconcile-checkout",reference,approved:true,
             })));
         }
       }
-      if(o.checkout?.provider==="stripe" && o.checkout.mode==="live" &&
+      if((o.checkout?.provider==="stripe" || o.checkout?.provider==="paypal") && o.checkout.mode==="live" &&
         ["settled","refunded"].includes(o.checkout.state) && o.checkout.paymentId){
         const statement=field("Existing bank statement ID");
         details.append(disclosure("Match existing bank evidence",
@@ -325,14 +330,14 @@ function servicePanel(){
             sellerAbn:o.checkout.binding.seller.abn,statementId:value(statement).trim(),
           }))));
       }
-      if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe"){
+      if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe" && o.checkout?.provider!=="paypal"){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,
           approval("I matched this deposit to the invoice in the bank statement.","Confirm deposit",()=>({
             action:"confirm",reference,statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true,
           }))));
       }
-      if(o.paid&&!o.reversed && o.checkout?.provider!=="stripe"){
+      if(o.paid&&!o.reversed && o.checkout?.provider!=="stripe" && o.checkout?.provider!=="paypal"){
         const reason=field("Reason for reversal");
         details.append(disclosure("Record reversal",note("This revokes access to the file. No funds move."),reason,
           approval("I verified the reversal in the bank statement.","Record reversal",()=>({
