@@ -139,9 +139,13 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       const brand=withSales(db=>db.prepare<[string],{brand:string}>("SELECT brand FROM business_copies WHERE template=? AND id LIKE 'auto-%'").get(s.id)?.brand);
       expect(brand).toMatch(new RegExp("^Mako "+s.id+" [0-9]+$"));
       expect(draft.subject).toBe("Re: "+s.name+" enquiry");
+      const prefix="I accept "+s.id+" AUD $"+(s.priceCents/100).toFixed(2)+" proposal ";
+      expect(line.startsWith(prefix)).toBe(true);
+      expect(line.slice(prefix.length)).toMatch(/^[1-9][0-9]* [a-f0-9]{20}$/);
       expect(body.startsWith(brand+" · ")).toBe(true);
       expect(body).toContain(line);
       expect(body).toContain(s.scope);
+      expect(sales.salesLead(lead.id).messages.find(m=>m.id===draft.id)?.body).toBe(body);
       sales.claimSalesMail(draft.id,account,true,true);
       sales.finishSalesMail(draft.id,{id:"sent-"+s.id,threadId:s.id});
       sales.recordSalesReply(lead.id,{id:"reply-"+s.id,from:email,text:line+"\n"+products.get(s.id)!.example,receivedAt:Date.now()});
