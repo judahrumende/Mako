@@ -11,3 +11,7 @@ dist
 .automaton/wallet.json
 .automaton/state.db
 
+
+# Private Doop account and canvas mappings
+doop-allocation.json
+doop-supplied.json

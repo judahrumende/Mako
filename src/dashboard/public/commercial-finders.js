@@ -33,7 +33,8 @@ export function finderPanel() {
     const inspect=button("Review handoffs",async()=>{
       try {
         const data=await get(api+"/finders?businessId="+encodeURIComponent(f.businessId));
-        evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact+(p.disposition?" · "+p.disposition:"")+(p.deadline?" · Deadline "+new Date(p.deadline).toISOString():"")+(p.permission?" · Use "+p.permission:""))));
+        evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+(p.qualification?p.qualification.state+" ("+p.qualification.score+") · "+p.qualification.reasons.join(" · ")+" · ":"")+
+          (p.firstSeenAt?"First seen "+new Date(p.firstSeenAt).toISOString()+" · ":"")+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact+(p.disposition?" · "+p.disposition:"")+(p.deadline?" · Deadline "+new Date(p.deadline).toISOString():"")+(p.permission?" · Use "+p.permission:""))));
         if(!data.prospects.length)evidence.append(note("No handoffs recorded."));
         if(data.history?.length){
           const history=disclosure("Source observation history");

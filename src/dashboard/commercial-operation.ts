@@ -26,6 +26,7 @@ import { linkVentureTrial, markVentureAdmitted, proposeSuccessor, nextVenture, r
 import { ventureEvidence } from "../commerce/venture-evidence.js";
 import { dispatchVenture, ventureJobId, ventureJobPending } from "../commerce/venture-work.js";
 
+import {channelSelectionFor} from "../commerce/channel-selection.js";
 import { refreshOfferDecisions, offerDecisionPage } from "../commerce/offer-validation.js";
 import { expandTrials } from "../commerce/parallel-trials.js";
 import { parallelReviews } from "../commerce/parallel-reviews.js";
@@ -122,6 +123,11 @@ export async function commercialTick(now=Date.now()){
   }
 }
 
+function offerReviewPage(offset=0,experimentId?:number){
+  const page=offerDecisionPage(offset,experimentId);
+  return {...page,items:page.items.map(d=>({...d,channelSelection:channelSelectionFor(d.experimentId)}))};
+}
+
 function status(clockOnly:boolean){
   const mandate=commercialMandate();
   if(clockOnly && !mandate) return {launch:null};
@@ -139,7 +145,7 @@ function status(clockOnly:boolean){
     if(!progress.available) blockers.push("Check the financial records.");
     const changed=enabled && !blockers.length && binding!==mandate.binding;
     return {...basic,changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
-      ventures:launch?ventureSummary():undefined,offerDecisions:offerDecisionPage(),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
+      ventures:launch?ventureSummary():undefined,offerDecisions:offerReviewPage(),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
   } catch {
     return {...basic,revision,teams:[],channels:[],blockers:["Check sales connections, funded assignments and Finance."]};
   }
@@ -181,7 +187,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
     if(offers){
       const offset=Number(searchParams.get("offset")??0);
       const id=searchParams.get("experimentId");
-      return sendJson(response,200,offerDecisionPage(offset,id===null?undefined:Number(id)));
+      return sendJson(response,200,offerReviewPage(offset,id===null?undefined:Number(id)));
     }
     if(finders){
       const businessId=searchParams.get("businessId");

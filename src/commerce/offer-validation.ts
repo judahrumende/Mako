@@ -14,7 +14,7 @@ import {compareCatalogs} from "../skills/catalog-report.js";
 const freshness=30*86400000;
 type Decision="test"|"defer"|"reject";
 type Evidence={
-  experimentId:number;serviceId:string|null;offerVersion:string;hypothesis:string;market:string;
+  experimentId:number;serviceId:string|null;offerVersion:string;hypothesis:string;market:string;channel:string;
   observationId:string|null;kind:string|null;source:string|null;observedAt:number|null;
   evidence:string|null;details:string|null;
 };
@@ -101,7 +101,7 @@ function readEvidence(now:number,experimentId?:number):Evidence[]{
   return readSales(db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return [];
     return db.prepare<[number,number|null,number|null],Evidence>(`
-      SELECT t.id experimentId,t.serviceId,t.offerVersion,t.hypothesis,t.market,
+      SELECT t.id experimentId,t.serviceId,t.offerVersion,t.hypothesis,t.market,t.channel,
         o.id observationId,o.kind,o.sourceUrl source,o.recordedAt observedAt,o.evidence,o.details
       FROM demand_experiments t LEFT JOIN demand_observations o ON o.id=(
         SELECT x.id FROM demand_observations x WHERE x.experimentId=t.id
@@ -176,4 +176,13 @@ export function offerDecisionFor(experimentId:number,now=Date.now()):OfferDecisi
       "SELECT decision,fingerprint FROM offer_validation WHERE experimentId=? ORDER BY id DESC LIMIT 1").get(experimentId);
     return saved?.fingerprint===fingerprintFor(row,decision) ? JSON.parse(saved.decision) as OfferDecision : undefined;
   });
+}
+
+// Read-only context for distribution decisions. The validation must still match
+// the latest observation, freshness window and current service approval.
+export function offerChannelContextFor(experimentId:number,now=Date.now()){
+  const decision=offerDecisionFor(experimentId,now);
+  if(!decision)return;
+  const row=readEvidence(now,experimentId)[0];
+  if(row)return {decision,serviceId:row.serviceId,channel:row.channel};
 }

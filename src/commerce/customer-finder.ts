@@ -8,6 +8,8 @@ import type { Role } from "../skills/role-skills.js";
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { qualifyProspect, type ProspectEvidence, type Qualification } from "./prospect-qualification.js";
+import { approvedServiceIds } from "./service-mandate.js";
 import { remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
@@ -19,11 +21,7 @@ type Assignment = {
 };
 export type FinderStatus = "active" | "paused" | "unavailable" | "unfunded" | "unprovisioned";
 export type FinderAssignment = Omit<Assignment,"paused"> & { status:FinderStatus; locallyPaused:boolean; manifest:Role };
-export type ProspectHandoff = {
-  identity:string; aliases?:string[]; intentKey?:string; source:string; observedAt:number; fit:string; need:string;
-  contact:"unknown"|"allowed"|"denied";
-  disposition?:string; deadline?:number; permission?:string;
-};
+export type ProspectHandoff = ProspectEvidence;
 
 function schema(db:Store) {
   db.exec(`CREATE TABLE IF NOT EXISTS customer_finders(
@@ -37,7 +35,19 @@ function schema(db:Store) {
       evidence TEXT NOT NULL, PRIMARY KEY(businessId,identity));
     CREATE TABLE IF NOT EXISTS finder_handoff_events(
       businessId TEXT NOT NULL, identity TEXT NOT NULL, source TEXT NOT NULL, observedAt INTEGER NOT NULL,
-      finderId TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(businessId,identity,source,observedAt));`);
+      finderId TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(businessId,identity,source,observedAt));
+    CREATE TABLE IF NOT EXISTS finder_qualification_sources(
+      businessId TEXT NOT NULL,buyer TEXT NOT NULL,source TEXT NOT NULL,
+      observedAt INTEGER NOT NULL,evidence TEXT NOT NULL,
+      PRIMARY KEY(businessId,buyer,source));
+    CREATE TABLE IF NOT EXISTS finder_migrations(version INTEGER PRIMARY KEY);`);
+  if(!db.prepare("SELECT 1 FROM finder_migrations WHERE version=1").get()) db.transaction(()=>{ db.exec(`INSERT OR IGNORE INTO finder_qualification_sources
+    SELECT businessId,identity,json_extract(evidence,'$.source'),
+      json_extract(evidence,'$.observedAt'),evidence FROM finder_handoffs
+    WHERE json_extract(evidence,'$.source') IS NOT NULL
+      AND json_extract(evidence,'$.observedAt') IS NOT NULL;`);
+    db.prepare("INSERT OR IGNORE INTO finder_migrations VALUES(1)").run();
+  }).immediate();
 }
 function identity(businessId:string,generation:number) {
   return "finder-"+createHash("sha256").update(JSON.stringify([businessId,generation])).digest("hex").slice(0,24);
@@ -69,6 +79,7 @@ function describe(row:Assignment, teams:ReturnType<typeof operatingTeams>):Finde
         if (model?.provider!=="openai" || !model.automatic) status="unfunded";
         else if (!withCommercialJobs(row.managerId,(_,db)=>
           remainingMonthlyAllowance(db,model.budget)>=model.budget.maxRequestNanos,true)) status="unfunded";
+
       }
     } catch { status="unavailable"; }
   }
@@ -165,6 +176,11 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
     if (!p || !validText(p.identity,160) || !validText(p.source,500) ||
       !validText(p.fit,1000) || !validText(p.need,1000) ||
       !Number.isSafeInteger(p.observedAt) || p.observedAt<=0 || p.observedAt>Date.now() ||
+      (p.sourceKind!==undefined && !["request","inbound","directory","signal"].includes(p.sourceKind)) ||
+      (p.fitEvidence!==undefined && !["supported","unsuitable","unverified"].includes(p.fitEvidence)) ||
+      (p.offerId!==undefined && !validText(p.offerId,160)) ||
+      (p.deadline!==undefined && (!Number.isSafeInteger(p.deadline) || p.deadline<=0 || p.deadline>8640000000000000)) ||
+      (p.intentKey!==undefined && !validText(p.intentKey,500)) ||
       !["unknown","allowed","denied"].includes(p.contact)) throw Error("Invalid prospect evidence.");
   }
   return operationStore(true,db=>{
@@ -177,12 +193,19 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");
       const refresh=db.prepare(`UPDATE finder_handoffs SET finderId=?, evidence=?
         WHERE businessId=? AND identity=? AND json_extract(evidence,'$.observedAt')<=?`);
+      const qualification=db.prepare(`INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)
+        ON CONFLICT(businessId,buyer,source) DO UPDATE SET observedAt=excluded.observedAt,evidence=excluded.evidence
+        WHERE excluded.observedAt>finder_qualification_sources.observedAt OR
+          (excluded.observedAt=finder_qualification_sources.observedAt AND
+           json_extract(finder_qualification_sources.evidence,'$.sourceKind') IS NULL AND
+           json_extract(excluded.evidence,'$.sourceKind') IS NOT NULL)`);
       const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
         const match=matches[i];
         const evidence=JSON.stringify({...p,disposition:match.disposition});
         if(match.disposition==="review")continue;
+        qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
         if (!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes) continue;
         if (current.run(businessId,match.buyer,finderId,evidence).changes) inserted++;
         else refresh.run(finderId,evidence,businessId,match.buyer,p.observedAt);
@@ -201,14 +224,70 @@ function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
   return {...p,...requestDisposition(businessId,p.source)};
 }
-export function managerProspects(businessId:string,managerId:string,offset=0):ProspectHandoff[] {
-  if (!Number.isSafeInteger(offset) || offset<0) throw Error("Invalid page.");
+export type ManagerQualification = {
+  buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
+  buyerDisposition:string; qualification:Qualification;
+};
+
+// All sources are ranked before paging. A buyer appears once, using their
+// strongest current evidence. The source table retains the other windows.
+function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100):ManagerQualification[] {
+  const exists=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+  if(!exists("finder_handoffs"))return [];
+  const source=exists("finder_qualification_sources")
+    ? "SELECT buyer,evidence,source,observedAt FROM finder_qualification_sources WHERE businessId=@business"
+    : "SELECT identity buyer,evidence,json_extract(evidence,'$.source') source,json_extract(evidence,'$.observedAt') observedAt FROM finder_handoffs WHERE businessId=@business";
+  const seen=exists("portfolio_buyer_seen") ? `
+    SELECT s.buyer,s.firstAt,b.review,b.suppressed FROM portfolio_buyer_seen s
+      JOIN portfolio_buyers b ON b.id=s.buyer WHERE s.business=@business` :
+    "SELECT NULL buyer,NULL firstAt,0 review,0 suppressed WHERE 0";
+  const requests=exists("public_request_observations") ? `
+    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId
+    FROM public_request_observations o JOIN
+      (SELECT max(seq) seq FROM public_request_observations WHERE businessId=@business GROUP BY requestKey) latest
+      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
+  const approved=new Set(approvedServiceIds());
+  const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
+    if(disposition===null)return undefined;
+    if(disposition==="eligible" && (Number(deadline)<=now || Number(observed)<now-30*86400000))return "expired";
+    if(disposition==="eligible" && service && !approved.has(service))return "service no longer approved";
+    return disposition;
+  };
+  db.function("finderPublicState",state);
+  db.function("finderQualificationScore",(raw:string,status:string|null)=>{
+    const evidence=JSON.parse(raw) as ProspectHandoff;
+    return qualifyProspect({...evidence,...(status?{disposition:status}:{})},now,offerId).score;
+  });
+  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests}),
+    joined AS (SELECT s.*,v.firstAt,v.suppressed,
+      finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId) status
+      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source
+      WHERE coalesce(v.review,0)=0),
+    scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
+    ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
+    SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
+    .all({business:businessId,limit,offset}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+  return rows.map(row=>{
+    const raw=JSON.parse(row.evidence) as ProspectHandoff;
+    const evidence={...raw,...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
+      buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
+  });
+}
+
+// Stable, scoped read interface for downstream commercial decisions. A
+// qualification never authorises contact, spending, or a commitment.
+export function managerQualifications(businessId:string,managerId:string,offset=0,now=Date.now(),offerId?:string):ManagerQualification[] {
+  if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(now) || now<=0) throw Error("Invalid page.");
   return operationStore(false,db=>{
     if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
-    return db.prepare<[string,number],{evidence:string}>("SELECT evidence FROM finder_handoffs WHERE businessId=? ORDER BY rowid LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence));
+    return qualificationsInStore(db,businessId,now,offerId,offset,100);
   });
+}
+export function managerProspects(businessId:string,managerId:string,offset=0) {
+  return managerQualifications(businessId,managerId,offset).map(row=>({...row.evidence,
+    qualification:row.qualification,firstSeenAt:row.firstSeenAt,buyerDisposition:row.buyerDisposition}));
 }
 
 // Retain separate source windows even when the current buyer is deduplicated.
@@ -231,9 +310,8 @@ export function managerFinderContext(managerId:string):string {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_handoffs'").get()) return "";
       const team=operatingTeams(db).find(t=>t.managerId===managerId);
       if (!team) return "";
-      const rows=db.prepare<[string],{evidence:string}>(
-        "SELECT evidence FROM finder_handoffs WHERE businessId=? ORDER BY rowid DESC LIMIT 20").all(team.businessId);
-      return rows.length ? JSON.stringify(rows.map(r=>describeEvidence(team.businessId,r.evidence))) : "";
+      const rows=qualificationsInStore(db,team.businessId,Date.now(),undefined,0,20);
+      return rows.length ? JSON.stringify(rows) : "";
     });
   } catch { return ""; }
 }
