@@ -65,14 +65,14 @@ it("hands off current eligible tenders, merges amendments and resumes interrupte
     await runDiscoverySchedules(now,[source]);
     expect(managerProspects(f.businessId,f.managerId)).toHaveLength(0);
     interrupted=false;
-    await runDiscoverySchedules(now+3000,[source]);
+    await runDiscoverySchedules(now+3000);
     expect(managerProspects(f.businessId,f.managerId)).toHaveLength(1);
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({contact:"unknown",deadline:now+86400000});
     expect(managerProspects(finders[1].businessId,finders[1].managerId)).toHaveLength(0);
     expect(importTenderSnapshot({...input,records:[{noticeId:"123",revision:1,observedAt:now-1000,
       deadline:now+172800000,eligibilityEvidence:"Australian SMEs accepted"}]})).toMatchObject({accepted:1});
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"superseded"});
-    await runDiscoverySchedules(now+5000,[source]);
+    await runDiscoverySchedules(now+5000);
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({deadline:now+172800000,
       fit:"Issuer: Agency · Eligible: Australian SMEs accepted · Amendment 1"});
     expect(importTenderSnapshot({...input,records:[{noticeId:"123",revision:2,observedAt:now-500,
