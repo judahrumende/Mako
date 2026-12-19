@@ -168,7 +168,9 @@ it("counts current recipient permission separately from research and deduplicate
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
-import {readCommercialFeasibility,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialFeasibility,readCommercialFeasibilityDetail,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialProofProjection} from "../commerce/commercial-proof-projection.js";
+import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import {createServer} from "node:http";
 import {commercialProofRoute} from "../dashboard/commercial-proof-route.js";
 
@@ -260,6 +262,16 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     // One observed conversion supports three additional orders, limited by delivery slots.
     const saved=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
     expect(saved.scenario.ceilingCents).toBe(750000);
+    const projection=readCommercialProofProjection(at);
+    const decision=evaluateDecision({launch:now-3600000,now:at,netCents:projection.score.customer.netCents,
+      refundCents:null,reversedCents:null,bank:null,unknowns:[],backlog:null,credibleBuys:0,
+      capacityCents:null,days:[],cohorts:projection.funnel.cohorts,
+      milestones:projection.score.milestones,feasibility:projection.feasibility});
+    expect(readCommercialFeasibilityDetail(scope,at)?.scenario).toEqual(saved.scenario);
+    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility).toEqual(saved.scenario);
+    expect(decision.warnings).toContain("A scoped conditional scenario falls short of the target. Review its limiting factor and next test.");
+    expect(readCommercialFeasibilityDetail({...scope,source:"wrong"},at)).toBeNull();
+    expect(readCommercialFeasibilityDetail({...scope,deadline:scope.deadline+1},at)).toBeNull();
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b2")!.scenario.ceilingCents).toBeNull();
     expect(readCommercialFeasibility(at+30*86400000).cohorts.every(c=>c.scenario.ceilingCents===null)).toBe(true);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:null},at);

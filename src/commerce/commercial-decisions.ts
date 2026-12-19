@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
 import {commercialLaunchClock,commercialTargets} from "./commercial-launch-clock.js";
 import {commercialEnabled, operationStore} from "./commercial-mandate.js";
-import {readPortfolioScoreboard} from "./portfolio-scoreboard.js";
+import {readCommercialProofProjection} from "./commercial-proof-projection.js";
 import {readCommercialFunnel, type FunnelCohort} from "./commercial-funnel.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
@@ -19,6 +19,7 @@ type Input={
   unknowns:string[];backlog:number|null;credibleBuys:number;capacityCents:number|null;
   days:number[];cohorts:Cohort[];pipelineCents?:number|null;
   access?:ReturnType<typeof readDiscoveryAccess>[];
+  feasibility?:ReturnType<typeof readCommercialProofProjection>["feasibility"];
   milestones?:{deadline:number|null;targetCents:number;originalCents:number|null;correctedCents:number|null}[];
 };
 
@@ -62,7 +63,9 @@ export function evaluateDecision(input:Input){
       .map(m=>({deadline:m.deadline!,targetCents:m.targetCents,gapCents:m.correctedCents===null?null:Math.max(0,m.targetCents-m.correctedCents)}))
     : commercialTargets.filter(([days,target])=>now>launch+days*DAY && netCents!==null && netCents<target)
       .map(([days,target])=>({deadline:launch+days*DAY,targetCents:target,gapCents:target-netCents!}));
-  const gapCents=netCents===null?null:Math.max(0,milestone.targetCents-netCents);
+  const scopedMilestone=input.milestones?.find(m=>m.deadline===milestone.deadline);
+  const settled=scopedMilestone?scopedMilestone.correctedCents:netCents;
+  const gapCents=settled===null?null:Math.max(0,milestone.targetCents-settled);
   const remainingMs=Math.max(0,milestone.deadline-now);
   const warnings:string[]=[];
   if(now>=launch+6*HOUR && (!input.access?.length || input.access.some(a=>a.state!=="available")))
@@ -73,6 +76,9 @@ export function evaluateDecision(input:Input){
     warnings.push("Accepted USD pipeline alone cannot close the gap.");
   if(now>=launch+72*HOUR && (netCents===null || netCents<=0) && input.credibleBuys===0)
     warnings.push("Serious risk. No payment or credible near-term buying evidence by day three.");
+  const scenarios=input.feasibility?.cohorts??[];
+  if(scenarios.some(c=>c.scenario.shortfallCents!==null && c.scenario.shortfallCents>0))
+    warnings.push("A scoped conditional scenario falls short of the target. Review its limiting factor and next test.");
   const valid=days.filter(n=>Number.isSafeInteger(n)&&n>=0);
   const observedDailyCents=valid.length>=2?Math.min(...valid):null;
   // A historical minimum is conditional on the same exposure, conversion and
@@ -81,11 +87,15 @@ export function evaluateDecision(input:Input){
     conditionalCents:observedDailyCents===null?null:Math.floor(observedDailyCents*remainingMs/DAY),
     ceilingCents:capacityCents,uncertainty:"Future demand, delivery and settlement may be zero.",
     counterexample:"Check one accepted quote against actual settlement and delivery before extrapolating."};
-  const pivots=cohorts.map(c=>({businessId:c.businessId,source:c.source,stage:c.bottleneck.stage,
-    action:interventionFor(c),reason:c.bottleneck.reason}));
+  const pivots=cohorts.map(c=>{
+    const match=scenarios.find(s=>s.businessId===c.businessId && s.source===c.source);
+    return {businessId:c.businessId,source:c.source,stage:c.bottleneck.stage,
+      action:interventionFor(c),reason:c.bottleneck.reason,
+      feasibility:match?.scenario??null};
+  });
   return {at:now,focus:reviewFocus(launch,now),deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
     refundCents:input.refundCents,reversedCents:input.reversedCents,bank:input.bank,
-    access:input.access??[],unknowns:input.unknowns,gapCents,remainingMs,
+    access:input.access??[],feasibility:input.feasibility??null,unknowns:input.unknowns,gapCents,remainingMs,
     requiredDailyCents:gapCents===null||remainingMs===0?null:Math.ceil(gapCents*DAY/remainingMs),
     backlog:input.backlog,credibleBuys:input.credibleBuys,pipelineCents:input.pipelineCents??null,warnings,floor,pivots,
     strongestPivot:pivots.find(p=>["pause offer","payment","refund investigation"].includes(p.action.variable))??pivots[0]??null,
@@ -168,8 +178,7 @@ export function commercialAccessForCohorts(
   });
 }
 function readInputs(launch:number,now:number):Input{
-  const score=readPortfolioScoreboard(now);
-  const funnel=readCommercialFunnel(now);
+  const {score,funnel,feasibility,access}=readCommercialProofProjection(now);
   const orders=serviceOrders();
   const ledger=readCustomerPaymentLedger(now);
   // Only full elapsed 24-hour cohorts with an exact payment time support a
@@ -190,13 +199,6 @@ function readInputs(launch:number,now:number):Input{
   if(ledger.payments.some(p=>p.currency==="USD" && p.timePrecision==="date"))unknowns.push("Date-only payments excluded from daily repeatability.");
   unknowns.push("No verified upper bound for future settlement capacity.");
   const cohorts=chooseCohorts(funnel.cohorts);
-  const access=commercialAccessForCohorts(funnel.cohorts,(businessId,sourceId)=>{
-    try{
-      if(finderAssignment(businessId)?.status!=="active")
-        return {businessId,sourceId,state:"unavailable" as const,observedAt:null};
-      return readDiscoveryAccess(businessId,sourceId,now);
-    }catch{return {businessId,sourceId,state:"unknown" as const,observedAt:null};}
-  });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
   const orderByReference=new Map(orders.map(o=>[o.reference,o]));
@@ -213,7 +215,7 @@ function readInputs(launch:number,now:number):Input{
   return {launch,now,netCents:score.customer.netCents,refundCents:score.customer.refundedCents,
     reversedCents:score.customer.reversedCents,bank:score.bank,unknowns,access,
     backlog:orders.filter(o=>o.paid && !o.accepted).length,credibleBuys,pipelineCents,capacityCents:null,
-    milestones:score.milestones,days:score.evidenceAvailable?days:[],cohorts};
+    milestones:score.milestones,days:score.evidenceAvailable?days:[],cohorts,feasibility};
 }
 
 // Called by the commercial scheduler. Reports retain their actual observation

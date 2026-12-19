@@ -30,6 +30,7 @@ export type FunnelCohort={
   evidenceStrength:"inconclusive"|"observed";
   conversion:{exposed:number;paid:number}|null;
   priceUsdCents:{value:number;source:string;observedAt:number}|null;
+  priceEvidenceState?:"current"|"unknown"|"stale"|"currency-mismatched"|"conflicting";
   effort:{minutes:number|null;ownerMinutes:number|null;elapsedMinutes:number|null};
   costs:{currency:"AUD";attributableCents:number|null};
   receipts:{currency:"AUD";netCents:number|null};
@@ -250,6 +251,7 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     let conversionUnknown=false;
     const contributions=new Map<string,number>();
     const prices:{value:number|null;observedAt:number}[]=[];
+    let stalePrice=false,otherPriceCurrency=false;
     const sourceAttempts=attempts.filter(a=>a.sourceId===g.source);
     const singleSource=[...groups.values()].filter(x=>x.source===g.source).length===1;
     const sourceCost=singleSource && sourceAttempts.length && sourceAttempts.every(a=>a.cost!==null && a.state!=="review")
@@ -260,6 +262,8 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       const buyer=buyerFor(p.recipient);
       if(!buyer || !buyers.has(buyer))continue;
       accepted.add(buyer);
+      if(p.currency!=="USD")otherPriceCurrency=true;
+      if(now-o.acceptedAt>=30*86400000)stalePrice=true;
       if(o.acceptedAt<=now && now-o.acceptedAt<30*86400000)prices.push({
         value:p.currency==="USD" && Number.isSafeInteger(p.priceCents) && p.priceCents>0?p.priceCents:null,
         observedAt:o.acceptedAt});
@@ -308,6 +312,8 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       priceUsdCents:prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?{
         value:prices[0].value!,observedAt:Math.max(...prices.map(p=>p.observedAt)),
         source:"Accepted scoped USD proposals · "+scope.businessId+" · trial "+g.trialId}:null,
+      priceEvidenceState:prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?"current":
+        otherPriceCurrency?"currency-mismatched":prices.length>1?"conflicting":stalePrice?"stale":"unknown",
       effort:{minutes:groups.size===1 && g.trialId!==null?time??null:null,ownerMinutes:null,
         elapsedMinutes:since===null?null:Math.floor((now-since)/60000)},
       costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+orderCost},
@@ -320,6 +326,25 @@ export function readCommercialFunnel(now=Date.now()):{availability:"available"|"
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {availability:"available",cohorts:[]};
   try{return operationStore(false,db=>({availability:"available" as const,cohorts:scopes(db).flatMap(s=>snapshot(db,s,now))}));}
   catch{return {availability:"unavailable",cohorts:[]};}
+}
+export type CommercialFunnelScope={businessId:string;trialId:number|null;source:string|null};
+/** Read one Business and return only the requested trial and source. */
+export function readScopedCommercialFunnel(scope:CommercialFunnelScope,now=Date.now()):
+  ReturnType<typeof readCommercialFunnel>{
+  validate(now);
+  if(!scope || typeof scope.businessId!=="string" || !scope.businessId ||
+    scope.trialId!==null && (!Number.isSafeInteger(scope.trialId) || scope.trialId<0) ||
+    scope.source!==null && (typeof scope.source!=="string" || !scope.source))
+    throw Error("Invalid commercial cohort scope.");
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {availability:"available",cohorts:[]};
+  try{
+    return operationStore(false,db=>{
+      const business=scopes(db).find(s=>s.businessId===scope.businessId);
+      const cohorts=business?snapshot(db,business,now).filter(c=>
+        c.trialId===scope.trialId && c.source===scope.source):[];
+      return {availability:"available" as const,cohorts};
+    });
+  }catch{return {availability:"unavailable",cohorts:[]};}
 }
 export function managerCommercialFunnel(businessId:string,managerId:string,now=Date.now()):FunnelCohort[] {
   validate(now);
