@@ -11,7 +11,10 @@ import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
 
 const gate=vi.hoisted(()=>({enabled:false,funded:true}));
-vi.mock("../commerce/commercial-mandate.js",()=>({commercialEnabled:()=>gate.enabled}));
+vi.mock("../commerce/commercial-mandate.js",async orig=>({
+  ...await orig<typeof import("../commerce/commercial-mandate.js")>(),
+  commercialEnabled:()=>gate.enabled
+}));
 vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>gate.funded}));
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true})}));
 

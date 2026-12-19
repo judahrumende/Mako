@@ -84,6 +84,16 @@ export function withCommercialJobs<T>(id:string, fn:(jobs:JobStore, db: Database
   } finally { db.close(); }
 }
 
+// Older fleets can have approved teams before a commercial operation store
+// exists. Learning is optional evidence and must never invent a Business
+// binding from the team's legacy assignment.
+function deliveryLearning(managerId:string) {
+  try {
+    const scope=commercialDeliveryScopes().find(s=>s.managerId===managerId);
+    return scope ? managerDeliveryLearningContext(scope.businessId,scope.managerId) : "";
+  } catch { return ""; }
+}
+
 // Only a completed, externally assigned Chief delegation can trigger a new
 // review. Team reports, timer ticks and our own outputs cannot recurse.
 function cycle(member:Member,manager:Member) {
@@ -99,8 +109,7 @@ function cycle(member:Member,manager:Member) {
     const schedule=member.id===manager.id ? managerDiscoveryContext(manager.id) : "";
     const acquisition=member.id===manager.id ? managerAcquisitionContext(manager.id) : "";
     const funnel=member.id===manager.id ? managerCommercialFunnelContext(manager.id) : "";
-    const scope=member.id===manager.id ? commercialDeliveryScopes().find(s=>s.managerId===manager.id) : undefined;
-    const learning=scope ? managerDeliveryLearningContext(scope.businessId,scope.managerId) : "";
+    const learning=member.id===manager.id ? deliveryLearning(manager.id) : "";
     const identity=[manager.proposal,member.proposal,source?.id,...(learning ? [learning] : []),...(finder ? [finder] : []),...(funnel ? [funnel] : [])];
     // Keep the complete job below JobStore's 4,000-character limit. Preserve
     // reviewed guidance first when evidence grows across a busy Business.
