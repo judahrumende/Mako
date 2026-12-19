@@ -1,7 +1,7 @@
 import {expect,it,vi} from "vitest";
 import {createBusinessSalesFixture} from "./fixtures/business-sales-fixture.js";
 import {recordSalesReply} from "../sales.js";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {commercialTick as realCommercialTick} from "../dashboard/commercial-operation.js";
 import {salesTick as realSalesTick} from "../dashboard/sales-service.js";
 import {catalogueRevision,serviceMandate} from "../commerce/service-mandate.js";
@@ -158,6 +158,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(fixture.sends).toBe(sentBeforeTick);
     const running=await (await actualFetch(origin+"/api/commercial-operation")).json();
     expect(running.running).toBe(true);
+    expect(running.commercialClock.launch).toEqual(expect.any(Number));
+    expect(running.commercialClock.milestones[0].deadline).toBe(running.commercialClock.launch+7*86400000);
     expect(running.teams.map((t:{managerId:string})=>t.managerId).sort()).toEqual(["audit-manager","product-manager"]);
     expect(fixture.providerCalls).toBeGreaterThanOrEqual(2);
     const services=await api("/api/commercial-operation/services",{action:"select",ids:["csv-cleanup"],
@@ -171,6 +173,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(finders).toHaveLength(2);
     const permissions:{businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;expiresAt:number;confirmed:boolean}[]=[];
     const copies:{id:string;brand:string}[]=[];
+    let scopedExperiment:number|undefined;
     for(const [i,f] of finders.entries()){
       const brand=i?"South Data":"North Data";
       const copy=await (await restartRequest("plan","/plan",{action:"save",template:"csv-cleanup",brand})).json();
@@ -190,6 +193,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     for(const [i,f] of finders.entries()){
       const copy=await (await restartRequest("plan","/plan",{action:"read",id:copies[i].id})).json();
       expect(copy.trial,JSON.stringify(copy)).toBeTruthy();
+      if(i===0)scopedExperiment=copy.trial;
       await api("/api/commercial-operation",{action:"finder-source-bind",businessId:f.businessId,trialId:copy.trial,confirmed:true});
       const expiresAt=Date.now()+86400000;
       const recipient="scoped"+i+"@example.invalid";
@@ -267,7 +271,27 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const servicesPath="/api/commercial-operation/services";
     await api(servicesPath,{action:"capacity",...capacity});
     await api(servicesPath,{action:"capacity",...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
+    const reviewOffer=async()=>{
+      expect(scopedExperiment).toEqual(expect.any(Number));
+      const offerPath="/api/commercial-proof/offer";
+      const readOffer=async()=>await (await actualFetch(origin+offerPath+"?experimentId="+scopedExperiment)).json();
+      const observation=await readOffer();
+      expect(observation.experimentId).toBe(scopedExperiment);
+      expect(observation.observationId).toEqual(expect.any(String));
+      if(observation.reviewEvidence?.observationId===observation.observationId && observation.reviewEvidence.current)return;
+      const evidence={observationId:observation.observationId,observedAt:Date.now(),
+        buyerProblem:"Clean the supplied CSV",urgency:"Needed for the next reporting cycle",
+        workaround:"Manual spreadsheet cleanup",
+        price:{currency:"USD",amountMinor:250000,source:"https://fixture.example.org/buyer-budget"},
+        cost:{currency:"USD",cashMinor:100,labourMinutes:30,hourlyMinor:6000,source:"https://fixture.example.org/capacity"},
+        payment:{terms:"Hosted payment before delivery",source:"https://fixture.example.org/terms"}};
+      const review=await api(offerPath,{experimentId:scopedExperiment,evidence,confirmed:true});
+      expect(review.reviewEvidence).toMatchObject({...evidence,costFloorMinor:3100,current:true});
+      expect((await readOffer()).reviewEvidence).toEqual(review.reviewEvidence);
+    };
+    const sentQuotes=new Map<string,{id:string;body:string}>();
     const quote=async()=>{
+      await reviewOffer();
       // Startup may already have prepared the next draft. Review that exact
       // draft when present, and create one only when none is pending.
       const prior=await (await actualFetch(origin+"/api/sales")).json();
@@ -279,6 +303,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
       const line=message.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup USD"));
       expect(line).toBeTruthy();
+      sentQuotes.set(line,{id:message.id,body:message.body});
       await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
       await reconcile();
       return line as string;
@@ -288,8 +313,30 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const status=await (await actualFetch(origin+servicesPath)).json();
       const request=status.requests.find((r:{replyId:string})=>r.replyId===replyId);
       expect(request).toBeTruthy();
+      expect(request.experimentId).toBe(scopedExperiment);
       expect((await snapshot()).finder.finder.businessId).toBe(finders[0].businessId);
-      return api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
+      const before=Date.now();
+      const result=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
+      expect(result.invoice).toContain(line);
+      expect(result.priceCents).toBe(250000);
+      const ownerOrder=result.orders.find((o:{reference:string})=>o.reference===result.reference);
+      expect(ownerOrder).toMatchObject({reference:result.reference,replyId,serviceId:"csv-cleanup",
+        experimentId:request.experimentId,currency:"USD",priceCents:250000,
+        acceptedProposal:{messageId:sentQuotes.get(line)?.id,body:sentQuotes.get(line)?.body,
+          acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,recipient:permissions[0].recipient},
+        transmittedAt:null,deliveryAcceptanceState:"pending"});
+      expect(ownerOrder.issuedAt).toBeGreaterThanOrEqual(before);
+      expect(ownerOrder.issuedAt).toBeLessThanOrEqual(Date.now());
+      const replay=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
+      expect(replay.reference).toBe(result.reference);
+      expect(replay.token).toBe(result.token);
+      expect(replay.orders).toHaveLength(result.orders.length);
+      expect(replay.orders.find((o:{reference:string})=>o.reference===result.reference)).toMatchObject({
+        issuedAt:ownerOrder.issuedAt,acceptedProposal:ownerOrder.acceptedProposal,transmittedAt:null});
+      const changed=await restartRequest("owner",servicesPath,{action:"issue",...request,input:input+"\nchanged",
+        approved:true,inputApproved:true});
+      expect(changed.status).toBe(409);
+      return result;
     };
     const collect=async(token:string,path:string,body:object={})=>restartMode
       ? restartRequest("buyer",path,{token,...body})
@@ -303,8 +350,13 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     };
     const settle=async(order:{reference:string;token:string},city:string)=>{
       const sends=fixture.sends,checkouts=fixture.checkouts;
+      const ownerOrder=(state:Awaited<ReturnType<typeof snapshot>>)=>
+        state.services.orders.find((o:{reference:string})=>o.reference===order.reference);
       const issued=await snapshot(order.token);
       expect(issued.buyer.availability).not.toBe("available");
+      expect(ownerOrder(issued)).toMatchObject({reference:order.reference,transmittedAt:null,
+        deliveryAcceptanceState:"pending",downloadAttempts:0});
+      expect((await collect(order.token,"/order/accept",{version:1})).status).toBe(404);
       expect(fixture.checkouts).toBe(checkouts);
       await api(servicesPath,{action:"checkout",reference:order.reference,provider:"stripe",approved:true});
       expect(fixture.checkouts).toBe(checkouts+1);
@@ -316,15 +368,39 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         buyerIdentity:"Scoped fixture buyer",evidence:"Verified independent fixture organisation",
         independent:true,approved:true,supersedes:null});
       const reconciled=await snapshot(order.token);
-      expect(reconciled.buyer.availability).toBe("available");
+      expect(reconciled.buyer).toMatchObject({availability:"available",version:1,acceptance:"pending"});
+      expect(ownerOrder(reconciled)).toMatchObject({reference:order.reference,paid:true,ready:true,
+        transmittedAt:null,deliveryAcceptanceState:"pending"});
       const download=await collect(order.token,"/download");
       expect(download.status).toBe(200);
-      expect(await download.text()).toContain(city);
+      const content=await download.text();
+      expect(content).toContain(city);
+      const checksum=createHash("sha256").update(content).digest("hex");
       const transmitted=await snapshot(order.token);
-      expect(transmitted.buyer.acceptance).not.toBe("accepted");
+      const released=ownerOrder(transmitted);
+      expect(transmitted.buyer).toMatchObject({acceptance:"pending",version:1});
+      expect(released).toMatchObject({reference:order.reference,deliveryState:"transmitted",
+        deliveryAcceptanceState:"pending",downloadAttempts:1,transmittedAt:expect.any(Number)});
+      expect(released.transmittedAt).toBeGreaterThanOrEqual(released.issuedAt);
+      expect(released.transmittedAt).toBeLessThanOrEqual(Date.now());
+      expect((await collect(order.token,"/order/accept",{version:2})).status).toBe(404);
+      const redownload=await collect(order.token,"/download");
+      expect(redownload.status).toBe(200);
+      expect(createHash("sha256").update(await redownload.text()).digest("hex")).toBe(checksum);
       expect((await collect(order.token,"/order/accept",{version:1})).status).toBe(200);
       const accepted=await snapshot(order.token);
-      expect(accepted.buyer.acceptance).toBe("accepted");
+      expect(accepted.buyer).toMatchObject({acceptance:"accepted",version:1});
+      expect(ownerOrder(accepted)).toMatchObject({reference:order.reference,transmittedAt:released.transmittedAt,
+        downloadAttempts:2,deliveryAcceptanceState:"accepted",buyerAcceptance:{version:1,at:expect.any(Number)}});
+      const acceptance=ownerOrder(accepted).buyerAcceptance;
+      expect(acceptance.at).toBeGreaterThanOrEqual(released.transmittedAt);
+      expect(acceptance.at).toBeLessThanOrEqual(Date.now());
+      expect((await collect(order.token,"/order/accept",{version:1})).status).toBe(200);
+      await restartReconcile(order.reference);
+      const replay=await snapshot(order.token);
+      expect(ownerOrder(replay)).toMatchObject({reference:order.reference,transmittedAt:released.transmittedAt,
+        downloadAttempts:2,buyerAcceptance:acceptance,deliveryAcceptanceState:"accepted"});
+      expect(replay.services.orders.filter((o:{reference:string})=>o.reference===order.reference)).toHaveLength(1);
       expect(fixture.sends).toBe(sends);
       expect(fixture.checkouts).toBe(checkouts+1);
       return accepted;
@@ -415,12 +491,24 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(partial.scoreboard.customer).toMatchObject({netCents:450000,refundedCents:50000});
     expect((await (await actualFetch(origin+servicesPath)).json()).retention.links)
       .toContainEqual(expect.objectContaining({reference:repeat.reference,repeatCents:200000}));
+    const beforeReversal=partial.services.orders.find((o:{reference:string})=>o.reference===repeat.reference);
     fixture.setCheckoutState(repeat.reference,true,250000);
     await restartReconcile(repeat.reference);
     const reversed=await snapshot(repeat.token);
     expect(reversed.live.orders).toHaveLength(2);
     expect(reversed.scoreboard.customer).toMatchObject({netCents:250000,refundedCents:250000});
-    expect((await collect(repeat.token,"/download")).status).not.toBe(200);
+    expect(reversed.buyer).toMatchObject({availability:"suspended",version:1});
+    expect((await collect(repeat.token,"/download")).status).toBe(404);
+    expect((await collect(repeat.token,"/order/accept",{version:1})).status).toBe(404);
+    await restartReconcile(repeat.reference);
+    const afterReversal=await snapshot(repeat.token);
+    const reversedOrder=afterReversal.services.orders.find((o:{reference:string})=>o.reference===repeat.reference);
+    expect(reversedOrder).toMatchObject({reference:repeat.reference,reversed:true,deliveryState:"suspended",
+      transmittedAt:beforeReversal.transmittedAt,downloadAttempts:beforeReversal.downloadAttempts,
+      buyerAcceptance:beforeReversal.buyerAcceptance});
+    expect(afterReversal.services.orders).toHaveLength(reversed.services.orders.length);
+    const finalOperation=await (await actualFetch(origin+"/api/commercial-operation")).json();
+    expect(finalOperation.commercialClock.launch).toBe(running.commercialClock.launch);
     expect(managerDeliveryLearningContext(finders[0].businessId,target)).toBe("");
     expect(fixture.sends).toBe(sendsAtEnd);
     expect(fixture.checkouts).toBe(checkoutsAtEnd);

@@ -18,9 +18,19 @@ disposable home, completes the ordinary startup review and serves the request.
 The real commercial and sales ticks run in fresh processes as well. Each
 checkout is reconciled twice across restarts. Read-only processes also inspect
 the saved state at journey boundaries.
-Provider counters are shared through a loopback bridge. Assertions cover
-duplicate-safe effects, exact Live order counts, partial and full refund
-corrections, and denied retrieval after a full refund. The journey reviews,
+The Owner's launch clock is checked across the journey. Before quoting, the
+Owner records sourced fixture evidence against the current buyer observation.
+The accepted proposal is checked against the exact sent message, price,
+currency and turnaround. Issuing the same terms again returns the original
+order and capability; changed input is rejected.
+
+Provider counters are shared through a loopback bridge. The buyer retrieves
+verified work and may download the same file again. Assertions preserve the
+first transmission time and compare file contents across downloads. Explicit
+versioned acceptance is replayed across restarts and its recorded time remains
+unchanged. Duplicate reconciliation creates no additional order or release.
+Assertions also cover exact Live order counts, partial and full refund
+corrections, and denied retrieval and acceptance after a full refund. The journey reviews,
 rolls back and supersedes a scoped delivery lesson, then verifies that a real
 Manager job consumes the promoted version after restart.
 
