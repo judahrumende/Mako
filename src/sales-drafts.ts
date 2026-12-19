@@ -1,3 +1,4 @@
+import {assertBusinessOfferReview} from "./commerce/commercial-decisions.js";
 import {bindTrialSender} from "./commerce/business-sellers.js";
 import type Database from "better-sqlite3";
 import { brandForTrial } from "./commerce/business-copies.js";
@@ -246,6 +247,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
         throw new Error("Confirm the exact qualified quote before sending.");
       if(test?.serviceId){
         if(!parallel)throw Error("Select an assigned service opportunity.");
+        assertBusinessOfferReview(test.id);
         checkProposal(db,message.id,message.body,test.id,test.serviceId);
       }else if (qualifiedQuote) {
         const version = test?.offerVersion ?? "standard";

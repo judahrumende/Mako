@@ -1,3 +1,4 @@
+import {assertBusinessOfferReview} from "./commercial-decisions.js";
 import type Database from "better-sqlite3";
 import {readSales,withSales} from "../sales-store.js";
 import {readFinanceOverview} from "../manual-finance.js";
@@ -34,6 +35,7 @@ export const resolveProposalDelivery:ResolveEffect=(db,spec)=>{
     d.subject!==spec.subject || d.body!==spec.body || d.threadId!==spec.threadId ||
     (d.threadId?d.replyId:null)!==spec.replyId || spec.seller!==spec.mailbox ||
     spec.messageClass!==(d.threadId?"reply":"introduction"))throw Error("The approved proposal or conversation changed.");
+  assertBusinessOfferReview(d.experimentId);
   const p=checkProposal(db,d.id,d.body,d.experimentId,d.serviceId);
   const scope=communicationMandate().scopes.find(s=>s.businessId===d.businessId && s.seller===spec.seller);
   const channel=channelEligibility(d.businessId,spec.seller,d.serviceId,scope?.revision??0);

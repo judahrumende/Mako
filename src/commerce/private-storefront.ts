@@ -120,8 +120,8 @@ export function storefrontBuyerPage(businessId:string, action:"enquiry"|"checkou
         b.expiresAt<=Date.now()) throw Error("Checkout unavailable.");
     const c=customerCheckout(b.reference);
     const active=c && c.state==="open" && c.expiresAt>Date.now() && JSON.stringify(c.binding)===JSON.stringify(b) ? c : null;
-    const url=active?.provider==="stripe" ? active.hostedUrl : null;
-    if (url && /^https:\/\/checkout\.stripe\.com\//.test(url))
+    const url=active && ["stripe","paypal","onlinepay"].includes(active.provider) ? active.hostedUrl : null;
+    if (url && (active?.provider==="onlinepay" || /^https:\/\/checkout\.stripe\.com\//.test(url) || (active?.provider==="paypal" && /^https:\/\/www\.(sandbox\.)?paypal\.com\//.test(url))))
       content=`<h1>Accepted checkout</h1><p>${esc(identity.name)} · ${esc(b.currency)} $${(b.amountCents/100).toFixed(2)}</p>
         ${active?.mode==="test"?"<p>Test checkout · no real payment.</p>":""}<a href="${esc(url)}">Continue to hosted checkout</a>`;
     else if (active?.provider==="bank")

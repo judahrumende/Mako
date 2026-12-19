@@ -5,6 +5,7 @@ import type Database from "better-sqlite3";
 import { allServices as services, fulfilService, verifyService } from "./service-catalog.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { editionInput,isEditionPublished } from "./edition-publication.js";
+import {assertBusinessOfferReview} from "./commercial-decisions.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 
 type Edition={editionIndex:number;title:string;summary:string;input:string;checksum:string};
@@ -70,6 +71,7 @@ export function serviceQuote(serviceId:string,expiresAt:number,brand="",edition?
 
 export function checkServiceQuote(db:Database.Database,message:{id:string;body:string},experimentId:number,serviceId:string){
   assertServiceAvailable(db,serviceId);
+  assertBusinessOfferReview(experimentId);
   serviceQuoteSchema(db);
   const row=db.prepare<[string,number,string],{expiresAt:number;priceCents:number;leadId:string}>(
     "SELECT q.*,m.leadId FROM service_quotes q JOIN sales_messages m ON m.id=q.messageId WHERE q.messageId=? AND q.experimentId=? AND q.serviceId=?").get(message.id,experimentId,serviceId);

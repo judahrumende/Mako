@@ -308,15 +308,24 @@ function servicePanel(){
           details.append(approval("I approve this seller’s "+o.stripe.mode+" checkout for the exact order.","Prepare hosted checkout",()=>({
             action:"checkout",reference,provider:"stripe",approved:true,
           })));
-        if(o.checkout?.provider==="stripe"){
+        if(!o.checkout && o.onlinepay?.state==="configured" && currency==="AUD")
+          details.append(approval("I approve this seller’s "+o.onlinepay.mode+" OnlinePay checkout for the exact order.","Prepare OnlinePay checkout",()=>({
+            action:"checkout",reference,provider:"onlinepay",approved:true,
+          })));
+        details.append(note("PayPal · "+(o.paypal?.state==="configured"?o.paypal.mode+" configured":"Unavailable")));
+        if(!o.checkout && o.paypal?.state==="configured")
+          details.append(approval("I approve this seller’s "+o.paypal.mode+" PayPal checkout for the exact order.","Prepare PayPal checkout",()=>({
+            action:"checkout",reference,provider:"paypal",approved:true,
+          })));
+        if(["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
           details.append(button("View checkout link",()=>load({action:"invoice",reference})),
-            approval("Check the seller’s Stripe payment evidence.","Verify payment",()=>({
+            approval("Check the seller’s hosted payment evidence.","Verify payment",()=>({
               action:"reconcile-checkout",reference,approved:true,
             })));
         }
       }
-      if(o.checkout?.provider==="stripe" && o.checkout.mode==="live" &&
-        ["settled","refunded"].includes(o.checkout.state) && o.checkout.paymentId){
+      if(["stripe","paypal","onlinepay"].includes(o.checkout?.provider) && o.checkout.mode==="live" &&
+        ["settled","refunded","captured"].includes(o.checkout.state) && o.checkout.paymentId){
         const statement=field("Existing bank statement ID");
         details.append(disclosure("Match existing bank evidence",
           note("Use only an existing bank record for this payment. This does not create a deposit."),statement,
@@ -325,14 +334,14 @@ function servicePanel(){
             sellerAbn:o.checkout.binding.seller.abn,statementId:value(statement).trim(),
           }))));
       }
-      if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe"){
+      if(!o.reversed && !o.paid && currency==="AUD" && !["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,
           approval("I matched this deposit to the invoice in the bank statement.","Confirm deposit",()=>({
             action:"confirm",reference,statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true,
           }))));
       }
-      if(o.paid&&!o.reversed && o.checkout?.provider!=="stripe"){
+      if(o.paid&&!o.reversed && !["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
         const reason=field("Reason for reversal");
         details.append(disclosure("Record reversal",note("This revokes access to the file. No funds move."),reason,
           approval("I verified the reversal in the bank statement.","Record reversal",()=>({
@@ -363,6 +372,46 @@ function servicePanel(){
   return panel;
 }
 
+function decisionPanel(){
+  const content=stack(note("Open to load the latest dated decision report."));
+  const panel=disclosure("Chief decision reports",content);
+  const usd=n=>n==null?"Unknown":"US$"+(n/100).toLocaleString("en-US",{minimumFractionDigits:2});
+  const date=n=>n==null?"Unknown":new Date(n).toLocaleString();
+  let loading=false;
+  async function load(){
+    if(loading)return;
+    loading=true;
+    try{
+      const {latest:r,history,channelTrials=[]}=await get(api+"/decisions");
+      if(!r){content.replaceChildren(note("No commercial decision report has been recorded."));return;}
+      content.replaceChildren(note("Observed · "+date(r.at)),
+        ...r.warnings.map(w=>note("Warning · "+w)),
+        note("Net receipts · "+usd(r.netCents)+" · Refunds · "+usd(r.refundCents)+" · Reversals · "+usd(r.reversedCents)),
+        note("Target · "+usd(r.targetCents)+" · Gap · "+usd(r.gapCents)+" · Deadline · "+date(r.deadline)),
+        note("Time remaining · "+Math.ceil(r.remainingMs/3600000)+" hours · Required daily pace · "+usd(r.requiredDailyCents)),
+        note("Fulfilment backlog · "+(r.backlog??"Unknown")+" · Credible accepted quotes awaiting payment · "+r.credibleBuys),
+        note("Accepted USD pipeline ceiling · "+usd(r.pipelineCents)),
+        note("Bank balance · "+usd(r.bank?.balanceCents)+" · Statement · "+date(r.bank?.at)),
+        ...r.unknowns.map(u=>note(u)),
+        disclosure("Repeatability and limits",note("Unconditional future receipts · "+usd(r.floor.unconditionalCents)),
+          note("Observed minimum per day · "+usd(r.floor.observedDailyCents)+" across "+r.floor.observedDays+" full days"),
+          note("Conditional projection · "+usd(r.floor.conditionalCents)+" · Ceiling · "+usd(r.floor.ceilingCents)),
+          note(r.floor.uncertainty),note(r.floor.counterexample)),
+        ...r.missed.map(m=>note("Outstanding missed target · "+usd(m.targetCents)+" · "+date(m.deadline)+" · Current gap · "+usd(m.gapCents))),
+        note("Strongest pivot · "+(r.strongestPivot?.action.test??"No attributed evidence")),
+        note("Next Owner decision · "+(r.ownerDecision??"None recorded")),
+        ...r.experiments.map(e=>disclosure(e.businessId+" · "+e.variable,note(e.test),
+          note("Stop · "+e.stop),note("Prior outcome · "+(e.outcome?e.outcome.result:"Awaiting comparison")))),
+        ...channelTrials.slice(0,10).map(t=>note("Channel test · "+t.businessId+" · "+t.sourceId+" · "+date(t.at))),
+        disclosure("Report history",...history.map(h=>note(date(h.at)+" · "+(h.warnings.join(" ")||"Scheduled review")))),
+        button("Refresh decision reports",load));
+    }catch{content.replaceChildren(note("Decision reports unavailable."),button("Try again",load));}
+    finally{loading=false;}
+  }
+  panel.addEventListener("toggle",()=>{if(panel.open)void load();});
+  return panel;
+}
+
 export function operationPanel(){
   const root=el("div","","Checking commercial setup…");
   const message=el("p","ws-meta");
@@ -388,7 +437,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),servicePanel(),offerValidationPanel(s.offerDecisions));
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),offerValidationPanel(s.offerDecisions));
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");
