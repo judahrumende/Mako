@@ -66,7 +66,7 @@ function localSnapshot(now: number): Snapshot {
   ]).filter(Boolean));
   for (const p of ledger.payments) {
     if (p.currency !== "USD") continue;
-    if (!["settled", "refunded", "reversed"].includes(p.state) ||
+    if (p.independentAt === null || p.independentAt > now || !["settled", "refunded", "reversed"].includes(p.state) ||
         !Number.isSafeInteger(p.paidAt) || p.paidAt > now) { excluded++; continue; }
     const location = p.cityLocation;
     orders.push({ key: digest(JSON.stringify([p.provider, p.sellerAbn, p.paymentId])),

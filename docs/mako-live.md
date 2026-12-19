@@ -22,8 +22,6 @@ Run `node --import tsx scripts/verify-mako-live.mjs` and repeat with
 Chromium screenshots. These checks use disposable local data and trusted
 fixture adapters and do not send, charge or publish.
 
-The source and asset credits are in `scripts/mako-live/NOTICES.txt`. The
-portfolio scoreboard's independent-buyer evidence field must also be applied
-to Live eligibility when the #288 ledger change is integrated. Tests and the
-browser fixture should then include that evidence for eligible receipts and
-confirm that an unverified buyer remains excluded.
+The source and asset credits are in `scripts/mako-live/NOTICES.txt`.
+Reconciled ledger receipts require independent-buyer evidence before they
+appear in Live. A withdrawn confirmation removes the receipt from the view.
