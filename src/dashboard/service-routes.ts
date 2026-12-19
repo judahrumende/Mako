@@ -1,3 +1,4 @@
+import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
 import {products} from "../commerce/products/index.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
@@ -16,7 +17,8 @@ function status(){
   const costs=serviceCosts();
   const proposals=acceptedProposals();
   const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null,
-    acceptedProposal:proposals.get(o.reference)??null}));
+    acceptedProposal:proposals.get(o.reference)??null,
+    checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference)}));
   const issued=new Set(orders.map(o=>o.replyId));
   const requests=withSales(db=>{
     demandStore(db);serviceQuoteSchema(db);
@@ -43,7 +45,11 @@ function status(){
 function invoice(ticket:ReturnType<typeof serviceInvoice>){
   const origin=runningDeliveryOrigin();
   const url=origin?origin+"/download#"+ticket.token:null;
-  return {...ticket,url,invoice:ticket.invoice+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
+  const checkout=customerCheckout(ticket.reference);
+  const paymentUrl=checkout?.provider==="stripe"?checkout.hostedUrl:null;
+  const text=checkout?.provider==="stripe"?ticket.invoice.replace(/Bank: Westpac\nAccount name: [^\n]*\nBSB: [^\n]*\nAccount: [^\n]*\n?/,"")+
+    (paymentUrl?(checkout.mode==="test"?"\nTEST checkout · no real payment\n":"\nPay by card\n")+paymentUrl:"\nHosted checkout is not yet available."):ticket.invoice;
+  return {...ticket,url,paymentUrl,checkoutMode:checkout?.mode??null,invoice:text+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
 }
 
 export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
@@ -70,10 +76,12 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
         case "capacity":
           recordProposalCapacity({serviceId:b.serviceId as string,minutes:b.minutes as number,hourlyCents:b.hourlyCents as number,
             otherCents:b.otherCents as number,availableMinutes:b.availableMinutes as number,turnaroundHours:b.turnaroundHours as number,
-            validUntil:b.validUntil as number,evidence:b.evidence as string,approved});break;
+            validUntil:b.validUntil as number,evidence:b.evidence as string,approved,
+            currency:b.currency as "AUD"|"USD"|undefined,maxPriceCents:b.maxPriceCents as number|undefined,
+            taxBps:b.taxBps as number|undefined,taxEvidence:b.taxEvidence as string|undefined});break;
         case "revise":
           detail=reviseServiceProposal({messageId:b.messageId as string,priceCents:b.priceCents as number,
-            turnaroundHours:b.turnaroundHours as number,approved,claims:b.claims,commitments:b.commitments});break;
+            turnaroundHours:b.turnaroundHours as number,currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments});break;
         case "select":{
           selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{
@@ -88,6 +96,12 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
           serviceId:b.serviceId as string,experimentId:b.experimentId as number,input:b.input as string,
           approved,inputApproved:b.inputApproved===true}));break;
         case "invoice":detail=invoice(serviceInvoice(reference));break;
+        case "checkout":
+          await startCustomerCheckout({reference,provider:b.provider as "stripe"|"bank",approved});
+          detail=invoice(serviceInvoice(reference));break;
+        case "reconcile-checkout":
+          if(!approved)throw Error("Confirm the provider check.");
+          await reconcileCustomerCheckout(reference);break;
         case "confirm":
           confirmServicePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});
           fulfilServiceOrders();break;

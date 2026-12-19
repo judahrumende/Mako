@@ -47,6 +47,13 @@ export function createDeliveryServer(origin:string){
         res.end(page.body);
         return;
       }
+      if(req.method==="GET" && req.url==="/payment-return"){
+        res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+          "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+          "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"});
+        res.end("<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Payment return</title><main><h1>Payment return</h1><p>The seller will verify your payment independently. Keep your checkout receipt and contact the seller if you need help.</p></main></html>");
+        return;
+      }
       if(req.method==="GET" && req.url==="/download"){
         res.setHeader("X-Robots-Tag","noindex, nofollow");
         const nonce=randomBytes(20).toString("base64");
