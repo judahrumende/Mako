@@ -1,4 +1,5 @@
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
+import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
 import { importPublicRequest, recentPublicRequests } from "../commerce/public-request-records.js";
@@ -34,6 +35,9 @@ import {channelSelectionFor} from "../commerce/channel-selection.js";
 import { refreshOfferDecisions, offerDecisionPage } from "../commerce/offer-validation.js";
 import { expandTrials } from "../commerce/parallel-trials.js";
 import { parallelReviews } from "../commerce/parallel-reviews.js";
+import { bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, introductionReview } from "../commerce/scoped-introductions.js";
+import { withSalesLock } from "../dispatch-lock.js";
+import { fleetDirectory } from "../fleet-paths.js";
 
 const sessionKey=randomBytes(32);
 function confirmation(binding:string,revision:number){
@@ -200,7 +204,8 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       if(businessId){
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0)),history:managerProspectHistory(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
+        const offset=Number(searchParams.get("offset")??0);
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
@@ -227,8 +232,20 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
           throw Error("Select a partner permission.");
         return sendJson(response,200,revokePartnerReferral(body.businessId,body.partnerId,body.purpose,body.confirmed===true));
       }
+      if(body.action==="finder-tender-import"){
+        return sendJson(response,200,importTenderSnapshot(body));
+      }
       if(body.action==="finder-directory-import"){
         return sendJson(response,200,importDirectorySnapshot(body));
+      }
+      if(["introduction-seller","introduction-permission","introduction-withdraw"].includes(String(body.action))){
+        const result=await withSalesLock(fleetDirectory(),async()=>{
+          if(body.action==="introduction-seller")return bindIntroductionSeller(body);
+          if(body.action==="introduction-permission")return recordIntroductionPermission(body);
+          return revokeIntroductionPermission(String(body.businessId),String(body.buyerId),body.confirmed===true);
+        });
+        if(!result)throw Error("Sales is busy. Try again after the current operation.");
+        return sendJson(response,200,result);
       }
       if(body.action==="finder-public-request"){
         return sendJson(response,200,importPublicRequest(body));

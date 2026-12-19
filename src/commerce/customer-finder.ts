@@ -1,4 +1,5 @@
 import { referralDisposition } from "./discovery-source-referrals.js";
+import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
@@ -230,7 +231,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...referralDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -239,7 +240,7 @@ export type ManagerQualification = {
 
 // All sources are ranked before paging. A buyer appears once, using their
 // strongest current evidence. The source table retains the other windows.
-function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100):ManagerQualification[] {
+function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100,buyerId?:string):ManagerQualification[] {
   const exists=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
   if(!exists("finder_handoffs"))return [];
   const source=exists("finder_qualification_sources")
@@ -275,20 +276,20 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
   const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests}), referrals AS (${referrals}),
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
       coalesce(finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId),t.status) status
       FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source
-      WHERE coalesce(v.review,0)=0),
+      WHERE coalesce(v.review,0)=0 AND (@buyer IS NULL OR s.buyer=@buyer)),
     scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
     ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
     SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
-    .all({business:businessId,limit,offset,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+    .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -302,6 +303,13 @@ export function managerQualifications(businessId:string,managerId:string,offset=
     if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
     return qualificationsInStore(db,businessId,now,offerId,offset,100);
+  });
+}
+export function managerQualificationById(businessId:string,managerId:string,buyerId:string,offerId:string,now=Date.now()) {
+  return operationStore(false,db=>{
+    if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return qualificationsInStore(db,businessId,now,offerId,0,1,buyerId)[0];
   });
 }
 export function managerProspects(businessId:string,managerId:string,offset=0) {

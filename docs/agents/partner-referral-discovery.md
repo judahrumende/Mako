@@ -1,0 +1,9 @@
+# Partner referral discovery
+
+In Settings → Commercial operations → Customer Finders, review a Business's handoffs and open Partner introductions. The Owner authorizes a partner, its source URL, a permission reference and one approved service purpose. Record a stable introduction ID, organisation domain, observed need and current status under that grant. The Owner confirms the partner's permission and the observation. The source does not contact the partner or buyer.
+
+The dashboard uses `finder-referral-authorize`, `finder-referral-import` and `finder-referral-revoke` on the local commercial operation endpoint. The import accepts up to 100 records for one Business, partner and purpose. Each record carries `recordId`, `partnerId`, `purpose`, `identity` (domain), `observedAt` (Unix milliseconds), `need` and `status` (introduced or withdrawn). The same observation replays without creating a second record. A newer observation may withdraw an introduction. Revoking or changing the grant invalidates its previous evidence immediately in Manager reads and acquisition measurements. Reauthorization requires a fresh observation.
+
+The scheduler reads the locally attested records at zero marginal cost. Only current introductions with explicit buying language and a matching approved service are handed off. Evidence expires after 30 days. Contact remains unknown and requires separate authority. This adapter has no live partner connection or independent verification of Owner attestations.
+
+Run `pnpm exec vitest run src/__tests__/discovery-referrals.test.ts --maxWorkers=1 --minWorkers=1` under Node 22. The tests use disposable local storage and a loopback dashboard route. They exercise permission denial, mismatched partners and needs, replay, interrupted reads, withdrawal, revocation and Business isolation.

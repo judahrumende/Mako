@@ -1,4 +1,6 @@
 import { referralPanel } from "./commercial-referrals.js";
+import { introductionPanel } from "./commercial-introductions.js";
+import { tenderPanel } from "./commercial-tenders.js";
 import { directoryPanel } from "./commercial-directory.js";
 import { publicRequestPanel } from "./commercial-public-requests.js";
 import {el,get,button} from "./workspace-ui.js";
@@ -53,7 +55,7 @@ export function finderPanel() {
       try {
         const data=await get(api+"/finders?businessId="+encodeURIComponent(f.businessId));
         evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+(p.qualification?p.qualification.state+" ("+p.qualification.score+") · "+p.qualification.reasons.join(" · ")+" · ":"")+
-          (p.firstSeenAt?"First seen "+new Date(p.firstSeenAt).toISOString()+" · ":"")+(p.observedAt?"Observed "+new Date(p.observedAt).toISOString()+" · ":"")+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact+(p.disposition?" · "+p.disposition:"")+(p.deadline?" · Deadline "+new Date(p.deadline).toISOString():"")+(p.permission?" · Use "+p.permission:""))));
+          (p.firstSeenAt?"First seen "+new Date(p.firstSeenAt).toISOString()+" · ":"")+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact+(p.disposition?" · "+p.disposition:"")+(p.deadline?" · Deadline "+new Date(p.deadline).toISOString():"")+(p.permission?" · Use "+p.permission:""))));
         if(!data.prospects.length)evidence.append(note("No handoffs recorded."));
         if(data.history?.length){
           const history=disclosure("Source observation history");
@@ -63,7 +65,7 @@ export function finderPanel() {
         }
         evidence.prepend(acquisitionView(data.acquisition));
         const sourceBinding=data.recordedRequests;
-        binding.replaceChildren(publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),referralPanel(f.businessId,data.referrals));
+        binding.replaceChildren(introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),tenderPanel(f.businessId,data.tenders),referralPanel(f.businessId,data.referrals));
         if(sourceBinding?.binding){
           binding.append(note("Recorded request trial "+sourceBinding.binding.trialId+" · "+sourceBinding.binding.serviceId),
             button("Remove binding",async()=>{
