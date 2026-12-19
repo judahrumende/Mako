@@ -6,10 +6,11 @@ import { withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
-import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
+import { selectServices,catalogueRevision,recordServiceCost } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
+import { acceptBuyerDelivery } from "../commerce/buyer-portal.js";
 import { createDeliveryServer } from "../dashboard/service-delivery.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import type { Server } from "node:http";
@@ -84,6 +85,33 @@ it("keeps buyer status private and permits safe retrieval after settlement",asyn
   }finally{await stop(server);}
 });
 
+it("records explicit buyer acceptance once and retains it as historical evidence after reversal",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference)); fulfilServiceOrders();
+  expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
+  downloadServiceOrder(token).complete();
+  expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
+  acceptBuyerDelivery(token,1);
+  const acceptance=serviceOrders()[0].buyerAcceptance;
+  expect(acceptance).toEqual({version:1,at:expect.any(Number)});
+  expect(serviceOrders()[0]).toMatchObject({recordedAcceptance:false,accepted:true});
+  acceptBuyerDelivery(token,1);
+  expect(serviceOrders()[0].buyerAcceptance).toEqual(acceptance);
+  reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
+  expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:acceptance,recordedAcceptance:false,accepted:false,reversed:true});
+});
+
+it("distinguishes separately recorded acceptance from a buyer portal response",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference)); fulfilServiceOrders();
+  downloadServiceOrder(token).complete();
+  recordServiceCost(reference,0,"Fixture delivery cost evidence");
+  acceptServiceDelivery({reference,evidence:"Buyer confirmed the delivered file separately",approved:true});
+  expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:true});
+  reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
+  expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:false,reversed:true});
+});
+
 it("reviews a correction once, preserves the original and rechecks Business and settlement",async()=>{
   const {reference,token}=issueServiceOrder(request);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
@@ -95,6 +123,8 @@ it("reviews a correction once, preserves the original and rechecks Business and 
   const review=(body:object)=>post(owner+"/api/commercial-operation/buyer-corrections",body,owner);
   try{
     const original=await (await buyer("/download",{})).text();
+    acceptBuyerDelivery(token,1);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:{version:1,at:expect.any(Number)},accepted:true});
     const key="request-0000000001";
     expect((await buyer("/order/correction",{key,message:"Please correct the Sydney value."})).status).toBe(200);
     expect((await buyer("/order/correction",{key,message:"Please correct the Sydney value."})).status).toBe(200);
@@ -105,6 +135,7 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     expect((await review({...correction,business:3})).status).toBe(409);
     expect((await review({...correction,approved:false})).status).toBe(409);
     expect((await review(correction)).status).toBe(200);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
     expect((await review(correction)).status).toBe(200);
     expect((await buyer("/order/accept",{version:2})).status).toBe(404);
     const interrupted=createDeliveryServer("https://buyer.example.invalid");
@@ -119,7 +150,12 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     expect(revised).toContain("Sydney");
     expect((await buyer("/order/accept",{version:2})).status).toBe(200);
     expect((await (await buyer("/order/status",{})).json()).acceptance).toBe("accepted");
+    const acceptance=serviceOrders()[0].buyerAcceptance;
+    expect(acceptance).toEqual({version:2,at:expect.any(Number)});
+    expect((await buyer("/order/accept",{version:2})).status).toBe(200);
+    expect(serviceOrders()[0].buyerAcceptance).toEqual(acceptance);
     reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:acceptance,accepted:false,reversed:true});
     expect((await buyer("/download",{})).status).toBe(404);
     expect((await review(correction)).status).toBe(409);
   }finally{await stop(server);await stop(ownerServer);}
