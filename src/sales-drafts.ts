@@ -4,6 +4,7 @@ import { brandForTrial } from "./commerce/business-copies.js";
 import { serviceQuote, serviceQuoteSchema, checkServiceQuote, requestedEdition, quotedEdition, checkEditionOutput } from "./commerce/service-quotes.js";
 import { approvedServiceIds } from "./commerce/service-mandate.js";
 import { matchService } from "./commerce/service-discovery.js";
+import { initializeProposal, latestProposal, checkProposal } from "./commerce/service-proposals.js";
 import { leadDemand } from "./sales-lead-scope.js";
 import { demandStore } from "./sales-demand.js";
 import { businessSalesStatus } from "./integrations/business-sales.js";
@@ -135,13 +136,14 @@ export function replaceSalesDraft(id: string, draftId: string) {
         if (edition) checkEditionOutput(trial.serviceId,edition);
         const expiry=Date.parse(new Date(Date.now()+14*86400000).toISOString().slice(0,10))+86400000-1;
         const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id,!edition),edition);
-        if (offer.priceCents!==quote.priceCents) throw new Error("Review the original service price.");
+        if (!latestProposal(db,draftId) && offer.priceCents!==quote.priceCents) throw new Error("Review the original service price.");
         db.exec("PRAGMA defer_foreign_keys = ON");
         db.prepare("UPDATE service_edition_quotes SET messageId=? WHERE messageId=?").run(replacementId,draftId);
-        db.prepare("UPDATE service_quotes SET messageId=?,expiresAt=? WHERE messageId=?").run(replacementId,expiry,draftId);
+        db.prepare("UPDATE service_quotes SET messageId=?,expiresAt=?,priceCents=? WHERE messageId=?").run(replacementId,expiry,offer.priceCents,draftId);
         rotateSalesDraft(db,draftId,replacementId,reply?.id);
         db.prepare("UPDATE sales_messages SET subject=?,body=?,quoteExpiresAt=? WHERE id=?")
           .run(offer.subject,offer.body,expiry,replacementId);
+        initializeProposal(db,replacementId,id,trial.id,trial.serviceId,expiry);
       } else {
         if (!draft.quoteCurrency) throw new Error("Review the original offer terms.");
         // Regenerate under the original drafting checks. Roll back the removal on any failure.
@@ -151,13 +153,15 @@ export function replaceSalesDraft(id: string, draftId: string) {
       }
     } else if (reply) {
       if (trial?.serviceId) {
-        checkServiceQuote(db, draft, trial.id, trial.serviceId);
+        if(latestProposal(db,draftId))checkProposal(db,draftId,draft.body,trial.id,trial.serviceId);
+        else checkServiceQuote(db, draft, trial.id, trial.serviceId);
         // Preserve the pinned service and edition while rotating the approval identity.
         db.exec("PRAGMA defer_foreign_keys = ON");
         db.prepare("UPDATE service_edition_quotes SET messageId=? WHERE messageId=?").run(replacementId, draftId);
         db.prepare("UPDATE service_quotes SET messageId=? WHERE messageId=?").run(replacementId, draftId);
       }
       rotateSalesDraft(db, draftId, replacementId, reply.id);
+      if(trial?.serviceId)initializeProposal(db,replacementId,id,trial.id,trial.serviceId,draft.quoteExpiresAt??Date.now());
     }
     const updated = leadView(db, lead);
     const current = draftReview(db, updated);
@@ -184,6 +188,7 @@ export function insertDefaultDraft(db: Database.Database, id: string, currency: 
     if(edition)db.prepare("INSERT INTO service_edition_quotes(messageId,editionIndex,title,summary,input,checksum) VALUES(?,?,?,?,?,?)")
       .run(draft.id,edition.editionIndex,edition.title,edition.summary,edition.input,edition.checksum);
     db.prepare("UPDATE sales_messages SET quoteExpiresAt=? WHERE id=?").run(expiry,draft.id);
+    initializeProposal(db,draft.id,id,trial.id,trial.serviceId,expiry);
     return draft;
   }
   const version = trial?.offerVersion ?? "standard";
@@ -241,7 +246,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
         throw new Error("Confirm the exact qualified quote before sending.");
       if(test?.serviceId){
         if(!parallel)throw Error("Select an assigned service opportunity.");
-        checkServiceQuote(db,message,test.id,test.serviceId);
+        checkProposal(db,message.id,message.body,test.id,test.serviceId);
       }else if (qualifiedQuote) {
         const version = test?.offerVersion ?? "standard";
         const scope = salesScope("audit", currency, version);
