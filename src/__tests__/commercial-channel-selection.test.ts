@@ -15,6 +15,18 @@ import {commercialTick} from "../dashboard/commercial-operation.js";
 
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
 
+function offerDecisionUrl(origin:string,experimentId:number):string{
+  const url=new URL("/api/commercial-operation/offer-decisions",origin);
+  url.searchParams.set("experimentId",String(experimentId));
+  return url.href;
+}
+
+it("keeps the server port intact when selecting an experiment",()=>{
+  expect(offerDecisionUrl("http://127.0.0.1:44445",46)).toBe(
+    "http://127.0.0.1:44445/api/commercial-operation/offer-decisions?experimentId=46"
+  );
+});
+
 it("shows a supported direct fallback when the preferred marketplace lacks seller authority",async()=>{
   const home=mkdtempSync(join(tmpdir(),"channel-selection-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
@@ -42,7 +54,8 @@ it("shows a supported direct fallback when the preferred marketplace lacks selle
     await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
     const address=server.address();
     if(!address||typeof address==="string")throw Error("No server");
-    const url="http://127.0.0.1:"+address.port+"/api/commercial-operation/offer-decisions?experimentId=44";
+    const origin="http://127.0.0.1:"+address.port;
+    const url=offerDecisionUrl(origin,44);
     const page=await (await fetch(url)).json();
     expect(page.items[0].channelSelection).toMatchObject({preferred:"etsy",selected:"direct",fallback:"direct"});
     expect(page.items[0].channelSelection.comparisons).toEqual(expect.arrayContaining([
@@ -72,7 +85,7 @@ it("shows a supported direct fallback when the preferred marketplace lacks selle
         .run(now-500,JSON.stringify({fit:"supported",responseRoute:"Reply to partner request"}));
     });
     await commercialTick();
-    const partner=await (await fetch(url.replace("44","46"))).json();
+    const partner=await (await fetch(offerDecisionUrl(origin,46))).json();
     expect(partner.items[0].channelSelection).toMatchObject({preferred:"partner",selected:"partner",fallback:"direct"});
     expect(partner.items[0].channelSelection.comparisons.find((c:{id:string})=>c.id==="direct").status).toBe("unavailable");
     withSales(db=>db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('withdrawn',44,'loss','https://example.invalid/request','Request withdrawn',?,NULL)").run(Date.now()));
