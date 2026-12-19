@@ -57,13 +57,20 @@ it("counts reconciled USD once, hides identities, and corrects refunds without e
       eventId:"first",revision:1,paidAt:Date.now()-1000,mode:"live" as const,independent:true,
       state:"settled" as const,capturedCents:10000,refundedCents:0,reversedCents:0,feeCents:300,
       location:{city:"Sydney",longitude:151.2,latitude:-33.9,authorization:"private-authorisation"}};
-    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>observation},"first");
+    const legacy = await (await fetch(url)).json();
+    expect(legacy.orders).toHaveLength(1);
+    expect(legacy.orders[0]).toMatchObject({cents:10000,refunds:0,place:null});
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({...observation,
+      independent:false})},"first");
+    expect((await (await fetch(url)).json()).orders).toHaveLength(0);
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({...observation,
+      eventId:"confirmed",revision:2})},"confirmed");
     const first = await (await fetch(url)).json();
     expect(first.orders).toHaveLength(1);
     expect(first.orders[0]).toMatchObject({business:"North",cents:10000,refunds:0,place:["Sydney",151.2,-33.9]});
     expect(JSON.stringify(first)).not.toMatch(/PRIVATE|51824753556|private-authorisation/);
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({...observation,
-      eventId:"refund",revision:2,state:"refunded",refundedCents:2500})},"refund");
+      eventId:"refund",revision:3,state:"refunded",refundedCents:2500})},"refund");
     const corrected = await (await fetch(url)).json();
     expect(corrected.orders).toHaveLength(1);
     expect(corrected.orders[0]).toMatchObject({cents:10000,refunds:2500});
