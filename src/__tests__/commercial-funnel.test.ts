@@ -25,7 +25,7 @@ function seed(){
   operationStore(true,db=>{
     db.exec(`CREATE TABLE ventures(id TEXT,managerId TEXT,state TEXT);
       CREATE TABLE customer_finders(businessId TEXT,managerId TEXT);
-      CREATE TABLE acquisition_observations(event TEXT,business TEXT,buyer TEXT,sourceId TEXT,at INTEGER);
+      CREATE TABLE acquisition_observations(event TEXT,business TEXT,buyer TEXT,sourceId TEXT,at INTEGER,relevant INTEGER);
       CREATE TABLE portfolio_buyers(id TEXT,review INTEGER,suppressed INTEGER,owner TEXT);
       CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
       CREATE TABLE finder_qualification_sources(businessId TEXT,buyer TEXT,source TEXT,observedAt INTEGER,evidence TEXT);
@@ -35,7 +35,7 @@ function seed(){
     for(const [business,buyer,email] of [["b1","buyer1","one@example.org"],["b2","buyer2","two@example.org"]]){
       const p={identity:email,source:"request",observedAt:now-1000,fit:"Fit",need:"CSV",contact:"allowed",
         sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
-      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?)").run(hash(JSON.stringify([business,buyer,p.source,p.observedAt,null])),business,buyer,"requests",now-1000);
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)").run(hash(JSON.stringify([business,buyer,p.source,p.observedAt,null])),business,buyer,"requests",now-1000);
       db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(hash("email:"+email),buyer);
       db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run(business,buyer,"request",now-1000,JSON.stringify(p));
     }
@@ -102,7 +102,14 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     const terms={reference:"order",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"AUD" as const,amountCents:4900};
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"event",revision:1,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"held",revision:1,paidAt:now-100,mode:"live",independent:false,
+      state:"held",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
+    })},"held");
+    expect(count("pending payment")).toBe(1);
+    expect(count("payment")).toBe(0);
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
+      paymentId:"payment",eventId:"event",revision:2,paidAt:now-100,mode:"live",independent:true,
       state:"settled",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
     })},"event");
     expect(count("payment")).toBe(1);
@@ -110,6 +117,7 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     const result=managerCommercialFunnel("b1","m1",Date.now())[0];
     expect(result.bottleneck.stage).toBe("delivery");
     expect(result.receipts.netCents).toBe(4900);
+    expect(result.conversion).toEqual({exposed:1,paid:1});
     expect(result.stages.find(s=>s.name==="profitability")?.count).toBeNull();
     // Transport completion alone does not establish acceptance.
     withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0 WHERE reference='order'").run(now-50));
@@ -121,11 +129,41 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(count("delivery")).toBe(1);
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"refund",revision:2,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"refund",revision:3,paidAt:now-100,mode:"live",independent:true,
       state:"refunded",capturedCents:4900,refundedCents:4900,reversedCents:0,feeCents:100
     })},"refund");
     expect(count("payment")).toBe(0);
     expect(count("refunds")).toBe(1);
     expect(managerCommercialFunnel("b1","m1",Date.now())[0].receipts.netCents).toBe(0);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("counts current recipient permission separately from research and deduplicates buyers",()=>{
+  const {home,now}=seed();
+  try{
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+        CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT);`);
+      const seller={businessId:"b1",copyId:"copy",seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:2};
+      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)").run(JSON.stringify(seller));
+      const permission={businessId:"b1",buyerId:"buyer1",offerId:"csv-cleanup",recipient:"one@example.org",
+        evidence:"Confirmed recipient permission",expiresAt:now+60000,revision:1,enabled:1,sellerRevision:2};
+      db.prepare("INSERT INTO introduction_permissions VALUES(1,'b1','buyer1',?)").run(JSON.stringify(permission));
+      // A second observation of the same buyer and a withdrawn permission do not add buyers.
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)").run("duplicate","b1","buyer1","requests",now-100);
+      db.prepare("INSERT INTO introduction_permissions VALUES(2,'b1','buyer1',?)")
+        .run(JSON.stringify({...permission,revision:2,enabled:0}));
+    });
+    const count=(business:string,manager:string,name:string)=>managerCommercialFunnel(business,manager,now)[0]
+      .stages.find(s=>s.name===name)?.count;
+    expect(count("b1","m1","discovery")).toBe(1);
+    expect(count("b1","m1","permission")).toBe(0);
+    expect(count("b2","m2","permission")).toBe(0);
+    operationStore(true,db=>{
+      const p=JSON.parse((db.prepare("SELECT body FROM introduction_permissions WHERE seq=1").get() as {body:string}).body);
+      db.prepare("INSERT INTO introduction_permissions VALUES(3,'b1','buyer1',?)").run(JSON.stringify({...p,revision:3}));
+    });
+    expect(count("b1","m1","permission")).toBe(1);
+    expect(managerCommercialFunnel("b1","m1",now)[0].evidenceStrength).toBe("inconclusive");
   }finally{rmSync(home,{recursive:true,force:true});}
 });

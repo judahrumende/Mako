@@ -22,11 +22,13 @@ import type Database from "better-sqlite3";
 type DB=Database.Database;
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 const emailKey=(s:string)=>createHash("sha256").update("email:"+s.trim().toLowerCase()).digest("hex");
-const stages=["discovery","qualification","eligible exposure","engagement","calls","negotiation","quotes","accepted quote","payment","delivery","repeat","refunds","profitability"] as const;
+const stages=["discovery","qualification","permission","eligible exposure","engagement","calls","negotiation","quotes","accepted quote","pending payment","payment","delivery","repeat","refunds","profitability"] as const;
 type Stage=typeof stages[number];
 export type FunnelCohort={
   businessId:string;trialId:number|null;source:string|null;since:number|null;until:number;
   stages:{name:Stage;count:number|null}[];
+  evidenceStrength:"inconclusive"|"observed";
+  conversion:{exposed:number;paid:number}|null;
   effort:{minutes:number|null;ownerMinutes:number|null;elapsedMinutes:number|null};
   costs:{currency:"AUD";attributableCents:number|null};
   receipts:{currency:"AUD";netCents:number|null};
@@ -55,7 +57,7 @@ function diagnosis(counts:Record<Stage,number|null>):FunnelCohort["bottleneck"]{
     if(!counts.profitability)return choose("profitability","No positive contribution is evidenced.","Measure actual delivery and acquisition costs against the next settled order.");
     return choose("repeat","Positive contribution is recorded. Repeat demand needs observation.","Measure voluntary repeat purchases from the same independent buyers.");
   }
-  if(counts["accepted quote"])return choose("payment","Accepted quotes have no active verified settlement.","Check the exact accepted orders against settlement evidence and measure paid conversion.");
+  if(counts["accepted quote"])return choose("payment","Accepted quotes have no active verified settlement. Pending payments remain separate.","Check the exact accepted orders against settlement evidence and measure paid conversion.");
   if(counts.quotes)return choose("accepted quote","Sent quotes have no recorded acceptance.","Measure acceptance of one approved quote revision over its validity window.");
   if(counts.engagement)return choose("quotes","Engaged buyers have no recorded sent quote.","Review engaged buyers for supported scope and measure eligible quotes.");
   if(counts["eligible exposure"])return choose("engagement","No linked replies to confirmed exposure are recorded.","Measure replies from one permitted exposure cohort over a fixed observation window.");
@@ -148,7 +150,7 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     has(db,"finder_qualification_sources") && has(db,"portfolio_buyer_keys") ?
     db.prepare<[string,number],Obs>(`WITH ranked AS (
       SELECT o.*,row_number() OVER(PARTITION BY o.buyer ORDER BY o.at,o.event) rn
-      FROM acquisition_observations o WHERE o.business=? AND o.at<=?)
+      FROM acquisition_observations o WHERE o.business=? AND o.at<=? AND o.relevant=1)
       SELECT r.buyer,r.sourceId,r.at,b.suppressed,b.review,
         (SELECT s.evidence FROM finder_qualification_sources s WHERE s.businessId=r.business
           AND s.buyer=r.buyer AND s.source=json_extract(${origin},'$.source') LIMIT 1) evidence
@@ -180,16 +182,38 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     const buyers=new Map(g.rows.filter(r=>!r.review).map(r=>[r.buyer,r]));
     counts.discovery=buyers.size;
     let qualified=0,unknown=false;
+    const qualifiedBuyers=new Set<string>();
     for(const r of buyers.values()){
       try{
         if(!r.evidence){unknown=true;continue;}
         const p=JSON.parse(r.evidence) as ProspectEvidence;
         const current=disposition(scope.businessId,p,now);
-        if(qualifyProspect({...p,disposition:current},now).state==="qualified")qualified++;
+        if(qualifyProspect({...p,disposition:current},now).state==="qualified"){
+          qualified++;
+          if(p.contact!=="denied")qualifiedBuyers.add(r.buyer);
+        }
       }catch{unknown=true;}
     }
     counts.qualification=unknown?null:qualified;
-    const exposed=new Set<string>(),engaged=new Set<string>();
+    // Recipient permission is a separate Owner attestation. Source licences,
+    // public research and qualification never establish it.
+    const seller=sellerFor(scope.businessId);
+    const grants=has(db,"introduction_permissions")?db.prepare<[string],{buyerId:string;body:string}>(`
+      SELECT p.buyerId,p.body FROM introduction_permissions p WHERE p.businessId=?
+      AND p.seq=(SELECT max(x.seq) FROM introduction_permissions x
+        WHERE x.businessId=p.businessId AND x.buyerId=p.buyerId)`).all(scope.businessId):[];
+    const permitted=new Set<string>();
+    for(const row of grants){
+      const p=JSON.parse(row.body) as {businessId:string;buyerId:string;offerId:string;recipient:string;
+        evidence:string;expiresAt:number;enabled:number;sellerRevision:number};
+      if(seller?.enabled && p.enabled && p.businessId===scope.businessId && p.buyerId===row.buyerId &&
+        p.offerId===seller.offerId && p.sellerRevision===seller.revision && p.expiresAt>now &&
+        p.evidence && qualifiedBuyers.has(p.buyerId) && !buyers.get(p.buyerId)?.suppressed &&
+        (JSON.parse(buyers.get(p.buyerId)?.evidence??"{}") as ProspectEvidence).offerId===p.offerId &&
+        buyerFor(p.recipient)===p.buyerId)permitted.add(p.buyerId);
+    }
+    counts.permission=permitted.size;
+    const exposed=new Set<string>(),engaged=new Set<string>(),exposureAt=new Map<string,number>();
     for(const e of ev.effects){
       const spec=JSON.parse(e.spec) as {businessId:string;seller:string;recipient:string;offerId:string};
       const receipt=JSON.parse(e.receipt) as {id:string;threadId:string};
@@ -199,6 +223,7 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       const prospect=buyers.get(buyer)?.evidence;
       if(!prospect || (JSON.parse(prospect) as ProspectEvidence).offerId!==spec.offerId)continue;
       exposed.add(buyer);
+      exposureAt.set(buyer,Math.min(exposureAt.get(buyer)??Infinity,e.claimedAt));
       if(ev.inbound.some(i=>i.account===spec.seller && i.threadId===receipt.threadId &&
         i.from.toLowerCase()===e.recipient.toLowerCase() && i.receivedAt>=e.claimedAt))engaged.add(buyer);
     }
@@ -213,9 +238,11 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     counts["eligible exposure"]=exposed.size;
     counts.engagement=engaged.size;
     counts.quotes=quoted.size;
-    const accepted=new Set<string>(),paid=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();
+    const accepted=new Set<string>(),paid=new Set<string>(),pending=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();
     const paidCounts=new Map<string,number>();
     let net=0,hasPayment=false,otherCurrency=false,profitUnknown=false,orderCost=0,costUnknown=false;
+    const converted=new Set<string>();
+    let conversionUnknown=false;
     const contributions=new Map<string,number>();
     const sourceAttempts=attempts.filter(a=>a.sourceId===g.source);
     const singleSource=[...groups.values()].filter(x=>x.source===g.source).length===1;
@@ -229,9 +256,15 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       accepted.add(buyer);
       const payment=ledger.payments.find(x=>x.reference===o.reference && x.cohort===String(scope.trialId) &&
         x.business===p.brand && x.currency===p.currency && x.amountCents===p.priceCents);
+      if(payment && ["held","partial","unverified"].includes(payment.state))pending.add(buyer);
       if(!payment || payment.independentAt===null || payment.independentAt>now)continue;
       if(payment.refundedCents>0 || payment.reversedCents>0)refunded.add(buyer);
       if(!["settled","refunded"].includes(payment.state) || payment.netCents<=0)continue;
+      const contactAt=exposureAt.get(buyer);
+      if(contactAt!==undefined){
+        if(payment.timePrecision!=="instant")conversionUnknown=true;
+        else if(payment.paidAt>=contactAt)converted.add(buyer);
+      }
       paid.add(buyer);paidCounts.set(buyer,(paidCounts.get(buyer)??0)+1);
       if(payment.currency!=="AUD"){profitUnknown=true;costUnknown=true;otherCurrency=true;continue;}
       hasPayment=true;net+=payment.netCents;
@@ -252,6 +285,7 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       }
     }
     counts["accepted quote"]=accepted.size;counts.payment=paid.size;counts.delivery=delivered.size;
+    counts["pending payment"]=pending.size;
     counts.repeat=[...paidCounts.values()].filter(n=>n>1).length;counts.refunds=refunded.size;
     // Allocate known source costs evenly across delivered buyers. Until all
     // relevant costs are recorded, positive contribution remains unknown.
@@ -260,6 +294,8 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     const since=g.rows.length?g.rows.reduce((n,r)=>Math.min(n,r.at),now):null;
     return {businessId:scope.businessId,trialId:g.trialId,source:g.source,since,until:now,
       stages:stages.map(name=>({name,count:counts[name]})),
+      evidenceStrength:exposed.size<10?"inconclusive" as const:"observed" as const,
+      conversion:conversionUnknown?null:{exposed:exposed.size,paid:converted.size},
       effort:{minutes:groups.size===1 && g.trialId!==null?time??null:null,ownerMinutes:null,
         elapsedMinutes:since===null?null:Math.floor((now-since)/60000)},
       costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+orderCost},
@@ -295,8 +331,8 @@ export function managerCommercialFunnelContext(managerId:string){
 export function chiefCommercialFunnel(now=Date.now()){
   const result=readCommercialFunnel(now);
   return {availability:result.availability,totalCohorts:result.cohorts.length,
-    cohorts:result.cohorts.slice(0,20).map(({businessId,trialId,source,stages,costs,receipts,bottleneck})=>
-      ({businessId,trialId,source,stages,costs,receipts,bottleneck}))};
+    cohorts:result.cohorts.slice(0,20).map(({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,bottleneck})=>
+      ({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,bottleneck}))};
 }
 
 // References are returned only after the same Business, seller copy, trial and
