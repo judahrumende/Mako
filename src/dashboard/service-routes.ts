@@ -1,3 +1,5 @@
+import {retentionSnapshot} from "../commerce/customer-retention.js";
+import {buyerPortalOwnerRoute} from "./buyer-portal-route.js";
 import {serviceInput} from "../commerce/service-samples.js";
 import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
 import {customerOnlinePayConfig} from "./onlinepay.js";
@@ -47,7 +49,7 @@ function status(){
         return edition?{...r,reply:edition.title+" · Fixed edition. Leave source text empty.\n"+r.reply}:r;
       });
   });
-  return {...mandate,catalogue:catalogueRevision,services,orders,requests,proposals:proposalReview(),
+  return {...mandate,catalogue:catalogueRevision,services,orders,requests,retention:retentionSnapshot(),proposals:proposalReview(),
     ranks:rankServices(mandate.ids,serviceSignals(mandate.ids)),deliveryConfigured:!!runningDeliveryOrigin()};
 }
 
@@ -61,7 +63,9 @@ function invoice(ticket:ReturnType<typeof serviceInvoice>){
   return {...ticket,url,paymentUrl,checkoutMode:checkout?.mode??null,invoice:text+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
 }
 
-export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
+export const serviceRoute:RouteHandler=async(context)=>{
+  if(await buyerPortalOwnerRoute(context))return;
+  const {request,response,pathname}=context;
   const sample=/^\/api\/commercial-operation\/example\/([a-z0-9-]+)$/.exec(pathname);
   if(sample){
     if(request.method!=="GET" || !localReadOrMutation(request))return sendJson(response,403,{error:"Local access required."});

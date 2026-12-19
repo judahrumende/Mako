@@ -6,6 +6,8 @@ import { createServer, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readJsonBody } from "./dashboard-http.js";
 import { buyerMilestoneStatus,requestMilestoneCorrection,downloadServiceOrder } from "../commerce/service-orders.js";
+import { buyerPortalRequest } from "./buyer-portal-route.js";
+import { downloadBuyerOrder } from "../commerce/buyer-portal.js";
 
 export function deliveryOrigin(){
   try{
@@ -72,7 +74,7 @@ export function createDeliveryServer(origin:string){
             const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());
             a.download=r.headers.get('Content-Disposition').split('"')[1];a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}
           (async()=>{try{
-            const r=await post('/order-status',{});if(!r.ok)return;
+            const r=await post('/order-status',{});if(!r.ok){location.replace('/order#'+token);return;}
             const data=await r.json();button.hidden=true;
             const money=n=>data.currency+' $'+(n/100).toFixed(2);
             statusLine.textContent='Total '+money(data.totalCents)+' · Outstanding '+money(data.outstandingCents);
@@ -101,6 +103,7 @@ export function createDeliveryServer(origin:string){
           </script></html>`);
         return;
       }
+      if(await buyerPortalRequest(req,res,origin))return;
       if(req.method==="POST" && req.headers.origin===origin && (req.url==="/order-status" || req.url==="/correction")){
         const b=await readJsonBody(req,2048) as {token:string;ordinal:number;evidence:string};
         const result=req.url==="/order-status"?buyerMilestoneStatus(b.token):
@@ -109,7 +112,8 @@ export function createDeliveryServer(origin:string){
       }
       if(req.method==="POST" && req.url==="/download" && req.headers.origin===origin){
         const {token,ordinal}=await readJsonBody(req,256) as {token:string;ordinal?:number};
-        const transfer=downloadServiceOrder(token,ordinal);
+        const transfer=ordinal===undefined?downloadBuyerOrder(token):downloadServiceOrder(token,ordinal);
+
         res.once("finish",()=>{
           if(res.statusCode!==200)return;
           try{transfer.complete();}

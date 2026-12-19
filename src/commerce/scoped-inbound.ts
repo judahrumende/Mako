@@ -1,3 +1,4 @@
+import {deliveredFollowUp} from "./customer-retention.js";
 import {serviceInput} from "./service-samples.js";
 import { suppressBuyerContact } from "./portfolio-buyers.js";
 import { createHash } from "node:crypto";
@@ -164,6 +165,7 @@ function plan(db:Database.Database,event:Event):EffectSpec {
   if(i.due!==undefined && (i.due>Date.now() || i.due<event.receivedAt-86400000 || i.due>event.receivedAt+30*86400000))
     throw Error("The requested follow-up is not due within the permitted period.");
   if(i.due!==undefined && Date.now()>i.due+86400000) throw Error("The requested follow-up date has passed.");
+  const retention=i.kind==="follow-up"?deliveredFollowUp(db,event,route.businessId,route.offerId):undefined;
   let answer:string;
   if(i.answer==="clarify") answer="Could you confirm whether the listed scope meets your needs? We cannot commit to additional guarantees or terms.";
   else if(i.answer==="scope") answer="We can offer the listed scope at AUD $"+(service.priceCents/100).toFixed(2)+
@@ -176,11 +178,12 @@ function plan(db:Database.Database,event:Event):EffectSpec {
     const example=fulfilService(service.id,serviceInput(service.id));
     if(!verifyService(service.id,serviceInput(service.id),example)) throw Error("The sample could not be verified.");
     answer="Here is a built-in example, using fictional input.\n"+example.content.slice(0,1800);
-  } else answer="Following up as requested about "+service.name+". Please let us know if you have a question about the listed scope.";
+  } else if(retention) answer=retention.answer;
+  else answer="Following up as requested about "+service.name+". Please let us know if you have a question about the listed scope.";
   const subject=event.subject.startsWith("Re: ")?event.subject:"Re: "+event.subject;
   return {businessId:route.businessId,seller:event.account,offerId:route.offerId,recipient:event.from,
     messageClass:i.kind,mailbox:event.account,threadId:event.threadId,replyId:event.id,
-    slot:"in:"+hash(JSON.stringify([event.account,event.id])),subject,
+    slot:retention?.slot??"in:"+hash(JSON.stringify([event.account,event.id])),subject,
     body:[route.brand+" · "+event.account,answer,service.scope,
       "Reply stop to opt out."].join("\n\n")};
 }
@@ -250,7 +253,7 @@ function review(db:Database.Database,event:Event,reason:string) {
 export async function runScopedInbound(lease:SalesLease,adapter:ScopedInboundAdapter) {
   // Reconciliation reads the original provider identity even after revocation.
   // It cannot create or resend a message.
-  for (const effect of communicationEffects().filter(e=>e.spec.slot.startsWith("in:") &&
+  for (const effect of communicationEffects().filter(e=>(e.spec.slot.startsWith("in:") || e.spec.slot.startsWith("retention:")) &&
       ["sending","unconfirmed"].includes(e.state))) {
     try {
       if (businessSalesStatus().email===effect.spec.mailbox)
