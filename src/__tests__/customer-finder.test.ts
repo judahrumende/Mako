@@ -8,6 +8,7 @@ import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, finderAssignment, handoffProspect, managerProspects, managerQualifications, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
 
 const funding=vi.hoisted(()=>({available:true}));
+vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>funding.available}));
 
 vi.mock("../commerce/commercial-mandate.js", async original => ({

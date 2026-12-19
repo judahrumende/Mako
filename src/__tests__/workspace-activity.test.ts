@@ -167,9 +167,9 @@ it("reports Chief-only durable presence and actual outputs even when the fleet r
         state: "idle", lastActivityAt: now + 25_000, lastCompletedAt: now + 25_000, partial: false,
       });
       expect(snapshot.chiefOutputs).toEqual([
-        { id: "result-3", title: "Supplier review", finishedAt: now + 24_000, agentId: "chief-of-staff", agentName: "Avery", conversationId: undefined },
-        { id: "result-2", title: "Research summary", finishedAt: now + 23_000, agentId: "chief-of-staff", agentName: "Avery", conversationId: undefined },
-        { id: chatId, title: "Review operations", finishedAt: completedAt, agentId: "chief-of-staff", agentName: "Avery", conversationId },
+        { id: "result-3", title: "Supplier review", finishedAt: now + 24_000, agentId: "chief-of-staff", agentName: "Avery", conversationId: undefined, skillPins: [] },
+        { id: "result-2", title: "Research summary", finishedAt: now + 23_000, agentId: "chief-of-staff", agentName: "Avery", conversationId: undefined, skillPins: [] },
+        { id: chatId, title: "Review operations", finishedAt: completedAt, agentId: "chief-of-staff", agentName: "Avery", conversationId, skillPins: [] },
       ]);
       expect(snapshot.chiefOutputsPartial).toBe(false);
       pauseFleet(true);

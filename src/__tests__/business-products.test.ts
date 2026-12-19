@@ -1,3 +1,4 @@
+import {recordProposalCapacity,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {products,productServices} from "../commerce/products/index.js";
 import {planCommand} from "../commerce/business-copies.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
@@ -82,6 +83,9 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     expect(readiness().blockers.length).toBeGreaterThan(0);
     const approved=await action({action:"select",version:state.version,catalogue:state.catalogue,ids,confirmed:true});
     expect(approved.ids).toEqual(ids);
+    for(const service of productServices)recordProposalCapacity({serviceId:service.id,minutes:service.minutes,
+      hourlyCents:1,otherCents:0,availableMinutes:1000000,turnaroundHours:48,
+      validUntil:Date.now()+30*86400000,evidence:"Measured fixture delivery capacity",approved:true});
     const account="owner@example.invalid";
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
     const setup=await read(url);
@@ -128,10 +132,16 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       expect(lead.serviceId,s.id).toBe(s.id);
       expect(lead.messages,s.id).toHaveLength(1);
       const draft=lead.messages[0];
-      const line="I accept "+s.id+" AUD $"+(s.priceCents/100).toFixed(2);
-      expect(draft.body).not.toContain("Mako "+s.id);
-      expect(draft.body).toContain(line);
-      expect(draft.body).toContain(s.scope);
+      const reviewed=reviseServiceProposal({messageId:draft.id,priceCents:s.priceCents,turnaroundHours:48,approved:true});
+      if(reviewed.blocked)throw Error(reviewed.reason);
+      const line=reviewed.proposal.acceptance;
+      const body=reviewed.proposal.body;
+      const brand=withSales(db=>db.prepare<[string],{brand:string}>("SELECT brand FROM business_copies WHERE template=? AND id LIKE 'auto-%'").get(s.id)?.brand);
+      expect(brand).toMatch(new RegExp("^Mako "+s.id+" [0-9]+$"));
+      expect(draft.subject).toBe("Re: "+s.name+" enquiry");
+      expect(body.startsWith(brand+" · ")).toBe(true);
+      expect(body).toContain(line);
+      expect(body).toContain(s.scope);
       sales.claimSalesMail(draft.id,account,true,true);
       sales.finishSalesMail(draft.id,{id:"sent-"+s.id,threadId:s.id});
       sales.recordSalesReply(lead.id,{id:"reply-"+s.id,from:email,text:line+"\n"+products.get(s.id)!.example,receivedAt:Date.now()});
