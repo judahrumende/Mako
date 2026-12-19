@@ -4,7 +4,7 @@ export type ProspectEvidence = {
   contact:"unknown"|"allowed"|"denied"; intentKey?:string; deadline?:number;
   sourceKind?:"request"|"inbound"|"directory"|"signal";
   offerId?:string; fitEvidence?:"supported"|"unsuitable"|"unverified";
-  disposition?:string; permission?:string; aliases?:string[];
+  disposition?:string; permission?:string; aliases?:string[]; costCents?:number;
 };
 export type Qualification = {
   state:"qualified"|"watch"|"expired"|"rejected";
