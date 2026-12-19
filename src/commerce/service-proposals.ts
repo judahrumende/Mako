@@ -134,13 +134,8 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const base={messageId,revision,leadId,experimentId,serviceId,seller:identity,brand,recipient:lead.email,
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
       approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
-<<<<<<< HEAD
-    exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt};
-  const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[])])).slice(0,20);
-=======
     exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(exceptionId===undefined?{}:{exceptionId})};
-  const token=hash(JSON.stringify([base,edition??null])).slice(0,20);
->>>>>>> codex/portfolio-247
+  const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[])])).slice(0,20);
   const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
   const body=[(brand?brand+" · ":"")+service.name+" · "+currency+" $"+(priceCents/100).toFixed(2),
     ...(variant==="message"?["Here is the scope and price for your requested work."]:[]),
