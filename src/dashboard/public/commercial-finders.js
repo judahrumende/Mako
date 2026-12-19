@@ -66,6 +66,23 @@ export function finderPanel() {
           evidence.append(history);
         }
         evidence.prepend(acquisitionView(data.acquisition));
+        for(const lesson of data.deliveryLessons??[]){
+          const review=disclosure("Delivery guidance v"+lesson.version+" · "+lesson.status,
+            note(lesson.evidence.correctedProcedure),note(lesson.evidence.observedResult),
+            note(lesson.evidence.counterexample));
+          const decide=async decision=>{
+            if(!window.confirm("Confirm this scoped delivery guidance review?"))return;
+            try{
+              await get(api,{method:"POST",mode:"cors",referrerPolicy:"same-origin",
+                headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delivery-lesson-review",
+                  businessId:f.businessId,version:lesson.version,decision,confirmed:true})});
+              message.textContent="Guidance review saved. Review handoffs to refresh.";
+            }catch{message.textContent="Guidance review unavailable. Refresh and retry.";}
+          };
+          if(lesson.status==="candidate")review.append(button("Promote guidance",()=>decide("promote")),button("Reject guidance",()=>decide("reject")));
+          if(lesson.status==="active")review.append(button("Retire guidance",()=>decide("rollback")));
+          evidence.append(review);
+        }
         const sourceBinding=data.recordedRequests;
         binding.replaceChildren(signalPanel(f.businessId,data.signals),introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),tenderPanel(f.businessId,data.tenders),marketplacePanel(f.businessId,data.marketplace),referralPanel(f.businessId,data.referrals));
         if(sourceBinding?.binding){
