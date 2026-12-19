@@ -28,7 +28,7 @@ type Order = {
 };
 export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean;
   currency:"AUD"|"USD"; paymentState:string; productionState:string; deliveryState:string; deliveryAcceptanceState:string; saleState:string };
-type RecordRow = Order & {
+export type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
   scope:string; messageId:string; review:number; transmittedAt?:number|null;
 };
@@ -220,7 +220,7 @@ export function reverseServicePayment(req:{reference:string;reason:string;approv
 
 // Recheck exact bank evidence under the finance write lock at generation and
 // every release. Completed files remain immutable across catalogue revisions.
-function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordRow,financeDb:Database.Database)=>T){
+export function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordRow,financeDb:Database.Database)=>T){
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
     const row=lookup(db,reference);
     const checkout=customerCheckout(reference);
@@ -247,7 +247,7 @@ function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
     !row.invoice.split("\n").includes(p.acceptance))throw Error("Accepted service terms changed.");
   return p;
 }
-function preflight(db:Database.Database,row:RecordRow,reviewRepair=false){
+export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false){
   if(!reviewRepair)assertServiceAvailable(db,row.serviceId);
   const p=acceptedTerms(db,row);
   if(!commercialEnabled() || !approvedServiceIds().includes(row.serviceId) ||
@@ -288,7 +288,7 @@ export function resumeServiceOrder(reference:string,approved:boolean,evidence:st
     db.prepare("UPDATE service_orders SET review=0 WHERE reference=?").run(reference);
   });
 }
-function verifiedOutput(db:Database.Database,row:RecordRow){
+export function verifiedOutput(db:Database.Database,row:RecordRow){
   const edition=preflight(db,row);
   if(!row.output || digest(row.output)!==row.checksum || row.review)throw Error("Verified service output unavailable.");
   const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
@@ -357,10 +357,10 @@ function release(token:string,buyer:boolean){
   if(typeof token!=="string" || !/^SV[0-9A-F]{14}\.[a-zA-Z0-9_-]{43}$/.test(token))throw Error("Invalid delivery token.");
   const reference=token.slice(0,16);
   const candidate=readSales(db=>lookup(db,reference));
-  if(!candidate || !timingSafeEqual(Buffer.from(ticket(candidate,false).token),Buffer.from(token)))
+  if(!candidate || (buyer && Date.now()>=candidate.issuedAt+90*86400000) || !timingSafeEqual(Buffer.from(ticket(candidate,false).token),Buffer.from(token)))
     throw Error("Invalid delivery token.");
   return paidResult(reference,(db,row)=>{
-    if(ticket(row,false).token!==token)
+    if((buyer && Date.now()>=row.issuedAt+90*86400000) || ticket(row,false).token!==token)
       throw Error("Verified service output unavailable.");
     const file=verifiedOutput(db,row);
     if(buyer){
@@ -382,7 +382,7 @@ export function downloadServiceOrder(token:string){
   // establish receipt by the buyer or acceptance of the work.
   function complete(){
     paidResult(reference,(db,row)=>{
-      if(row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
+      if(Date.now()>=row.issuedAt+90*86400000 || row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
         throw Error("Verified service output unavailable.");
       verifiedOutput(db,row);
       const now=Date.now();

@@ -259,7 +259,15 @@ function servicePanel(){
     const ranks=disclosure("Chief’s ranking",...data.ranks.map((r,i)=>stack(
       el("strong","",(i+1)+". "+names(r.serviceId)),note(r.reason))));
     if(!data.ranks.length)ranks.lastElementChild.append(note("Waiting for evidence."));
-    const body=stack(choices,ranks);
+    const retention=disclosure("Customer repeat offers",
+      ...(data.retention?.candidates||[]).map(c=>stack(
+        el("strong","",c.offer+" · "+c.reference),note(c.scope),note(c.rationale),
+        note(c.followUpOn?"Requested follow-up · "+c.followUpOn:"Follow-up permission not recorded."))),
+      ...(data.retention?.links||[]).map(r=>note(r.reference+" · Original order "+r.originalReference+
+        " · Verified repeat revenue "+(r.currency||"")+" "+(r.repeatCents/100).toFixed(2))));
+    if(!data.retention?.candidates?.length && !data.retention?.links?.length)
+      retention.lastElementChild.append(note("No eligible repeat offers or verified repeat orders."));
+    const body=stack(choices,ranks,retention);
     const proposals=disclosure("Proposal capacity and revisions");
     const number=(label,initial)=>field(label,{type:"number",value:String(initial)});
     for(const s of data.services.filter(s=>selected.has(s.id))){

@@ -1,4 +1,5 @@
 import {refreshSubscriptions} from "../commerce/subscriptions.js";
+import {reconcileCustomerRepeats} from "../commerce/customer-retention.js";
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
@@ -74,6 +75,7 @@ export async function commercialTick(now=Date.now()){
     const checkoutRefresh=await refreshDueCustomerCheckouts(1);
     if(!commercialEnabled() || commercialMandate()?.revision!==revision)return;
     const fulfilled=fulfilServiceOrders();
+    reconcileCustomerRepeats();
     const progress=ownerProgress(launch,now);
     if(!progress.available) throw Error("Financial evidence unavailable");
     const clock=progress.clock;
