@@ -1,3 +1,4 @@
+import { finderPanel } from "./commercial-finders.js";
 import {el,get,button,link,primary,aud} from "./workspace-ui.js";
 import {stack,field,disclosure,toggle,status} from "./workspace-library.js";
 
@@ -244,7 +245,7 @@ export function operationPanel(){
     body.append(servicePanel(),offerValidationPanel(s.offerDecisions));
     if(s.launch){
       body.append(note(p.available?"Revenue "+amount(p.revenueCents)+" · Profit "+amount(p.profitCents)+" · Owner received "+amount(p.paidCents):"Financial records unavailable."));
-      body.append(businesses(s.ventures));
+      body.append(businesses(s.ventures),finderPanel());
       if(p.available){
         const goals=disclosure("Owner goals",...p.clock.milestones.map(m=>note(amount(m.targetCents)+" · "+new Date(m.deadline).toLocaleDateString()+" · "+
           (m.gapAtDeadlineCents?"Missed by "+amount(m.gapAtDeadlineCents):m.remainingCents?amount(m.remainingCents)+" left":"Met"))),

@@ -1,3 +1,4 @@
+import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
 import { fulfilServiceOrders } from "../commerce/service-orders.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
@@ -76,6 +77,7 @@ export async function commercialTick(now=Date.now()){
       }
     }
     const ventures=reconcileVentures(fresh,now,ventureJobPending,revision);
+    reconcileCustomerFinders(false);
     const drafts=prepareParallelDrafts(20);
     const parallel={...intake,reviewed:reviews.length,drafts};
     const judge=judgePortfolio(latest,fresh,now);
@@ -139,14 +141,25 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
   const offers=pathname==="/api/commercial-operation/offer-decisions";
   const clock=pathname==="/api/commercial-operation/clock";
   const ventures=pathname==="/api/commercial-operation/ventures";
-  if(!offers && !ventures && !clock && pathname!=="/api/commercial-operation") return false;
-  if(!localReadOrMutation(request) || (request.method!=="GET" && (offers||ventures||clock||request.method!=="POST")))
+  const finders=pathname==="/api/commercial-operation/finders";
+  if(!offers && !ventures && !finders && !clock && pathname!=="/api/commercial-operation") return false;
+  if(!localReadOrMutation(request) || (request.method!=="GET" && (offers||ventures||finders||clock||request.method!=="POST")))
     return sendJson(response,403,{error:"Local Owner access required."});
   try{
     if(offers){
       const offset=Number(searchParams.get("offset")??0);
       const id=searchParams.get("experimentId");
       return sendJson(response,200,offerDecisionPage(offset,id===null?undefined:Number(id)));
+    }
+    if(finders){
+      const businessId=searchParams.get("businessId");
+      if(businessId){
+        const finder=finderAssignment(businessId);
+        if(!finder) throw Error("Unknown Finder");
+        return sendJson(response,200,{finder,prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
+      }
+      const offset=Number(searchParams.get("offset")??0);
+      return sendJson(response,200,finderStatus(offset));
     }
     if(ventures){
       const offset=Number(searchParams.get("offset")??0);
@@ -163,7 +176,11 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const html=publicOffer(email);
         return sendJson(response,200,{html});
       }
-      if(body.action==="start" || body.action==="stop"){
+      if(body.action==="finder-pause" || body.action==="finder-replace"){
+        if(body.confirmed!==true || typeof body.businessId!=="string") throw Error("Confirm Finder action");
+        if(body.action==="finder-pause") pauseCustomerFinder(body.businessId,body.paused as boolean);
+        else replaceCustomerFinder(body.businessId);
+      }else if(body.action==="start" || body.action==="stop"){
         const start=body.action==="start";
         if(start && (body.confirmation!==confirmation(commercialChecks().binding,commercialMandate()?.revision??0) || channels().length || !ownerProgress(commercialMandate()?.launch??null,Date.now()).available))
           throw Error("Incomplete setup");

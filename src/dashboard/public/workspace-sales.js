@@ -11,7 +11,9 @@ document.head.append(stylesheet);
 
 const demandSection = el("div", "ws-stack-small");
 demandSection.id = "sales-demand";
-$("sales-pipeline").after(demandSection, $("sales-connections"));
+const mandateSection = el("section", "ws-stack cloud-glass");
+mandateSection.id = "sales-communication-mandate";
+$("sales-pipeline").after(demandSection, mandateSection, $("sales-connections"));
 
 let busy = false;
 let salesOffset = 0;
@@ -54,6 +56,69 @@ function form(label, children, action) {
     void perform(submit, () => action(values));
   });
   return node;
+}
+
+function renderCommunicationMandate(state) {
+  const scopes = state.scopes;
+  const classes = ["introduction", "reply", "follow-up", "sample"];
+  function scopeForm(prior) {
+    const s = prior?.scope;
+    const date = s ? new Date(s.expiresAt) : null;
+    const localDate = date ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    const read = values => ({
+      businessId: String(values.get("businessId")).trim(),
+      seller: String(values.get("seller")).trim().toLowerCase(),
+      offerId: String(values.get("offerId")).trim(),
+      recipients: String(values.get("recipients")).split(/[\s,]+/).filter(Boolean).map(x => x.toLowerCase()),
+      channel: "email",
+      classes: classes.filter(c => values.has(c)),
+      maxPerRecipient: Number(values.get("maxPerRecipient")),
+      maxPerWindow: Number(values.get("maxPerWindow")),
+      windowHours: Number(values.get("windowHours")),
+      expiresAt: new Date(String(values.get("expiresAt"))).getTime(),
+    });
+    const preview = el("div", "ws-stack-small");
+    const node = form("Enable this scope", [
+      field("Business ID", "businessId", { value: s?.businessId }),
+      field("Seller email", "seller", { type: "email", value: s?.seller }),
+      field("Offer ID", "offerId", { value: s?.offerId }),
+      field("Permitted recipient emails, separated by commas", "recipients", { multiline: true, value: s?.recipients.join(", ") }),
+      fieldGroup("Permitted email classes", ...classes.map(c => field(c, c, {
+        type: "checkbox", required: false, checked: s?.classes.includes(c) ?? false,
+      }))),
+      field("Maximum messages per recipient in the window", "maxPerRecipient", { type: "number", value: s?.maxPerRecipient ?? 1 }),
+      field("Maximum messages in the window", "maxPerWindow", { type: "number", value: s?.maxPerWindow ?? 1 }),
+      field("Window in hours", "windowHours", { type: "number", value: s?.windowHours ?? 24 }),
+      field("Authority expires", "expiresAt", { type: "datetime-local", value: localDate }),
+      preview,
+      field("I approve this standing scope and its limits.", "approved", { type: "checkbox" }),
+    ], values => post({ action: "communication-mandate", scope: read(values),
+      revision: prior?.revision ?? 0, approved: values.has("approved") }));
+    const inspect = el("button", "button button-quiet", "Preview eligibility");
+    inspect.type = "button";
+    inspect.addEventListener("click", () => {
+      const values = new FormData(node);
+      void perform(inspect, () => post({ action: "preview-communication-mandate", scope: read(values) }), result => {
+        const labels = { permitted: "Permitted example", unknownPermission: "Unknown permission",
+          revoked: "Revoked scope", paused: "Fleet paused", lockdown: "Emergency lockdown", expired: "Expired authority" };
+        preview.replaceChildren(el("p", "ws-meta", "Illustrative checks only. No message is sent."),
+          el("p", "", `${result.example.messageClass} to ${result.example.recipient} from ${result.example.seller}`),
+          el("strong", "", result.example.subject), el("p", "", result.example.body),
+          ...Object.entries(labels).map(([key, label]) => el("p", "", `${label} · ${result[key].allowed ? "Eligible" : result[key].reasons.join(" ")}`)));
+      });
+    });
+    node.insertBefore(inspect, node.lastElementChild);
+    return node;
+  }
+  mandateSection.replaceChildren(el("h2", "", "Standing communication authority"),
+    el("p", "ws-meta", "Existing messages continue to require approval until a scoped mandate is enabled. Recipient permission and all dispatch checks still apply."),
+    ...scopes.map(r => disclosure(el("span", "", `${r.businessId} · ${r.seller} · revision ${r.revision}`),
+      status(r.enabled ? "Enabled" : "Revoked", r.enabled ? "neutral" : "waiting"),
+      scopeForm(r), r.enabled ? button("Revoke authority", { action: "revoke-communication-mandate",
+        businessId: r.businessId, seller: r.seller, revision: r.revision }) : null)),
+    disclosure(el("span", "", "Set up a standing scope"), scopeForm(null)),
+    disclosure(el("span", "", "Authority history"), ...state.history.map(r => el("p", "ws-meta",
+      `${r.businessId} · ${r.seller} · revision ${r.revision} · ${r.enabled ? "Enabled" : "Revoked"} · ${localTime(r.at)}`))));
 }
 
 function fieldGroup(title, ...children) {
@@ -642,6 +707,7 @@ async function load(onlyNumbers = false) {
   if (selected) params.set("lead", selected);
   const state = await get(`/api/sales?${params}`);
   const { leads, offer } = state;
+  if (!onlyNumbers) renderCommunicationMandate(state.communicationMandate);
   const qualified = state.summary.qualified;
   const invoices = state.orders.length;
   const orderMap = new Map(state.orders.map(order => [order.id, order]));
