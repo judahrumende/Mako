@@ -1,3 +1,4 @@
+import { publicRequestPanel } from "./commercial-public-requests.js";
 import {el,get,button} from "./workspace-ui.js";
 import {stack,disclosure,toggle} from "./workspace-library.js";
 
@@ -32,10 +33,16 @@ export function finderPanel() {
     const inspect=button("Review handoffs",async()=>{
       try {
         const data=await get(api+"/finders?businessId="+encodeURIComponent(f.businessId));
-        evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact)));
+        evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact+(p.disposition?" · "+p.disposition:"")+(p.deadline?" · Deadline "+new Date(p.deadline).toISOString():"")+(p.permission?" · Use "+p.permission:""))));
         if(!data.prospects.length)evidence.append(note("No handoffs recorded."));
+        if(data.history?.length){
+          const history=disclosure("Source observation history");
+          for(const p of data.history)history.append(note(p.identity+" · "+p.source+" · "+
+            new Date(p.observedAt).toISOString()+" · "+p.need+(p.disposition?" · "+p.disposition:"")));
+          evidence.append(history);
+        }
         const sourceBinding=data.recordedRequests;
-        binding.replaceChildren();
+        binding.replaceChildren(publicRequestPanel(f.businessId,data.publicRequests));
         if(sourceBinding?.binding){
           binding.append(note("Recorded request trial "+sourceBinding.binding.trialId+" · "+sourceBinding.binding.serviceId),
             button("Remove binding",async()=>{

@@ -1,0 +1,125 @@
+// Owner-supplied public request snapshots. No network or contact action occurs here.
+import { createHash } from "node:crypto";
+import { operationStore } from "./commercial-mandate.js";
+import { publicSource } from "../sales-store.js";
+import { matchService } from "./service-discovery.js";
+import { approvedServiceIds } from "./service-mandate.js";
+import { finderAssignment } from "./customer-finder.js";
+import type Database from "better-sqlite3";
+
+const day=86400000;
+type RecordRow={seq:number;businessId:string;requestKey:string;source:string;identity:string;windowId:string;
+  serviceId:string;observedAt:number;deadline:number;text:string;permission:string;disposition:string};
+function schema(db:Database.Database){
+  db.exec(`CREATE TABLE IF NOT EXISTS public_request_observations(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,businessId TEXT NOT NULL,requestKey TEXT NOT NULL,
+    source TEXT NOT NULL,identity TEXT NOT NULL,windowId TEXT NOT NULL,serviceId TEXT NOT NULL,observedAt INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,text TEXT NOT NULL,permission TEXT NOT NULL,disposition TEXT NOT NULL,
+    UNIQUE(businessId,requestKey,observedAt));
+    CREATE INDEX IF NOT EXISTS public_request_latest ON public_request_observations(businessId,requestKey,seq);`);
+}
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,24);
+function clean(value:unknown,max:number,label:string){
+  if(typeof value!=="string" || !value.trim() || value.length>max || /[\x00-\x1f\x7f]/.test(value))
+    throw Error("Provide a valid "+label+".");
+  return value.trim();
+}
+function date(value:unknown){
+  if(typeof value!=="string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
+    throw Error("Use an ISO UTC deadline.");
+  const n=Date.parse(value);
+  if(!Number.isFinite(n) || new Date(n).toISOString().slice(0,19)!==value.slice(0,19))throw Error("Invalid deadline.");
+  return n;
+}
+function publicUrl(value:unknown){
+  const url=publicSource(value);
+  if(url.length>390)throw Error("Public URL is too long.");
+  return url;
+}
+function classify(text:string,serviceId:string,observedAt:number,deadline:number,status:string,now:number){
+  if(status==="withdrawn")return "withdrawn";
+  if(deadline<=now || observedAt<now-30*day)return "expired";
+  const explicit=/\b(request for (?:quote|proposal)|rfq|r(f|F)p|looking for|seeking|need(?:ing)? (?:help|someone|a |an |our |to )|please (?:quote|provide|submit))\b/i;
+  if(!explicit.test(text) || matchService(text,[serviceId])!==serviceId)return "rejected";
+  return "eligible";
+}
+export function importPublicRequest(input:Record<string,unknown>,now=Date.now()){
+  if(input.confirmed!==true || typeof input.businessId!=="string" || !finderAssignment(input.businessId))
+    throw Error("Confirm the Business and permitted public source.");
+  const businessId=input.businessId;
+  const serviceId=clean(input.serviceId,80,"service");
+  if(!approvedServiceIds().includes(serviceId))throw Error("Choose an approved service.");
+  const url=publicUrl(input.url);
+  const org=new URL(publicUrl(input.organizationUrl)).hostname.toLowerCase().replace(/^www\./,"");
+  const host=new URL(url).hostname.toLowerCase().replace(/^www\./,"");
+  // The evaluated fallback uses the buyer's public site or the official
+  // Australian procurement site. Third-party platform access needs its own adapter.
+  if(host!==org && host!=="tenders.gov.au")throw Error("Use the buyer's public site or the official AusTender site.");
+  const window=clean(input.window,80,"buying window identifier");
+  const requestKey=hash(JSON.stringify([url,window]));
+  const source=url+"#window="+requestKey;
+  const identity="org:"+org;
+  const permission=clean(input.permission,300,"permitted-use evidence");
+  const text=clean(input.text,1000,"public request excerpt");
+  const deadline=date(input.deadline);
+  const observedAt=input.observedAt;
+  if(!Number.isSafeInteger(observedAt) || Number(observedAt)<=0 || Number(observedAt)>now)
+    throw Error("Provide a past observation time.");
+  if(input.status!=="open" && input.status!=="withdrawn")throw Error("Choose open or withdrawn.");
+  const disposition=classify(text,serviceId,Number(observedAt),deadline,input.status,now);
+  return operationStore(true,db=>{
+    schema(db);
+    return db.transaction(()=>{
+      const prior=db.prepare<[string,string],RecordRow>(`SELECT * FROM public_request_observations
+        WHERE businessId=? AND requestKey=? ORDER BY seq DESC LIMIT 1`).get(businessId,requestKey);
+      if(prior && (prior.identity!==identity || prior.serviceId!==serviceId))
+        throw Error("A buying window cannot change its buyer or service.");
+      if(prior && prior.observedAt>=Number(observedAt)){
+        if(prior.observedAt===observedAt && prior.text===text && prior.permission===permission &&
+          prior.deadline===deadline && prior.disposition===disposition)return {disposition:"duplicate"};
+        throw Error("A newer or conflicting observation already exists.");
+      }
+      db.prepare(`INSERT INTO public_request_observations
+        (businessId,requestKey,source,identity,windowId,serviceId,observedAt,deadline,text,permission,disposition)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(businessId,requestKey,source,identity,window,serviceId,observedAt,deadline,text,permission,disposition);
+      // Wake an idle free source after new evidence. Never replace an active lease.
+      if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_jobs'").get())
+        db.prepare("UPDATE discovery_jobs SET nextRun=?,cursor=NULL WHERE businessId=? AND sourceId='public-buying-requests' AND state='ready' AND requestId IS NULL")
+          .run(now,businessId);
+      return {disposition};
+    }).immediate();
+  });
+}
+export function publicRequestRows(businessId:string,after=0,limit=100){
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return [];
+    return db.prepare<[string,number,number],RecordRow>(`SELECT o.* FROM public_request_observations o
+      WHERE o.businessId=? AND o.seq>? AND NOT EXISTS(SELECT 1 FROM public_request_observations n
+        WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
+      ORDER BY o.seq LIMIT ?`).all(businessId,after,limit);
+  });
+}
+export function recentPublicRequests(businessId:string){
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return [];
+    return db.prepare<[string],RecordRow>(`SELECT o.* FROM public_request_observations o
+      WHERE o.businessId=? AND NOT EXISTS(SELECT 1 FROM public_request_observations n
+        WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
+      ORDER BY o.seq DESC LIMIT 20`).all(businessId);
+  });
+}
+export function publicRequestCurrent(row:RecordRow,now=Date.now()){
+  return row.disposition==="eligible" && row.deadline>now && row.observedAt>=now-30*day;
+}
+export function requestDisposition(businessId:string,source:string,now=Date.now()){
+  if(!/#window=[a-f0-9]{24}$/.test(source))return;
+  const row=operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return;
+    return db.prepare<[string,string],RecordRow>(`SELECT * FROM public_request_observations
+      WHERE businessId=? AND source=? ORDER BY seq DESC LIMIT 1`).get(businessId,source);
+  });
+  if(!row)return;
+  const disposition=row.disposition==="eligible" && (row.deadline<=now || row.observedAt<now-30*day)
+    ?"expired":row.disposition;
+  return {disposition:disposition==="eligible" && !approvedServiceIds().includes(row.serviceId)?"service no longer approved":disposition,deadline:row.deadline,permission:row.permission};
+}

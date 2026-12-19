@@ -2,6 +2,7 @@ import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
+import { requestDisposition } from "./public-request-records.js";
 import type Database from "better-sqlite3";
 import type { Role } from "../skills/role-skills.js";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -21,6 +22,7 @@ export type FinderAssignment = Omit<Assignment,"paused"> & { status:FinderStatus
 export type ProspectHandoff = {
   identity:string; aliases?:string[]; intentKey?:string; source:string; observedAt:number; fit:string; need:string;
   contact:"unknown"|"allowed"|"denied";
+  disposition?:string; deadline?:number; permission?:string;
 };
 
 function schema(db:Store) {
@@ -174,7 +176,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       const event=db.prepare("INSERT OR IGNORE INTO finder_handoff_events VALUES(?,?,?,?,?,?)");
       const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");
       const refresh=db.prepare(`UPDATE finder_handoffs SET finderId=?, evidence=?
-        WHERE businessId=? AND identity=? AND json_extract(evidence,'$.observedAt')<?`);
+        WHERE businessId=? AND identity=? AND json_extract(evidence,'$.observedAt')<=?`);
       const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
@@ -195,13 +197,29 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
+function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
+  const p=JSON.parse(evidence) as ProspectHandoff;
+  return {...p,...requestDisposition(businessId,p.source)};
+}
 export function managerProspects(businessId:string,managerId:string,offset=0):ProspectHandoff[] {
   if (!Number.isSafeInteger(offset) || offset<0) throw Error("Invalid page.");
   return operationStore(false,db=>{
     if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
     return db.prepare<[string,number],{evidence:string}>("SELECT evidence FROM finder_handoffs WHERE businessId=? ORDER BY rowid LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>JSON.parse(r.evidence) as ProspectHandoff);
+      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence));
+  });
+}
+
+// Retain separate source windows even when the current buyer is deduplicated.
+export function managerProspectHistory(businessId:string,managerId:string,offset=0):ProspectHandoff[]{
+  if(!Number.isSafeInteger(offset) || offset<0)throw Error("Invalid page.");
+  return operationStore(false,db=>{
+    if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return db.prepare<[string,number],{evidence:string}>(
+      "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
+      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence));
   });
 }
 
@@ -215,7 +233,7 @@ export function managerFinderContext(managerId:string):string {
       if (!team) return "";
       const rows=db.prepare<[string],{evidence:string}>(
         "SELECT evidence FROM finder_handoffs WHERE businessId=? ORDER BY rowid DESC LIMIT 20").all(team.businessId);
-      return rows.length ? JSON.stringify(rows.map(r=>JSON.parse(r.evidence) as ProspectHandoff)) : "";
+      return rows.length ? JSON.stringify(rows.map(r=>describeEvidence(team.businessId,r.evidence))) : "";
     });
   } catch { return ""; }
 }
