@@ -28,14 +28,54 @@ export function finderPanel() {
   }
   function row(f) {
     if(!f.id)return note(f.businessId+" · Unprovisioned");
-    const evidence=stack();
+    const evidence=stack(),binding=stack();
     const inspect=button("Review handoffs",async()=>{
       try {
         const data=await get(api+"/finders?businessId="+encodeURIComponent(f.businessId));
         evidence.replaceChildren(...data.prospects.map(p=>note(p.identity+" · "+p.source+" · "+p.fit+" · "+p.need+" · Contact "+p.contact)));
         if(!data.prospects.length)evidence.append(note("No handoffs recorded."));
+        const sourceBinding=data.recordedRequests;
+        binding.replaceChildren();
+        if(sourceBinding?.binding){
+          binding.append(note("Recorded request trial "+sourceBinding.binding.trialId+" · "+sourceBinding.binding.serviceId),
+            button("Remove binding",async()=>{
+              const confirmed=window.confirm("Remove this Business's access to the recorded trial?");
+              if(confirmed)await sourceAction("finder-source-unbind");
+            }));
+        }else if(sourceBinding?.choices?.length){
+          const select=document.createElement("select");
+          select.setAttribute("aria-label","Approved service trial");
+          for(const choice of sourceBinding.choices){
+            const option=document.createElement("option");
+            option.value=String(choice.id);
+            option.textContent="Trial "+choice.id+" · "+choice.serviceId;
+            select.append(option);
+          }
+          binding.append(note("Bind one approved trial to this Business for public request evidence."),select,
+            button("Bind trial",async()=>{
+              if(window.confirm("Allow this Business to read public requests recorded for the selected trial?"))
+                await sourceAction("finder-source-bind",Number(select.value));
+            }));
+        }else binding.append(note("No unbound approved service trials are available."));
+        const sources=data.schedule?.sources??[];
+        evidence.append(note("Source schedules"));
+        if(!sources.length)evidence.append(note("No evaluated sources registered."));
+        for(const s of sources){
+          const next=s.nextRun===null?"Not scheduled":new Date(s.nextRun).toISOString();
+          evidence.append(note(s.id+" · "+s.state+" · "+s.pagesToday+" / "+(s.allowance??"unknown")+" pages today · "+
+            s.costTodayCents+" / "+(s.costLimitCents??"unknown")+" cents reserved · Cursor "+(s.cursor??"start")+" · Next "+next+
+            (s.reason?" · "+s.reason:"")));
+        }
       }catch { evidence.replaceChildren(note("Handoffs unavailable.")); }
     });
+    async function sourceAction(action,trialId){
+      try{
+        await get(api,{method:"POST",mode:"cors",referrerPolicy:"same-origin",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({action,businessId:f.businessId,trialId,confirmed:true})});
+        evidence.replaceChildren(note("Source binding saved. Review handoffs to refresh."));
+        binding.replaceChildren();
+      }catch{binding.replaceChildren(note("Binding unavailable. Review the current trial and retry."));}
+    }
     const controls=stack();
     const pause=button(f.locallyPaused?"Resume Finder":"Pause Finder",()=>change("finder-pause",!f.locallyPaused));
     const replace=button("Replace Finder",()=>change("finder-replace"));
@@ -50,7 +90,7 @@ export function finderPanel() {
         await load(offset);
       }catch { message.textContent="Role action unavailable. Refresh before retrying."; }
     }
-    return disclosure(f.businessId+" · "+f.status,note("Manager · "+f.managerId),note("Finder · "+f.id),inspect,evidence,controls);
+    return disclosure(f.businessId+" · "+f.status,note("Manager · "+f.managerId),note("Finder · "+f.id),inspect,evidence,binding,controls);
   }
   return panel;
 }

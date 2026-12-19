@@ -1,3 +1,5 @@
+import { bindRecordedRequests, unbindRecordedRequests, recordedRequestChoices } from "../commerce/discovery-recorded-requests.js";
+import { runDiscoverySchedules, discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
 import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
 import { fulfilServiceOrders } from "../commerce/service-orders.js";
@@ -78,6 +80,8 @@ export async function commercialTick(now=Date.now()){
     }
     const ventures=reconcileVentures(fresh,now,ventureJobPending,revision);
     reconcileCustomerFinders(false);
+    await runDiscoverySchedules(now);
+    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
     const drafts=prepareParallelDrafts(20);
     const parallel={...intake,reviewed:reviews.length,drafts};
     const judge=judgePortfolio(latest,fresh,now);
@@ -156,7 +160,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       if(businessId){
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
-        return sendJson(response,200,{finder,prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
+        return sendJson(response,200,{finder,schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,finderStatus(offset));
@@ -176,7 +180,11 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const html=publicOffer(email);
         return sendJson(response,200,{html});
       }
-      if(body.action==="finder-pause" || body.action==="finder-replace"){
+      if(body.action==="finder-source-bind" || body.action==="finder-source-unbind"){
+        if(typeof body.businessId!=="string" || body.confirmed!==true)throw Error("Confirm the source binding.");
+        if(body.action==="finder-source-bind")bindRecordedRequests(body.businessId,body.trialId as number,true);
+        else unbindRecordedRequests(body.businessId,true);
+      }else if(body.action==="finder-pause" || body.action==="finder-replace"){
         if(body.confirmed!==true || typeof body.businessId!=="string") throw Error("Confirm Finder action");
         if(body.action==="finder-pause") pauseCustomerFinder(body.businessId,body.paused as boolean);
         else replaceCustomerFinder(body.businessId);
