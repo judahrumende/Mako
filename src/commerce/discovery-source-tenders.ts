@@ -125,18 +125,27 @@ export function tenderDisposition(businessId:string,source:string,now=Date.now()
     "SELECT * FROM tender_observations WHERE businessId=? AND source=? ORDER BY revision DESC LIMIT 1").get(businessId,source));
   if(r)return {disposition:observedAt!==undefined && r.observedAt>observedAt && disposition(r,now)==="eligible"?"superseded":disposition(r,now),deadline:r.deadline,permission:r.permission+" · "+r.attribution};
 }
+/** Resolve tender and mandate revisions for all requested Businesses together. */
+export function tenderInventoryBatch(businessIds:readonly string[]){
+  return operationStore(false,db=>{
+    const result=new Map<string,NonNullable<ReturnType<DiscoverySource["inventory"]>>>();
+    if(!businessIds.length || !exists(db))return result;
+    const rows=db.prepare<[string],{businessId:string;revision:number}>(`
+      SELECT businessId,max(seq) revision FROM tender_observations
+      WHERE businessId IN (SELECT value FROM json_each(?)) GROUP BY businessId`).all(JSON.stringify(businessIds));
+    const version=rows.length?serviceMandate().version:0;
+    for(const r of rows)result.set(r.businessId,{
+      key:hash(JSON.stringify([r.businessId,r.revision,version])),
+      permission:"Owner-authorised public tender snapshots for internal research",
+      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000});
+    return result;
+  });
+}
 export const tendersSource:DiscoverySource={
   id:"owner-tender-notices",kind:"tenders",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM tender_observations").all().map(r=>r.businessId)),
-  inventory(businessId){
-    const revision=operationStore(false,db=>!exists(db)?0:db.prepare<[string],{n:number}>(
-      "SELECT coalesce(max(seq),0) n FROM tender_observations WHERE businessId=?").get(businessId)!.n);
-    if(!revision)return;
-    return {key:hash(JSON.stringify([businessId,revision,serviceMandate().version])),
-      permission:"Owner-authorised public tender snapshots for internal research",
-      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
-  },
+  inventory(businessId){return tenderInventoryBatch([businessId]).get(businessId);},
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     if(tendersSource.inventory(businessId,Date.now())?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))

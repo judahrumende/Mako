@@ -101,17 +101,26 @@ export function directoryDisposition(businessId:string,source:string,now=Date.no
       permission:r.permission+" · "+r.attribution};
   });
 }
+/** Resolve the same permission revision for a set of Businesses in one read. */
+export function directoryInventoryBatch(businessIds:readonly string[]){
+  return operationStore(false,db=>{
+    const result=new Map<string,NonNullable<ReturnType<DiscoverySource["inventory"]>>>();
+    if(!businessIds.length || !exists(db))return result;
+    const rows=db.prepare<[string],{businessId:string;revision:number}>(`
+      SELECT businessId,max(seq) revision FROM directory_observations
+      WHERE businessId IN (SELECT value FROM json_each(?)) GROUP BY businessId`).all(JSON.stringify(businessIds));
+    for(const r of rows)result.set(r.businessId,{
+      key:JSON.stringify(["licensed-directory",r.businessId,r.revision]),
+      permission:"Owner-authorised local directory identity research",
+      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000});
+    return result;
+  });
+}
 export const directorySource:DiscoverySource={
   id:"licensed-directory",kind:"directory",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM directory_observations").all().map(r=>r.businessId)),
-  inventory(businessId){
-    const revision=operationStore(false,db=>!exists(db)?0:db.prepare<[string],{n:number}>(
-      "SELECT coalesce(max(seq),0) n FROM directory_observations WHERE businessId=?").get(businessId)!.n);
-    if(!revision)return;
-    return {key:JSON.stringify(["licensed-directory",businessId,revision]),permission:"Owner-authorised local directory identity research",
-      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
-  },
+  inventory(businessId){return directoryInventoryBatch([businessId]).get(businessId);},
   remaining(businessId,cursor,now){
     return operationStore(false,db=>!exists(db)?0:db.prepare<[string,number,number],{n:number}>(`
       SELECT count(*) n FROM directory_observations o WHERE o.businessId=? AND o.seq>?

@@ -300,5 +300,12 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     const revised=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario;
     expect(revised.ceilingCents).toBeNull();
     expect(revised.missing).toContain("scenario amount within safe range");
+    withSales(db=>{
+      db.prepare("UPDATE service_proposals SET terms=json_set(terms,'$.currency','AUD') WHERE messageId='quote1'").run();
+      db.prepare("UPDATE accepted_proposals SET terms=json_set(terms,'$.currency','AUD') WHERE reference='order1'").run();
+    });
+    const mismatched=readCommercialFeasibilityDetail(scope,at)!;
+    expect(mismatched.evidenceStates.priceUsdCents).toBe("currency-mismatched");
+    expect(mismatched.scenario.ceilingCents).toBeNull();
   }finally{rmSync(home,{recursive:true,force:true});}
 });
