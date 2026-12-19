@@ -178,7 +178,7 @@ if (menu && sidebar) {
   if (chiefHeader) {
     chiefHeader.querySelector(".chief-nav-actions").prepend(toolbar);
     const mode = toolbar.querySelector(".ws-mode-label");
-    if (mode) chiefHeader.querySelector(".chief-mode").append(mode);
+    if (mode) document.querySelector(".chief-mode")?.append(mode);
   }
   const appearance = el("div", "ws-appearance");
   mountAppearance(appearance, theme => window.archipelagoTheme.setPreference(theme));
