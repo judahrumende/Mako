@@ -1,6 +1,7 @@
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
+import { runCommercialDecisions, readCommercialDecisions } from "../commerce/commercial-decisions.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importMarketplaceSnapshot, marketplaceRows } from "../commerce/discovery-source-marketplace.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
@@ -73,6 +74,8 @@ export async function commercialTick(now=Date.now()){
     const progress=ownerProgress(launch,now);
     if(!progress.available) throw Error("Financial evidence unavailable");
     const clock=progress.clock;
+    let decision:ReturnType<typeof runCommercialDecisions>=null;
+    try{decision=runCommercialDecisions(now);}catch{console.warn("Commercial decision evidence unavailable.");}
     const growth=growthSnapshot();
     // Resolve safe retirements before filling vacancies. A committed Sales
     // admission can be recovered by id after a crash between the two stores.
@@ -116,7 +119,7 @@ export async function commercialTick(now=Date.now()){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
+    const chief=runChiefCycle(now,{decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision}:undefined,focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
       stage:hours>=72?"allocation review":hours>=48?"strategy review":hours>=24?"shortlist":"validation",
       missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
@@ -188,14 +191,16 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       return sendJson(response,200,{...view,accounts:[...new Set(accounts)]});
     }catch(error){return sendJson(response,400,{error:error instanceof Error?error.message:"Business unavailable."});}
   }
+  const decisions=pathname==="/api/commercial-operation/decisions";
   const offers=pathname==="/api/commercial-operation/offer-decisions";
   const clock=pathname==="/api/commercial-operation/clock";
   const ventures=pathname==="/api/commercial-operation/ventures";
   const finders=pathname==="/api/commercial-operation/finders";
-  if(!offers && !ventures && !finders && !clock && pathname!=="/api/commercial-operation") return false;
-  if(!localReadOrMutation(request) || (request.method!=="GET" && (offers||ventures||finders||clock||request.method!=="POST")))
+  if(!decisions && !offers && !ventures && !finders && !clock && pathname!=="/api/commercial-operation") return false;
+  if(!localReadOrMutation(request) || (request.method!=="GET" && (decisions||offers||ventures||finders||clock||request.method!=="POST")))
     return sendJson(response,403,{error:"Local Owner access required."});
   try{
+    if(decisions)return sendJson(response,200,readCommercialDecisions());
     if(offers){
       const offset=Number(searchParams.get("offset")??0);
       const id=searchParams.get("experimentId");
