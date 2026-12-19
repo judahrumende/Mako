@@ -12,6 +12,7 @@ import {
   restartSalesDemandTest, salesDemandAttribution, salesLead, salesOfferTerms,
 } from "../sales.js";
 
+vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
 vi.mock("../commerce/commercial-mandate.js", async original => ({
   ...await original<typeof import("../commerce/commercial-mandate.js")>(), commercialEnabled: vi.fn(() => true)
 }));
