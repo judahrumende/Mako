@@ -9,6 +9,13 @@ import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
+  if (pathname === "/api/doop/allocations" && request.method === "GET") {
+    if (!localHost(request)) return sendJson(response, 403, {error:"Local access only."});
+    try {
+      const {localDoopStatus}=await import("../commerce/doop-allocation.js");
+      return sendJson(response,200,localDoopStatus(Number(searchParams.get("offset")??0)));
+    } catch { return sendJson(response,503,{error:"Private Doop allocation status is unavailable."}); }
+  }
   if (pathname === "/api/rehearsal") {
     if (request.method !== "POST" || !sameLocalOrigin(request)) return sendJson(response, 403, { error: "Local practice only." });
     try {
