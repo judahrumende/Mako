@@ -11,6 +11,7 @@ import { commercialLaunchClock } from "../commerce/commercial-launch-clock.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { saveBusinessCopy } from "../commerce/business-copies.js";
+import { catalogueRevision, selectServices } from "../commerce/service-mandate.js";
 import { chromium, webkit } from "playwright";
 
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
@@ -37,7 +38,14 @@ it("starts only on authorised readiness and keeps all elapsed UTC deadlines thro
     decideOperation(true,0,true,start-1000);
     expect(commercialLaunchClock(start).launch).toBeNull();
     withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true}));
-    restartSalesDemandTest({hypothesis:"Fixture supplier audit",channel:"introductions",approved:true});
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    restartSalesDemandTest({hypothesis:"Fixture CSV cleanup",channel:"introductions",serviceOnly:true,approved:true});
+    // Reads and isolated portfolio runtimes cannot start the clock.
+    expect(commercialLaunchClock(start).launch).toBeNull();
+    vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN","https://buyer.example.invalid");
+    await commercialTick(start);
+    expect(commercialLaunchClock(start).launch).toBeNull();
+    vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
     // The scheduler starts the clock only once readiness has been established.
     await commercialTick(start);
     const first=commercialLaunchClock(start);
