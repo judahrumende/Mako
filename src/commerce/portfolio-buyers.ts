@@ -166,8 +166,11 @@ export function suppressBuyerContact(identity:string,at=Date.now()){
     schema(db);
     db.transaction(()=>{
       db.prepare("INSERT OR IGNORE INTO portfolio_buyer_withdrawals VALUES(?,?)").run(k,at);
-      const id=lookup(db,k);
-      if(id)db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id=?").run(id);
+      const ids=recipientKeys(identity).flatMap(key=>{const id=lookup(db,key);return id?[id]:[];});
+      for(const id of new Set(ids)){
+        db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)").run(k,id);
+        db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id=?").run(id);
+      }
     }).immediate();
   });
 }
@@ -179,11 +182,11 @@ export function buyerCounts(business?:string):{firstSeen:number;renewed:number}|
     const exists=db.prepare("SELECT 1 FROM sqlite_master WHERE name='portfolio_buyer_seen'").get();
     if(!exists)return business?{firstSeen:0,renewed:0}:{businesses:0,union:0};
     if(business){
-      const n=db.prepare<[string],{n:number}>("SELECT count(*) n FROM portfolio_buyer_seen WHERE business=?").get(business)!.n;
-      const r=db.prepare<[string],{n:number}>("SELECT count(*) n FROM portfolio_buyer_events WHERE business=? AND kind='renewed'").get(business)!.n;
+      const n=db.prepare<[string],{n:number}>("SELECT count(*) n FROM portfolio_buyer_seen s JOIN portfolio_buyers b ON b.id=s.buyer WHERE s.business=? AND b.review=0").get(business)!.n;
+      const r=db.prepare<[string],{n:number}>("SELECT count(*) n FROM portfolio_buyer_events e JOIN portfolio_buyers b ON b.id=e.buyer WHERE e.business=? AND e.kind='renewed' AND b.review=0").get(business)!.n;
       return {firstSeen:n,renewed:r};
     }
     return db.prepare<[],{businesses:number;union:number}>(
-      "SELECT count(DISTINCT business) businesses,count(DISTINCT buyer) [union] FROM portfolio_buyer_seen").get()!;
+      "SELECT count(DISTINCT s.business) businesses,count(DISTINCT s.buyer) [union] FROM portfolio_buyer_seen s JOIN portfolio_buyers b ON b.id=s.buyer WHERE b.review=0").get()!;
   });
 }
