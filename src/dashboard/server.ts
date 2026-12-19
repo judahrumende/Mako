@@ -1,3 +1,4 @@
+import {dealExceptionRoutes} from "./deal-exception-routes.js";
 import { scoreboardRoute } from "./portfolio-scoreboard-route.js";
 import { storefrontDesignRoutes } from "./storefront-design-routes.js";
 import { serviceRoute } from "./service-routes.js";
@@ -37,7 +38,7 @@ export function createDashboardServer() {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams });
   });
-  routes.unshift(scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
