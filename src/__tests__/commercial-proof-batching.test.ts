@@ -43,7 +43,8 @@ it("keeps planning and access query and connection counts bounded as the portfol
     function measure(n:number){
       trace.opens=0;trace.sql=[];
       const cohorts=Array.from({length:n},(_,i)=>({businessId:"b"+i,trialId:1,source:"licensed-directory",until:now,
-        conversion:{exposed:10,paid:2},priceUsdCents:{value:100,source:"quote",observedAt:now}}));
+        conversion:{exposed:10,paid:2},conversionObservedAt:now,
+        priceUsdCents:{value:100,source:"quote",observedAt:now}}));
       const score={milestones:[{deadline,targetCents:1000,correctedCents:0}]} as unknown as
         Parameters<typeof projectCommercialFeasibility>[0];
       const funnel={availability:"available",cohorts} as unknown as Parameters<typeof projectCommercialFeasibility>[1];
@@ -61,5 +62,19 @@ it("keeps planning and access query and connection counts bounded as the portfol
     expect(small.planning).toBe(1);expect(small.access).toBe(1);
     expect(large).toEqual(small);
     expect(large.planning).toBe(1);expect(large.access).toBe(1);
+    const score={milestones:[{deadline,targetCents:1000,correctedCents:0}]} as unknown as
+      Parameters<typeof projectCommercialFeasibility>[0];
+    const cohort={businessId:"b0",trialId:1,source:"licensed-directory",until:now,
+      conversion:{exposed:10,paid:2},priceUsdCents:{value:100,source:"quote",observedAt:now}};
+    for(const [conversionObservedAt,state,ceiling] of [
+      [now,"current",300],[now-30*86400000,"stale",null],[null,"unknown",null]
+    ] as const){
+      const funnel={availability:"available",cohorts:[{...cohort,conversionObservedAt}]} as unknown as
+        Parameters<typeof projectCommercialFeasibility>[1];
+      const result=projectCommercialFeasibility(score,funnel,now).cohorts[0];
+      expect(result.evidenceStates.conversion).toBe(state);
+      expect(result.scenario.ceilingCents).toBe(ceiling);
+      if(state==="stale")expect(result.scenario.sample).toEqual(cohort.conversion);
+    }
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

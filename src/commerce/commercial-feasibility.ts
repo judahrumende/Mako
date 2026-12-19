@@ -18,6 +18,10 @@ export type FeasibilityInput={
   settlementDelayMs:FeasibilityEvidence<number>|null;
 };
 const natural=(n:unknown):n is number=>typeof n==="number" && Number.isSafeInteger(n) && n>=0;
+const maxAge=30*86400000;
+function currentObservation(at:unknown,now:number):at is number{
+  return natural(at) && at>0 && at<=now && now-at<maxAge;
+}
 
 // A conditional planning scenario for first orders, assuming one order per
 // reachable buyer and the observed conversion rate continues. It is not a
@@ -41,7 +45,8 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
   if(gapCents===null)missing.push("settled revenue");
   if(price===null)missing.push("verified USD price");
   if(reachable===null)missing.push("reachable permitted buyers");
-  if(!sample || !sample.exposed)missing.push("observed conversion sample");
+  if(!sample || !sample.exposed || !currentObservation(input.conversion?.observedAt,now))
+    missing.push("current observed conversion sample");
   if(slots===null)missing.push("available delivery slots");
   if(delay===null)missing.push("time to settlement");
   let ceilingCents:number|null=null,scenarioOrders:number|null=null;
@@ -87,7 +92,6 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
 export type PlanningScope={businessId:string;trialId:number;source:string;deadline:number};
 export type PlanningEvidence={reachableBuyers:FeasibilityEvidence<number>|null;
   deliverySlots:FeasibilityEvidence<number>|null;settlementDelayMs:FeasibilityEvidence<number>|null};
-const maxAge=30*86400000;
 // Counts larger than this cannot be useful for a local first-order plan.
 const maxPlanningCount=1_000_000_000;
 const keys=["reachableBuyers","deliverySlots","settlementDelayMs"] as const;
@@ -190,11 +194,16 @@ export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:numbe
         targetCents:milestone.targetCents,settledCents:milestone.correctedCents,
         priceUsdCents:c.priceUsdCents,reachableBuyers:planning?.reachableBuyers??null,
         deliverySlots:planning?.deliverySlots??null,settlementDelayMs:planning?.settlementDelayMs??null,
-        conversion:c.conversion && c.source?{value:c.conversion,source:c.source,observedAt:c.until}:null});
+        conversion:c.conversion && c.source && c.conversionObservedAt!==null && c.conversionObservedAt!==undefined?
+          {value:c.conversion,source:c.source,observedAt:c.conversionObservedAt}:null});
+      const conversionState:EvidenceState=c.source && c.conversion && c.conversion.exposed>0 &&
+        currentObservation(c.conversionObservedAt,now)?"current":
+        c.source && c.conversion && c.conversion.exposed>0 && natural(c.conversionObservedAt) &&
+        c.conversionObservedAt>0 && c.conversionObservedAt<=now && now-c.conversionObservedAt>=maxAge?"stale":"unknown";
       return {businessId:c.businessId,trialId:c.trialId,source:c.source,planningScope:scope,
         evidenceStates:{...(plan?.states??emptyStates(planningRead.available?"unknown":"unavailable")),
           priceUsdCents:c.priceEvidenceState??(c.priceUsdCents?"current":"unknown"),
-          conversion:c.conversion && c.conversion.exposed>0?"current":"unknown"},scenario};
+          conversion:conversionState},scenario};
     })};
 }
 export function readCommercialFeasibility(now=Date.now()){

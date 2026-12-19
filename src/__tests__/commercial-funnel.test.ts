@@ -17,6 +17,8 @@ it("reports an unconfigured fleet without inventing evidence and denies unknown 
 import {operationStore} from "../commerce/commercial-mandate.js";
 import {withSales} from "../sales-store.js";
 import {createHash} from "node:crypto";
+import Database from "better-sqlite3";
+import * as salesStore from "../sales-store.js";
 
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 function seed(){
@@ -57,10 +59,26 @@ it("measures a permitted no-reply cohort without assigning another Business's co
     const count=(c:typeof a,n:string)=>c.stages.find(s=>s.name===n)?.count;
     expect(count(a,"eligible exposure")).toBe(1);
     expect(count(a,"engagement")).toBe(0);
+    expect(a.conversionObservedAt).toBe(now-500);
+    expect(b.conversionObservedAt).toBeNull();
     expect(a.bottleneck.stage).toBe("engagement");
     expect(count(b,"eligible exposure")).toBe(0);
     expect(b.bottleneck.stage).toBe("eligible exposure");
     expect(()=>managerCommercialFunnel("b1","m2",now)).toThrow();
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps the latest exposure time while preserving the first exposure for conversion",()=>{
+  const {home,now}=seed();
+  try{
+    withSales(db=>{
+      const original=db.prepare("SELECT spec,receipt FROM communication_effects WHERE id='effect'").get() as {spec:string;receipt:string};
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?)")
+        .run("later","b1","one@example.org",original.spec,"sent",now-100,original.receipt);
+    });
+    const cohort=managerCommercialFunnel("b1","m1",now)[0];
+    expect(cohort.conversionObservedAt).toBe(now-100);
+    expect(cohort.conversion).toEqual({exposed:1,paid:0});
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
@@ -339,4 +357,48 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     expect(mismatched.evidenceStates.priceUsdCents).toBe("currency-mismatched");
     expect(mismatched.scenario.ceilingCents).toBeNull();
   }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+
+it("pages identities in one batch and only projects selected buyers and Sales evidence",()=>{
+  const {home,now}=seed();
+  const prepare=vi.spyOn(Database.prototype,"prepare");
+  const sales=vi.spyOn(salesStore,"readSales");
+  try{
+    operationStore(true,db=>{
+      const venture=db.prepare("INSERT INTO ventures VALUES(?,?,'active')");
+      const finder=db.prepare("INSERT INTO customer_finders VALUES(?,?)");
+      const buyer=db.prepare("INSERT INTO portfolio_buyers VALUES(?,0,0,?)");
+      const observation=db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)");
+      const source=db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)");
+      const insert=(business:string,id:string,sourceId:string)=>{
+        const p={identity:id,source:"request",observedAt:now-1000,offerId:"csv-cleanup",
+          sourceKind:"request",fitEvidence:"supported",contact:"allowed",fit:"Fit",need:"CSV"};
+        buyer.run(id,business);
+        observation.run(hash(JSON.stringify([business,id,p.source,p.observedAt,null])),business,id,sourceId,now-1000);
+        source.run(business,id,p.source,p.observedAt,JSON.stringify(p));
+      };
+      for(let i=0;i<150;i++){
+        const b="zz"+String(i).padStart(3,"0");
+        venture.run(b,b);finder.run(b,b);insert(b,"buyer-"+b,"requests");
+      }
+      for(let i=0;i<100;i++)insert("b1","a"+String(i).padStart(3,"0"),"source-"+String(i).padStart(3,"0"));
+    });
+    prepare.mockClear();sales.mockClear();
+    const page=readCommercialFunnelPage(0,1,now);
+    expect(page.availability).toBe("available");
+    expect(page.total).toBe(252);
+    expect(page.cohorts).toHaveLength(1);
+    expect(page.cohorts[0]).toMatchObject({businessId:"b1",source:"source-000"});
+    const sql=prepare.mock.calls.map(([q])=>String(q));
+    expect(sql.filter(q=>q.includes("GROUP BY business,cohortTrial,sourceId"))).toHaveLength(1);
+    expect(sql.filter(q=>q.includes("SELECT buyer,sourceId,at,evidence"))).toHaveLength(1);
+    expect(sql.filter(q=>q.includes("SELECT recipient,spec,claimedAt,receipt"))).toHaveLength(1);
+    expect(sales).toHaveBeenCalledTimes(1);
+    const next=readCommercialFunnelPage(100,2,now);
+    expect(next.cohorts.map(c=>[c.businessId,c.source])).toEqual([["b1","requests"],["b2","requests"]]);
+    sales.mockClear();
+    expect(readCommercialFunnel(now).cohorts).toHaveLength(252);
+    expect(sales).toHaveBeenCalledTimes(1);
+  }finally{prepare.mockRestore();sales.mockRestore();rmSync(home,{recursive:true,force:true});}
 });

@@ -36,6 +36,18 @@ it("rejects invalid or future evidence without inventing revenue",()=>{
   expect(calculateCommercialFeasibility({...input,settledCents:null}).requiredOrders).toBeNull();
 });
 
+it("preserves historical conversion counts without projecting stale or undated observations",()=>{
+  const input=base(),age=30*86400000;
+  const conversion=input.conversion;
+  expect(calculateCommercialFeasibility({...input,conversion:{...conversion,observedAt:now-age+1}}).ceilingCents).toBe(750000);
+  for(const observedAt of [now-age,now-age-1,0,now+1]){
+    const result=calculateCommercialFeasibility({...input,conversion:{...conversion,observedAt}});
+    expect(result.ceilingCents).toBeNull();
+    expect(result.missing).toContain("current observed conversion sample");
+    if(observedAt===now-age)expect(result.sample).toEqual({exposed:10,paid:2});
+  }
+});
+
 it("keeps an unrepresentable scenario readable when a later price changes",()=>{
   const result=calculateCommercialFeasibility({...base(),priceUsdCents:evidence(Number.MAX_SAFE_INTEGER)});
   expect(result.ceilingCents).toBeNull();
