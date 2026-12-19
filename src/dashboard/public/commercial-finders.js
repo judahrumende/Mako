@@ -1,4 +1,5 @@
 import { marketplacePanel } from "./commercial-marketplace.js";
+import { introductionPanel } from "./commercial-introductions.js";
 import { directoryPanel } from "./commercial-directory.js";
 import { publicRequestPanel } from "./commercial-public-requests.js";
 import {el,get,button} from "./workspace-ui.js";
@@ -63,7 +64,7 @@ export function finderPanel() {
         }
         evidence.prepend(acquisitionView(data.acquisition));
         const sourceBinding=data.recordedRequests;
-        binding.replaceChildren(publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),marketplacePanel(f.businessId,data.marketplace));
+        binding.replaceChildren(introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),marketplacePanel(f.businessId,data.marketplace));
         if(sourceBinding?.binding){
           binding.append(note("Recorded request trial "+sourceBinding.binding.trialId+" · "+sourceBinding.binding.serviceId),
             button("Remove binding",async()=>{

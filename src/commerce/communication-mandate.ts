@@ -17,6 +17,10 @@ export type CommunicationEvidence = {
   permission: string; lawful: boolean; platformAllowed: boolean; disclosure: boolean; owned: boolean;
   optedOut: boolean; termsUnchanged: boolean; fundsAvailable: boolean; lockdownClear: boolean;
   recipientCount: number; windowCount: number;
+  introduction?: {
+    buyerId:string; source:string; observedAt:number; permissionRevision:number;
+    permissionEvidence:string; permissionExpiresAt:number; sellerBindingRevision:number;
+  };
 };
 
 function validId(v: unknown): v is string {

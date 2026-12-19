@@ -137,7 +137,8 @@ export function businessSalesStatus() {
     pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
     unreportedReadCalls: s.unreportedReadCalls ?? 0, email: s.mailbox?.email ?? null,
     expiresAt: s.mailbox?.expiresAt ?? null, mailboxActive: connected && active, mailboxPending: !!s.mailboxName && !s.mailbox,
-    costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false };
+    costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false,
+    pollComplete: !!s.lastPoll && !s.cursor && !s.pollError };
 }
 
 export function configureBusinessSales(lease: SalesLease, input: { market: unknown; enabled: unknown; allowance: unknown; approved: unknown }) {
