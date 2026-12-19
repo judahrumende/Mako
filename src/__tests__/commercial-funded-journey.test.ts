@@ -266,6 +266,9 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const lead=salesState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+permissions[0].recipient);
     expect(lead).toBeTruthy();
     await sales({action:"qualify",id:lead.id,email:permissions[0].recipient,consent:"Buyer explicitly requested the quote",approved:true});
+    const buyerProblem="Please send a quote for CSV cleanup.";
+    await sales({action:"record-demand-evidence",kind:"conversation",leadId:lead.id,experimentId:scopedExperiment,
+      evidence:buyerProblem,approved:true});
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
       turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture capacity",approved:true};
     const servicesPath="/api/commercial-operation/services";
@@ -278,6 +281,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const observation=await readOffer();
       expect(observation.experimentId).toBe(scopedExperiment);
       expect(observation.observationId).toEqual(expect.any(String));
+      expect(observation).toMatchObject({kind:"conversation",problem:buyerProblem});
       if(observation.reviewEvidence?.observationId===observation.observationId && observation.reviewEvidence.current)return observation;
       const evidence={observationId:observation.observationId,observedAt:Date.now(),
         buyerProblem:"Clean the supplied CSV",urgency:"Needed for the next reporting cycle",
