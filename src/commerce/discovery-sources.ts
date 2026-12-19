@@ -4,9 +4,10 @@ import type { DiscoverySource } from "./discovery-scheduler.js";
 import { marketplaceSource } from "./discovery-source-marketplace.js";
 import { directorySource } from "./discovery-source-directory.js";
 import { requestsSource } from "./discovery-source-requests.js";
+import { inboundSource } from "./discovery-inbound.js";
 import { recordedRequestsSource } from "./discovery-recorded-requests.js";
 
 // Evaluated adapters are registered here. Unbound sources have no inventory.
 export function discoverySources(): readonly DiscoverySource[] {
-  return [recordedRequestsSource, requestsSource, directorySource, tendersSource, marketplaceSource, referralsSource];
+  return [inboundSource, recordedRequestsSource, requestsSource, directorySource, tendersSource, marketplaceSource, referralsSource];
 }
