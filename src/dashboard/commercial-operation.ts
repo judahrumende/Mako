@@ -10,6 +10,7 @@ import { judgePortfolio } from "../commerce/commercial-judge.js";
 import { growthSnapshot } from "../commerce/growth-service.js";
 import { commercialChecks, commercialEnabled, commercialMandate, decideOperation, saveOperationReport } from "../commerce/commercial-mandate.js";
 import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
+import { commercialLaunchClock, startCommercialClockIfReady } from "../commerce/commercial-launch-clock.js";
 import { dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
 import { runChiefCycle } from "../commerce/chief-cycle.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
@@ -47,6 +48,7 @@ function channels(){
 export async function commercialTick(now=Date.now()){
   const mandate=commercialMandate();
   if(!mandate?.enabled || !commercialEnabled()) return;
+  startCommercialClockIfReady(now);
   const {launch,revision}=mandate;
   try{
     const fulfilled=fulfilServiceOrders();
@@ -120,7 +122,7 @@ function status(clockOnly:boolean){
   const progress=ownerProgress(launch,now);
   const enabled=mandate?.enabled===1;
   const running=enabled && commercialEnabled();
-  const basic={launch,now,enabled,running,progress};
+  const basic={launch,now,enabled,running,progress,commercialClock:commercialLaunchClock(now)};
   if(clockOnly) return basic;
   // An unavailable connector or ledger must never hide the stop control.
   const revision=mandate?.revision??0;

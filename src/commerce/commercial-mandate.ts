@@ -7,6 +7,7 @@ import { loadAgent } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { readFinanceOverview } from "../manual-finance.js";
 import { fleetPaused } from "../state/fleet-state.js";
+import { startCommercialClockIfReady } from "./commercial-launch-clock.js";
 
 type Mandate = { launch:number; enabled:number; revision:number; binding:string; lastCheck:number|null; report:string|null };
 const file = () => join(fleetDirectory(),"commercial-operation.db");
@@ -75,6 +76,7 @@ export function decideOperation(enable:boolean,revision:number,confirmation:bool
       ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision,
       binding=excluded.binding, lastCheck=NULL, report=NULL`).run(now,+enable,revision+1,binding);
   }).immediate());
+  if(enable) startCommercialClockIfReady(now);
 }
 export function saveOperationReport(revision:number,now:number,report:unknown){
   operationStore(true,db=>db.prepare("UPDATE operation SET lastCheck=?,report=? WHERE revision=? AND enabled=1")

@@ -241,6 +241,16 @@ export function operationPanel(){
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
     body.append(servicePanel());
+    const commercialClock=s.commercialClock;
+    if(commercialClock){
+      const usd=value=>"US$"+(value/100).toLocaleString("en-US");
+      const utc=value=>new Date(value).toISOString().replace("T"," ").replace(/\.\d{3}Z$/," UTC");
+      body.append(stack(el("h3","","Commercial launch targets"),
+        note(commercialClock.launch===null?"Starts when an authorised launch has a ready seller, receiving path, delivery and acquisition channel.":
+          "Commercial launch · "+utc(commercialClock.launch)),
+        ...commercialClock.milestones.map(m=>note("Day "+m.days+" · "+usd(m.targetCents)+" · "+
+          (m.deadline===null?"Awaiting launch":utc(m.deadline)+" · "+m.state)))));
+    }
     if(s.launch){
       body.append(note(p.available?"Revenue "+amount(p.revenueCents)+" · Profit "+amount(p.profitCents)+" · Owner received "+amount(p.paidCents):"Financial records unavailable."));
       body.append(businesses(s.ventures),finderPanel());
