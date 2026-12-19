@@ -29,6 +29,7 @@ export type FunnelCohort={
   stages:{name:Stage;count:number|null}[];
   evidenceStrength:"inconclusive"|"observed";
   conversion:{exposed:number;paid:number}|null;
+  priceUsdCents:{value:number;source:string;observedAt:number}|null;
   effort:{minutes:number|null;ownerMinutes:number|null;elapsedMinutes:number|null};
   costs:{currency:"AUD";attributableCents:number|null};
   receipts:{currency:"AUD";netCents:number|null};
@@ -93,7 +94,9 @@ function evidence(scope:Scope,now:number){
     // The explicit seller binding connects a Business to its own copy. A
     // matching service or shared seller alone cannot establish attribution.
     const seller=sellerFor(scope.businessId);
-    const copy=seller?.enabled?copyFor(seller.copyId):undefined;
+    const candidate=seller?.enabled?copyFor(seller.copyId):undefined;
+    const copy=candidate && candidate.account===seller?.seller && candidate.template===scope.serviceId &&
+      seller.offerId===scope.serviceId?candidate:undefined;
     let quotes:Quote[]=[],orders:Order[]=[];
     if(scope.trialId!==null && copy && seller && has(db,"service_quotes") && has(db,"service_proposals") &&
        has(db,"sales_messages") && has(db,"sales_leads")){
@@ -122,8 +125,10 @@ function evidence(scope:Scope,now:number){
         `).all(scope.trialId,now).filter(o=>{
           const p=JSON.parse(o.terms) as Proposal;
           return p.brand===copy.brand && p.serviceId===scope.serviceId && p.experimentId===scope.trialId &&
-            p.leadId===o.leadId && p.priceCents===o.priceCents &&
-            quotes.some(q=>q.messageId===o.messageId && q.leadId===o.leadId);
+            p.leadId===o.leadId && p.priceCents===o.priceCents && o.serviceId===scope.serviceId &&
+            quotes.some(q=>q.messageId===o.messageId && q.leadId===o.leadId &&
+              q.priceCents===o.priceCents && q.email?.toLowerCase()===p.recipient?.toLowerCase() &&
+              q.terms===o.terms);
         });
       }
     }
@@ -244,6 +249,7 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     const converted=new Set<string>();
     let conversionUnknown=false;
     const contributions=new Map<string,number>();
+    const prices:{value:number|null;observedAt:number}[]=[];
     const sourceAttempts=attempts.filter(a=>a.sourceId===g.source);
     const singleSource=[...groups.values()].filter(x=>x.source===g.source).length===1;
     const sourceCost=singleSource && sourceAttempts.length && sourceAttempts.every(a=>a.cost!==null && a.state!=="review")
@@ -254,6 +260,9 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       const buyer=buyerFor(p.recipient);
       if(!buyer || !buyers.has(buyer))continue;
       accepted.add(buyer);
+      if(o.acceptedAt<=now && now-o.acceptedAt<30*86400000)prices.push({
+        value:p.currency==="USD" && Number.isSafeInteger(p.priceCents) && p.priceCents>0?p.priceCents:null,
+        observedAt:o.acceptedAt});
       const payment=ledger.payments.find(x=>x.reference===o.reference && x.cohort===String(scope.trialId) &&
         x.business===p.brand && x.currency===p.currency && x.amountCents===p.priceCents);
       if(payment && ["held","partial","unverified"].includes(payment.state))pending.add(buyer);
@@ -296,6 +305,9 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
       stages:stages.map(name=>({name,count:counts[name]})),
       evidenceStrength:exposed.size<10?"inconclusive" as const:"observed" as const,
       conversion:conversionUnknown?null:{exposed:exposed.size,paid:converted.size},
+      priceUsdCents:prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?{
+        value:prices[0].value!,observedAt:Math.max(...prices.map(p=>p.observedAt)),
+        source:"Accepted scoped USD proposals · "+scope.businessId+" · trial "+g.trialId}:null,
       effort:{minutes:groups.size===1 && g.trialId!==null?time??null:null,ownerMinutes:null,
         elapsedMinutes:since===null?null:Math.floor((now-since)/60000)},
       costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+orderCost},

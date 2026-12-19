@@ -99,8 +99,9 @@ function assess(e:Evidence,now:number,approved:readonly string[],samples:Map<str
   }else if(proof && !proof.current){
     result.reason="The price, cost or payment research is stale. Recheck the evidence.";
     result.nextStep="Refresh the sourced buyer, price, cost and payment evidence.";
-  }else if(proof && service && (proof.price.currency!=="AUD" ||
-    proof.price.amountMinor<service.priceCents || proof.costFloorMinor>service.priceCents)){
+  }else if(proof && (proof.price.currency!=="AUD" ||
+    proof.price.amountMinor<(service?.priceCents??auditOfferVersions[version].amountCents) ||
+    proof.costFloorMinor>(service?.priceCents??auditOfferVersions[version].amountCents))){
     result.reason="Recorded buyer price or cost floor does not support the proposed price.";
     result.nextStep="Confirm willingness to pay and actual delivery costs before testing the price.";
   }else if(id && (!service || !approved.includes(id))){

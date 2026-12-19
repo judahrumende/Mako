@@ -22,6 +22,7 @@ function evidenceEntry(experimentId){
         const control=document.createElement("input");
         control.type=type;control.required=true;control.value=String(value??"");
         if(type==="number"){control.min="0";control.max="100000000";control.step="1";}
+        else if(type==="datetime-local")control.step="0.001";
         else if(type!=="datetime-local")control.maxLength=max;
         inputs[key]=control;
         form.append(el("label","ar-stack",label,control));
@@ -29,7 +30,7 @@ function evidenceEntry(experimentId){
       const localDate=at=>{
         if(!at)return "";
         const date=new Date(at);
-        return new Date(at-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+        return new Date(at-date.getTimezoneOffset()*60000).toISOString().slice(0,23);
       };
       input("at","When this evidence was observed","datetime-local",localDate(proof?.observedAt));
       input("problem","Buyer problem","text",proof?.buyerProblem);
@@ -66,8 +67,9 @@ function evidenceEntry(experimentId){
           await get(proofApi,{method:"POST",mode:"cors",referrerPolicy:"same-origin",
             headers:{"Content-Type":"application/json"},body:JSON.stringify({experimentId,evidence,confirmed:confirm.checked})});
           message.textContent="Evidence recorded. The next offer review will use the current observation.";
-        }catch(error){message.textContent="Save could not be confirmed. Reopen the evidence before retrying. "+error.message;}
-        content.replaceChildren(button("Reload evidence",()=>{loaded=false;void load();}));
+          content.replaceChildren(button("Reload evidence",()=>{loaded=false;void load();}));
+        }catch(error){message.textContent="Save could not be confirmed. Check the values before retrying. "+error.message;confirm.checked=false;}
+        finally{submit.disabled=false;}
       });
       content.replaceChildren(note("Observation · "+context.observationId+" · "+new Date(context.observedAt).toLocaleString()),
         note("Buyer · "+context.buyer+" · "+(context.problem||"No description")),

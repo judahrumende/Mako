@@ -8,6 +8,8 @@ import {readCommercialFunnel, type FunnelCohort} from "./commercial-funnel.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
+import {readDiscoveryAccess} from "./discovery-scheduler.js";
+import {finderAssignment} from "./customer-finder.js";
 
 const HOUR=3600000, DAY=24*HOUR;
 type Cohort=Pick<FunnelCohort,"businessId"|"source"|"stages"|"bottleneck"|"costs">;
@@ -16,6 +18,7 @@ type Input={
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
   unknowns:string[];backlog:number|null;credibleBuys:number;capacityCents:number|null;
   days:number[];cohorts:Cohort[];pipelineCents?:number|null;
+  access?:ReturnType<typeof readDiscoveryAccess>[];
   milestones?:{deadline:number|null;targetCents:number;originalCents:number|null;correctedCents:number|null}[];
 };
 
@@ -49,6 +52,8 @@ export function evaluateDecision(input:Input){
   const gapCents=netCents===null?null:Math.max(0,milestone.targetCents-netCents);
   const remainingMs=Math.max(0,milestone.deadline-now);
   const warnings:string[]=[];
+  if(now>=launch+6*HOUR && (!input.access?.length || input.access.some(a=>a.state!=="available")))
+    warnings.push("Acquisition access is unavailable, revoked or unverified. Check source permission and the last completed read.");
   if(gapCents!==null && gapCents>0 && capacityCents!==null && capacityCents<gapCents)
     warnings.push("Known settlement capacity cannot close the gap.");
   if(gapCents!==null && gapCents>0 && input.pipelineCents!=null && input.pipelineCents<gapCents)
@@ -67,7 +72,7 @@ export function evaluateDecision(input:Input){
     action:interventionFor(c),reason:c.bottleneck.reason}));
   return {at:now,focus:reviewFocus(launch,now),deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
     refundCents:input.refundCents,reversedCents:input.reversedCents,bank:input.bank,
-    unknowns:input.unknowns,gapCents,remainingMs,
+    access:input.access??[],unknowns:input.unknowns,gapCents,remainingMs,
     requiredDailyCents:gapCents===null||remainingMs===0?null:Math.ceil(gapCents*DAY/remainingMs),
     backlog:input.backlog,credibleBuys:input.credibleBuys,pipelineCents:input.pipelineCents??null,warnings,floor,pivots,
     strongestPivot:pivots.find(p=>["pause offer","payment","refund investigation"].includes(p.action.variable))??pivots[0]??null,
@@ -104,7 +109,7 @@ function interventionFor(c:Cohort){
 }
 
 type Experiment={businessId:string;day:string;at:number;variable:string;source:string|null;
-  baseline:Record<string,number|null>;costCents:number|null;test:string;stop:string;outcome:unknown};
+  baseline:Record<string,number|null>;costCents:number|null;costCurrency?:"AUD";test:string;stop:string;outcome:unknown};
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 function schema(db:import("better-sqlite3").Database){
@@ -157,6 +162,15 @@ function readInputs(launch:number,now:number):Input{
   if(ledger.payments.some(p=>p.currency==="USD" && p.timePrecision==="date"))unknowns.push("Date-only payments excluded from daily repeatability.");
   unknowns.push("No verified upper bound for future settlement capacity.");
   const cohorts=chooseCohorts(funnel.cohorts);
+  const access=cohorts.flatMap(c=>{
+    if(!c.source)return [];
+    try{
+      if(finderAssignment(c.businessId)?.status!=="active")
+        return [{businessId:c.businessId,sourceId:c.source,state:"unavailable" as const,observedAt:null}];
+      return [readDiscoveryAccess(c.businessId,c.source,now)];
+    }
+    catch{return [{businessId:c.businessId,sourceId:c.source,state:"unknown" as const,observedAt:null}];}
+  });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
   const orderByReference=new Map(orders.map(o=>[o.reference,o]));
@@ -171,7 +185,7 @@ function readInputs(launch:number,now:number):Input{
   const credibleBuys=acceptedUsd.length;
   const pipelineCents=acceptedUsd.reduce((n,r)=>n+(JSON.parse(r.terms) as {priceCents:number}).priceCents,0);
   return {launch,now,netCents:score.customer.netCents,refundCents:score.customer.refundedCents,
-    reversedCents:score.customer.reversedCents,bank:score.bank,unknowns,
+    reversedCents:score.customer.reversedCents,bank:score.bank,unknowns,access,
     backlog:orders.filter(o=>o.paid && !o.accepted).length,credibleBuys,pipelineCents,capacityCents:null,
     milestones:score.milestones,days:score.evidenceAvailable?days:[],cohorts};
 }
@@ -210,11 +224,11 @@ export function runCommercialDecisions(now=Date.now()){
         }
         const baseline=metrics(c);
         const outcome=previous?{from:previous.day,previousVariable:previous.variable,
-          before:previous.baseline,after:baseline,priorCostCents:previous.costCents,currentCostCents:c.costs.attributableCents,
+          before:previous.baseline,after:baseline,priorCostCents:previous.costCents,currentCostCents:c.costs.attributableCents,costCurrency:"AUD",
           result:(baseline["eligible exposure"]??0)<10?"Inconclusive. Low eligible exposure.":
             "Observed changes only. Attribution requires comparable effort and source."}:null;
         const experiment:Experiment={businessId:c.businessId,day,at:now,variable:pivot.action.variable,
-          source:c.source,baseline,costCents:c.costs.attributableCents,test:pivot.action.test,
+          source:c.source,baseline,costCents:c.costs.attributableCents,costCurrency:"AUD",test:pivot.action.test,
           stop:pivot.action.stop,outcome};
         db.prepare("INSERT OR IGNORE INTO commercial_experiments VALUES(?,?,?)")
           .run(c.businessId,day,JSON.stringify(experiment));
