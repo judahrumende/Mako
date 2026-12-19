@@ -1,0 +1,21 @@
+<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f8f8f6"><title>Mako • Live portfolio</title><link rel=stylesheet href=/mako-live/style.css>
+<body><script src="/mako-live/app.js?v=live-theme"></script>
+<header><a href="/finance" aria-label="Back to Finance"><strong><svg width="1.12em" height="1em" viewBox="0 0 45 40"><path d="M0 37C9 26 12 10 10 1Q29 6 36 30L45 37H21L28 32L14 32L17 37Z" fill="currentColor"/></svg>MAKO</strong></a><b><i></i>LOADING</b><time></time><nav><button id=kit>Design system</button><button id=pause aria-label="Pause updates"></button><button id=theme aria-label="Dark mode" aria-pressed="false"></button></nav></header>
+<main>
+<section id=left><div class=hero id=cash>—</div><h1>Net payments · USD</h1>
+<div class=cards></div>
+<div class=tape id=tape></div>
+<h3>Net payments <small>last 60 min · USD</small></h3><div class=chart></div>
+<h3>Paid orders <small>last 60 min</small></h3><div class=dots></div>
+<h3>Latest order</h3><button id=latest></button>
+</section>
+<section class=middle><div class=shadow></div><canvas aria-label="Order globe. Drag or use arrow keys to rotate." tabindex=0></canvas>
+<button id=details><span>➜</span> Explore orders</button></section>
+<section id=right><div class=hero id=count>—</div><h1>Paid orders</h1>
+<h3>Top businesses <small>net USD</small></h3><div id=ranks></div>
+<div class=tape id=places></div>
+<h3>Top cities <small>orders</small></h3><div id=cities></div>
+<h3>Portfolio goals <small>net USD</small></h3><div id=goals></div>
+<button id=chief></button></section></main>
+<dialog><button id=close aria-label="Close">×</button><article></article></dialog>
+</body></html>

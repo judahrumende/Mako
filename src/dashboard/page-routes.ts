@@ -9,6 +9,11 @@ import { send, type RouteContext } from "./dashboard-http.js";
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
+  ["/finance/live", { file: "mako-live/index.html", type: "text/html; charset=utf-8" }],
+  ["/mako-live/app.js", { file: "mako-live/app.js", type: "text/javascript; charset=utf-8" }],
+  ["/mako-live/style.css", { file: "mako-live/style.css", type: "text/css; charset=utf-8" }],
+  ["/mako-live/type.woff2", { file: "mako-live/type.woff2", type: "font/woff2" }],
+  ["/mako-live/sans.woff2", { file: "mako-live/sans.woff2", type: "font/woff2" }],
   ["/landing", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
   ["/landing/", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
   ["/landing/site.css", { file: "landing/site.css", type: "text/css; charset=utf-8" }],
