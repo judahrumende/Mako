@@ -1,3 +1,4 @@
+import { hasEligibleDiscoverySources } from "../commerce/discovery-scheduler.js";
 import { communicationMandate, decideCommunication, revokeCommunication, previewCommunication } from "../commerce/communication-mandate.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
@@ -229,7 +230,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 export async function salesTick() {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
-    await discoverSalesLeads(lease).catch(() => {});
+    if (!hasEligibleDiscoverySources()) await discoverSalesLeads(lease).catch(() => {});
     await checkReplies(lease).catch(() => {});
   });
 }
