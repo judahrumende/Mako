@@ -2,7 +2,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
-import {readCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
 
 afterEach(()=>{vi.unstubAllEnvs();});
 it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
@@ -168,7 +168,7 @@ it("counts current recipient permission separately from research and deduplicate
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
-import {readCommercialFeasibility,readCommercialFeasibilityDetail,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialFeasibility,readCommercialFeasibilityPage,readCommercialFeasibilityDetail,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
 import {readCommercialProofProjection} from "../commerce/commercial-proof-projection.js";
 import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import {createServer} from "node:http";
@@ -283,7 +283,17 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     decideOperation(true,1,true,at);
     runCommercialDecisions(at);
     const experiment=readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1");
-    expect(experiment).toMatchObject({variable:"delivery",test:"Verify delivery slots against existing commitments for one supported order."});
+    expect(experiment).toMatchObject({variable:"pause offer",test:"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations."});
+    const fullFunnel=readCommercialFunnel(at);
+    const pageFunnel=readCommercialFunnelPage(1,1,at);
+    expect(pageFunnel.total).toBe(fullFunnel.cohorts.length);
+    expect(pageFunnel.cohorts).toEqual(fullFunnel.cohorts.slice(1,2));
+    const fullFeasibility=readCommercialFeasibility(at);
+    const pageFeasibility=readCommercialFeasibilityPage(1,1,at);
+    expect(pageFeasibility.total).toBe(fullFeasibility.cohorts.length);
+    expect(pageFeasibility.cohorts).toEqual(fullFeasibility.cohorts.slice(1,2));
+    expect(readScopedCommercialFunnel(scope,at).cohorts)
+      .toEqual(fullFunnel.cohorts.filter(c=>c.businessId===scope.businessId && c.trialId===scope.trialId && c.source===scope.source));
     const projection=readCommercialProofProjection(at);
     const decision=evaluateDecision({launch:now-3600000,now:at,netCents:projection.score.customer.netCents,
       refundCents:null,reversedCents:null,bank:null,unknowns:[],backlog:null,credibleBuys:0,

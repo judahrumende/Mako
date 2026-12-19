@@ -51,6 +51,8 @@ it("imports only permitted, relevant public requests and retires withdrawn windo
       confirmed:true};
     expect(()=>importPublicRequest({...record,confirmed:false})).toThrow();
     expect(importPublicRequest(record).disposition).toBe("eligible");
+    const ids=finders.map(f=>f.businessId),batch=requestsSource.inventoryBatch!(ids,now);
+    for(const id of ids)expect(batch.get(id)).toEqual(requestsSource.inventory(id,now));
     expect(importPublicRequest(record).disposition).toBe("duplicate");
     expect(importPublicRequest({...record,window:"wrong",text:"Our directory lists a CSV company."}).disposition).toBe("rejected");
     await runDiscoverySchedules(now,[requestsSource]);

@@ -161,9 +161,32 @@ function scopeFor(b:string){
     if(!grants.length)return;
     const revision=exists(db,"referral_observations")?db.prepare<[string],{n:number}>(
       "SELECT coalesce(max(seq),0) n FROM referral_observations WHERE businessId=?").get(b)!.n:0;
-    return {key:"partner-referrals:"+hash(JSON.stringify([b,grants,revision])),
-      permission:"Owner-bound partner introductions for approved purposes",dailyPages:100,dailyCostCents:0,
-      pageCostCents:0,intervalMs:1000};
+    return referralScope(b,grants,revision);
+  });
+}
+function referralScope(b:string,grants:Grant[],revision:number){
+  return {key:"partner-referrals:"+hash(JSON.stringify([b,grants,revision])),
+    permission:"Owner-bound partner introductions for approved purposes",dailyPages:100,dailyCostCents:0,
+    pageCostCents:0,intervalMs:1000};
+}
+function referralInventoryBatch(businessIds:readonly string[]){
+  return operationStore(false,db=>{
+    const result=new Map<string,ReturnType<typeof referralScope>>();
+    if(!businessIds.length || !exists(db,"referral_grants"))return result;
+    const approved=new Set(approvedServiceIds());
+    const rows=db.prepare<[string],Grant>(`SELECT * FROM referral_grants WHERE enabled=1
+      AND businessId IN (SELECT value FROM json_each(?)) ORDER BY businessId,partnerId,purpose`)
+      .all(JSON.stringify(businessIds));
+    const groups=new Map<string,Grant[]>();
+    for(const row of rows)if(approved.has(row.purpose)){
+      const grants=groups.get(row.businessId)??[];grants.push(row);groups.set(row.businessId,grants);
+    }
+    const revisions=exists(db,"referral_observations")?
+      new Map(db.prepare<[string],{businessId:string;n:number}>(`SELECT businessId,max(seq) n FROM referral_observations
+        WHERE businessId IN (SELECT value FROM json_each(?)) GROUP BY businessId`).all(JSON.stringify(businessIds)).map(r=>[r.businessId,r.n])):
+      new Map<string,number>();
+    for(const [id,grants] of groups)result.set(id,referralScope(id,grants,revisions.get(id)??0));
+    return result;
   });
 }
 export const referralsSource:DiscoverySource={
@@ -171,6 +194,7 @@ export const referralsSource:DiscoverySource={
   candidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
     db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants WHERE enabled=1").all().map(r=>r.businessId)),
   inventory:scopeFor,
+  inventoryBatch:referralInventoryBatch,
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     if(scopeFor(businessId)?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))

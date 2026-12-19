@@ -4,12 +4,26 @@ import { publicRequestRows, publicRequestCurrent } from "./public-request-record
 import type { DiscoverySource } from "./discovery-scheduler.js";
 export { importPublicRequest } from "./public-request-records.js";
 
+function requestScope(businessId:string){
+  return {key:"owner-public-requests-v1:"+businessId,permission:"Owner-attested public request snapshots for this Business",
+    dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+}
+
 export const requestsSource:DiscoverySource={
   id:"public-buying-requests",kind:"requests",
+  inventoryBatch(businessIds){
+    return operationStore(false,db=>{
+      const result=new Map<string,NonNullable<ReturnType<DiscoverySource["inventory"]>>>();
+      if(!businessIds.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return result;
+      const rows=db.prepare<[string],{businessId:string}>(`SELECT DISTINCT businessId FROM public_request_observations
+        WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+      for(const {businessId} of rows)result.set(businessId,requestScope(businessId));
+      return result;
+    });
+  },
   inventory(businessId){
     if(!publicRequestRows(businessId).length)return;
-    return {key:"owner-public-requests-v1:"+businessId,permission:"Owner-attested public request snapshots for this Business",
-      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+    return requestScope(businessId);
   },
   remaining(businessId,cursor,now){
     return operationStore(false,db=>{

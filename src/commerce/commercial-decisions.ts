@@ -87,8 +87,10 @@ export function evaluateDecision(input:Input){
     conditionalCents:observedDailyCents===null?null:Math.floor(observedDailyCents*remainingMs/DAY),
     ceilingCents:capacityCents,uncertainty:"Future demand, delivery and settlement may be zero.",
     counterexample:"Check one accepted quote against actual settlement and delivery before extrapolating."};
+  const cohortKey=(c:Pick<Cohort,"businessId"|"trialId"|"source">)=>JSON.stringify([c.businessId,c.trialId,c.source]);
+  const scenariosByCohort=new Map(scenarios.map(s=>[cohortKey(s),s]));
   const pivots=cohorts.map(c=>{
-    const match=scenarios.find(s=>s.businessId===c.businessId && s.trialId===c.trialId && s.source===c.source);
+    const match=scenariosByCohort.get(cohortKey(c));
     return {businessId:c.businessId,trialId:c.trialId,source:c.source,stage:c.bottleneck.stage,
       action:interventionFor(c,match?.scenario),reason:c.bottleneck.reason,
       feasibility:match?.scenario??null};
@@ -126,7 +128,7 @@ function interventionFor(c:Cohort,scenario?:NonNullable<Input["feasibility"]>["c
     "pause offer":"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations.",
     "refund investigation":"Trace each refund to its order, delivery and reason. Pause defective offers until the issue is resolved."
   };
-  const useScenario=!(["payment","refunds"].includes(stage) || (count("refunds")??0)>0) &&
+  const useScenario=!(["payment","delivery","refunds"].includes(stage) || (count("refunds")??0)>0) &&
     scenario?.shortfallCents!=null && scenario.shortfallCents>0 && scenario.limitingFactor!=="unknown";
   return {variable:useScenario?scenario.limitingFactor:variable,exposure,conclusive:exposure!==null && exposure>=10,
     test:useScenario?scenario.nextTest:tests[variable]??c.bottleneck.nextTest,stop:"Stop at the next daily review or immediately on a refund, failed delivery or revoked authority.",
@@ -154,10 +156,16 @@ function schema(db:import("better-sqlite3").Database){
       BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;`);
 }
 function metrics(c:Cohort){return Object.fromEntries(c.stages.map(s=>[s.name,s.count]));}
-function chooseCohorts(cohorts:Cohort[]){
+// Resolve outstanding obligations before optimizing the furthest funnel stage.
+function obligationPriority(c:Cohort){
+  if((c.stages.find(s=>s.name==="refunds")?.count??0)>0 || c.bottleneck.stage==="refunds")return 3;
+  if(c.bottleneck.stage==="delivery")return 2;
+  if(c.bottleneck.stage==="payment")return 1;
+  return 0;
+}
+export function chooseCohorts(cohorts:Cohort[]){
   const result=new Map<string,Cohort>();
-  const rank=(c:Cohort)=> (c.stages.find(s=>s.name==="refunds")?.count??0)>0?100:
-    (c.stages.findIndex(s=>s.name===c.bottleneck.stage)+1);
+  const rank=(c:Cohort)=>obligationPriority(c)*100+(c.stages.findIndex(s=>s.name===c.bottleneck.stage)+1);
   for(const c of cohorts){
     const prior=result.get(c.businessId);
     if(!prior || rank(c)>rank(prior))result.set(c.businessId,c);

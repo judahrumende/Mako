@@ -1,15 +1,15 @@
 import {offerReviewContext,offerReviewObservations,recordOfferReviewEvidence} from "../commerce/offer-validation.js";
 import type {OfferReviewEvidence} from "../commerce/offer-review-evidence.js";
-import {readCommercialFunnel,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
-import {readCommercialFeasibility,readCommercialFeasibilityDetail,recordPlanningEvidence,type PlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialFunnelPage,readScopedCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {readCommercialFeasibilityPage,readCommercialFeasibilityDetail,recordPlanningEvidence,type PlanningEvidence} from "../commerce/commercial-feasibility.js";
 import {finderAssignment} from "../commerce/customer-finder.js";
 import {localReadOrMutation,readJsonBody,sendJson,type RouteHandler} from "./dashboard-http.js";
 
 const pageSize=20;
-function page<T>(items:T[],params:URLSearchParams){
+function pageOffset(params:URLSearchParams){
   const offset=Number(params.get("offset")??0);
   if(!Number.isSafeInteger(offset) || offset<0 || offset>1_000_000)throw Error("Invalid offset.");
-  return {offset,total:items.length,cohorts:items.slice(offset,offset+pageSize)};
+  return offset;
 }
 function scope(params:URLSearchParams){
   const businessId=params.get("businessId"),source=params.get("source");
@@ -53,23 +53,22 @@ export const commercialProofRoute:RouteHandler=async({request,response,pathname,
       return sendJson(response,200,{availability:"available",cohort});
     }
     if(pathname.endsWith("/funnel")){
-      const business=searchParams.get("businessId");
-      let result;
-      if(business!==null){
-        const finder=finderAssignment(business);
-        if(!finder)throw Error("Choose an existing Business.");
-        result={availability:"available" as const,cohorts:managerCommercialFunnel(business,finder.managerId)};
-      }else result=readCommercialFunnel();
-      return sendJson(response,200,{availability:result.availability,...page(result.cohorts.map(
-        ({businessId,trialId,source,evidenceStrength,bottleneck})=>({businessId,trialId,source,evidenceStrength,
-          bottleneck:bottleneck.stage})),searchParams)});
+      const business=searchParams.get("businessId"),offset=pageOffset(searchParams);
+      const finder=business===null?undefined:finderAssignment(business);
+      if(business!==null && !finder)throw Error("Choose an existing Business.");
+      const result=readCommercialFunnelPage(offset,pageSize,Date.now(),
+        finder?{businessId:finder.businessId,managerId:finder.managerId}:undefined);
+      return sendJson(response,200,{availability:result.availability,offset,total:result.total,
+        cohorts:result.cohorts.map(({businessId,trialId,source,evidenceStrength,bottleneck})=>(
+          {businessId,trialId,source,evidenceStrength,bottleneck:bottleneck.stage}))});
     }
-    const result=readCommercialFeasibility();
+    const offset=pageOffset(searchParams);
+    const result=readCommercialFeasibilityPage(offset,pageSize);
     const {cohorts,...context}=result;
-    return sendJson(response,200,{...context,...page(cohorts.map(({businessId,trialId,source,planningScope,scenario})=>({
+    return sendJson(response,200,{...context,offset,cohorts:cohorts.map(({businessId,trialId,source,planningScope,scenario})=>({
       businessId,trialId,source,planningScope,scenario:{ceilingCents:scenario.ceilingCents,
         gapCents:scenario.gapCents,shortfallCents:scenario.shortfallCents,limitingFactor:scenario.limitingFactor}
-    })),searchParams)});
+    }))});
   }catch{
     return sendJson(response,400,{error:"Proof unavailable or invalid. Check the current observation and sourced values before retrying."});
   }

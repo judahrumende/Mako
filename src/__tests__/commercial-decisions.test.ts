@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision,commercialAccessForCohorts} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts} from "../commerce/commercial-decisions.js";
 
 const hour=3600000;
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
@@ -250,6 +250,38 @@ it("uses the exact trial and source scenario for a corrective decision in either
     const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:0,reversedCents:0,
       bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],
       cohorts:[{...current,bottleneck:{...current.bottleneck,stage}}],feasibility});
-    expect(result.pivots[0].action.variable).toBe(stage==="payment"?"payment":stage==="delivery"?"delivery":"refund investigation");
+    expect(result.pivots[0].action.variable).toBe(stage==="payment"?"payment":stage==="delivery"?"pause offer":"refund investigation");
   }
+});
+
+it("keeps refund investigation ahead of delivery and feasibility when refunds are recorded",()=>{
+  const now=1_700_000_000_000;
+  const scenario=calculateCommercialFeasibility({now,deadline:now+86400000,targetCents:1000000,
+    settledCents:0,priceUsdCents:null,reachableBuyers:null,conversion:null,deliverySlots:null,settlementDelayMs:null});
+  const feasibility={availability:"available",cohorts:[{businessId:"b",trialId:1,source:"s",
+    scenario:{...scenario,shortfallCents:100,limitingFactor:"reach",nextTest:"Grow reach"}}]} as unknown as NonNullable<Parameters<typeof evaluateDecision>[0]["feasibility"]>;
+  const cohort={businessId:"b",trialId:1,source:"s",stages:[{name:"refunds" as const,count:1}],
+    bottleneck:{stage:"delivery",reason:"Missing delivery",nextTest:"Review delivery"},
+    costs:{currency:"AUD" as const,attributableCents:null}};
+  const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:100,reversedCents:0,
+    bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts:[cohort],feasibility});
+  expect(result.pivots[0].action).toMatchObject({variable:"refund investigation"});
+});
+
+it("selects outstanding obligations ahead of later funnel stages for the same Business",()=>{
+  const cohort=(source:string,stage:string)=>({businessId:"b",trialId:1,source,
+    stages:[],bottleneck:{stage,reason:"Recorded",nextTest:"Review"},
+    costs:{currency:"AUD" as const,attributableCents:null}});
+  for(const obligation of ["delivery","payment"]){
+    const due=cohort("obligation",obligation);
+    for(const later of ["repeat","profitability"]){
+      const healthy=cohort("healthy",later);
+      for(const order of [[due,healthy],[healthy,due]])
+        expect(chooseCohorts(order).map(c=>c.source)).toEqual(["obligation"]);
+    }
+  }
+  const refund={...cohort("refund","profitability"),stages:[{name:"refunds" as const,count:1}]};
+  const delivery=cohort("delivery","delivery");
+  for(const order of [[refund,delivery],[delivery,refund]])
+    expect(chooseCohorts(order).map(c=>c.source)).toEqual(["refund"]);
 });

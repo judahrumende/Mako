@@ -59,6 +59,9 @@ it("discovers only original scoped enquiries and never grants contact authority"
     decideCommunication({businessId:finders[0].businessId,seller:"seller@example.com",offerId:"csv-cleanup",
       recipients:["buyer@example.net"],channel:"email",classes:["reply"],maxPerRecipient:5,windowHours:24,maxPerWindow:10,expiresAt:now+86400000},0,true);
     bindIntroductionSeller({businessId:finders[0].businessId,copyId:"copy",confirmed:true});
+    const inbound=discoverySources().find(s=>s.id==="recorded-inbound")!;
+    const ids=finders.map(f=>f.businessId),batch=inbound.inventoryBatch!(ids,now);
+    for(const id of ids)expect(batch.get(id)).toEqual(inbound.inventory(id,now));
     const msg={id:"original",threadId:"thread",from:"buyer@example.net",subject:"[North] CSV cleanup",text:"We need CSV cleanup",receivedAt:now-1000};
     recordBusinessInbound("seller@example.com",msg);
     recordBusinessInbound("seller@example.com",msg);

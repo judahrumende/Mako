@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore,withOperationReadSnapshot} from "./commercial-mandate.js";
 import {discoverySources} from "./discovery-sources.js";
-import {sourceInventory,sourceInventoryBatch} from "./discovery-scope.js";
+import {resolveDiscoveryPermissions,type DiscoveryPermissions} from "./discovery-scope.js";
 import type {DiscoverySource} from "./discovery-scheduler.js";
 
 export type DiscoveryAccess={
@@ -15,25 +15,13 @@ type Scope=Pick<DiscoveryAccess,"businessId"|"sourceId">;
 // Access is evidence of a completed read under the current permission. The
 // registry's permission alone never establishes that a source worked.
 export function readDiscoveryAccessBatch(scopes:readonly Scope[],now=Date.now(),
-  sources:readonly DiscoverySource[]=discoverySources()):DiscoveryAccess[]{
+  sources:readonly DiscoverySource[]=discoverySources(),permissions?:DiscoveryPermissions):DiscoveryAccess[]{
   if(!scopes.length)return [];
   const registry=new Map(sources.map(s=>[s.id,s]));
   const unknown=(s:Scope):DiscoveryAccess=>({...s,state:"unknown",observedAt:null});
   const project=()=>{
-    const grouped=new Map<DiscoverySource,Set<string>>();
-    for(const s of scopes){
-      const source=registry.get(s.sourceId);
-      if(!source)continue;
-      const ids=grouped.get(source)??new Set<string>();
-      ids.add(s.businessId);grouped.set(source,ids);
-    }
-    const permissions=new Map<DiscoverySource,ReturnType<typeof sourceInventoryBatch>>();
-    for(const [source,ids] of grouped)
-      permissions.set(source,sourceInventoryBatch(source,[...ids],now));
-    const requested=scopes.map(s=>{
-      const source=registry.get(s.sourceId);
-      return {scope:s,permission:source && permissions.get(source)?.get(s.businessId)};
-    });
+    const current=permissions??resolveDiscoveryPermissions(sources,groupScopes(),now);
+    const requested=scopes.map(s=>({scope:s,permission:current.get(s.sourceId)?.get(s.businessId)}));
     let last=new Map<string,{scopeKey:string;state:string;createdAt:number}>();
     if(existsSync(join(fleetDirectory(),"commercial-operation.db"))){
       last=operationStore(false,db=>{
@@ -60,12 +48,20 @@ export function readDiscoveryAccessBatch(scopes:readonly Scope[],now=Date.now(),
       return {...scope,state,observedAt:row?.createdAt??null};
     });
   };
+  function groupScopes(){
+    const grouped=new Map<string,Set<string>>();
+    for(const s of scopes){
+      if(!registry.has(s.sourceId))continue;
+      const ids=grouped.get(s.sourceId)??new Set<string>();
+      ids.add(s.businessId);grouped.set(s.sourceId,ids);
+    }
+    return grouped;
+  }
   // An absent store must stay absent during a read.
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db"))){
-    return scopes.map(s=>{
-      const source=registry.get(s.sourceId);
-      return source && sourceInventory(source,s.businessId,now)?unknown(s):{...s,state:"unavailable",observedAt:null};
-    });
+    const current=permissions??resolveDiscoveryPermissions(sources,groupScopes(),now);
+    return scopes.map(s=>current.get(s.sourceId)?.has(s.businessId)?unknown(s):
+      {...s,state:"unavailable",observedAt:null});
   }
   try{return withOperationReadSnapshot(project);}catch{return scopes.map(unknown);}
 }

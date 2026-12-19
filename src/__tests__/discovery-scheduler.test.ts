@@ -168,6 +168,9 @@ it("binds recorded approved trials to one Business and rejects stale or mismatch
     bindRecordedRequests(finders[0].businessId,1,true);
     expect(()=>bindRecordedRequests(finders[1].businessId,1,true)).toThrow();
     bindRecordedRequests(finders[1].businessId,2,true);
+    const recorded=discoverySources().find(s=>s.id==="recorded-requests")!;
+    const ids=finders.map(f=>f.businessId),batch=recorded.inventoryBatch!(ids,now);
+    for(const id of ids)expect(batch.get(id)).toEqual(recorded.inventory(id,now));
     await runDiscoverySchedules(now,discoverySources());
     expect(managerProspects(finders[0].businessId,finders[0].managerId).map(p=>p.identity)).toEqual(["a"]);
     expect(managerProspects(finders[1].businessId,finders[1].managerId).map(p=>p.identity)).toEqual(["b"]);

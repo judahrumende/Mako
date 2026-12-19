@@ -49,6 +49,8 @@ it("hands only authorised partner introductions to the Manager and respects with
       sourceUrl:"https://guild.example/introductions",purpose:"csv-cleanup",permission:"Partner agreement 42",confirmed:true};
     expect(()=>authorizePartnerReferral({...grant,confirmed:false})).toThrow();
     authorizePartnerReferral(grant);
+    const ids=finders.map(f=>f.businessId),batch=referralsSource.inventoryBatch!(ids,now);
+    for(const id of ids)expect(batch.get(id)).toEqual(referralsSource.inventory(id,now));
     const input={...grant,records:[
       {recordId:"one",partnerId:"partner-1",purpose:"csv-cleanup",identity:"domain:acme.example",
        observedAt:now-1000,need:"Requested CSV cleanup",status:"introduced"},
@@ -76,6 +78,7 @@ it("hands only authorised partner introductions to the Manager and respects with
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"withdrawn"});
     revokePartnerReferral(f.businessId,"partner-1","csv-cleanup",true);
     expect(referralsSource.inventory(f.businessId,now)).toBeUndefined();
+    expect(referralsSource.inventoryBatch!(ids,now).has(f.businessId)).toBe(false);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 

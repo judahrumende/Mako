@@ -1,7 +1,7 @@
 import {existsSync} from "node:fs";
 import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
-import {readCommercialFunnel,readScopedCommercialFunnel,type CommercialFunnelScope} from "./commercial-funnel.js";
+import {readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,type CommercialFunnelScope} from "./commercial-funnel.js";
 import {readPortfolioScoreboard} from "./portfolio-scoreboard.js";
 import {operationStore} from "./commercial-mandate.js";
 
@@ -131,17 +131,20 @@ const emptyStates=(state:EvidenceState)=>({reachableBuyers:state,deliverySlots:s
 const scopeKey=(s:PlanningScope)=>JSON.stringify([s.businessId,s.trialId,s.source,s.deadline]);
 // Read the latest revision of each scope in one connection. Old revisions
 // remain in the store and an explicit null in the latest revision stays null.
-function planningEvidenceBatch(deadline:number|null,now:number){
+function planningEvidenceBatch(deadline:number|null,now:number,scopes:readonly PlanningScope[]){
   const result={available:true,plans:new Map<string,PlanningRead>()};
-  if(deadline===null || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return result;
+  if(deadline===null || !scopes.length || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return result;
   try{
     return operationStore(false,db=>{
       if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='commercial_planning_evidence'").get())return result;
-      const rows=db.prepare<[number,number],PlanningScope & {evidence:string}>(`
+      const rows=db.prepare<[number,number,string],PlanningScope & {evidence:string}>(`
         SELECT businessId,trialId,source,deadline,evidence FROM (
           SELECT *,row_number() OVER(PARTITION BY businessId,trialId,source,deadline ORDER BY id DESC) rn
           FROM commercial_planning_evidence WHERE deadline=? AND recordedAt<=?
-        ) WHERE rn=1`).all(deadline,now);
+          AND (businessId,trialId,source) IN (
+            SELECT json_extract(value,'$.businessId'),json_extract(value,'$.trialId'),json_extract(value,'$.source')
+            FROM json_each(?))
+        ) WHERE rn=1`).all(deadline,now,JSON.stringify(scopes));
       for(const row of rows){
         try{
           const raw=JSON.parse(row.evidence) as PlanningEvidence;
@@ -173,7 +176,10 @@ type Funnel=ReturnType<typeof readCommercialFunnel>;
 export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:number){
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
   if(!milestone)return {availability:"unavailable" as const,cohorts:[]};
-  const planningRead=planningEvidenceBatch(milestone.deadline,now);
+  const planningScopes=funnel.cohorts.flatMap(c=>
+    c.trialId!==null && c.source && milestone.deadline!==null
+      ?[{businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}]:[]);
+  const planningRead=planningEvidenceBatch(milestone.deadline,now,planningScopes);
   return {availability:funnel.availability,deadline:milestone.deadline,targetCents:milestone.targetCents,
     cohorts:funnel.cohorts.map(c=>{
       const scope=c.trialId!==null && c.source && milestone.deadline!==null?
@@ -193,6 +199,10 @@ export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:numbe
 }
 export function readCommercialFeasibility(now=Date.now()){
   return projectCommercialFeasibility(readPortfolioScoreboard(now),readCommercialFunnel(now),now);
+}
+export function readCommercialFeasibilityPage(offset:number,limit:number,now=Date.now()){
+  const funnel=readCommercialFunnelPage(offset,limit,now);
+  return {...projectCommercialFeasibility(readPortfolioScoreboard(now),funnel,now),total:funnel.total};
 }
 export function readCommercialFeasibilityDetail(scope:CommercialFunnelScope & {deadline:number|null},now=Date.now()){
   if(!scope || scope.deadline!==null && !natural(scope.deadline))throw Error("Invalid planning scope.");

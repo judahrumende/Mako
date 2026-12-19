@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readSales } from "../sales-store.js";
 import { operationStore } from "./commercial-mandate.js";
-import { sellerFor, copyFor } from "./introduction-seller.js";
+import { sellerFor, copyFor, sellersFor, copiesFor } from "./introduction-seller.js";
 import { communicationMandate } from "./communication-mandate.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
@@ -56,18 +56,41 @@ export function inboundDisposition(businessId:string,source:string,now=Date.now(
   const current=rows(businessId,now).some(r=>"inbound:"+digest(r.account,r.threadId)===source);
   return {disposition:current?"eligible":"withdrawn"};
 }
+function inboundScope(businessId:string,seller:NonNullable<ReturnType<typeof sellerFor>>,
+  scope:ReturnType<typeof communicationMandate>["scopes"][number]){
+  return {key:JSON.stringify(["inbound",businessId,seller.copyId,seller.revision,scope.revision]),
+    permission:"Original authenticated Business inbox enquiries, for scoped response research only",
+    dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+}
+function inboundInventoryBatch(businessIds:readonly string[],now:number){
+  const result=new Map<string,ReturnType<typeof inboundScope>>();
+  const sellers=sellersFor(businessIds);
+  if(!sellers.size)return result;
+  const approved=new Set(approvedServiceIds());
+  const copies=copiesFor([...sellers.values()].map(s=>s.copyId));
+  const scopes=communicationMandate().scopes;
+  const bySeller=new Map(scopes.map(s=>[JSON.stringify([s.businessId,s.seller]),s]));
+  for(const [id,seller] of sellers){
+    if(!seller.enabled || !approved.has(seller.offerId))continue;
+    const copy=copies.get(seller.copyId),scope=bySeller.get(JSON.stringify([id,seller.seller]));
+    if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId ||
+      !scope?.enabled || scope.scope.offerId!==seller.offerId || scope.scope.expiresAt<=now ||
+      !scope.scope.classes.some(c=>["reply","sample","follow-up"].includes(c)))continue;
+    result.set(id,inboundScope(id,seller,scope));
+  }
+  return result;
+}
 export const inboundSource:DiscoverySource={
   id:"recorded-inbound",kind:"inbound",
   candidates:()=>operationStore(false,db=>{
     if(!has(db,"introduction_sellers"))return [];
     return db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM introduction_sellers").all().map(r=>r.businessId);
   }),
+  inventoryBatch:inboundInventoryBatch,
   inventory(businessId,now){
     const b=binding(businessId,now);
     if(!b)return;
-    return {key:JSON.stringify(["inbound",businessId,b.seller.copyId,b.seller.revision,b.scope.revision]),
-      permission:"Original authenticated Business inbox enquiries, for scoped response research only",
-      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+    return inboundScope(businessId,b.seller,b.scope);
   },
   remaining(businessId,cursor,now){return rows(businessId,now).filter(r=>r.seq>Number(cursor??0)).length;},
   async read({businessId,scope,cursor,signal}){

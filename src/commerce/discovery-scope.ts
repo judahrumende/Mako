@@ -34,3 +34,16 @@ export function sourceInventoryBatch(source:DiscoverySource,businessIds:readonly
   }
   return result;
 }
+
+// Resolve each source once for the requested Businesses. The resulting scopes
+// are observations for read models only; dispatch still rechecks authority.
+export type DiscoveryPermissions=Map<string,Map<string,SourceScope>>;
+export function resolveDiscoveryPermissions(sources:readonly DiscoverySource[],
+  businesses:ReadonlyMap<string,ReadonlySet<string>>,now:number):DiscoveryPermissions{
+  const permissions:DiscoveryPermissions=new Map();
+  for(const source of sources){
+    const ids=businesses.get(source.id);
+    if(ids?.size)permissions.set(source.id,sourceInventoryBatch(source,[...ids],now));
+  }
+  return permissions;
+}
