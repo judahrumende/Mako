@@ -130,7 +130,7 @@ export async function commercialTick(now=Date.now()){
       missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
-    refreshCommercialDeliveryLessons(now);
+    try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
     const teams=await dispatchTeams(now);
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
     const next=nextVenture(now,ventureJobId,revision) ??
