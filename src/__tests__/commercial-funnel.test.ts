@@ -173,6 +173,12 @@ import {readCommercialProofProjection} from "../commerce/commercial-proof-projec
 import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import {createServer} from "node:http";
 import {commercialProofRoute} from "../dashboard/commercial-proof-route.js";
+import {runCommercialDecisions,readCommercialDecisions} from "../commerce/commercial-decisions.js";
+import {decideOperation} from "../commerce/commercial-mandate.js";
+import {createConfiguredAgent,setUnattended} from "../local-config.js";
+import {privateWrite} from "../inference/chatgpt-session.js";
+import {withFinance} from "../manual-finance.js";
+import {readFileSync,writeFileSync} from "node:fs";
 
 it("uses only scoped accepted USD orders and current owner observations for a planning scenario",async()=>{
   const {home,now}=seed();
@@ -263,6 +269,21 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     const saved=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
     expect(saved.scenario.ceilingCents).toBe(750000);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:e(2)},at);
+    // The scheduler must persist the scoped capacity test in its daily experiment.
+    withSales(db=>{
+      db.exec("ALTER TABLE service_orders ADD COLUMN downloadedAt INTEGER; ALTER TABLE service_orders ADD COLUMN output TEXT");
+    });
+    const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review",openRouterKey:"fixture"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:at}));
+    withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    decideOperation(true,1,true,at);
+    runCommercialDecisions(at);
+    const experiment=readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1");
+    expect(experiment).toMatchObject({variable:"delivery",test:"Verify delivery slots against existing commitments for one supported order."});
     const projection=readCommercialProofProjection(at);
     const decision=evaluateDecision({launch:now-3600000,now:at,netCents:projection.score.customer.netCents,
       refundCents:null,reversedCents:null,bank:null,unknowns:[],backlog:null,credibleBuys:0,

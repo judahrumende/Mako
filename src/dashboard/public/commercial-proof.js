@@ -127,6 +127,8 @@ function readPanel(title,kind){
   const previous=button("Previous",()=>load(Math.max(0,offset-20)));
   const next=button("Next",()=>load(offset+20));
   const refresh=button("Refresh",()=>load(offset));
+  const pages=el("div","ws-actions",previous,next,refresh);
+  panel.append(pages);
   async function load(start=0){
     if(loading)return;
     loading=true;message.textContent="Loading…";
@@ -139,9 +141,11 @@ function readPanel(title,kind){
         note("Each cohort is a separate conditional scenario. Future purchases are not guaranteed.")
       ]:[];
       content.replaceChildren(...headings,...data.cohorts.map(c=>cohortPanel(kind,{...c,deadline:data.deadline})),
-        ...(!data.total?[note(kind==="funnel"?"No recorded acquisition cohorts.":"No acquisition cohorts available for a scenario.")]:[]),
-        el("div","ws-actions",previous,next,refresh));
+        ...(!data.total?[note(kind==="funnel"?"No recorded acquisition cohorts.":"No acquisition cohorts available for a scenario.")]:[]));
+      const focused=document.activeElement;
       previous.disabled=offset===0;next.disabled=offset+data.cohorts.length>=data.total;
+      if(focused===previous && previous.disabled)(next.disabled?refresh:next).focus();
+      if(focused===next && next.disabled)(previous.disabled?refresh:previous).focus();
       message.textContent=data.total?(offset+1)+"–"+(offset+data.cohorts.length)+" of "+data.total:"";
     }catch(error){
       message.textContent=error.message||"Records unavailable.";

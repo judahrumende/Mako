@@ -61,6 +61,9 @@ it("hands off authorised platform requests and preserves withdrawal through repl
       text:"I offer CSV cleanup and am looking for clients."}).disposition).toBe("rejected");
     expect(importMarketplaceSnapshot({...record,window:"expired",
       deadline:new Date(now-1000).toISOString()}).disposition).toBe("expired");
+    expect(marketplaceSource.inventoryBatch!([f.businessId,finders[1].businessId],now).get(f.businessId))
+      .toEqual(marketplaceSource.inventory(f.businessId,now));
+    expect(marketplaceSource.inventoryBatch!([f.businessId,finders[1].businessId],now).has(finders[1].businessId)).toBe(false);
     let interrupted=true;
     const source={...marketplaceSource,async read(request:Parameters<typeof marketplaceSource.read>[0]){
       if(interrupted)throw Error("Interrupted");

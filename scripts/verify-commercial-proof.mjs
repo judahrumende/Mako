@@ -19,7 +19,7 @@ try{
     shortfallCents:null,limitingFactor:"unknown",unconditionalFutureCents:0,missing:["reach"],nextTest:"Check reach",
     assumptions:[],evidence:{priceUsdCents:null,conversion:null,reachableBuyers:{value:4,source:"register",observedAt:at},deliverySlots:null,settlementDelayMs:null}};
   const cohorts=scopes.map(planningScope=>({...planningScope,planningScope,scenario}));
-  let reject=true,posts=0,detailReads=0,last;
+  let reject=true,posts=0,detailReads=0,last,paged=false;
   await page.route("**/api/commercial-proof/**",async route=>{
     const req=route.request(),url=new URL(req.url());
     let body;
@@ -37,6 +37,10 @@ try{
     }else if(url.searchParams.get("detail")==="1"){
       detailReads++;
       body={availability:"available",cohort:cohorts.find(c=>c.businessId===url.searchParams.get("businessId"))};
+    }else if(paged && url.pathname.endsWith("/feasibility")){
+      const offset=Number(url.searchParams.get("offset")??0);
+      body={availability:"available",deadline:scopes[0].deadline,targetCents:10000,total:42,
+        cohorts:Array.from({length:Math.min(20,42-offset)},(_,i)=>({businessId:"page-"+(offset+i),trialId:1,source:"source"}))};
     }else{
       body={availability:"available",deadline:scopes[0].deadline,targetCents:10000,total:2,
         cohorts:cohorts.map(({businessId,trialId,source,planningScope})=>({businessId,trialId,source,planningScope}))};
@@ -116,6 +120,35 @@ try{
   await offer.getByRole("button",{name:"Record evidence"}).click();
   await page.getByText(/Evidence recorded. The next offer review/).waitFor();
   assert.equal(last.evidence.observedAt,at);
+  paged=true;
+  await page.reload();
+  await page.evaluate(async()=>{
+    const {commercialProofPanels}=await import("/commercial-proof.js");
+    const root=document.createElement("main");root.append(...commercialProofPanels());document.body.replaceChildren(root);
+  });
+  const panel=page.locator("details").filter({has:page.locator("summary",{hasText:"Revenue feasibility"})}).first();
+  await panel.locator("summary").first().click();
+  await panel.getByText("1–20 of 42").waitFor();
+  const next=panel.getByRole("button",{name:"Next"}),previous=panel.getByRole("button",{name:"Previous"}),
+    refresh=panel.getByRole("button",{name:"Refresh"});
+  await next.focus();await page.keyboard.press("Enter");
+  await panel.getByText("21–40 of 42").waitFor();
+  assert.equal(await next.evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press("Enter");
+  await panel.getByText("41–42 of 42").waitFor();
+  assert.equal(await next.isDisabled(),true);
+  assert.equal(await previous.evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press("Enter");
+  await panel.getByText("21–40 of 42").waitFor();
+  assert.equal(await previous.evaluate(e=>e===document.activeElement),true);
+  await refresh.focus();
+  await Promise.all([
+    page.waitForResponse(r=>r.url().includes("/api/commercial-proof/feasibility?offset=20")),
+    page.keyboard.press("Space")
+  ]);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await panel.getByText("21–40 of 42").waitFor();
+  assert.equal(await refresh.evaluate(e=>e===document.activeElement),true);
   assert.ok(posts>=10 && detailReads>=8);
   assert.deepEqual(errors,[]);
   await context.close();

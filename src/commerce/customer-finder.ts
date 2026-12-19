@@ -78,9 +78,9 @@ function operatingTeams(db:Store) {
     return business ? [{businessId:business.id,managerId:team.managerId}] : [];
   });
 }
-function describe(row:Assignment, teams:ReturnType<typeof operatingTeams>):FinderAssignment {
+function describe(row:Assignment, teams:ReturnType<typeof operatingTeams>,enabled?:boolean):FinderAssignment {
   let status:FinderStatus="active";
-  if (row.paused || fleetPaused() || !commercialEnabled()) status="paused";
+  if (row.paused || !(enabled??(!fleetPaused() && commercialEnabled()))) status="paused";
   else if (!teams.some(t=>t.businessId===row.businessId && t.managerId===row.managerId)) status="unavailable";
   else {
     try {
@@ -133,6 +133,21 @@ export function finderAssignment(businessId:string):FinderAssignment|undefined {
       return row && describe(row,operatingTeams(db));
     });
   } catch { return undefined; }
+}
+
+// Resolve the operating roster and shared authority once for a portfolio read.
+export function finderAssignmentsBatch(businessIds:readonly string[]):Map<string,FinderAssignment>{
+  if(!businessIds.length)return new Map();
+  try{
+    return operationStore(false,db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get())return new Map();
+      const rows=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify([...new Set(businessIds)]));
+      if(!rows.length)return new Map();
+      const teams=operatingTeams(db),enabled=!fleetPaused() && commercialEnabled();
+      return new Map(rows.map(row=>[row.businessId,describe(row,teams,enabled)]));
+    });
+  }catch{return new Map();}
 }
 
 export function finderStatus(offset=0) {

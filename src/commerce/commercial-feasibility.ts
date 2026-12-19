@@ -131,8 +131,8 @@ const emptyStates=(state:EvidenceState)=>({reachableBuyers:state,deliverySlots:s
 const scopeKey=(s:PlanningScope)=>JSON.stringify([s.businessId,s.trialId,s.source,s.deadline]);
 // Read the latest revision of each scope in one connection. Old revisions
 // remain in the store and an explicit null in the latest revision stays null.
-function planningEvidenceBatch(deadline:number|null,now:number):Map<string,PlanningRead>{
-  const result=new Map<string,PlanningRead>();
+function planningEvidenceBatch(deadline:number|null,now:number){
+  const result={available:true,plans:new Map<string,PlanningRead>()};
   if(deadline===null || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return result;
   try{
     return operationStore(false,db=>{
@@ -157,14 +157,14 @@ function planningEvidenceBatch(deadline:number|null,now:number):Map<string,Plann
               else if(e!==null)states[k]="unavailable";
             }
           }
-          result.set(scopeKey(row),{evidence,states});
-        }catch{result.set(scopeKey(row),{evidence:null,states:emptyStates("unavailable")});}
+          result.plans.set(scopeKey(row),{evidence,states});
+        }catch{result.plans.set(scopeKey(row),{evidence:null,states:emptyStates("unavailable")});}
       }
       return result;
     });
   }catch{
     // A failed read is distinct from a confirmed absence of planning records.
-    result.set("unavailable",{evidence:null,states:emptyStates("unavailable")});
+    result.available=false;
     return result;
   }
 }
@@ -173,12 +173,12 @@ type Funnel=ReturnType<typeof readCommercialFunnel>;
 export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:number){
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
   if(!milestone)return {availability:"unavailable" as const,cohorts:[]};
-  const plans=planningEvidenceBatch(milestone.deadline,now);
+  const planningRead=planningEvidenceBatch(milestone.deadline,now);
   return {availability:funnel.availability,deadline:milestone.deadline,targetCents:milestone.targetCents,
     cohorts:funnel.cohorts.map(c=>{
       const scope=c.trialId!==null && c.source && milestone.deadline!==null?
         {businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null;
-      const plan=scope?plans.get(scopeKey(scope)):undefined;
+      const plan=scope?planningRead.plans.get(scopeKey(scope)):undefined;
       const planning=plan?.evidence;
       const scenario=calculateCommercialFeasibility({now,deadline:milestone.deadline,
         targetCents:milestone.targetCents,settledCents:milestone.correctedCents,
@@ -186,7 +186,7 @@ export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:numbe
         deliverySlots:planning?.deliverySlots??null,settlementDelayMs:planning?.settlementDelayMs??null,
         conversion:c.conversion && c.source?{value:c.conversion,source:c.source,observedAt:c.until}:null});
       return {businessId:c.businessId,trialId:c.trialId,source:c.source,planningScope:scope,
-        evidenceStates:{...(plan?.states??plans.get("unavailable")?.states??emptyStates("unknown")),
+        evidenceStates:{...(plan?.states??emptyStates(planningRead.available?"unknown":"unavailable")),
           priceUsdCents:c.priceEvidenceState??(c.priceUsdCents?"current":"unknown"),
           conversion:c.conversion && c.conversion.exposed>0?"current":"unknown"},scenario};
     })};

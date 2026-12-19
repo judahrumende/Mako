@@ -12,7 +12,7 @@ import {readDiscoveryAccess} from "./discovery-access.js";
 import {finderAssignment} from "./customer-finder.js";
 
 const HOUR=3600000, DAY=24*HOUR;
-type Cohort=Pick<FunnelCohort,"businessId"|"source"|"stages"|"bottleneck"|"costs">;
+type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">;
 type Input={
   launch:number;now:number;netCents:number|null;refundCents:number|null;reversedCents:number|null;
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
@@ -88,9 +88,9 @@ export function evaluateDecision(input:Input){
     ceilingCents:capacityCents,uncertainty:"Future demand, delivery and settlement may be zero.",
     counterexample:"Check one accepted quote against actual settlement and delivery before extrapolating."};
   const pivots=cohorts.map(c=>{
-    const match=scenarios.find(s=>s.businessId===c.businessId && s.source===c.source);
-    return {businessId:c.businessId,source:c.source,stage:c.bottleneck.stage,
-      action:interventionFor(c),reason:c.bottleneck.reason,
+    const match=scenarios.find(s=>s.businessId===c.businessId && s.trialId===c.trialId && s.source===c.source);
+    return {businessId:c.businessId,trialId:c.trialId,source:c.source,stage:c.bottleneck.stage,
+      action:interventionFor(c,match?.scenario),reason:c.bottleneck.reason,
       feasibility:match?.scenario??null};
   });
   return {at:now,focus:reviewFocus(launch,now),deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
@@ -98,7 +98,7 @@ export function evaluateDecision(input:Input){
     access:input.access??[],feasibility:input.feasibility??null,unknowns:input.unknowns,gapCents,remainingMs,
     requiredDailyCents:gapCents===null||remainingMs===0?null:Math.ceil(gapCents*DAY/remainingMs),
     backlog:input.backlog,credibleBuys:input.credibleBuys,pipelineCents:input.pipelineCents??null,warnings,floor,pivots,
-    strongestPivot:pivots.find(p=>["pause offer","payment","refund investigation"].includes(p.action.variable))??pivots[0]??null,
+    strongestPivot:pivots.find(p=>p.stage==="delivery" || ["pause offer","payment","refund investigation"].includes(p.action.variable))??pivots[0]??null,
     ownerDecision:warnings.length?"Review the shortfall and approve any change beyond existing authority.":null};
 }
 
@@ -107,7 +107,7 @@ function commercialLaunchClockForReview(launch:number,now:number){
   const [days,targetCents]=targets.find(([days])=>now<=launch+days*DAY)??targets[targets.length-1];
   return {deadline:launch+days*DAY,targetCents};
 }
-function interventionFor(c:Cohort){
+function interventionFor(c:Cohort,scenario?:NonNullable<Input["feasibility"]>["cohorts"][number]["scenario"]){
   const count=(name:string)=>c.stages.find(s=>s.name===name)?.count??null;
   const stage=c.bottleneck.stage;
   const exposure=count("eligible exposure");
@@ -126,8 +126,10 @@ function interventionFor(c:Cohort){
     "pause offer":"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations.",
     "refund investigation":"Trace each refund to its order, delivery and reason. Pause defective offers until the issue is resolved."
   };
-  return {variable,exposure,conclusive:exposure!==null && exposure>=10,
-    test:tests[variable]??c.bottleneck.nextTest,stop:"Stop at the next daily review or immediately on a refund, failed delivery or revoked authority.",
+  const useScenario=!(["payment","refunds"].includes(stage) || (count("refunds")??0)>0) &&
+    scenario?.shortfallCents!=null && scenario.shortfallCents>0 && scenario.limitingFactor!=="unknown";
+  return {variable:useScenario?scenario.limitingFactor:variable,exposure,conclusive:exposure!==null && exposure>=10,
+    test:useScenario?scenario.nextTest:tests[variable]??c.bottleneck.nextTest,stop:"Stop at the next daily review or immediately on a refund, failed delivery or revoked authority.",
     measure:"Compare distinct eligible exposure, replies, accepted quotes, settled payments and attributable cost."};
 }
 
@@ -244,7 +246,7 @@ export function runCommercialDecisions(now=Date.now()){
         const previous=priorByBusiness.get(c.businessId);
         if(previous?.day===day){
           const counts=metrics(c);
-          if((counts.refunds??0)>(previous.baseline.refunds??0) || pivot.action.variable==="pause offer"){
+          if((counts.refunds??0)>(previous.baseline.refunds??0) || c.bottleneck.stage==="delivery" || pivot.action.variable==="pause offer"){
             db.prepare("INSERT OR IGNORE INTO commercial_experiment_stops VALUES(?,?,?,?)")
               .run(c.businessId,day,"Refund or delivery issue requires investigation.",now);
           }

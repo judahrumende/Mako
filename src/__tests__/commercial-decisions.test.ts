@@ -225,3 +225,31 @@ it("projects the intended focus of an older late review without rewriting its hi
     });
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+import {calculateCommercialFeasibility} from "../commerce/commercial-feasibility.js";
+it("uses the exact trial and source scenario for a corrective decision in either cohort order",()=>{
+  const now=1_700_000_000_000;
+  const evidence=<T>(value:T)=>({value,source:"register",observedAt:now});
+  const scenario=calculateCommercialFeasibility({now,deadline:now+86400000,targetCents:1000000,
+    settledCents:0,priceUsdCents:evidence(250000),reachableBuyers:evidence(20),
+    conversion:evidence({exposed:10,paid:2}),deliverySlots:evidence(3),settlementDelayMs:evidence(1000)});
+  const current={businessId:"b",trialId:2,source:"same",stages:[],
+    bottleneck:{stage:"engagement",reason:"No replies",nextTest:"Observe replies"},
+    costs:{currency:"AUD" as const,attributableCents:null}};
+  const prior={...current,trialId:null};
+  const scoped={businessId:"b",trialId:2,source:"same",scenario};
+  const feasibility={availability:"available",cohorts:[scoped]} as unknown as NonNullable<Parameters<typeof evaluateDecision>[0]["feasibility"]>;
+  for(const cohorts of [[prior,current],[current,prior]]){
+    const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:0,reversedCents:0,
+      bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts,feasibility});
+    expect(result.pivots.find(p=>p.trialId===null)?.feasibility).toBeNull();
+    expect(result.pivots.find(p=>p.trialId===2)?.action).toMatchObject({
+      variable:"delivery",test:"Verify delivery slots against existing commitments for one supported order."});
+  }
+  for(const stage of ["payment","delivery","refunds"]){
+    const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:0,reversedCents:0,
+      bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],
+      cohorts:[{...current,bottleneck:{...current.bottleneck,stage}}],feasibility});
+    expect(result.pivots[0].action.variable).toBe(stage==="payment"?"payment":stage==="delivery"?"delivery":"refund investigation");
+  }
+});

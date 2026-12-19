@@ -109,6 +109,21 @@ export const marketplaceSource:DiscoverySource={
   id:"authorised-marketplace-requests",kind:"marketplace",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM marketplace_observations").all().map(r=>r.businessId)),
+  inventoryBatch(businessIds){
+    return operationStore(false,db=>{
+      const result=new Map<string,NonNullable<ReturnType<DiscoverySource["inventory"]>>>();
+      if(!businessIds.length || !exists(db) ||
+        !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_finders'").get())return result;
+      const rows=db.prepare<[string],{businessId:string;revision:number}>(`SELECT o.businessId,max(o.seq) revision
+        FROM marketplace_observations o JOIN customer_finders f ON f.businessId=o.businessId
+        WHERE o.businessId IN (SELECT value FROM json_each(?)) GROUP BY o.businessId`).all(JSON.stringify(businessIds));
+      for(const r of rows)result.set(r.businessId,{
+        key:JSON.stringify(["upwork-authorised-export",r.businessId,r.revision]),
+        permission:"Owner-authorised Upwork read-only export, platform-only response",
+        dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000});
+      return result;
+    });
+  },
   inventory(businessId){
     const revision=operationStore(false,db=>!exists(db)?0:db.prepare<[string],{n:number}>(
       "SELECT coalesce(max(seq),0) n FROM marketplace_observations WHERE businessId=?").get(businessId)!.n);

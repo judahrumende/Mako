@@ -305,14 +305,15 @@ function snapshot(db:DB,scope:Scope,now:number):FunnelCohort[]{
     counts.profitability=profitUnknown || (paid.size>0 && sourceCost===null)?null:
       [...contributions.values()].filter(n=>n-(sourceCost??0)/Math.max(1,contributions.size)>0).length;
     const since=g.rows.length?g.rows.reduce((n,r)=>Math.min(n,r.at),now):null;
+    const priceUsdCents=prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?{
+      value:prices[0].value!,observedAt:Math.max(...prices.map(p=>p.observedAt)),
+      source:"Accepted scoped USD proposals · "+scope.businessId+" · trial "+g.trialId}:null;
     return {businessId:scope.businessId,trialId:g.trialId,source:g.source,since,until:now,
       stages:stages.map(name=>({name,count:counts[name]})),
       evidenceStrength:exposed.size<10?"inconclusive" as const:"observed" as const,
       conversion:conversionUnknown?null:{exposed:exposed.size,paid:converted.size},
-      priceUsdCents:prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?{
-        value:prices[0].value!,observedAt:Math.max(...prices.map(p=>p.observedAt)),
-        source:"Accepted scoped USD proposals · "+scope.businessId+" · trial "+g.trialId}:null,
-      priceEvidenceState:prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?"current":
+      priceUsdCents,
+      priceEvidenceState:priceUsdCents?"current":
         otherPriceCurrency?"currency-mismatched":prices.length>1?"conflicting":stalePrice?"stale":"unknown",
       effort:{minutes:groups.size===1 && g.trialId!==null?time??null:null,ownerMinutes:null,
         elapsedMinutes:since===null?null:Math.floor((now-since)/60000)},
