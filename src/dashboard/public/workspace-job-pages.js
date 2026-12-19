@@ -216,6 +216,9 @@ export async function mountJobDetail(root, agentId, jobId) {
       const instructions = el("pre", "ws-instructions", job.prompt);
       const detail = expandable("Task instructions", instructions);
       detail.classList.add("ws-panel");
+      const skillList = el("div", "ws-stack-small");
+      const skillDetails = expandable("Pinned skills", skillList);
+      skillDetails.classList.add("ws-panel");
       const errorMessage = el("p", "ws-instructions");
       const error = disclosure("Recorded job details", errorMessage);
       error.classList.add("ws-panel");
@@ -226,9 +229,9 @@ export async function mountJobDetail(root, agentId, jobId) {
       costs.classList.add("ws-job-history");
       const statusPanel = card(announcement, activity.element, result, sourceNotice, message, actions);
       statusPanel.classList.add("ws-primary", "ws-job-status");
-      const body = el("div", "ws-body ws-stack", detail, error, related);
+      const body = el("div", "ws-body ws-stack", detail, skillDetails, error, related);
       jobRegions = { activity, announcement, message, checked, actions, result, output, exports, feedback, sourceNotice,
-        related, instructions, error, errorMessage, dates, requests, cost };
+        related, instructions, skillList, skillDetails, error, errorMessage, dates, requests, cost };
       showWorkspacePage(root, link("Back to Jobs", "/jobs", "ws-breadcrumb"), header,
         el("div", "ws-grid ws-job-grid",
           statusPanel,
@@ -242,6 +245,14 @@ export async function mountJobDetail(root, agentId, jobId) {
     if (view.message.textContent !== message) view.message.textContent = message;
     view.message.hidden = !message;
     if (view.instructions.textContent !== job.prompt) view.instructions.textContent = job.prompt;
+    const pins = job.skillPins ?? [];
+    const pinSignature = JSON.stringify(pins);
+    if (view.skillList.dataset.signature !== pinSignature) {
+      view.skillList.replaceChildren(...(pins.length ? pins.map(pin =>
+        el("p", "ws-meta", `${pin.name} · ${pin.origin} · ${pin.revision} · ${pin.viewed ? "Viewed" : "Not viewed"}`))
+        : [el("p", "ws-meta", "No skills were pinned.")]));
+      view.skillList.dataset.signature = pinSignature;
+    }
     view.error.hidden = !job.error;
     if (view.errorMessage.textContent !== (job.error ?? "")) view.errorMessage.textContent = job.error ?? "";
     if (job.error && ["failed", "needs_review"].includes(job.state) && lastJob?.state !== job.state) view.error.open = true;

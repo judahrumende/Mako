@@ -8,7 +8,7 @@ import { getActiveGoals, insertGoal, getGoalById, updateGoalStatus } from "../st
 import { InferenceStop, type ProviderClient } from "../inference/client.js";
 import type { AgentTurn, AutomatonDatabase, InferenceToolDefinition, ToolCallResult } from "../types.js";
 import type { JobCheckpoint } from "../state/jobs.js";
-import { roleSkills, type Role } from "../skills/role-skills.js";
+import { roleSkills, type Role, type JobSkillSnapshot } from "../skills/role-skills.js";
 import { catalogInputs, catalogReportFile, compareCatalogs } from "../skills/catalog-report.js";
 import { withFinance } from "../manual-finance.js";
 import { salesLeads, draftSalesMail } from "../sales.js";
@@ -30,7 +30,7 @@ interface RunOptions {
   beforeEffect: () => void;
   checkpoint?: JobCheckpoint;
   skillTask?: { task: string; skill?: { version: number; procedure: string; artifact: string } };
-  role?: { fleet: string; assignment: Role };
+  role?: { fleet: string; assignment: Role; snapshot?: JobSkillSnapshot; onViewed?: (name: string) => void };
   catalogReport?: boolean;
   purchaseContext?: { agent: string; jobId: string };
   saveProgress: (progress: Progress) => void;
@@ -198,6 +198,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
   }
   const skills = options.role && roleSkills(
     options.role.fleet, options.role.assignment, new Set(tools.keys()), options.checkpoint?.loadedSkills ?? [],
+    options.role.snapshot, options.role.onViewed,
   );
   if (skills?.index.length) {
     tools.set("skills_list", {
