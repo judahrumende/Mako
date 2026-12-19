@@ -48,6 +48,8 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   let accepted = false;
   let firstAt = "";
   let acceptanceAt = "";
+  let proposalOutput = "Review complete.";
+  let providerCalls = 0;
   const messages: Record<string, unknown>[] = [];
   const customer = "buyer@example.net";
   const inbound = () => ({
@@ -68,6 +70,15 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
     if(options.commercial && url.origin==="https://api.openai.com" && url.pathname==="/v1/models/gpt-6-luna")
       return Response.json({id:"gpt-6-luna"});
+    if(options.commercial && url.href==="https://api.openai.com/v1/responses/input_tokens")
+      return Response.json({input_tokens:40});
+    if(options.commercial && url.href==="https://api.openai.com/v1/responses") {
+      const response={id:`fixture-response-${++providerCalls}`,model:"gpt-6-luna",
+        usage:{input_tokens:40,output_tokens:5},
+        output:[{type:"message",content:[{type:"output_text",text:proposalOutput}]}]};
+      return new Response(`data: ${JSON.stringify({type:"response.completed",response})}\n\n`,
+        {headers:{"content-type":"text/event-stream"}});
+    }
     expect(url.origin).toBe("https://backend.composio.dev");
     expect([key, replacementKey]).toContain(new Headers(init?.headers).get("x-api-key"));
     if (url.pathname === "/api/v3.1/tool_router/session") {
@@ -178,6 +189,8 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       get searches() { return searches; },
       get inboxes() { return inboxes; },
       get sends() { return sends; },
+      get providerCalls() { return providerCalls; },
+      set proposalOutput(value: string) { proposalOutput = value; },
       get email() { return email; },
       get signedId() { return signedId; },
       get inboxExpiry() { return inboxExpiry; },
