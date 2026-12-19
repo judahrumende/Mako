@@ -2,7 +2,7 @@ name: Archipelago CI
 on: [push, pull_request]
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,14 +14,16 @@ jobs:
       - run: pnpm build
       - name: Check built commands
         run: |
-          node dist/index.js --help | grep -F 'Archipelago v'
-          node dist/index.js --version | grep -F 'Archipelago v'
+          node dist/index.js --help | grep -F 'Mako v'
+          node dist/index.js --version | grep -F 'Mako v'
           node packages/cli/dist/index.js --help | grep -F 'Archipelago creator CLI v'
           node packages/cli/dist/index.js --version | grep -F 'Archipelago creator CLI v'
-      - name: Install Chromium for dashboard checks
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install browsers for tests and dashboard checks
+        run: pnpm exec playwright install --with-deps chromium webkit
       - name: Run tests
-        timeout-minutes: 10
+        timeout-minutes: 30
+        env:
+          PLAYWRIGHT_CHANNEL: chromium
         run: pnpm test
       - name: Verify standalone jobs, fleet dispatch, and fleet restore
         timeout-minutes: 5

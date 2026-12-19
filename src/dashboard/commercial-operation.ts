@@ -1,3 +1,4 @@
+import {commercialDeliveryLessons,refreshCommercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
 import {refreshSubscriptions} from "../commerce/subscriptions.js";
 import {reconcileCustomerRepeats} from "../commerce/customer-retention.js";
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
@@ -129,6 +130,7 @@ export async function commercialTick(now=Date.now()){
       missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
+    try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
     const teams=await dispatchTeams(now);
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
     const next=nextVenture(now,ventureJobId,revision) ??
@@ -217,7 +219,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
@@ -255,6 +257,10 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       }
       if(body.action==="finder-directory-import"){
         return sendJson(response,200,importDirectorySnapshot(body));
+      }
+      if(body.action==="delivery-lesson-review"){
+        return sendJson(response,200,reviewCommercialDeliveryLesson(String(body.businessId),body.version as number,
+          String(body.decision),body.confirmed===true));
       }
       if(["introduction-seller","introduction-permission","introduction-withdraw"].includes(String(body.action))){
         const result=await withSalesLock(fleetDirectory(),async()=>{

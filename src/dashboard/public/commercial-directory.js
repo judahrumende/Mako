@@ -1,3 +1,4 @@
+import {createJsonImport} from "./commercial-json-import.js";
 import {el,get,button} from "./workspace-ui.js";
 import {stack,disclosure,toggle} from "./workspace-library.js";
 const note=text=>el("p","ws-meta",text);
@@ -25,17 +26,13 @@ export function directoryPanel(businessId,data){
     check.querySelector("input").checked=false;
     save.disabled=true;
   }
-  file.addEventListener("change",async()=>{
-    reset();
-    const selected=file.files?.[0];
-    if(!selected)return;
-    if(selected.size>90000){message.textContent="Choose a JSON file under 90 KB.";return;}
-    try{records.value=await selected.text();message.textContent="File loaded. Review the records and permitted use before confirming.";}
-    catch{message.textContent="The selected file could not be read.";}
-  });
-  for(const input of [source,permission,attribution,records])input.addEventListener("input",reset);
+  const importer=createJsonImport({records,message,reset,
+    loading:on=>{check.querySelector("input").disabled=on;},
+    success:"File loaded. Review the records and permitted use before confirming."});
+  file.addEventListener("change",()=>void importer.load(file.files?.[0]));
+  for(const input of [source,permission,attribution,records])input.addEventListener("input",()=>importer.invalidate());
   const save=button("Import directory identities",async()=>{
-    if(!confirmed)return;
+    if(!confirmed||importer.isLoading())return;
     save.disabled=true;
     try{
       const result=await get("/api/commercial-operation",{method:"POST",mode:"cors",referrerPolicy:"same-origin",
@@ -49,7 +46,7 @@ export function directoryPanel(businessId,data){
   });
   save.disabled=true;
   const check=toggle("I confirm this Business may retain and use this extract for identity research, and have verified each organisation and domain.",false,on=>{
-    confirmed=on;save.disabled=!on;
+    confirmed=on&&!importer.isLoading();save.disabled=!confirmed;
   });
   fields.append(check,save,message);
   const history=stack();

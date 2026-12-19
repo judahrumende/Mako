@@ -26,7 +26,7 @@ import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
-export function createDashboardServer() {
+export function createDashboardServer(options?:{onStartupReviewComplete?:(errors:unknown[])=>void}) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
@@ -41,7 +41,7 @@ export function createDashboardServer() {
   });
   routes.unshift(subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
-  startDashboardRuntime(server, pendingUpgrades);
+  startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete);
   return server;
 }
 

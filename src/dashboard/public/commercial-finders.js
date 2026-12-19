@@ -6,7 +6,7 @@ import { tenderPanel } from "./commercial-tenders.js";
 import { directoryPanel } from "./commercial-directory.js";
 import { publicRequestPanel } from "./commercial-public-requests.js";
 import {el,get,button} from "./workspace-ui.js";
-import {stack,disclosure,toggle} from "./workspace-library.js";
+import {stack,disclosure,toggle,field} from "./workspace-library.js";
 
 const api="/api/commercial-operation";
 const note=text=>el("p","ws-meta",text);
@@ -66,6 +66,23 @@ export function finderPanel() {
           evidence.append(history);
         }
         evidence.prepend(acquisitionView(data.acquisition));
+        for(const lesson of data.deliveryLessons??[]){
+          const review=disclosure("Delivery guidance v"+lesson.version+" · "+lesson.status,
+            note(lesson.evidence.correctedProcedure),note(lesson.evidence.observedResult),
+            note(lesson.evidence.counterexample));
+          const decide=async decision=>{
+            if(!window.confirm("Confirm this scoped delivery guidance review?"))return;
+            try{
+              await get(api,{method:"POST",mode:"cors",referrerPolicy:"same-origin",
+                headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"delivery-lesson-review",
+                  businessId:f.businessId,version:lesson.version,decision,confirmed:true})});
+              message.textContent="Guidance review saved. Review handoffs to refresh.";
+            }catch{message.textContent="Guidance review unavailable. Refresh and retry.";}
+          };
+          if(lesson.status==="candidate")review.append(button("Promote guidance",()=>decide("promote")),button("Reject guidance",()=>decide("reject")));
+          if(lesson.status==="active")review.append(button("Retire guidance",()=>decide("rollback")));
+          evidence.append(review);
+        }
         const sourceBinding=data.recordedRequests;
         binding.replaceChildren(signalPanel(f.businessId,data.signals),introductionPanel(f.businessId,data.introductions),publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory),tenderPanel(f.businessId,data.tenders),marketplacePanel(f.businessId,data.marketplace),referralPanel(f.businessId,data.referrals));
         if(sourceBinding?.binding){
@@ -75,15 +92,13 @@ export function finderPanel() {
               if(confirmed)await sourceAction("finder-source-unbind");
             }));
         }else if(sourceBinding?.choices?.length){
-          const select=document.createElement("select");
-          select.setAttribute("aria-label","Approved service trial");
-          for(const choice of sourceBinding.choices){
-            const option=document.createElement("option");
-            option.value=String(choice.id);
+          const choiceField=field("Approved service trial",{options:sourceBinding.choices.map(choice=>String(choice.id))});
+          const select=choiceField.querySelector("select");
+          for(const option of select.options){
+            const choice=sourceBinding.choices.find(c=>String(c.id)===option.value);
             option.textContent="Trial "+choice.id+" · "+choice.serviceId;
-            select.append(option);
           }
-          binding.append(note("Bind one approved trial to this Business for public request evidence."),select,
+          binding.append(note("Bind one approved trial to this Business for public request evidence."),choiceField,
             button("Bind trial",async()=>{
               if(window.confirm("Allow this Business to read public requests recorded for the selected trial?"))
                 await sourceAction("finder-source-bind",Number(select.value));

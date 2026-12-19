@@ -298,3 +298,17 @@ export function chiefCommercialFunnel(now=Date.now()){
     cohorts:result.cohorts.slice(0,20).map(({businessId,trialId,source,stages,costs,receipts,bottleneck})=>
       ({businessId,trialId,source,stages,costs,receipts,bottleneck}))};
 }
+
+// References are returned only after the same Business, seller copy, trial and
+// accepted proposal bindings used by the commercial funnel have been checked.
+export function commercialDeliveryReferences(businessId:string,managerId:string,now=Date.now()){
+  validate(now);
+  const scope=operationStore(false,db=>scopes(db).find(s=>s.businessId===businessId && s.managerId===managerId));
+  if(!scope)throw Error("Manager scope denied.");
+  return evidence(scope,now).orders.filter(o=>o.transmittedAt!==null && o.transmittedAt<=now && !o.review)
+    .map(o=>o.reference);
+}
+export function commercialDeliveryScopes(){
+  return operationStore(false,db=>scopes(db).filter(s=>s.trialId!==null)
+    .map(({businessId,managerId})=>({businessId,managerId})));
+}

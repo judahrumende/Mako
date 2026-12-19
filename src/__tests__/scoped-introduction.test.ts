@@ -1,9 +1,13 @@
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConfiguredAgent } from "../local-config.js";
-import { withFinanceDatabase } from "../manual-finance.js";
+import { withFinanceDatabase,withFinance } from "../manual-finance.js";
+import { setUnattended } from "../local-config.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
 import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, managerQualifications } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, type DiscoverySource } from "../commerce/discovery-scheduler.js";
@@ -35,9 +39,9 @@ afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();for
 async function setup(twoBusinesses=false){
   const home=mkdtempSync(join(tmpdir(),"mako-intro-"));homes.push(home);vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
-  vi.spyOn(commercial,"commercialEnabled").mockReturnValue(true);
+  if(!twoBusinesses)vi.spyOn(commercial,"commercialEnabled").mockReturnValue(true);
   const realFinanceOverview=finance.readFinanceOverview;
-  vi.spyOn(finance,"readFinanceOverview").mockReturnValue({bank:null,budget:{configured:true,reserveShortfallCents:0,availableCents:1000}} as ReturnType<typeof finance.readFinanceOverview>);
+  if(!twoBusinesses)vi.spyOn(finance,"readFinanceOverview").mockReturnValue({bank:null,budget:{configured:true,reserveShortfallCents:0,availableCents:1000}} as ReturnType<typeof finance.readFinanceOverview>);
   vi.spyOn(business,"businessSalesStatus").mockReturnValue({connected:true,mailboxActive:true,email:"seller@example.com",pending:null,reservedMills:0,allowanceMills:100,costs:{send:2},
     pollComplete:true,pollError:false,lastPoll:Date.now()} as ReturnType<typeof business.businessSalesStatus>);
   const assignment={method:1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
@@ -65,6 +69,22 @@ async function setup(twoBusinesses=false){
   reconcileVentures([team,...(twoBusinesses?[{...team,key:"method-2-plan-1-v1",name:"South",managerId:"sol"}]:[])],now);
   const finders=reconcileCustomerFinders();
   const finder=finders.find(f=>f.managerId==="mira")!;
+  if(twoBusinesses){
+    withFinance(f=>{
+      f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
+      f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.com",gst:"not-registered",approved:true});
+    });
+    // Start the actual portfolio clock in the disposable workspace.
+    const chief=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review sales",openRouterKey:"fixture"});
+    const chiefFile=join(chief,"agent.json");
+    writeFileSync(chiefFile,JSON.stringify({...JSON.parse(readFileSync(chiefFile,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    const {decideOperation}=await import("../commerce/commercial-mandate.js");
+    decideOperation(true,0,true,Date.now()-60000);
+    (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
+  }
   const source:DiscoverySource={id:"fixture-requests",kind:"requests",
     inventory:()=>({key:"fixture",permission:"Owner-approved isolated requests",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
     async read({businessId}){return {nextCursor:null,costCents:0,prospects:[{
@@ -189,7 +209,7 @@ it("keeps an authenticated introduction reply with the original Business for quo
 });
 
 it("runs a scoped enquiry through owner review, exact USD quote, settlement and buyer delivery",async()=>{
-  const {home,finder,finders,permission,adapter,realFinanceOverview}=await setup(true);
+  const {home,finder,finders,permission,adapter}=await setup(true);
   expect(finders).toHaveLength(2);
   const privateFinder=finders.find(f=>f.managerId==="sol")!;
   expect(managerQualifications(privateFinder.businessId,privateFinder.managerId,0,Date.now(),"csv-cleanup")[0]?.evidence.identity).toBe("private@example.net");
@@ -254,6 +274,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
   vi.spyOn(business,"requireBusinessSendBudget").mockImplementation(()=>{});
   vi.spyOn(business,"readBusinessThread").mockResolvedValue();
   vi.spyOn(business,"sendBusinessMail").mockImplementation(async(_lease,out)=>{
+    if(out.body.includes("Reply stop to opt out.") && !out.body.includes("I accept csv-cleanup USD"))return adapter.send();
     sent.push(out.body);return {id:"quote-sent-"+sent.length,threadId:"thread-1"};
   });
   try{
@@ -271,10 +292,32 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     const action=async(path:string,body:object)=>{
       const r=await post(owner,path,body);expect(r.status,JSON.stringify(r.value)).toBe(200);return r.value;
     };
+    const processSnapshot=async(token?:string)=>{
+      const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+        "src/__tests__/fixtures/commercial-process-snapshot.ts",...(token?[token]:[])],
+        {env:{...process.env,SNAPSHOT_BUSINESS:finder.businessId,ARCHIPELAGO_OPENAI_KEY:undefined,ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},
+          timeout:15000,maxBuffer:4*1024*1024});
+      const line=stdout.split("\n").find(x=>x.startsWith("SNAPSHOT "));
+      if(!line)throw Error("No process snapshot");
+      return JSON.parse(line.slice(9));
+    };
     const services="/api/commercial-operation/services";
     const intro=recordIntroductionPermission(permission);
-    await withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
+    const {decideOperation}=await import("../commerce/commercial-mandate.js");
+    const {salesTick}=await import("../dashboard/sales-service.js");
+    vi.spyOn(business,"checkBusinessMail").mockResolvedValue();
+    vi.spyOn(business,"requireBusinessSendBudget").mockImplementation(()=>{});
+    vi.spyOn(business,"confirmBusinessMail").mockResolvedValue(null);
+    decideOperation(false,1,false);
+    await salesTick();
+    expect(adapter.send).not.toHaveBeenCalled();
+    decideOperation(true,2,true);
+    expect(commercial.commercialEnabled()).toBe(true);
+    await salesTick();
+    await salesTick();
     expect(adapter.send).toHaveBeenCalledTimes(1);
+    const sentSnapshot=await processSnapshot();
+    expect(sentSnapshot.finder.introductions.effects.filter((e:{state:string})=>e.state==="sent")).toHaveLength(1);
     await restart();
     const request={id:"request-quote",threadId:"thread-1",from:"buyer@example.net",subject:"Re: [North] CSV cleanup",
       text:"Please send a quote for CSV cleanup.",receivedAt:Date.now()};
@@ -304,22 +347,6 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(Date.now()-10000,parent.id);
       db.prepare("UPDATE demand_experiments SET parentId=?,startedAt=? WHERE id=1").run(parent.id,Date.now()-5000);
     });
-    withFinance(f=>{
-      f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
-      f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.com",gst:"not-registered",approved:true});
-    });
-    // Start the actual portfolio clock in the disposable workspace.
-    const {setUnattended}=await import("../local-config.js");
-    const {privateWrite}=await import("../inference/chatgpt-session.js");
-    const chief=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review sales",openRouterKey:"fixture"});
-    const chiefFile=join(chief,"agent.json");
-    writeFileSync(chiefFile,JSON.stringify({...JSON.parse(readFileSync(chiefFile,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
-    setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
-    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
-    withFinance(f=>f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
-    vi.spyOn(finance,"readFinanceOverview").mockImplementation(realFinanceOverview);
-    const {decideOperation}=await import("../commerce/commercial-mandate.js");
-    decideOperation(true,0,true,Date.now()-60000);
     (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
       turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture",approved:true};
@@ -346,15 +373,21 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(accepted).toBeTruthy();
     const order=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
     const {reference,token}=order;
+    const issued=await processSnapshot(token);
+    expect(issued.buyer.availability).not.toBe("available");
     const checkout={action:"checkout",reference,provider:"stripe",approved:true};
     wrongSeller=true;
     expect((await post(owner,services,checkout)).status).toBe(409);
     wrongSeller=false;
     await action(services,checkout);
+    const checkedOut=await processSnapshot(token);
+    expect(checkedOut.buyer.availability).not.toBe("available");
     const buyerPost=(path:string,body:object)=>post(buyer,path,{token,...body},"https://buyer.example.invalid");
     expect((await buyerPost("/order/status",{})).value.availability).not.toBe("available");
     settled=true;
     await action(services,{action:"reconcile-checkout",reference,approved:true});
+    const reconciled=await processSnapshot(token);
+    expect(reconciled.buyer.availability).toBe("available");
     await restart();
     const live=async()=>{
       const response=await fetch(owner+"/api/mako-live");
@@ -377,6 +410,15 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(download.status).toBe(200);
     expect((await download.text()).match(/Perth/g)).toHaveLength(1);
     expect((await buyerPost("/order/accept",{version:1})).status).toBe(200);
+    expect((await processSnapshot(token)).buyer.acceptance).toBe("accepted");
+    const {refreshCommercialDeliveryLessons,managerDeliveryLearningContext}=await import("../commerce/commercial-delivery-learning.js");
+    refreshCommercialDeliveryLessons();
+    const lessons=(await processSnapshot()).finder.deliveryLessons;
+    expect(lessons).toHaveLength(1);
+    await action("/api/commercial-operation",{action:"delivery-lesson-review",businessId:finder.businessId,
+      version:lessons[0].version,decision:"promote",confirmed:true});
+    expect((await processSnapshot()).finder.deliveryLessons[0].status).toBe("active");
+    expect(managerDeliveryLearningContext(finder.businessId,finder.managerId)).toContain("delivery-verification");
     expect((await buyerPost("/order/status",{})).value.acceptance).toBe("accepted");
     await restart();
     expect((await fetch(buyer+"/download",{method:"POST",headers:{"content-type":"application/json",origin:owner},
@@ -408,6 +450,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(await second.text()).toContain("Sydney");
     const acceptedRepeat=await post(buyer,"/order/accept",{token:repeat.token,version:1},"https://buyer.example.invalid");
     expect(acceptedRepeat.status).toBe(200);
+    expect((await processSnapshot(repeat.token)).buyer.acceptance).toBe("accepted");
     const {reconcileCustomerRepeats,retentionSnapshot}=await import("../commerce/customer-retention.js");
     reconcileCustomerRepeats();
     expect(retentionSnapshot().links).toContainEqual(expect.objectContaining({
@@ -426,4 +469,4 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
-},30000);
+},120000);
