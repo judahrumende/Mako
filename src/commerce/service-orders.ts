@@ -12,6 +12,7 @@ import { demandStore } from "../sales-demand.js";
 import { commercialEnabled } from "./commercial-mandate.js";
 import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
 import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
+import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 
 const chief = "chief-of-staff";
@@ -121,8 +122,10 @@ export function issueServiceOrder(req:ServiceRequest){
     const reference="SV"+randomBytes(7).toString("hex").toUpperCase();
     const taxable=identity.gst==="registered-taxable";
     const gstCents=taxable?Math.round(service.priceCents/11):0;
+    const candidate=brandForTrial(db,req.experimentId,true);
+    const brand=candidate && match.body.startsWith(candidate+" · ") ? candidate : "";
     const invoice=[
-      (taxable?"Tax invoice ":"Invoice ")+reference,identity.name,"ABN "+identity.abn,identity.contact,
+      (taxable?"Tax invoice ":"Invoice ")+reference,...(brand?[brand]:[]),identity.name,"ABN "+identity.abn,identity.contact,
       "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
       ...(edition?[edition.title,edition.summary,line]:[]),
       "Total "+price(service.priceCents),taxable?"GST included "+price(gstCents):"No GST charged.","",

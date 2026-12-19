@@ -1,3 +1,4 @@
+import {businessSellerView} from "./business-sellers.js";
 import {editionStatus,proposeEdition} from "./edition-publication.js";
 import {etsyStatus} from "./etsy-publisher.js";
 import {productReadiness} from "./product-readiness.js";
@@ -32,7 +33,7 @@ function view(row:Copy){
   }):null;
   const liveOffer=products.has(row.template) && plan.version===1
     ?renderBusinessPlan({template:row.template,brand:row.brand,audience:plan.audience,market:plan.market,voice:plan.voice}):undefined;
-  return {id:row.id,trial,metrics:metrics??null,plan,liveOffer};
+  return {id:row.id,trial,metrics:metrics??null,plan,liveOffer,...businessSellerView(row.id,"chief-of-staff")};
 }
 export function saveBusinessCopy(settings:PlanSettings){
   return withSales(db=>db.transaction(()=>{
@@ -63,9 +64,9 @@ export function createProductTrial(db:DB,template:string,trial:number,parent:num
     VALUES (?,?,?,?,?,?,?)`).run("auto-"+trial,template,brand,brandIdentity(brand),JSON.stringify(plan),parent,trial);
 }
 
-export function brandForTrial(db:DB,id:number){
+export function brandForTrial(db:DB,id:number,includeAutomatic=false){
   if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='business_copies'").get())return "";
-  return db.prepare<[number],{brand:string}>("SELECT brand FROM business_copies WHERE experimentId=? AND id NOT LIKE 'auto-%'").get(id)?.brand??"";
+  return db.prepare<[number],{brand:string}>("SELECT brand FROM business_copies WHERE experimentId=?"+(includeAutomatic?"":" AND id NOT LIKE 'auto-%'")).get(id)?.brand??"";
 }
 
 export const planDescription="Chief only. Use propose-edition to privately draft an original download for seller review. Pass template ID, brand as title, audience as summary and voice as exact generator input per sample. Never include real buyer material or private data. Use editions for direct publication status (optional template ID), etsy for marketplace status, list for 57 templates, readiness for local launch checks by template, sample for a verified example using only built-in input, preview or save for a private branded plan, read for one copy by ID, copies for saved brands (pass last rowid in id to page). Use empty strings for defaults. Route qualified enquiries by an exact [Brand] prefix. No trading or funding authority.";

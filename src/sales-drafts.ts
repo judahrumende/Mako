@@ -1,3 +1,4 @@
+import {bindTrialSender} from "./commerce/business-sellers.js";
 import type Database from "better-sqlite3";
 import { brandForTrial } from "./commerce/business-copies.js";
 import { serviceQuote, serviceQuoteSchema, checkServiceQuote, requestedEdition, quotedEdition, checkEditionOutput } from "./commerce/service-quotes.js";
@@ -133,7 +134,7 @@ export function replaceSalesDraft(id: string, draftId: string) {
         if (edition?.checksum!==requested?.checksum) throw new Error("Review the latest edition enquiry.");
         if (edition) checkEditionOutput(trial.serviceId,edition);
         const expiry=Date.parse(new Date(Date.now()+14*86400000).toISOString().slice(0,10))+86400000-1;
-        const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id),edition);
+        const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id,!edition),edition);
         if (offer.priceCents!==quote.priceCents) throw new Error("Review the original service price.");
         db.exec("PRAGMA defer_foreign_keys = ON");
         db.prepare("UPDATE service_edition_quotes SET messageId=? WHERE messageId=?").run(replacementId,draftId);
@@ -175,7 +176,7 @@ export function insertDefaultDraft(db: Database.Database, id: string, currency: 
   if(trial?.serviceId){
     const expiry=Date.parse(new Date(Date.now()+14*86400000).toISOString().slice(0,10))+86400000-1;
     const edition=requestedEdition(db,id,trial.serviceId);
-    const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id),edition);
+    const offer=serviceQuote(trial.serviceId,expiry,brandForTrial(db,trial.id,!edition),edition);
     serviceQuoteSchema(db);
     const draft=insertDraft(db,id,offer.subject,offer.body,undefined,undefined,trial.serviceId);
     db.prepare("INSERT INTO service_quotes(messageId,experimentId,serviceId,priceCents,expiresAt) VALUES(?,?,?,?,?)")
@@ -259,6 +260,9 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
       }
     }
     if (message.repeatOffer && demandStore(db).organizationSuppressed(lead.id)) throw new Error("This organization has opted out.");
+    const assigned=leadDemand(db,lead.id,false,true);
+    const trial=assigned.parallel ? assigned.demand.current() : null;
+    if(trial)bindTrialSender(db,trial.id,account);
     claimSalesDraft(db, id, account);
     return { ...message, to: lead.email, threadId: prior?.threadId ?? enquiry?.threadId,
       remoteReplyId: message.replyId ?? prior?.providerId ?? enquiry?.id };

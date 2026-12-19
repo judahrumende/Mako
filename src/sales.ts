@@ -1,4 +1,5 @@
 import { recordScopedInbound } from "./commerce/scoped-inbound.js";
+import {brandedInbound,attachBusinessInbound,trialInbox} from "./commerce/business-sellers.js";
 export {
   draftSalesMail, defaultSalesDraft, repeatSalesDraft, replaceSalesDraft, salesDraftReviews,
   claimSalesMail,
@@ -171,8 +172,10 @@ export function salesMailAccount(id: string) {
   return withSales(db => {
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id=?").get(id);
     if (!message) throw new Error("Message not found.");
+    const assigned=leadDemand(db,message.leadId,false,true);
+    const trial=assigned.parallel ? assigned.demand.current() : null;
     return message.account ?? db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId=? AND account IS NOT NULL ORDER BY createdAt DESC LIMIT 1").get(message.leadId)?.account
-      ?? db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(message.leadId)?.account ?? null;
+      ?? db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(message.leadId)?.account ?? (trial ? trialInbox(db,trial.id) : null);
   });
 }
 
@@ -254,6 +257,8 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?").run(email, `mailto:${email}`);
       return null;
     }
+    const route=brandedInbound(db,message.subject,account);
+    if(route===null)return null;
     if (existing?.stage === "declined") return null;
     const existingThread = db.prepare<[string, string, string], { leadId: string }>("SELECT leadId FROM sales_inbound WHERE account=? AND threadId=? AND \"from\"=? LIMIT 1")
       .get(account, message.threadId, email);
@@ -273,6 +278,7 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
     if (requireLead(db, id).stage === "declined") return null;
     db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
       .run(message.id, id, account, message.threadId, email, message.subject, message.text, message.receivedAt);
+    if(route)attachBusinessInbound(db,id,route);
     return { leadId: id, reply: false };
   }).immediate());
   if (!target) return;
