@@ -1,7 +1,8 @@
+import { importPublicRequest, recentPublicRequests } from "../commerce/public-request-records.js";
 import { bindRecordedRequests, unbindRecordedRequests, recordedRequestChoices } from "../commerce/discovery-recorded-requests.js";
 import { runDiscoverySchedules, discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
 import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } from "../commerce/business-sellers.js";
-import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
+import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
 import { fulfilServiceOrders } from "../commerce/service-orders.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
@@ -187,7 +188,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       if(businessId){
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
-        return sendJson(response,200,{finder,schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
+        return sendJson(response,200,{finder,schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0)),history:managerProspectHistory(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,finderStatus(offset));
@@ -200,14 +201,16 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       return sendJson(response,200,venturePage(view,offset));
     }
     if(request.method==="POST"){
-      const body=await readJsonBody(request,2048) as Record<string,unknown>;
+      const body=await readJsonBody(request,8192) as Record<string,unknown>;
       if(body.action==="offer"){
         const email=mailbox();
         if(!commercialEnabled() || !email || channels().length)throw Error("Check inbox");
         const html=publicOffer(email);
         return sendJson(response,200,{html});
       }
-      if(body.action==="finder-source-bind" || body.action==="finder-source-unbind"){
+      if(body.action==="finder-public-request"){
+        return sendJson(response,200,importPublicRequest(body));
+      }else if(body.action==="finder-source-bind" || body.action==="finder-source-unbind"){
         if(typeof body.businessId!=="string" || body.confirmed!==true)throw Error("Confirm the source binding.");
         if(body.action==="finder-source-bind")bindRecordedRequests(body.businessId,body.trialId as number,true);
         else unbindRecordedRequests(body.businessId,true);
