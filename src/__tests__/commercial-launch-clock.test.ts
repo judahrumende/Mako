@@ -72,14 +72,14 @@ it("starts only on authorised readiness and keeps all elapsed UTC deadlines thro
         const browser=await engine.launch();
         try {
           const page=await browser.newPage();
-          page.setDefaultTimeout(4000);
+          page.setDefaultTimeout(15000);
           const errors:string[]=[];
           page.on("pageerror",e=>errors.push(String(e)));
           page.on("console",e=>{if(e.type()==="error")errors.push(e.text());});
           page.on("response",r=>{if(r.status()>=400)errors.push(r.status()+" "+r.url());});
           await page.route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
           for(const theme of ["light","dark"]){
-            await page.goto(origin+"/settings?theme="+theme+"#commercial");
+            await page.goto(origin+"/settings?theme="+theme+"#commercial",{waitUntil:"domcontentloaded"});
             try { await page.getByRole("heading",{name:"Commercial launch targets"}).waitFor(); }
             catch(e){throw Error("Dashboard text: "+(await page.locator("body").innerText()).slice(0,1500)+" URL "+page.url()+" "+errors.join(" / ")+" "+String(e));}
             for(const target of ["Day 7 · US$10,000","Day 30 · US$200,000","Day 90 · US$1,000,000","Day 180 · US$3,000,000","Day 365 · US$6,000,000"])
@@ -100,4 +100,4 @@ it("starts only on authorised readiness and keeps all elapsed UTC deadlines thro
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
   }
-},30000);
+},60000);

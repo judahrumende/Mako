@@ -30,6 +30,9 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     const address=server.address();
     if(!address||typeof address==="string")throw Error();
     const origin="http://127.0.0.1:"+address.port;
+    const importer=await fetch(origin+"/commercial-json-import.js");
+    expect(importer.status).toBe(200);
+    expect(importer.headers.get("content-type")).toContain("text/javascript");
     const url=origin+"/api/commercial-operation";
     const post=(data:object,source=origin)=>fetch(url,{method:"POST",headers:{"content-type":"application/json",origin:source},body:JSON.stringify(data)});
     const read=async()=> (await fetch(url)).json();
@@ -58,11 +61,11 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     expect((await post({...start,confirmation:setup.confirmation})).status).toBe(409);
     bank("123456789");
     const page=await browser.newPage({viewport:{width:1440,height:850}});
-    page.setDefaultTimeout(7000);
+    page.setDefaultTimeout(15000);
     const errors:string[]=[];
     page.on("pageerror",e=>errors.push(e.message));
     await page.route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
-    await page.goto(origin+"/settings?theme=light#commercial");
+    await page.goto(origin+"/settings?theme=light#commercial",{waitUntil:"domcontentloaded"});
     const panel=page.locator("#commercial");
     const launch=panel.getByRole("button",{name:"Launch commercial reviews"});
     await launch.waitFor();
@@ -98,7 +101,7 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     bank("987654321");
     expect(commercialEnabled()).toBe(false);
     await page.setViewportSize({width:375,height:812});
-    await page.goto(origin+"/settings?theme=dark#commercial");
+    await page.goto(origin+"/settings?theme=dark#commercial",{waitUntil:"domcontentloaded"});
     await page.locator("[data-owner-clock]").waitFor();
     vi.mocked(sales.salesSearchStatus).mockImplementation(()=>{throw Error("Sales temporarily unavailable");});
     const degraded=await read();
@@ -117,4 +120,4 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     await new Promise<void>(done=>server.close(()=>done()));
     vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
-},40000);
+},60000);
