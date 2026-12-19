@@ -162,6 +162,11 @@ function servicePanel(){
     const text=field("Private invoice",{type:"textarea",value:data.invoice});
     text.querySelector("textarea").readOnly=true;
     receipt.append(text);
+    if(data.paymentUrl){
+      const payment=field(data.checkoutMode==="test"?"Test checkout link":"Hosted checkout link",{value:data.paymentUrl});
+      payment.querySelector("input").readOnly=true;
+      receipt.append(payment,note("Share only with the buyer named on this order."));
+    }
     if(data.url){
       const address=field("Buyer delivery link",{value:data.url});
       address.querySelector("input").readOnly=true;
@@ -214,7 +219,7 @@ function servicePanel(){
     const proposals=disclosure("Proposal capacity and revisions");
     const number=(label,initial)=>field(label,{type:"number",value:String(initial)});
     for(const s of data.services.filter(s=>selected.has(s.id))){
-      const current=data.proposals.capacity.find(c=>c.serviceId===s.id);
+      const current=data.proposals.capacity.find(c=>c.serviceId===s.id && (!c.currency || c.currency==="AUD"));
       const minutes=number("Minutes per order",current?.minutes??s.minutes);
       const hourly=number("All-in labour cost (AUD per hour)",(current?.hourlyCents??0)/100);
       const other=number("Other cost per order (AUD)",(current?.otherCents??0)/100);
@@ -228,17 +233,33 @@ function servicePanel(){
           otherCents:Math.round(Number(value(other))*100),availableMinutes:Number(value(available)),
           turnaroundHours:Number(value(timing)),validUntil:Date.parse(value(until))+86400000-1,evidence:value(evidence),approved:true,
         }))));
+      const usdHours=number("Minutes per order",s.minutes),usdHourly=number("Labour cost (USD per hour)",0);
+      const usdOther=number("Other cost per order (USD)",0),usdAvailable=number("Available minutes",0);
+      const usdTiming=number("Minimum delivery hours",48),usdMax=number("Approved maximum price (USD)",0);
+      const usdTax=number("Tax rate in basis points",0),usdTaxProof=field("USD tax treatment evidence",{type:"textarea"});
+      const usdEvidence=field("Measured USD costs and capacity evidence",{type:"textarea"});
+      const usdUntil=field("Review valid until (UTC)",{type:"date"});
+      proposals.lastElementChild.append(disclosure(s.name+" · USD capacity",usdHours,usdHourly,usdOther,usdAvailable,
+        usdTiming,usdMax,usdTax,usdTaxProof,usdEvidence,usdUntil,
+        approval("I independently approved these USD costs, tax treatment and maximum price.","Save USD capacity",()=>({
+          action:"capacity",serviceId:s.id,currency:"USD",minutes:Number(value(usdHours)),
+          hourlyCents:Math.round(Number(value(usdHourly))*100),otherCents:Math.round(Number(value(usdOther))*100),
+          availableMinutes:Number(value(usdAvailable)),turnaroundHours:Number(value(usdTiming)),
+          maxPriceCents:Math.round(Number(value(usdMax))*100),taxBps:Number(value(usdTax)),
+          taxEvidence:value(usdTaxProof),evidence:value(usdEvidence),validUntil:Date.parse(value(usdUntil))+86400000-1,approved:true,
+        }))));
     }
     for(const d of data.proposals.drafts){
       const s=lookup(d.serviceId);
       if(!s)continue;
       const p=d.proposal;
-      const price=number("Price (AUD)",(p?.priceCents??s.priceCents)/100);
+      const currency=field("Currency",{options:["AUD","USD"],value:p?.currency??"AUD"});
+      const price=number("Price in selected currency",(p?.priceCents??s.priceCents)/100);
       const hours=number("Delivery hours",p?.turnaroundHours??48);
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
-        ...(p?[note("Viable floor "+amount(p.floorCents)),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
-        price,hours,approval("I checked these exact terms.","Save revision",()=>({
-          action:"revise",messageId:d.messageId,priceCents:Math.round(Number(value(price))*100),
+        ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
+        currency,price,hours,approval("I checked these exact terms.","Save revision",()=>({
+          action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
           turnaroundHours:Number(value(hours)),approved:true,
         }))));
     }
@@ -265,7 +286,9 @@ function servicePanel(){
       const {reference}=o;
       const state=o.reversed?"Reversed":o.review?"Review required":!o.paid?"Awaiting payment":
         o.accepted?"Accepted":o.transmittedAt?"Transmitted":o.ready?"Ready":"Preparing";
-      const item=disclosure(names(o.serviceId)+" · "+amount(o.priceCents)+" · "+state,
+      const currency=o.acceptedProposal?.currency??"AUD";
+      const displayPrice=currency==="USD"?"USD $"+(o.priceCents/100).toFixed(2):amount(o.priceCents);
+      const item=disclosure(names(o.serviceId)+" · "+displayPrice+" · "+state,
         note(reference+" · "+new Date(o.issuedAt).toLocaleDateString()),
         note("GST "+amount(o.gstCents)+" · Costs "+amount(o.costCents)),
         button("View invoice",()=>load({action:"invoice",reference})));
@@ -277,14 +300,28 @@ function servicePanel(){
           note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
-      if(!o.reversed && !o.paid){
+      if(o.acceptedProposal && !o.paid && !o.reversed){
+        details.append(note("Stripe · "+(o.stripe.state==="configured"?o.stripe.mode+" configured":"Unavailable")+
+          (o.checkout?" · "+o.checkout.provider+" · "+o.checkout.state:"")));
+        if(!o.checkout && o.stripe.state==="configured")
+          details.append(approval("I approve this seller’s "+o.stripe.mode+" checkout for the exact order.","Prepare hosted checkout",()=>({
+            action:"checkout",reference,provider:"stripe",approved:true,
+          })));
+        if(o.checkout?.provider==="stripe"){
+          details.append(button("View checkout link",()=>load({action:"invoice",reference})),
+            approval("Check the seller’s Stripe payment evidence.","Verify payment",()=>({
+              action:"reconcile-checkout",reference,approved:true,
+            })));
+        }
+      }
+      if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe"){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,
           approval("I matched this deposit to the invoice in the bank statement.","Confirm deposit",()=>({
             action:"confirm",reference,statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true,
           }))));
       }
-      if(o.paid&&!o.reversed){
+      if(o.paid&&!o.reversed && o.checkout?.provider!=="stripe"){
         const reason=field("Reason for reversal");
         details.append(disclosure("Record reversal",note("This revokes access to the file. No funds move."),reason,
           approval("I verified the reversal in the bank statement.","Record reversal",()=>({

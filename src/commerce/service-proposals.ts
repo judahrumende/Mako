@@ -9,9 +9,10 @@ import {quotedEdition, requestedEdition} from "./service-quotes.js";
 
 type DB=Database.Database;
 type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:number;
-  availableMinutes:number;turnaroundHours:number;validUntil:number;evidence:string;approved:boolean};
+  availableMinutes:number;turnaroundHours:number;validUntil:number;evidence:string;approved:boolean;
+  currency?:"AUD"|"USD";maxPriceCents?:number;taxBps?:number;taxEvidence?:string};
 export type Proposal={messageId:string;revision:number;leadId:string;experimentId:number;serviceId:string;
-  seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD";priceCents:number;floorCents:number;
+  seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
   expiresAt:number;acceptance:string;body:string};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -39,7 +40,11 @@ export function recordProposalCapacity(input:Capacity){
     input.minutes>1000000 || input.availableMinutes>1000000 || input.hourlyCents>100000000 || input.otherCents>100000000 ||
     input.minutes<service.minutes || input.hourlyCents<1 || input.turnaroundHours<1 ||
     input.turnaroundHours>168 || input.validUntil<=Date.now() ||
-    typeof input.evidence!=="string" || !input.evidence.trim() || input.evidence.length>1000)
+    typeof input.evidence!=="string" || !input.evidence.trim() || input.evidence.length>1000 ||
+    (input.currency!==undefined && input.currency!=="AUD" && input.currency!=="USD") ||
+    (input.currency==="USD" && (!Number.isSafeInteger(input.maxPriceCents) || input.maxPriceCents!<1 ||
+      input.maxPriceCents!>100000000 || !Number.isSafeInteger(input.taxBps) || input.taxBps!<0 || input.taxBps!>10000 ||
+      typeof input.taxEvidence!=="string" || !input.taxEvidence.trim() || input.taxEvidence.length>1000)))
     throw Error("Confirm measured delivery costs, time and available capacity.");
   return withSales(db=>db.transaction(()=>{
     proposalSchema(db);
@@ -48,16 +53,17 @@ export function recordProposalCapacity(input:Capacity){
   }).immediate());
 }
 
-function capacity(db:DB,serviceId:string,exclude?:string){
+function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="AUD"){
   if(!has(db,"proposal_capacity"))throw Error("Record current delivery cost and capacity evidence.");
-  const row=db.prepare<[string],{revision:number;terms:string}>(
-    "SELECT revision,terms FROM proposal_capacity WHERE serviceId=? ORDER BY revision DESC LIMIT 1").get(serviceId);
+  const row=db.prepare<[string,string],{revision:number;terms:string}>(
+    "SELECT revision,terms FROM proposal_capacity WHERE serviceId=? AND COALESCE(json_extract(terms,'$.currency'),'AUD')=? ORDER BY revision DESC LIMIT 1").get(serviceId,currency);
   const identity=readFinanceProjection((_db,f)=>f.businessIdentity());
   if(!row || !identity)throw Error("Confirm seller identity and delivery cost evidence.");
   const c=JSON.parse(row.terms) as Capacity;
   if(c.validUntil<=Date.now())throw Error("Delivery cost and capacity evidence expired.");
   const cost=Math.ceil(c.minutes*c.hourlyCents/60)+c.otherCents;
-  const floorCents=identity.gst==="registered-taxable"?Math.ceil(cost*11/10):cost;
+  const taxBps=currency==="USD"?c.taxBps!:identity.gst==="registered-taxable"?1000:0;
+  const floorCents=Math.ceil(cost*(10000+taxBps)/10000);
   let used=0;
   const lead=exclude?db.prepare<[string],{leadId:string}>("SELECT leadId FROM sales_messages WHERE id=?").get(exclude)?.leadId:undefined;
   // Every dispatched, unexpired offer can become an obligation. Count each
@@ -94,12 +100,12 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 }
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
-  expiresAt:number, priceCents:number, turnaroundHours:number):Proposal{
+  expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD"):Proposal{
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
-  const {revision:capacityRevision,identity,c,floorCents,availableSlots}=capacity(db,serviceId,messageId);
+  const {revision:capacityRevision,identity,c,floorCents,availableSlots}=capacity(db,serviceId,messageId,currency);
   if(!availableSlots)throw Error("Delivery capacity is already committed.");
-  if(!Number.isSafeInteger(priceCents)||priceCents<floorCents||priceCents>service.priceCents)
+  if(!Number.isSafeInteger(priceCents)||priceCents<floorCents||priceCents>(currency==="USD"?c.maxPriceCents!:service.priceCents))
     throw Error("Price is below the viable floor or above the approved catalogue price.");
   if(!Number.isSafeInteger(turnaroundHours)||turnaroundHours<c.turnaroundHours||turnaroundHours>168)
     throw Error("Delivery timing is outside the supported commitment.");
@@ -113,11 +119,12 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const brand=brandForTrial(db,experimentId,!edition);
   const exclusions="One specified deliverable only. No additional work, custom guarantees or changes to the agreed scope.";
   const base={messageId,revision,leadId,experimentId,serviceId,seller:identity,brand,recipient:lead.email,
-    currency:"AUD" as const,priceCents,floorCents,scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
+    currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
+      approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
     exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt};
   const token=hash(JSON.stringify([base,edition??null])).slice(0,20);
-  const acceptance=`I accept ${serviceId} AUD $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
-  const body=[(brand?brand+" · ":"")+service.name+" · AUD $"+(priceCents/100).toFixed(2),
+  const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
+  const body=[(brand?brand+" · ":"")+service.name+" · "+currency+" $"+(priceCents/100).toFixed(2),
     "Proposal "+revision+" · Seller: "+identity.name+" · ABN "+identity.abn+" · "+identity.contact,
     "Scope: "+service.scope,"Inputs: "+base.inputs,...(edition?[edition.title,edition.summary]:[
       "Provide only authorised material. Remove sensitive personal data. Maximum 64 KiB."]),
@@ -148,7 +155,7 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
 }
 
 export function reviseServiceProposal(input:{messageId:string;priceCents:number;turnaroundHours:number;approved:boolean;
-  claims?:unknown;commitments?:unknown}){
+  currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown}){
   return withSales(db=>db.transaction(()=>{
     proposalSchema(db);
     const row=db.prepare<[string],{leadId:string;state:string;experimentId:number;serviceId:string;expiresAt:number}>(`
@@ -158,8 +165,10 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
     let p:Proposal;
     try{
       if(input.claims!==undefined || input.commitments!==undefined)throw Error("Unsupported claims or new binding commitments require review.");
-      const {c}=capacity(db,row.serviceId,input.messageId);
-      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours);
+      if(input.currency!==undefined && input.currency!=="AUD" && input.currency!=="USD")throw Error("Unsupported currency.");
+      const currency=input.currency??"AUD";
+      const {c}=capacity(db,row.serviceId,input.messageId,currency);
+      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours,currency);
     }catch(error){
       const reason=error instanceof Error?error.message:"Review requested terms.";
       db.prepare("INSERT INTO proposal_exceptions(leadId,messageId,reason,recommendation,at) VALUES(?,?,?,?,?)")
@@ -176,7 +185,7 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
 export function checkProposal(db:DB,messageId:string,body:string,experimentId:number,serviceId:string){
   const p=latestProposal(db,messageId);
   if(!p)throw Error("Review the proposal and record current delivery cost and capacity before sending.");
-  const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId);
+  const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId,p.currency);
   const service=allServices.find(s=>s.id===serviceId);
   const edition=quotedEdition(db,messageId);
   if(edition?.checksum!==requestedEdition(db,p.leadId,serviceId)?.checksum)throw Error("Review the latest edition enquiry.");
