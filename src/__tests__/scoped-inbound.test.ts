@@ -123,3 +123,33 @@ it("requires the current legal and platform review at dispatch",async()=>{
   expect(adapter.send).not.toHaveBeenCalled();
   expect(communicationEffects()[0].state).toBe("blocked");
 });
+
+import {inboundDealExceptions,decideInboundDeal} from "../commerce/scoped-inbound.js";
+it("keeps routine replies moving while a specific enquiry awaits an owner decision",async()=>{
+  const {home,incoming,adapter}=setup();
+  const special={...incoming,id:"special",threadId:"special-thread",text:"Can you guarantee delivery tomorrow?",receivedAt:Date.now()-500};
+  recordBusinessInbound("seller@example.com",special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(1);
+  const [item]=inboundDealExceptions();
+  expect(item).toMatchObject({id:"special",buyer:"buyer@example.net",businessId:"business"});
+  expect(item.callBrief).toContain("guarantee delivery tomorrow");
+  expect(decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toMatchObject({state:"approved"});
+  expect(()=>decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+  adapter.readThread=async(_l,_t,record)=>record(special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(2);
+  expect(communicationEffects().find(e=>e.spec.replyId==="special")?.spec.body).not.toContain("guarantee delivery tomorrow");
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(2);
+});
+
+it("rejects an inbound decision when a newer message changes the terms",async()=>{
+  const {home,incoming,adapter}=setup();
+  const special={...incoming,id:"special",threadId:"special-thread",text:"Can you guarantee delivery tomorrow?",receivedAt:Date.now()-500};
+  recordBusinessInbound("seller@example.com",special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  const [item]=inboundDealExceptions();
+  recordBusinessInbound("seller@example.com",{...special,id:"new",text:"Stop",receivedAt:Date.now()});
+  expect(()=>decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});

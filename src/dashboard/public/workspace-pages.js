@@ -159,17 +159,102 @@ export function mountWorkspaceView(root, route, background = false) {
   }
 
   let inboxKey;
+  function dealRows(data) {
+    const inbound = (data?.inbound ?? []).map(item => {
+      const message = el("p", "ws-meta"); message.setAttribute("role", "status");
+      const response = el("select", "");
+      for (const [value, label] of [["clarify", "Ask about the listed scope"], ["scope", "Restate the listed scope and price"]]) {
+        const option = el("option", "", label); option.value = value; response.append(option);
+      }
+      const decide = (label, decision) => {
+        const control = action(label, async () => {
+          control.disabled = true;
+          try {
+            await get("/api/inbox/deal-exceptions", { method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind: "inbound", id: item.id, account: item.account, revision: item.revision,
+                decision, confirmed: true, ...(decision === "revise" ? { response: response.value } : {}) }) });
+            inboxKey = undefined; await inbox(control);
+          } catch (error) { message.textContent = error.message; control.disabled = false; }
+        }, decision === "approve" ? "primary" : "secondary");
+        control.disabled = !item.current;
+        return control;
+      };
+      return card(el("details", "ar-stack", el("summary", "", item.buyer + " · " + item.service),
+        el("p", "", "Decision by · " + new Date(item.deadline).toLocaleString()),
+        el("p", "", "Call brief · " + item.callBrief),
+        el("p", "", "Evidence · " + item.evidence.source + " · " + item.evidence.detail),
+        el("p", "", item.evidence.reason), link("View fictional sample", item.sample),
+        el("p", "", "Recommendation · " + item.recommendation),
+        el("p", "", "Consequence · " + item.consequence),
+        !item.current ? el("p", "", "This enquiry is no longer eligible for a decision.") : null,
+        el("div", "ws-actions", decide("Approve clarification", "approve"), decide("Decline", "decline")),
+        el("label", "", "Revised response", response), decide("Approve revised response", "revise"), message));
+    });
+    return [...inbound, ...(data?.exceptions ?? []).map(item => {
+      const message = el("p", "ws-meta");
+      message.setAttribute("role", "status");
+      const price = el("input", "");
+      price.type = "number"; price.min = "0.01"; price.step = "0.01";
+      price.value = (item.requested.priceCents / 100).toFixed(2);
+      const hours = el("input", "");
+      hours.type = "number"; hours.min = "1"; hours.step = "1";
+      hours.value = String(item.requested.turnaroundHours);
+      const currency = el("select", "");
+      for (const name of ["AUD", "USD"]) {
+        const option = el("option", "", name); option.value = name; currency.append(option);
+      }
+      currency.value = item.requested.currency;
+      const send = async (decision, control) => {
+        control.disabled = true;
+        try {
+          await get("/api/inbox/deal-exceptions", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: item.id, revision: item.revision, decision, confirmed: true,
+              ...(decision === "revise" ? { terms: { priceCents: Math.round(Number(price.value) * 100),
+                turnaroundHours: Number(hours.value), currency: currency.value } } : {}) }) });
+          inboxKey = undefined;
+          await inbox(control);
+        } catch (error) { message.textContent = error.message; control.disabled = false; }
+      };
+      const decide = (label, decision, disabled = false) => {
+        const control = action(label, () => send(decision, control), decision === "approve" ? "primary" : "secondary");
+        control.disabled = disabled;
+        return control;
+      };
+      const details = el("details", "ar-stack",
+        el("summary", "", item.buyer + " · " + item.service),
+        el("p", "", "Buyer contact · " + item.recipient),
+        el("p", "", "Decision by · " + new Date(item.deadline).toLocaleString()),
+        el("p", "", "Requested · " + item.requested.currency + " " + (item.requested.priceCents / 100).toFixed(2) +
+          " · " + item.requested.turnaroundHours + " hours"),
+        item.requested.claims ? el("p", "", "Claim · " + item.requested.claims) : null,
+        item.requested.commitments ? el("p", "", "Commitment · " + item.requested.commitments) : null,
+        el("p", "", "Evidence · " + item.evidence.source + " · " + item.evidence.detail),
+        el("p", "", "Reason · " + item.evidence.reason),
+        link("View fictional sample", item.sample),
+        el("p", "", "Call brief · " + item.callBrief),
+        el("p", "", "Recommendation · " + item.recommendation),
+        el("p", "", "Consequence · " + item.consequence),
+        !item.current ? el("p", "", "This decision is stale. Request a fresh review.") : null,
+        el("div", "ws-actions", decide("Approve terms", "approve", !item.current),
+          decide("Decline", "decline")),
+        el("label", "", "Revised price", price), el("label", "", "Currency", currency),
+        el("label", "", "Delivery hours", hours),
+        decide("Save revised terms", "revise", !item.current), message);
+      return card(details);
+    })];
+  }
+
   async function inbox(retry) {
     titleFor("Inbox");
     const results = await Promise.allSettled([
-      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"),
+      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"),
     ]);
-    const [fleet, purchases, proposals, reviews, sales] = results.map(item => item.status === "fulfilled" ? item.value : null);
+    const [fleet, purchases, proposals, reviews, sales, exceptions] = results.map(item => item.status === "fulfilled" ? item.value : null);
     const key = JSON.stringify(results.map(item => item.value), (name, value) => name === "checkedAt" ? undefined : value);
     if (!retry && (key === inboxKey || root.contains(document.activeElement))) return;
     inboxKey = key;
     const selectedFilter = params.get("group");
-    const filters = [["all", "All"], ["jobs", "Jobs"], ["charges", "Charges"], ["proposals", "Agent proposals"], ["purchases", "Purchases"], ["sales", "Sales"]];
+    const filters = [["all", "All"], ["jobs", "Jobs"], ["charges", "Charges"], ["proposals", "Agent proposals"], ["purchases", "Purchases"], ["sales", "Sales"], ["exceptions", "Deal exceptions"]];
     const selected = filters.some(([key]) => key === selectedFilter) ? selectedFilter : "all";
     const contains = key => selected === "all" || selected === key;
     const input = (fleet?.agents ?? []);
@@ -180,11 +265,12 @@ export function mountWorkspaceView(root, route, background = false) {
       ["Model charges", attentionRows(checkAgents, [])],
       ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(jobRow) : []],
       ["Purchase decisions", attentionRows([], contains("purchases") ? purchases?.pending ?? [] : [], [], true)],
+      ["Deal exceptions", contains("exceptions") ? dealRows(exceptions) : []],
       ["Sales decisions", contains("sales") ? salesRows(sales) : []],
       ["Agent proposals", attentionRows([], [], contains("proposals") ? proposals?.proposals ?? [] : [])],
       ["Agent setup", attentionRows(otherAgents, [])],
     ].filter(([, entries]) => entries.length);
-    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions"];
+    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions"];
     const unavailable = sources.filter((_, index) => results[index].status === "rejected");
     if (reviews?.partial.length) unavailable.push("reviews for some agents");
     const outcome = unavailable.length ? warning(`Couldn’t check ${unavailable.join(", ")}. Available records are shown below.`) : null;
@@ -204,6 +290,7 @@ export function mountWorkspaceView(root, route, background = false) {
       proposals: "No agent proposals to review.",
       purchases: "No purchase requests to review.",
       sales: "No sales decisions to review.",
+      exceptions: "No deal exceptions to review.",
     };
     const heldFocus = retry && document.activeElement === retry;
     if (fleet?.agents.length === 0 && !groups.length && !outcome) {

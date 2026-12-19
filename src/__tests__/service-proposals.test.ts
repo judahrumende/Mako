@@ -136,3 +136,40 @@ it("requires a claimed exact proposal and rechecks standing authority before a s
     await expect(dispatchCommunicationEffect(lease,retried.id,resolveProposalDispatch,async()=>({id:"duplicate",threadId:"thread"}))).rejects.toThrow();
   });
 });
+
+import {exceptionInbox,decideDealException} from "../commerce/deal-exceptions.js";
+
+import {copySchema} from "../commerce/business-copies.js";
+function business(){
+  withSales(db=>{
+    copySchema(db);
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('business-a','csv-cleanup','Fixture Brand','fixture brand','{}',2)").run();
+  });
+}
+it("shows a specific out-of-catalogue price for owner review and applies it once",()=>{
+  draft(); business();
+  const result=reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  expect(result).toMatchObject({blocked:true});
+  const [item]=exceptionInbox();
+  expect(item).toMatchObject({messageId:"draft",buyer:"test",recipient:"buyer@example.invalid",
+    requested:{priceCents:5900,turnaroundHours:48},state:"pending"});
+  expect(item.sample).toContain("/api/commercial-operation/example/csv-cleanup");
+  expect(item.callBrief).toBeTruthy();
+  expect(item.consequence).toBeTruthy();
+  const approved=decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  expect(approved).toMatchObject({state:"approved"});
+  expect(exceptionInbox()).toHaveLength(0);
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  expect(p.priceCents).toBe(5900);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(5900));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("rejects stale exception decisions after permission or terms change and supports decline",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  withSales(db=>db.prepare("UPDATE sales_leads SET consentAt=NULL WHERE id='buyer'").run());
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+  expect(decideDealException({id:item.id,revision:item.revision,decision:"decline",confirmed:true})).toMatchObject({state:"declined"});
+});
