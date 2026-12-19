@@ -1,3 +1,4 @@
+import {subscriptionBuyer} from "./subscription-buyer.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 import { buyerDocument, buyerDocumentPath } from "../commerce/public-offer.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
@@ -35,6 +36,7 @@ export function sendArtifact(response:ServerResponse,file:ReturnType<typeof down
 export function createDeliveryServer(origin:string){
   return createServer(async(req,res)=>{
     try{
+      if(await subscriptionBuyer(req,res,origin))return;
       if(await buyerPortalRequest(req,res,origin))return;
       // Explicit publication only. Never expose a newly connected address
       // or silently substitute an audit when digital work is unavailable.

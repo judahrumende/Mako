@@ -1,3 +1,4 @@
+import {refreshSubscriptions} from "../commerce/subscriptions.js";
 import {reconcileCustomerRepeats} from "../commerce/customer-retention.js";
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
@@ -64,6 +65,8 @@ function channels(){
 }
 
 export async function commercialTick(now=Date.now()){
+  // Existing subscriptions need read-only reconciliation even when new work is paused.
+  try{await refreshSubscriptions(1);}catch{console.warn("Subscription review unavailable.");}
   const mandate=commercialMandate();
   if(!mandate?.enabled || !commercialEnabled()) return;
   startCommercialClockIfReady(now);

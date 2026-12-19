@@ -125,6 +125,49 @@ function businesses(summary){
   return panel;
 }
 
+function subscriptionPanel(){
+  const content=stack(),message=note("");
+  message.setAttribute("role","status");
+  const panel=disclosure("Recurring subscriptions",message,content);
+  let loading=false;
+  async function load(command){
+    if(loading)return;
+    loading=true;
+    try{
+      const data=await get("/api/subscriptions",command?{method:"POST",mode:"cors",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify(command)}:undefined);
+      const business=document.createElement("select");
+      business.setAttribute("aria-label","Business");
+      for(const b of data.businesses)business.add(new Option(b.brand+" · "+b.template,b.id));
+      const terms=note(""),selected=()=>data.businesses.find(b=>b.id===business.value);
+      const showTerms=()=>{const b=selected();terms.textContent=b?amount(b.amountCents)+" per month · "+b.scope:"No approved Business available.";};
+      business.addEventListener("change",showTerms);showTerms();
+      const buyer=field("Buyer email"),input=field("Authorised input",{type:"textarea"}),proof=field("Independent buyer evidence (optional)");
+      const submit=button("Prepare recurring offer",()=>load({businessId:business.value,
+        buyer:buyer.querySelector("input").value,input:input.querySelector("textarea, input").value,independenceEvidence:proof.querySelector("input").value,approved:true}),primary);
+      submit.disabled=true;
+      const form=stack(note("The buyer must authorise the exact monthly terms on the private buyer page."),
+        business,terms,buyer,input,proof,toggle("I approve this Business’s fixed service and monthly price for this buyer.",false,on=>{submit.disabled=!on||!business.value;}),submit);
+      const receipts=disclosure("Recurring period receipts",...data.offers.map(o=>{
+        const stop=button("Stop future renewals",()=>load({action:"cancel",id:o.id,approved:true}));
+        stop.disabled=true;
+        return disclosure(o.business+" · "+amount(o.amountCents)+" per month",
+        note(o.cancelAt?"Cancellation requested":"Authorised "+(o.authorisedAt?"by buyer":"pending")),
+        note(o.mode==="test"?"Test provider":"Provider · "+(o.mode||"Not authorised")),
+        ...(o.cancelledAt?[]:[toggle("Confirm stopping future renewals.",false,on=>{stop.disabled=!on;}),stop]),
+        ...o.periods.map(p=>note(p.invoiceId+" · "+new Date(p.start).toLocaleDateString()+" · "+amount(p.amountCents)+" · "+p.state+
+          (p.refundedCents?" · Refunded "+amount(p.refundedCents):""))));}));
+      content.replaceChildren(form,receipts,button("Refresh subscriptions",()=>load()));
+      if(data.created)content.prepend(note("Private buyer link. Share only with the intended buyer."),
+        link("Open buyer terms",data.created.url));
+      message.textContent=command?"Offer prepared.":"";
+    }catch(e){message.textContent=e.message||"Subscriptions unavailable.";}
+    finally{loading=false;}
+  }
+  panel.addEventListener("toggle",()=>{if(panel.open&&!content.childElementCount)void load();});
+  return panel;
+}
+
 function servicePanel(){
   const content=stack(),alert=note(""),receipt=stack();
   alert.setAttribute("role","status");
@@ -445,7 +488,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),offerValidationPanel(s.offerDecisions));
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),subscriptionPanel(),offerValidationPanel(s.offerDecisions));
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");

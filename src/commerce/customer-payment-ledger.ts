@@ -1,3 +1,4 @@
+import {subscriptionPayments} from "./subscriptions.js";
 import {readCustomerIndependence} from "./customer-independence.js";
 import {createHash} from "node:crypto";
 import {readSales,withSales} from "../sales-store.js";
@@ -17,6 +18,7 @@ export type CustomerPayment={
   provider:string;paymentId:string;bankStatementId:string|null;
   feeCents:number|null;city:string|null;history:PaymentHistory[];independentAt:number|null;
   cityLocation?:{city:string;latitude:number;longitude:number}|null;
+  recurring?:{offerId:string;start:number;end:number};
 };
 export type PaymentReview={reference:string;reason:string};
 type Binding={reference:string;business:string;experimentId:number;seller:{abn:string};amountCents:number;currency:"AUD"|"USD";acceptedAt:number};
@@ -203,6 +205,15 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
       if(duplicate.state==="test"){payments.splice(payments.indexOf(duplicate),1,p);continue;}
       duplicate.netCents=0;duplicate.state="unverified";
       review.push({reference:p.reference,reason:"Multiple payment sources claim this order."});
+    }else payments.push(p);
+  }
+  // Recurring invoices are individual orders. Never count a second source
+  // claiming the same invoice or payment identity.
+  for(const p of subscriptionPayments(now,reference)){
+    const duplicate=payments.find(x=>x.reference===p.reference);
+    if(duplicate){
+      duplicate.netCents=0;duplicate.state="unverified";
+      issue(p.reference,"Multiple payment sources claim this recurring invoice.");
     }else payments.push(p);
   }
   const identities=new Map<string,CustomerPayment>();
