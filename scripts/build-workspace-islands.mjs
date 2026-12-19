@@ -63,3 +63,10 @@ for (const name of ["pay", "checkout", "composer", "delete", "background", "noti
       '@import "./workspace-checkout-host.css";\n@import "./workspace-checkout-utilities.css";\n@import "./workspace-checkout-island.css";\n');
   } else writeFileSync(`${outdir}/workspace-${name}.css`, scoped + "\n" + css);
 }
+
+await build({
+  entryPoints: ["scripts/mako-live/live.js"],
+  outfile: outdir + "/mako-live/app.js",
+  loader: { ".svg": "text", ".txt": "text" },
+  jsx: "automatic", bundle: true, minify: true,
+});
