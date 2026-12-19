@@ -1,0 +1,70 @@
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, it, vi } from "vitest";
+import { createConfiguredAgent } from "../local-config.js";
+import { withFinanceDatabase } from "../manual-finance.js";
+import { reconcileVentures } from "../commerce/ventures.js";
+import { reconcileCustomerFinders, finderAssignment, handoffProspect, managerProspects, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
+
+const funding=vi.hoisted(()=>({available:true}));
+vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>funding.available}));
+
+vi.mock("../commerce/commercial-mandate.js", async original => ({
+  ...await original<typeof import("../commerce/commercial-mandate.js")>(), commercialEnabled: () => true,
+}));
+
+it("assigns one scoped finder per operating Business and preserves handoffs on replacement", async () => {
+  const home = mkdtempSync(join(tmpdir(), "finder-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    for (const [i, id] of ["mira", "sol"].entries()) {
+      const assignment = {method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+      const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
+      const file=join(dir,"agent.json");
+      const config=JSON.parse(readFileSync(file,"utf8"));
+      writeFileSync(file,JSON.stringify({...config,providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
+      withFinanceDatabase(db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
+          CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
+        const jobId = "approved-" + id;
+        const request = {id,name:id,instructions:"Manage",provider:"openai",approval:{jobId,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+        db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(jobId,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
+        db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(jobId,id,id);
+      });
+    }
+    const now=Date.now();
+    const input = (key:string, managerId:string, automatic=false) => ({key,name:key,brief:"Offer",managerId,startedAt:now-1000,
+      exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence",automatic});
+    reconcileVentures([input("method-1-plan-1-v1","mira"),input("method-2-plan-1-v1","sol"),
+      input("demand:3","trial",true)],now);
+    const first=reconcileCustomerFinders();
+    expect(first).toHaveLength(2);
+    expect(reconcileCustomerFinders()).toEqual(first);
+    const [a,b]=first;
+    expect(finderAssignment(a.businessId)?.id).toBe(a.id);
+    const prospect={identity:"org-1",source:"public-request-1",observedAt:now,fit:"Matches offer",
+      need:"Request for help",contact:"unknown" as const};
+    handoffProspect(a.businessId,a.id,prospect);
+    handoffProspect(a.businessId,a.id,prospect);
+    expect(managerProspects(a.businessId,a.managerId)).toHaveLength(1);
+    expect(managerFinderContext(a.managerId)).toContain("org-1");
+    expect(managerFinderContext(b.managerId)).toBe("");
+    funding.available=false;
+    expect(finderAssignment(a.businessId)?.status).toBe("unfunded");
+    expect(()=>handoffProspects(a.businessId,a.id,[prospect])).toThrow();
+    funding.available=true;
+    expect(()=>managerProspects(a.businessId,b.managerId)).toThrow();
+    expect(()=>handoffProspect(b.businessId,a.id,prospect)).toThrow();
+    pauseCustomerFinder(a.businessId,true);
+    expect(finderAssignment(a.businessId)?.status).toBe("paused");
+    expect(()=>handoffProspect(a.businessId,a.id,prospect)).toThrow();
+    const replacement=replaceCustomerFinder(a.businessId);
+    expect(replacement.id).not.toBe(a.id);
+    expect(managerProspects(a.businessId,a.managerId)).toHaveLength(1);
+    expect(replacement.status).toBe("paused");
+    pauseCustomerFinder(a.businessId,false);
+    expect(finderAssignment(a.businessId)?.status).toBe("active");
+    expect(()=>handoffProspect(a.businessId,a.id,prospect)).toThrow();
+  } finally { vi.unstubAllEnvs(); rmSync(home,{recursive:true,force:true}); }
+});
