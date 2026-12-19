@@ -121,7 +121,7 @@ export function inspectSubscription(token:string){
       ...p,eligible:eligible(row,p,Date.now())}))};
 }
 function eligible(row:Row,p:Period,now:number){
-  return row.mode==="live" && row.uncertain===0 && p.state==="settled" && p.refundedCents===0 && p.paidAt!==null &&
+  return row.mode==="live" && row.uncertain===0 && p.state==="settled" && p.refundedCents===0 && p.paidAt!==null && p.paidAt<=now &&
     p.start<=now && now<p.end && (!row.cancelAt || p.start<row.cancelAt);
 }
 function currentService(row:Row){
@@ -273,7 +273,8 @@ async function observePeriods(row:Row){
       if(ch.object!=="charge" || ch.id!==inv.charge || ch.invoice!==inv.id || ch.customer!==s.customer ||
         ch.livemode!==(c.mode==="live") || ch.currency!=="aud" || ch.amount!==t.amountCents ||
         ch.amount_captured!==t.amountCents || ch.captured!==true || ch.paid!==true ||
-        !Number.isSafeInteger(ch.created) || ch.created*1000<row.authorisedAt! - 999 ||
+        !Number.isSafeInteger(ch.created) || ch.created*1000<row.authorisedAt! - 999 || ch.created*1000>Date.now() ||
+        typeof ch.disputed!=="boolean" ||
         !Number.isSafeInteger(ch.amount_refunded) || ch.amount_refunded<0 || ch.amount_refunded>t.amountCents ||
         !validId(ch.balance_transaction,"txn") || !validId(ch.payment_intent,"pi") || inv.payment_intent!==ch.payment_intent)throw Error("Charge mismatch.");
       const balance=await stripe(c.key,"balance_transactions/"+ch.balance_transaction);
@@ -288,7 +289,7 @@ async function observePeriods(row:Row){
     schema(db);
     const current=byId(row.id);
     // A slower poll must never replace a newer observation.
-    if(current.revision!==row.revision) return;
+    if(current.revision!==row.revision)throw Error("Concurrent verification needs reconciliation.");
     const previous=db.prepare<[string],{invoiceId:string}>("SELECT invoiceId FROM subscription_periods WHERE offerId=?").all(row.id);
     if(previous.some(p=>!observed.some(o=>o.invoiceId===p.invoiceId)))throw Error("Invoice history is incomplete.");
     for(const p of observed){
@@ -353,10 +354,13 @@ export function subscriptionReceipts(){
   return readSales(db=>{
     if(!exists(db,"customer_subscriptions"))return [];
     const rows=db.prepare<[],Row>("SELECT * FROM customer_subscriptions ORDER BY createdAt").all();
-    return rows.flatMap(row=>periods(row.id).map(p=>({offerId:row.id,businessId:terms(row).businessId,
+    return rows.flatMap(row=>periods(row.id).map(p=>{
+      const confirmed=row.uncertain || !["settled","refunded"].includes(p.state)?0:p.amountCents-p.refundedCents;
+      return {offerId:row.id,businessId:terms(row).businessId,
       business:terms(row).business,seller:terms(row).abn,currency:"AUD" as const,mode:row.mode,
-      ...p,netCents:row.uncertain || !["settled","refunded"].includes(p.state)?0:p.amountCents-p.refundedCents,
-      eligible:eligible(row,p,Date.now())})));
+      ...p,netCents:row.mode==="live"?confirmed:0,simulatedNetCents:row.mode==="test"?confirmed:0,
+      eligible:eligible(row,p,Date.now())};
+    }));
   })??[];
 }
 export function subscriptionOffers(){
