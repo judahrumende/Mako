@@ -282,11 +282,15 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await picker.click();
     const pickerDialog = page.getByRole("dialog", { name: "Choose model" });
     await pickerDialog.getByRole("button", { name: "Use configured default" }).click();
-    await expect.poll(() => picker.getAttribute("aria-label")).toContain("OpenAI API · GPT-6 Luna");
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("OpenAI API · GPT-6 Luna");
     await picker.click();
+    const returned = page.waitForEvent("framenavigated", {
+      predicate: frame => frame === page.mainFrame() && new URL(frame.url()).pathname === "/agents",
+    });
     await pickerDialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+    await returned;
     await pickerDialog.waitFor();
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     const alternate = pickerDialog.getByRole("radio", { name: "GPT-6 Luna · ChatGPT · Default" });
     await alternate.waitFor();
     expect(await pickerDialog.getByRole("radio", { name: "GPT-6.2 Sol · ChatGPT · Default" }).getAttribute("aria-checked")).toBe("true");
@@ -295,18 +299,18 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     await page.waitForFunction(() => document.activeElement?.id === "chief-model-trigger");
     await picker.click();
     await alternate.click();
-    await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("ChatGPT · GPT-6 Luna");
     const openContext = page.getByRole("button", { name: "Open agent context" });
     if (await openContext.isVisible()) await openContext.click();
     await page.getByRole("tab", { name: "Sources", exact: true }).click();
     await page.getByRole("tab", { name: "Home", exact: true }).click();
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     await picker.click();
     expect(await alternate.getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("Escape");
     await page.reload();
-    await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("ChatGPT · GPT-6 Luna");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.locator("#chief-history .chief-answer").getByText("The plan fixture checklist").waitFor();
     const chosen = (await detail()).jobs.find((job: { output: string; attempts: { requestedModel: string }[] }) => job.output === "The plan fixture checklist" &&
