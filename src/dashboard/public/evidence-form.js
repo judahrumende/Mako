@@ -20,16 +20,32 @@ export function evidenceSubmission(form,{confirmation,submit,message,save,onSave
   form.addEventListener("submit",async event=>{
     event.preventDefault();
     if(pending || !confirmation.checked)return;
-    pending=true;submit.setAttribute("aria-disabled","true");
+    pending=true;
+    const focused=document.activeElement;
+    if(focused===document.body)submit.focus();
+    const controls=[...form.querySelectorAll("input,select,textarea,button")].filter(control=>control!==submit);
+    const disabled=controls.map(control=>control.disabled);
+    let failed=false;
     message.textContent="Saving…";
     try{
-      await save();
+      // Capture the values and confirmation before making the fields unavailable.
+      const request=save();
+      if(controls.includes(focused))submit.focus();
+      controls.forEach(control=>{control.disabled=true;});
+      submit.setAttribute("aria-disabled","true");
+      await request;
       confirmation.checked=false;
       await onSaved();
     }catch(error){
+      failed=true;
       confirmation.checked=false;
       message.textContent=error.message||"Save could not be confirmed. Check the values before retrying.";
-    }finally{pending=false;submit.removeAttribute("aria-disabled");}
+    }finally{
+      controls.forEach((control,index)=>{control.disabled=disabled[index];});
+      pending=false;submit.removeAttribute("aria-disabled");
+      if(failed && controls.includes(focused) && focused.isConnected && !focused.disabled && document.activeElement===submit)
+        focused.focus();
+    }
   });
 }
 

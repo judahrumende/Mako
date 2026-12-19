@@ -86,33 +86,38 @@ function cohortPanel(kind,c){
   if(c.trialId!=null)params.set("trialId",String(c.trialId));
   if(c.source!=null)params.set("source",c.source);
   if(c.deadline!=null)params.set("deadline",String(c.deadline));
-  let loaded=false,loading=false;
+  let loaded=false,loading=false,retry=null,recorded=false;
   async function load(saved=false){
     if(loading)return;
+    if(saved)recorded=true;
     loading=true;
-    if(!saved)message.textContent="Loading…";
+    message.textContent="Loading…";
     try{
       const data=await get(api+kind+"?"+params);
       if(data.availability!=="available")throw Error("Scoped evidence unavailable.");
+      const focused=document.activeElement;
+      const restoreFocus=(retry && focused===retry) || (recorded && content.contains(focused));
       if(!data.cohort){
         content.replaceChildren(note("This cohort is no longer available."));
       }else{
-        if(saved)panel.firstElementChild.textContent=titleFor(data.cohort);
-        const onSaved=async()=>{
-          const hadFocus=panel.contains(document.activeElement) || document.activeElement===document.body;
-          // Release the read guard before refreshing the one affected cohort.
-          await load(true);
-          if(hadFocus && (panel.contains(document.activeElement) || document.activeElement===document.body))
-            panel.firstElementChild.focus();
-        };
+        panel.firstElementChild.textContent=titleFor(data.cohort);
+        const onSaved=()=>load(true);
         content.replaceChildren(kind==="funnel"?cohortView(data.cohort):scenarioView(data.cohort,onSaved));
       }
+      if(restoreFocus)panel.firstElementChild.focus();
+      retry=null;
       loaded=true;
-      message.textContent=saved?"Evidence recorded. This cohort has been refreshed.":"";
+      message.textContent=recorded?"Evidence recorded. This cohort has been refreshed.":"";
+      recorded=false;
     }catch(error){
       loaded=false;
-      message.textContent=saved?"Evidence recorded. Refresh this cohort to see the latest result.":error.message||"Scoped evidence unavailable.";
-      content.replaceChildren(button("Try again",()=>load()));
+      message.textContent=recorded?"Evidence recorded. Refresh this cohort to see the latest result.":error.message||"Scoped evidence unavailable.";
+      if(!retry){
+        const restoreFocus=recorded && content.contains(document.activeElement);
+        retry=button("Try again",()=>load());
+        content.replaceChildren(retry);
+        if(restoreFocus)retry.focus();
+      }
     }finally{loading=false;}
   }
   panel.addEventListener("toggle",()=>{if(panel.open&&!loaded)void load();});
@@ -151,7 +156,7 @@ function readPanel(title,kind){
       message.textContent=data.total?(offset+1)+"–"+(offset+data.cohorts.length)+" of "+data.total:"";
     }catch(error){
       message.textContent=error.message||"Records unavailable.";
-      if(!loaded){
+      if(!loaded && !retry){
         retry=button("Try again",()=>load(start));
         content.replaceChildren(retry);
       }
