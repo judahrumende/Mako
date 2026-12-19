@@ -193,6 +193,8 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
       return {blocked:true as const,reason};
     }
     save(db,p);
+    if(has(db,"deal_exceptions"))db.prepare("UPDATE deal_exceptions SET state='revised',decidedAt=? WHERE messageId=? AND state='pending'")
+      .run(Date.now(),p.messageId);
     db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,p.messageId);
     db.prepare("UPDATE service_quotes SET priceCents=?,expiresAt=? WHERE messageId=?").run(p.priceCents,p.expiresAt,p.messageId);
     return {blocked:false as const,proposal:p};
@@ -201,6 +203,8 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
 
 export function checkProposal(db:DB,messageId:string,body:string,experimentId:number,serviceId:string){
   assertServiceAvailable(db,serviceId);
+  if(has(db,"deal_exceptions") && db.prepare("SELECT 1 FROM deal_exceptions WHERE messageId=? AND state='pending'").get(messageId))
+    throw Error("Resolve the pending deal exception before sending.");
   const p=latestProposal(db,messageId);
   if(!p)throw Error("Review the proposal and record current delivery cost and capacity before sending.");
   const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId,p.currency);
@@ -262,11 +266,11 @@ export function applyDealDecision(input:{id:number;revision:string;decision:"app
     const r=exceptionRecord(db,input.id);
     if(!r || r.state!=="pending" || r.revision!==input.revision || input.confirmed!==true ||
       !["approve","decline","revise"].includes(input.decision))throw Error("Refresh the exception before deciding.");
+    const {row,cap,scopeBinding}=checkExceptionRevision(db,r);
     if(input.decision==="decline"){
       db.prepare("UPDATE deal_exceptions SET state='declined',decidedAt=? WHERE id=?").run(Date.now(),r.id);
       return {state:"declined" as const};
     }
-    const {row,cap}=checkExceptionRevision(db,r);
     const terms=input.decision==="revise"?input.terms:r.request;
     if(!terms || terms.claims!==undefined || terms.commitments!==undefined ||
       (terms.currency!=="AUD" && terms.currency!=="USD") || !cap)
@@ -280,8 +284,8 @@ export function applyDealDecision(input:{id:number;revision:string;decision:"app
     db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,p.messageId);
     db.prepare("UPDATE service_quotes SET priceCents=?,expiresAt=? WHERE messageId=?").run(p.priceCents,p.expiresAt,p.messageId);
     const state=input.decision==="approve"?"approved" as const:"revised" as const;
-    db.prepare("UPDATE deal_exceptions SET state=?,proposalRevision=?,decidedAt=? WHERE id=?")
-      .run(state,p.revision,Date.now(),r.id);
+    db.prepare("UPDATE deal_exceptions SET state=?,proposalRevision=?,decidedAt=?,approvalScope=? WHERE id=?")
+      .run(state,p.revision,Date.now(),scopeBinding,r.id);
     return {state,proposal:p};
   }).immediate());
 }

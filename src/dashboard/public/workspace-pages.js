@@ -187,7 +187,7 @@ export function mountWorkspaceView(root, route, background = false) {
         el("p", "", "Recommendation · " + item.recommendation),
         el("p", "", "Consequence · " + item.consequence),
         !item.current ? el("p", "", "This enquiry is no longer eligible for a decision.") : null,
-        el("div", "ws-actions", decide("Approve clarification", "approve"), decide("Decline", "decline")),
+        el("div", "ws-actions", decide("Approve clarification", "approve"), decide("Decline", "decline", !item.current)),
         el("label", "", "Revised response", response), decide("Approve revised response", "revise"), message));
     });
     return [...inbound, ...(data?.exceptions ?? []).map(item => {
@@ -222,6 +222,7 @@ export function mountWorkspaceView(root, route, background = false) {
       };
       const details = el("details", "ar-stack",
         el("summary", "", item.buyer + " · " + item.service),
+        el("p", "", "Business · " + item.business),
         el("p", "", "Buyer contact · " + item.recipient),
         el("p", "", "Decision by · " + new Date(item.deadline).toLocaleString()),
         el("p", "", "Requested · " + item.requested.currency + " " + (item.requested.priceCents / 100).toFixed(2) +
@@ -236,7 +237,7 @@ export function mountWorkspaceView(root, route, background = false) {
         el("p", "", "Consequence · " + item.consequence),
         !item.current ? el("p", "", "This decision is stale. Request a fresh review.") : null,
         el("div", "ws-actions", decide("Approve terms", "approve", !item.current),
-          decide("Decline", "decline")),
+          decide("Decline", "decline", !item.current)),
         el("label", "", "Revised price", price), el("label", "", "Currency", currency),
         el("label", "", "Delivery hours", hours),
         decide("Save revised terms", "revise", !item.current), message);

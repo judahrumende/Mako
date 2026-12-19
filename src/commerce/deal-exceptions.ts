@@ -14,7 +14,7 @@ export function exceptionInbox(){
       try{checkExceptionRevision(db,r);}catch{current=false;}
       const service=allServices.find(s=>s.id===ctx.row.serviceId);
       return {id:r.id,revision:r.revision,messageId:r.messageId,state:r.state,requested:r.request,
-        buyer:ctx.row.organization,recipient:ctx.row.email,service:service?.name??ctx.row.serviceId,
+        business:ctx.business?.brand??"",buyer:ctx.row.organization,recipient:ctx.row.email,service:service?.name??ctx.row.serviceId,
         sample:"/api/commercial-operation/example/"+ctx.row.serviceId,deadline:r.deadline,current,
         evidence:{source:ctx.row.sourceUrl,detail:ctx.row.evidence,reason:r.reason},
         callBrief:"Discuss "+(service?.name??ctx.row.serviceId)+" with "+ctx.row.organization+

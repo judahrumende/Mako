@@ -165,11 +165,42 @@ it("shows a specific out-of-catalogue price for owner review and applies it once
   expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
 });
 
-it("rejects stale exception decisions after permission or terms change and supports decline",()=>{
+it("rejects stale exception decisions after permission or terms change",()=>{
   draft(); business();
   reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
   const [item]=exceptionInbox();
   withSales(db=>db.prepare("UPDATE sales_leads SET consentAt=NULL WHERE id='buyer'").run());
   expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
-  expect(decideDealException({id:item.id,revision:item.revision,decision:"decline",confirmed:true})).toMatchObject({state:"declined"});
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"decline",confirmed:true})).toThrow();
+});
+
+it("holds the old draft while a decision is pending and revises only within the normal limits",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true});
+  const original=withSales(db=>latestProposal(db,"draft")!);
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  expect(()=>withSales(db=>checkProposal(db,"draft",original.body,2,"csv-cleanup"))).toThrow();
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:1000,turnaroundHours:48,currency:"AUD"}})).toThrow();
+  expect(decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:4000,turnaroundHours:72,currency:"AUD"}})).toMatchObject({state:"revised"});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(4000));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("honours the exact approved exceptional quote on buyer acceptance",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(order.priceCents).toBe(5900);
 });
