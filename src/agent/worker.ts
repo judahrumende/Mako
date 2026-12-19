@@ -20,6 +20,7 @@ import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
+import { pinnedChiefConstitutionPrompt } from "../commerce/chief-constitution.js";
 import { growthWorkerActive } from "../commerce/growth-service.js";
 import { queuedGrowthReviewOutput } from "../commerce/growth-review.js";
 import { JobActivity } from "../state/chief-activity.js";
@@ -172,6 +173,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const reason = delegatedExecutionBlock(id, db.raw, delegatedTask);
           if (reason) throw new InferenceStop("budget", reason);
         }
+        let constitution = "";
+        if (id === "chief-of-staff") {
+          try { constitution = pinnedChiefConstitutionPrompt(job.id, job.prompt); }
+          catch { throw new InferenceStop("auth", "The pinned Chief constitution is unavailable. Review the job before continuing."); }
+        }
         const mode = executionMode(dispatch, fileWork);
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
@@ -181,6 +187,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
             instructions: [
               config.instructions,
+              constitution,
               id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
               config.businessAssignment?.procedure,
             ].filter(Boolean).join("\n\n"),
@@ -205,6 +212,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           ...config,
           instructions: [
             config.instructions,
+            constitution,
             id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
             config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
