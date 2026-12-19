@@ -11,11 +11,13 @@ authority. The test checks that the paused mandate prevents sending.
 The same scoped enquiry proceeds through owner qualification, an exact USD
 quote, buyer acceptance, issuance, hosted checkout, settlement, transmission,
 separate delivery acceptance and a separately accepted repeat purchase.
-From quote through repeat and refund, the original owner and buyer listeners
-close before each owner or buyer mutation. A new process starts the application
-on the same disposable home, completes the ordinary startup review and serves
-the request. Each checkout is reconciled twice across restarts. Read-only
-processes also inspect the saved state at journey boundaries.
+From commercial activation through discovery, permission, sending, quote,
+repeat and refund, the original owner and buyer listeners close before each
+owner or buyer mutation. A new process starts the application on the same
+disposable home, completes the ordinary startup review and serves the request.
+The real commercial and sales ticks run in fresh processes as well. Each
+checkout is reconciled twice across restarts. Read-only processes also inspect
+the saved state at journey boundaries.
 Provider counters are shared through a loopback bridge. Assertions cover
 duplicate-safe effects, exact Live order counts, partial and full refund
 corrections, and denied retrieval after a full refund. The journey reviews,

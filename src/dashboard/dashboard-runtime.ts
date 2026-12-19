@@ -17,7 +17,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 
-export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:()=>void) {
+export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void) {
   startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {
@@ -74,17 +74,20 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
   jobTimer.unref();
   server.once("close", () => clearInterval(jobTimer));
   let reviewing=false;
-  async function review(){
+  async function review(onError?:(error:unknown)=>void){
     if(reviewing || !server.listening) return;
     reviewing=true;
-    try { await commercialTick(); } catch { console.warn("Commercial review unavailable."); }
-    try { await etsyTick(fetch,()=>server.listening); } catch { console.warn("Etsy review unavailable."); }
-    try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch { console.warn("Marketplace reconciliation unavailable."); }
+    try { await commercialTick(); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
+    try { await etsyTick(fetch,()=>server.listening); } catch (error) { onError?.(error);console.warn("Etsy review unavailable."); }
+    try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch (error) { onError?.(error);console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }
   }
-  const commercialTimer=setInterval(review,30_000);
+  const commercialTimer=setInterval(()=>void review(),30_000);
   commercialTimer.unref();
-  server.once("listening",()=>{void review().finally(()=>onStartupReviewComplete?.());});
+  server.once("listening",()=>{
+    const errors:unknown[]=[];
+    void review(error=>errors.push(error)).finally(()=>onStartupReviewComplete?.(errors));
+  });
   server.once("close",()=>clearInterval(commercialTimer));
   let checkingSales = false;
   const salesTimer = setInterval(async () => {

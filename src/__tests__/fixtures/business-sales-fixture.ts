@@ -36,8 +36,9 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   // interval clock so background ticks cannot race owner reconciliation.
   if(options.commercial)vi.useFakeTimers({toFake:["setInterval","clearInterval"]});
   function dashboard(){
-    let complete!:()=>void;
-    const startup=new Promise<void>(r=>complete=r);
+    let complete!:(errors:unknown[])=>void;
+    const startup=new Promise<void>((resolve,reject)=>complete=errors=>
+      errors.length?reject(Error("Dashboard startup review failed: "+errors.map(String).join(", "))):resolve());
     const server=createDashboardServer(options.commercial?{onStartupReviewComplete:complete}:undefined);
     return {server,startup};
   }

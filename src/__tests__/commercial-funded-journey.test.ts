@@ -1,11 +1,9 @@
 import {expect,it,vi} from "vitest";
 import {createBusinessSalesFixture} from "./fixtures/business-sales-fixture.js";
-import {recordBusinessInbound,recordSalesReply} from "../sales.js";
+import {recordSalesReply} from "../sales.js";
 import {randomUUID} from "node:crypto";
-import {commercialTick} from "../dashboard/commercial-operation.js";
-import {salesTick} from "../dashboard/sales-service.js";
-import {planCommand} from "../commerce/business-copies.js";
-import {configureBusinessInbox} from "../commerce/business-sellers.js";
+import {commercialTick as realCommercialTick} from "../dashboard/commercial-operation.js";
+import {salesTick as realSalesTick} from "../dashboard/sales-service.js";
 import {catalogueRevision,serviceMandate} from "../commerce/service-mandate.js";
 import {readFinanceOverview} from "../manual-finance.js";
 import {execFile} from "node:child_process";
@@ -32,7 +30,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   let restartMode=false;
   // Every owner and buyer mutation in the delivery journey starts a fresh
   // application process. The previous listeners release the home first.
-  const restartRequest=async(kind:"owner"|"buyer",path:string,body:unknown)=>{
+  const restartRequest=async(kind:"owner"|"buyer"|"tick"|"plan"|"inbox",path:string,body:unknown)=>{
     await fixture.suspend();
     await new Promise<void>(r=>{buyerServer.close(()=>r());buyerServer.closeAllConnections();});
     try{
@@ -50,6 +48,10 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       await new Promise<void>(r=>buyerServer.listen(address.port,"127.0.0.1",r));
     }
   };
+  const commercialTick=async()=>restartMode
+    ? (await restartRequest("tick","/tick",{name:"commercial"})).json() : realCommercialTick();
+  const salesTick=async()=>restartMode
+    ? (await restartRequest("tick","/tick",{name:"sales"})).json() : realSalesTick();
   const api=async(path:string,body:object)=>{
     const r=restartMode?await restartRequest("owner",path,body):
       await actualFetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
@@ -149,6 +151,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(status.blockers).toEqual([]);
     expect(status.channels,JSON.stringify(status.channels)).toEqual([]);
     expect(status.running).toBe(false);
+    restartMode=true;
     await api("/api/commercial-operation",{action:"start",revision:status.revision,confirmation:status.confirmation,confirmed:true});
     const sentBeforeTick=fixture.sends;
     await commercialTick();
@@ -170,13 +173,14 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const copies:{id:string;brand:string}[]=[];
     for(const [i,f] of finders.entries()){
       const brand=i?"South Data":"North Data";
-      const copy=JSON.parse(planCommand({action:"save",template:"csv-cleanup",brand},()=>{}));
+      const copy=await (await restartRequest("plan","/plan",{action:"save",template:"csv-cleanup",brand})).json();
       copies.push({id:copy.id,brand});
-      configureBusinessInbox(copy.id,fixture.email,true);
+      await restartRequest("inbox","/inbox",{id:copy.id,account:fixture.email,approved:true});
       // A named incoming enquiry establishes each copy's actual service trial.
       const seedEmail="seed"+i+"@example.invalid";
-      recordBusinessInbound(fixture.email,{id:"seed-"+i,threadId:"seed-thread-"+i,from:seedEmail,
+      fixture.receive({id:"seed-"+i,threadId:"seed-thread-"+i,from:seedEmail,
         subject:"["+brand+"] CSV cleanup",text:"Please quote CSV cleanup for our file.",receivedAt:Date.now()});
+      await sales({action:"check-replies"});
       const seedState=await (await actualFetch(origin+"/api/sales")).json();
       const lead=seedState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+seedEmail);
       expect(lead,JSON.stringify(seedState.leads)).toBeTruthy();
@@ -184,7 +188,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     }
     await commercialTick();
     for(const [i,f] of finders.entries()){
-      const copy=JSON.parse(planCommand({action:"read",id:copies[i].id},()=>{}));
+      const copy=await (await restartRequest("plan","/plan",{action:"read",id:copies[i].id})).json();
       expect(copy.trial,JSON.stringify(copy)).toBeTruthy();
       await api("/api/commercial-operation",{action:"finder-source-bind",businessId:f.businessId,trialId:copy.trial,confirmed:true});
       const expiresAt=Date.now()+86400000;
@@ -245,7 +249,6 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     };
     const sent=afterSend[0].introductions.effects.find((e:{state:string})=>e.state==="sent");
     expect((await snapshot()).finder.introductions.effects).toContainEqual(expect.objectContaining({id:sent.id,state:"sent"}));
-    restartMode=true;
     const reconcile=()=>grow({action:"reconcile",evidence:"Fixture provider costs reconciled",
       cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
     const receive=async(id:string,text:string)=>{
