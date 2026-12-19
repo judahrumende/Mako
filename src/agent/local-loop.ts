@@ -32,6 +32,7 @@ interface RunOptions {
   skillTask?: { task: string; skill?: { version: number; procedure: string; artifact: string } };
   role?: { fleet: string; assignment: Role; snapshot?: JobSkillSnapshot; onViewed?: (name: string) => void };
   catalogReport?: boolean;
+  chiefLearning?: (command: Record<string, unknown>) => unknown;
   managerLearning?: { targets: () => unknown; list: (agent: string) => unknown; review: (agent: string, version: number, decision: "promote" | "reject" | "rollback") => unknown };
   purchaseContext?: { agent: string; jobId: string };
   saveProgress: (progress: Progress) => void;
@@ -149,6 +150,21 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
         beforeEffect();
         const draft = draftSalesMail(text(args, "lead_id", 80), text(args, "subject", 150), text(args, "body", 3000));
         return `Saved draft ${draft.id}. Open Work → Sales for owner review. No message was sent.`;
+      },
+    });
+  }
+  if (options.chiefLearning) {
+    const learning = options.chiefLearning;
+    tools.set("share_role_guidance", {
+      description: "Review validated catalog guidance across Businesses. List shared revisions, share an active Manager-approved source version with a matching target agent, or retire an active revision and restore its last working predecessor. Recipe 0 is standard and 1 adds a complete SKU check. Guidance never grants authority.",
+      fields: { action:"string", source:"string", target:"string", version:"integer", recipe:"integer" },
+      run: args => {
+        const action=text(args,"action",12);
+        const command=action==="list" ? {action} : action==="share"
+          ? {action,source:args.source,target:args.target,version:args.version,recipe:args.recipe}
+          : {action,target:args.target,version:args.version};
+        if (action !== "list") beforeEffect();
+        return JSON.stringify(learning(command));
       },
     });
   }
