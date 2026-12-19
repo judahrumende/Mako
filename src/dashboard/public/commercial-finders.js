@@ -5,15 +5,31 @@ import {stack,disclosure,toggle} from "./workspace-library.js";
 
 const api="/api/commercial-operation";
 const note=text=>el("p","ws-meta",text);
+function acquisitionView(a){
+  if(!a)return note("Acquisition measurements unavailable.");
+  const n=v=>v===null||v===undefined?"Unknown":Number(v.toFixed(2)).toLocaleString();
+  const view=stack();
+  view.append(note("UTC acquisition · "+n(a.distinctRelevant)+" / "+n(a.target)+" new relevant buyers"),
+    note("Raw "+n(a.raw)+" · Duplicates "+n(a.duplicates)+" · Irrelevant "+n(a.irrelevant)+" · Renewed intent "+n(a.renewed)),
+    note("Currently qualified "+n(a.qualified)+" · Contactable "+n(a.contactable)+" · Contacted "+n(a.contacted)+" · Paying "+n(a.paying)),
+    note("Actual "+n(a.actualPerHour)+"/hour · Target "+n(a.targetPerHour)+"/hour · "+n(a.hoursRemaining)+" hours left · Gap "+n(a.shortfall)));
+  if(a.expectedShortfall!==undefined){
+    view.append(note("Estimated shortfall "+n(a.expectedShortfall)+" · Limiting source "+(a.limitingSource??"No eligible source")),
+      note("Alternatives: "+a.alternatives.join(" · ")));
+    for(const s of a.sources)view.append(note(s.id+" · Remaining candidates "+n(s.remaining)+" · Available pages "+n(s.usablePages)+
+      " · Cost "+n(s.costTodayCents)+" / "+n(s.limitCents)+" cents · Estimated new "+n(s.estimatedNew)+(s.reason?" · "+s.reason:"")));
+  }
+  return view;
+}
 
 export function finderPanel() {
-  const rows=stack(),message=note("");
+  const rows=stack(),summary=stack(),message=note("");
   message.setAttribute("role","status");
   let offset=0,busy=false;
   const previous=button("Previous",()=>load(Math.max(0,offset-20)));
   const next=button("Next",()=>load(offset+20));
   const panel=disclosure("Customer Finders",note("Each operating Team has one discovery role. Finder evidence cannot send messages or authorise spending."),
-    rows,message,el("div","ws-actions",previous,next,button("Refresh",()=>load(offset))));
+    summary,rows,message,el("div","ws-actions",previous,next,button("Refresh",()=>load(offset))));
   panel.addEventListener("toggle",()=>{if(panel.open&&!rows.childElementCount)void load(0);});
   async function load(start) {
     if(busy)return;
@@ -21,6 +37,7 @@ export function finderPanel() {
     try {
       const data=await get(api+"/finders?offset="+start);
       offset=start;
+      summary.replaceChildren(acquisitionView(data.acquisition));
       rows.replaceChildren(...data.items.map(row));
       message.textContent=data.total ? (start+1)+"–"+Math.min(start+20,data.total)+" of "+data.total : "No operating Teams.";
       previous.disabled=start===0;
@@ -43,6 +60,7 @@ export function finderPanel() {
             new Date(p.observedAt).toISOString()+" · "+p.need+(p.disposition?" · "+p.disposition:"")));
           evidence.append(history);
         }
+        evidence.prepend(acquisitionView(data.acquisition));
         const sourceBinding=data.recordedRequests;
         binding.replaceChildren(publicRequestPanel(f.businessId,data.publicRequests),directoryPanel(f.businessId,data.directory));
         if(sourceBinding?.binding){

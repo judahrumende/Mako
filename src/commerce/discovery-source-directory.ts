@@ -112,6 +112,13 @@ export const directorySource:DiscoverySource={
     return {key:JSON.stringify(["licensed-directory",businessId,revision]),permission:"Owner-authorised local directory identity research",
       dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
   },
+  remaining(businessId,cursor,now){
+    return operationStore(false,db=>!exists(db)?0:db.prepare<[string,number,number],{n:number}>(`
+      SELECT count(*) n FROM directory_observations o WHERE o.businessId=? AND o.seq>?
+      AND o.observedAt>=? AND o.disposition='eligible'
+      AND NOT EXISTS(SELECT 1 FROM directory_observations n WHERE n.businessId=o.businessId
+        AND n.recordKey=o.recordKey AND n.seq>o.seq)`).get(businessId,Number(cursor??0),now-30*day)!.n);
+  },
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     if(directorySource.inventory(businessId,Date.now())?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))
