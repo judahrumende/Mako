@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { allServices as services, fulfilService, verifyService } from "./service-catalog.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { editionInput,isEditionPublished } from "./edition-publication.js";
-import {assertBusinessOfferReview} from "./commercial-decisions.js";
+import {assertBusinessOfferReview} from "./commercial-offer-policy.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 
 type Edition={editionIndex:number;title:string;summary:string;input:string;checksum:string};

@@ -1,6 +1,7 @@
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
+import {operationStore} from "./commercial-store.js";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import {existsSync} from "node:fs";
 import { join } from "node:path";
 import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { loadAgent } from "../local-config.js";
@@ -10,35 +11,12 @@ import { fleetPaused } from "../state/fleet-state.js";
 import { startCommercialClockIfReady } from "./commercial-launch-clock.js";
 
 type Mandate = { launch:number; enabled:number; revision:number; binding:string; lastCheck:number|null; report:string|null };
-const file = () => join(fleetDirectory(),"commercial-operation.db");
-// Synchronous, read-only projections may reuse a single connection for nested
-// readers. Writes always use their own connection and never join this scope.
-let readSnapshot:Database.Database|undefined;
-export function withOperationReadSnapshot<T>(action:()=>T):T{
-  if(readSnapshot)return action();
-  return operationStore(false,db=>db.transaction(()=>{
-    readSnapshot=db;
-    try{return action();}finally{readSnapshot=undefined;}
-  })());
-}
-export function operationStore<T>(write:boolean, action:(db:Database.Database)=>T) {
-  if(!write && readSnapshot)return action(readSnapshot);
-  if (existsSync(file()) && !lstatSync(file()).isFile()) throw Error("Check the operation store.");
-  if(write) mkdirSync(fleetDirectory(),{recursive:true,mode:0o700});
-  const db=new Database(file(),{readonly:!write});
-  try{
-    if(write) db.exec(`CREATE TABLE IF NOT EXISTS operation (
-      id INTEGER PRIMARY KEY CHECK(id=1), launch INTEGER NOT NULL, enabled INTEGER NOT NULL,
-      revision INTEGER NOT NULL, binding TEXT NOT NULL, lastCheck INTEGER, report TEXT);
-      CREATE TABLE IF NOT EXISTS decisions(revision INTEGER PRIMARY KEY, at INTEGER, enabled INTEGER, binding TEXT);`);
-    return action(db);
-  }finally{db.close();}
-}
+export {operationStore,withOperationReadSnapshot} from "./commercial-store.js";
 function current(db:Database.Database){
   return db.prepare<[],Mandate>("SELECT * FROM operation WHERE id=1").get();
 }
 export function commercialMandate(){
-  return existsSync(file()) ? operationStore(false,current) : undefined;
+  return existsSync(join(fleetDirectory(),"commercial-operation.db")) ? operationStore(false,current) : undefined;
 }
 
 // Bind the approval to the receiving account and Chief's existing API limits.
