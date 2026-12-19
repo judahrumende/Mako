@@ -364,59 +364,34 @@ function servicePanel(fleetLaunch){
       if(o.transmittedAt)journey.lastElementChild.append(note("Transmission · "+new Date(o.transmittedAt).toLocaleString()));
       if(o.buyerAcceptance)journey.lastElementChild.append(note("Buyer acceptance · Version "+o.buyerAcceptance.version+
         " · "+new Date(o.buyerAcceptance.at).toLocaleString()));
-      if(o.recordedAcceptance)journey.lastElementChild.append(note("Owner-recorded acceptance on file."));
+      if(o.recordedAcceptance)journey.lastElementChild.append(note(o.accepted && !o.buyerAcceptance
+        ?"Owner-recorded acceptance on file.":"Earlier owner-recorded acceptance on file."));
       if(o.reversed)journey.lastElementChild.append(note("Payment reversed. Delivery access is suspended. Earlier evidence remains on record."));
       if(o.review)journey.lastElementChild.append(note("Order requires review."));
-      const offerContent=stack(),offerMessage=note("");
-      offerMessage.setAttribute("role","status");
-      const currentOffer=disclosure("Current offer evidence",offerContent,offerMessage);
-      let offerRead=0;
-      function clearOffer(){
-        offerRead++;
-        offerContent.replaceChildren();
-        offerMessage.textContent="";
-      }
-      journey.addEventListener("toggle",()=>{
-        if(!journey.open){
-          currentOffer.open=false;
-          clearOffer();
-        }
-      });
-      item.addEventListener("toggle",()=>{
-        if(!item.open)journey.open=false;
-      });
-      async function loadOffer(){
-        const read=++offerRead;
-        offerContent.replaceChildren();
-        offerMessage.textContent="Checking current offer observation…";
-        try{
-          const current=await get("/api/commercial-proof/offer?experimentId="+encodeURIComponent(o.experimentId));
-          if(read!==offerRead)return;
-          const proof=current.reviewEvidence;
-          const money=(currency,minor)=>currency+" "+(minor/100).toFixed(2);
-          offerContent.replaceChildren(note("Current observation · "+current.observationId+" · "+
-            new Date(current.observedAt).toLocaleString()),note("Buyer · "+(current.buyer||"Unknown")),
-            note("Problem · "+(current.problem||"Unknown")),note("Source · "+(current.source||"Unconfirmed")),
-            ...(proof?[note("Sourced evidence · "+(proof.current?"Current":"Stale")+" · "+new Date(proof.observedAt).toLocaleString()),
-              note("Buyer problem · "+proof.buyerProblem),note("Urgency · "+proof.urgency),note("Workaround · "+proof.workaround),
-              note("Price · "+money(proof.price.currency,proof.price.amountMinor)+" · "+proof.price.source),
-              note("Cost floor · "+money(proof.cost.currency,proof.costFloorMinor)+" · "+proof.cost.source),
-              note("Labour · "+proof.cost.labourMinutes+" min at "+money(proof.cost.currency,proof.cost.hourlyMinor)+" per hour · Cash · "+money(proof.cost.currency,proof.cost.cashMinor)),
-              note("Payment terms · "+proof.payment.terms+" · "+proof.payment.source)]:[note("Sourced offer evidence unconfirmed.")]));
-          offerMessage.textContent="Current observation only. The accepted proposal above preserves the agreed terms.";
-        }catch{
-          if(read!==offerRead)return;
-          offerContent.replaceChildren(button("Retry current offer evidence",loadOffer));
-          offerMessage.textContent="Current offer evidence unavailable or unconfirmed.";
-        }
-      }
-      if(Number.isSafeInteger(o.experimentId) && o.experimentId>0){
-        journey.lastElementChild.append(currentOffer);
-        currentOffer.addEventListener("toggle",()=>{
-          if(currentOffer.open)void loadOffer();
-          else clearOffer();
-        });
-      }else journey.lastElementChild.append(note("Current offer evidence unavailable. No experiment is linked."));
+      item.addEventListener("toggle",()=>{if(!item.open)journey.open=false;});
+      const evidence=o.acceptedProposal?.quoteEvidence;
+      if(evidence){
+        const {offer,capacity:c}=evidence;
+        const proof=offer?.reviewEvidence;
+        const money=(currency,minor)=>currency+" "+(minor/100).toFixed(2);
+        journey.lastElementChild.append(disclosure("Quote-time evidence",
+          note("Checked · "+new Date(evidence.checkedAt).toLocaleString()),
+          note("Seller · "+o.acceptedProposal.seller.name+" · "+o.acceptedProposal.seller.abn),
+          ...(offer?[note("Experiment "+offer.experimentId+" · Observation "+offer.observationId),
+            note("Observed · "+new Date(offer.observedAt).toLocaleString()),
+            note("Buyer · "+(offer.buyer||"Unknown")),note("Problem · "+(offer.problem||"Unknown")),
+            note("Source · "+(offer.source||"Unconfirmed"))]:[note("Quote-time buyer observation unconfirmed.")]),
+          ...(proof?[note("Sourced evidence at quote · "+(proof.current?"Current":"Stale")+" · "+new Date(proof.observedAt).toLocaleString()),
+            note("Buyer problem · "+proof.buyerProblem),note("Urgency · "+proof.urgency),note("Workaround · "+proof.workaround),
+            note("Price · "+money(proof.price.currency,proof.price.amountMinor)+" · "+proof.price.source),
+            note("Cost floor · "+money(proof.cost.currency,proof.costFloorMinor)+" · "+proof.cost.source),
+            note("Labour · "+proof.cost.labourMinutes+" min at "+money(proof.cost.currency,proof.cost.hourlyMinor)+" per hour · Cash · "+money(proof.cost.currency,proof.cost.cashMinor)),
+            note("Payment terms · "+proof.payment.terms+" · "+proof.payment.source)]:[note("Sourced offer evidence unconfirmed.")]),
+          note("Capacity revision "+c.revision+" · Recorded "+new Date(c.recordedAt).toLocaleString()),
+          note("Available · "+c.availableMinutes+" min · Committed · "+c.usedMinutes+" min · "+c.availableSlots+" slots"),
+          note("Delivery · "+c.minutes+" min · Floor · "+money(o.acceptedProposal.currency,c.floorCents)),
+          note("Capacity evidence · "+c.evidence),note("Valid until · "+new Date(c.validUntil).toLocaleString())));
+      }else journey.lastElementChild.append(note("Quote-time evidence unavailable or unconfirmed."));
       details.append(journey);
       if(o.milestones){
         for(const s of o.milestones){
