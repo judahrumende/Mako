@@ -9,6 +9,11 @@ import { send, type RouteContext } from "./dashboard-http.js";
 const publicDirectory = resolve(process.cwd(), "src/dashboard/public");
 const profilePath = /^\/agents\/[a-z][a-z0-9-]{0,31}\/profile$/;
 const assets = new Map([
+  ["/finance/live", { file: "mako-live/index.html", type: "text/html; charset=utf-8" }],
+  ["/mako-live/app.js", { file: "mako-live/app.js", type: "text/javascript; charset=utf-8" }],
+  ["/mako-live/style.css", { file: "mako-live/style.css", type: "text/css; charset=utf-8" }],
+  ["/mako-live/type.woff2", { file: "mako-live/type.woff2", type: "font/woff2" }],
+  ["/mako-live/sans.woff2", { file: "mako-live/sans.woff2", type: "font/woff2" }],
   ["/landing", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
   ["/landing/", { file: "landing/index.html", type: "text/html; charset=utf-8" }],
   ["/landing/site.css", { file: "landing/site.css", type: "text/css; charset=utf-8" }],
@@ -67,7 +72,7 @@ assets.set("/workspace-controls.css", { file: "workspace-controls.css", type: "t
 assets.set("/workspace-dom.js", { file: "workspace-dom.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-notification-centre.js", { file: "workspace-notification-centre.js", type: "text/javascript; charset=utf-8" });
 
-for (const file of ["workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
+for (const file of ["portfolio-scoreboard.js", "workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
 for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usage.js", "profile-navigation.js", "profile-finance.js", "profile-story.js"]) {
