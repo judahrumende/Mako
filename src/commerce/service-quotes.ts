@@ -64,7 +64,7 @@ export function serviceQuote(serviceId:string,expiresAt:number,brand="",edition?
     "To accept, start your reply with this exact line:\n"+acceptanceLine(s.id,s.priceCents,edition),
     ...(example&&!edition?["After that line, include your authorised input in this format. Example only.\n"+example]:[]),
     "Valid until "+new Date(expiresAt).toISOString().slice(0,10)+" (UTC). Work starts after confirmed payment. Reply stop to opt out."].join("\n\n");
-  return {subject:s.name+" quote",body,priceCents:s.priceCents};
+  return {subject:(brand?"["+brand+"] ":"")+s.name+" quote",body,priceCents:s.priceCents};
 }
 
 export function checkServiceQuote(db:Database.Database,message:{id:string;body:string},experimentId:number,serviceId:string){
@@ -74,6 +74,11 @@ export function checkServiceQuote(db:Database.Database,message:{id:string;body:s
   if(!row)throw Error("Service quote missing.");
   const edition=quotedEdition(db,message.id);
   if(edition?.checksum!==requestedEdition(db,row.leadId,serviceId)?.checksum)throw Error("Review the latest edition enquiry.");
-  const current=serviceQuote(serviceId,row.expiresAt,brandForTrial(db,experimentId),edition);
-  if(row.priceCents!==current.priceCents || message.body!==current.body)throw Error("Review the exact service offer.");
+  const brand=brandForTrial(db,experimentId,!edition);
+  const current=serviceQuote(serviceId,row.expiresAt,brand,edition);
+  // Existing automatic trials used the unbranded public catalogue. Preserve
+  // their exact sent terms while new drafts use their own Business identity.
+  const legacy=!edition && !brandForTrial(db,experimentId) ? serviceQuote(serviceId,row.expiresAt) : null;
+  if(row.priceCents!==current.priceCents || (message.body!==current.body && message.body!==legacy?.body))
+    throw Error("Review the exact service offer.");
 }

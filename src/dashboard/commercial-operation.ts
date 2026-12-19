@@ -1,3 +1,4 @@
+import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } from "../commerce/business-sellers.js";
 import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
 import { fulfilServiceOrders } from "../commerce/service-orders.js";
@@ -138,6 +139,30 @@ function status(clockOnly:boolean){
 }
 
 export const commercialRoute:RouteHandler=async({request,response,pathname,searchParams})=>{
+  const seller=pathname==="/api/commercial-operation/business-seller";
+  if(seller){
+    if(!localReadOrMutation(request) || !["GET","POST"].includes(request.method??""))
+      return sendJson(response,403,{error:"Local Owner access required."});
+    try{
+      const input=request.method==="POST" ? await readJsonBody(request,2048) as Record<string,unknown> : null;
+      const id=input?.businessId??searchParams.get("businessId");
+      if(typeof id!=="string")throw Error("Choose a Business.");
+      const view=businessSellerSummary(id);
+      if(!view)throw Error("No branded Business record.");
+      const business=businessSalesStatus(), gmail=mailStatus();
+      const accounts=[...(business.mailboxActive && business.email?[business.email]:[]),...(gmail.connected && gmail.email?[gmail.email]:[])];
+      if(input){
+        if(input.action==="support"){
+          recordBusinessSupport(view.seller.copyId,String(input.reference),String(input.kind),String(input.evidence),String(input.requestId),input.confirmed===true);
+          return sendJson(response,200,businessSellerSummary(id));
+        }
+        if(input.confirmed!==true || typeof input.account!=="string" || !accounts.includes(input.account))throw Error("Confirm a connected inbox.");
+        configureBusinessInbox(view.seller.copyId,input.account,true);
+        return sendJson(response,200,businessSellerSummary(id));
+      }
+      return sendJson(response,200,{...view,accounts:[...new Set(accounts)]});
+    }catch(error){return sendJson(response,400,{error:error instanceof Error?error.message:"Business unavailable."});}
+  }
   const offers=pathname==="/api/commercial-operation/offer-decisions";
   const clock=pathname==="/api/commercial-operation/clock";
   const ventures=pathname==="/api/commercial-operation/ventures";
