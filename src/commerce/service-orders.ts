@@ -14,6 +14,7 @@ import { allServices as services, fulfilService, validateServiceInput, verifySer
 import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
+import { acceptedProposal, checkProposal, latestProposal } from "./service-proposals.js";
 
 const chief = "chief-of-staff";
 const keyFile = "service-delivery.key";
@@ -94,20 +95,26 @@ export function issueServiceOrder(req:ServiceRequest){
     if(!identity || !bank || !service || !approvedServiceIds().includes(service.id))throw Error("Check seller, bank and service.");
     const issuedAt=Date.now();
     const match=db.prepare<[string,string,number,string,number],{
-      messageId:string; body:string; text:string; from:string; receivedAt:number; sentAt:number; expiresAt:number;
-    }>(`SELECT q.messageId,m.body,r.text,r."from",r.receivedAt,m.sentAt,q.expiresAt
+      messageId:string; body:string; text:string; from:string; receivedAt:number; sentAt:number; expiresAt:number; priceCents:number;
+    }>(`SELECT q.messageId,m.body,r.text,r."from",r.receivedAt,m.sentAt,q.expiresAt,q.priceCents
       FROM sales_replies r JOIN sales_messages m ON m.leadId=r.leadId
       JOIN service_quotes q ON q.messageId=m.id
       JOIN demand_parallel_leads a ON a.leadId=r.leadId AND a.experimentId=q.experimentId
       JOIN demand_experiments t ON t.id=a.experimentId AND t.serviceId=q.serviceId
-      WHERE r.id=? AND r.leadId=? AND q.experimentId=? AND q.serviceId=? AND q.priceCents=?
+      WHERE r.id=? AND r.leadId=? AND q.experimentId=? AND q.serviceId=? AND q.priceCents>=?
         AND m.state='sent' AND m.kind='quote' AND r.receivedAt>=m.sentAt AND r.receivedAt<=q.expiresAt
         AND NOT EXISTS(SELECT 1 FROM sales_orders o WHERE o.replyId=r.id)
         AND NOT EXISTS(SELECT 1 FROM sales_replies newer WHERE newer.leadId=r.leadId AND newer.receivedAt>r.receivedAt)
-      ORDER BY m.sentAt DESC LIMIT 1`).get(req.replyId,lead.id,req.experimentId,service.id,service.priceCents);
+      ORDER BY m.sentAt DESC LIMIT 1`).get(req.replyId,lead.id,req.experimentId,service.id,1);
     const edition=match && quotedEdition(db,match.messageId);
-    const line=acceptanceLine(req.serviceId,service.priceCents,edition);
+    const proposal=match && latestProposal(db,match.messageId);
+    if(proposal && match)checkProposal(db,match.messageId,match.body,req.experimentId,req.serviceId);
+    const line=proposal?.acceptance??acceptanceLine(req.serviceId,service.priceCents,edition);
+    const newer=match && db.prepare(`SELECT 1 FROM sales_messages WHERE leadId=? AND id<>?
+      AND kind='quote' AND state IN ('sending','unconfirmed','sent') AND createdAt >
+        (SELECT createdAt FROM sales_messages WHERE id=?) LIMIT 1`).get(lead.id,match.messageId,match.messageId);
     if(lead.stage!=="qualified" || !lead.email || !lead.consentAt || !match || match.receivedAt>issuedAt ||
+       newer || (proposal ? proposal.priceCents!==match.priceCents : match.priceCents!==service.priceCents) ||
        !match.body.includes(service.scope) || !match.body.split(/\r?\n/).includes(line) ||
        match.from.toLowerCase()!==lead.email.toLowerCase() || demandStore(db).organizationSuppressed(lead.id) ||
        match.text.split(/\r?\n/,1)[0].trim()!==line)
@@ -121,20 +128,23 @@ export function issueServiceOrder(req:ServiceRequest){
     validateServiceInput(service.id,input);
     const reference="SV"+randomBytes(7).toString("hex").toUpperCase();
     const taxable=identity.gst==="registered-taxable";
-    const gstCents=taxable?Math.round(service.priceCents/11):0;
+    const amount=proposal?.priceCents??service.priceCents;
+    const gstCents=taxable?Math.round(amount/11):0;
     const candidate=brandForTrial(db,req.experimentId,true);
     const brand=candidate && match.body.startsWith(candidate+" · ") ? candidate : "";
     const invoice=[
       (taxable?"Tax invoice ":"Invoice ")+reference,...(brand?[brand]:[]),identity.name,"ABN "+identity.abn,identity.contact,
       "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
       ...(edition?[edition.title,edition.summary,line]:[]),
-      "Total "+price(service.priceCents),taxable?"GST included "+price(gstCents):"No GST charged.","",
+      ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
+      "Total "+price(amount),taxable?"GST included "+price(gstCents):"No GST charged.","",
       "Bank: Westpac","Account name: "+bank.name,"BSB: "+bank.bsb,"Account: "+bank.accountNumber,"Reference: "+reference,
     ].join("\n");
     db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
       priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,service.priceCents,
+      .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,amount,
         issuedAt,gstCents,service.scope,input,fingerprint,invoice);
+    if(proposal)acceptedProposal(db,match.messageId,req.replyId,reference,proposal,issuedAt);
     return ticket(lookup(db,reference),true);
   }).immediate())).immediate());
 }

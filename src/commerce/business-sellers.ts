@@ -83,9 +83,14 @@ function project(db:DB,row:Copy) {
     ? db.prepare<[number],{reference:string;serviceId:string;priceCents:number;issuedAt:number}>(`
       SELECT reference,serviceId,priceCents,issuedAt FROM service_orders WHERE experimentId=? ORDER BY issuedAt,reference`)
       .all(row.experimentId):[];
+  const contracts=exists(db,"accepted_proposals")
+    ?new Map(db.prepare<[number|null],{reference:string;terms:string}>(`
+      SELECT a.reference,a.terms FROM accepted_proposals a JOIN service_orders o ON o.reference=a.reference
+      WHERE o.experimentId=?`).all(row.experimentId).map(p=>[p.reference,JSON.parse(p.terms)])):new Map<string,unknown>();
+  const handoffs=orders.map(order=>({...order,acceptedProposal:contracts.get(order.reference)??null}));
   const notes=exists(db,"business_support")?db.prepare<[string],{id:string;reference:string;kind:string;evidence:string;at:number}>(
     "SELECT id,reference,kind,evidence,at FROM business_support WHERE copyId=? ORDER BY at,id").all(row.id):[];
-  return {seller,support,orders,notes};
+  return {seller,support,orders:handoffs,notes};
 }
 
 // The Chief and local Owner have portfolio oversight. Other agents must be
