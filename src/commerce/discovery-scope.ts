@@ -1,0 +1,15 @@
+import type {DiscoverySource,SourceScope} from "./discovery-scheduler.js";
+
+const text=(s:unknown,max:number):s is string=>typeof s==="string" && s.length>0 && s.length<=max && !/[\x00-\x1f]/.test(s);
+const integer=(n:unknown,min:number,max:number):n is number=>Number.isSafeInteger(n) && Number(n)>=min && Number(n)<=max;
+const dayMs=86400000;
+function validScope(scope:SourceScope|undefined):scope is SourceScope {
+  return !!scope && text(scope.key,500) && text(scope.permission,1000) &&
+    integer(scope.dailyPages,1,1000000) && integer(scope.dailyCostCents,0,100000000) &&
+    integer(scope.pageCostCents,0,scope.dailyCostCents) && integer(scope.intervalMs,1000,dayMs) &&
+    (scope.fleetDailyPages===undefined || integer(scope.fleetDailyPages,1,10000000)) &&
+    (scope.fleetDailyCostCents===undefined || integer(scope.fleetDailyCostCents,0,100000000));
+}
+export function sourceInventory(source:DiscoverySource,businessId:string,now:number){
+  try{const scope=source.inventory(businessId,now);return validScope(scope)?scope:undefined;}catch{return undefined;}
+}

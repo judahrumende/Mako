@@ -201,3 +201,42 @@ it("does not hand off after a pause or repeat an in-flight request",async()=>{
     expect(reads).toBe(2);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("schedules only the persisted permitted alternative and keeps revoked secondary access visible",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-selection-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {operationStore}=await import("../commerce/commercial-mandate.js");
+    const {readDiscoveryAccessBatch}=await import("../commerce/discovery-access.js");
+    const calls:string[]=[];
+    let revision="v1";
+    const source=(id:string):DiscoverySource=>({
+      id,kind:"requests",
+      inventory:()=>({key:id+":"+revision,permission:"Owner-approved research",dailyPages:3,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId}){calls.push(businessId+":"+id);return {nextCursor:"next",costCents:0,prospects:[]};}
+    });
+    const sources=[source("primary"),source("secondary")];
+    await runDiscoverySchedules(now,sources);
+    expect(calls).toHaveLength(4);
+    const businessId=finders[0].businessId;
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+        CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT);
+        CREATE TABLE commercial_channel_trials(businessId TEXT,day TEXT,sourceId TEXT,at INTEGER,
+          PRIMARY KEY(businessId,day));`);
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run(businessId,
+        new Date(now).toISOString().slice(0,10),JSON.stringify({variable:"channel",source:"primary"}));
+    });
+    calls.length=0;
+    await runDiscoverySchedules(now+1000,sources);
+    expect(calls.filter(c=>c.startsWith(businessId+":"))).toEqual([businessId+":secondary"]);
+    // Changing the permission invalidates the earlier completed read.
+    revision="v2";
+    const access=readDiscoveryAccessBatch([{businessId,sourceId:"primary"},{businessId,sourceId:"secondary"}],now+1000,
+      [source("primary"),{...source("secondary"),inventory:()=>undefined}]);
+    expect(access.map(a=>a.state)).toEqual(["revoked","unavailable"]);
+    expect(calls.filter(c=>c.startsWith(businessId+":"))).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
