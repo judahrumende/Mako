@@ -53,6 +53,7 @@ it("hands off authorised platform requests and preserves withdrawal through repl
     expect(()=>importMarketplaceSnapshot({...record,url:"https://other.example/jobs/42"})).toThrow();
     expect(importMarketplaceSnapshot(record).disposition).toBe("eligible");
     expect(importMarketplaceSnapshot(record).disposition).toBe("duplicate");
+    expect(importMarketplaceSnapshot(record,now+2*86400000).disposition).toBe("duplicate");
     expect(importMarketplaceSnapshot({...record,window:"seller",url:"https://www.upwork.com/jobs/~0123456789abcdef",
       listingType:"seller-ad",text:"I offer CSV cleanup services."}).disposition).toBe("rejected");
     expect(importMarketplaceSnapshot({...record,window:"mislabelled",

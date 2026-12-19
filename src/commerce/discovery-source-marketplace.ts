@@ -48,7 +48,7 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
   const url=publicSource(input.url);
   const parsed=new URL(url);
   // Accept canonical job URLs only. Query strings may contain tracking or secrets.
-  if(parsed.hostname!=="www.upwork.com" || !/^\/jobs\/~[a-zA-Z0-9]+$/.test(parsed.pathname) || parsed.search)
+  if(parsed.hostname!=="www.upwork.com" || !/^\/jobs\/~[a-zA-Z0-9]{8,80}$/.test(parsed.pathname) || parsed.search)
     throw Error("Use a canonical Upwork job URL.");
   const buyer=clean(input.buyerId,100,"platform buyer identifier");
   const windowId=clean(input.window,80,"buying window");
@@ -75,7 +75,7 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
       if(prior && (prior.identity!==identity || prior.serviceId!==serviceId))
         throw Error("A platform buying window cannot change buyer or service.");
       if(prior && prior.observedAt>=row.observedAt){
-        if(prior.observedAt===row.observedAt && Object.entries(row).every(([k,v])=>prior[k as keyof Row]===v))
+        if(prior.observedAt===row.observedAt && Object.entries(row).every(([k,v])=>k==="disposition" || prior[k as keyof Row]===v))
           return {disposition:"duplicate"};
         throw Error("A newer or conflicting observation already exists.");
       }
