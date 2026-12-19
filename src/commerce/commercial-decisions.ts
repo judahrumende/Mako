@@ -28,6 +28,16 @@ export function decisionSchedule(launch:number,now:number){
   return keys;
 }
 
+// The schedule uses the immutable launch. A late scheduler records the
+// observation at its actual time, while retaining the intended checkpoint.
+export function reviewFocus(launch:number,now:number){
+  if(!Number.isSafeInteger(launch) || !Number.isSafeInteger(now) || launch<=0 || now<launch)
+    return null;
+  const hours=(now-launch)/HOUR;
+  return hours>=72?"allocation":hours>=48?"results and costs":hours>=24?"exposure":
+    hours>=12?"access at 12 hours":hours>=6?"access at 6 hours":"initial access";
+}
+
 export function evaluateDecision(input:Input){
   const {launch,now,netCents,capacityCents,days,cohorts}=input;
   const milestone=commercialLaunchClockForReview(launch,now);
@@ -55,7 +65,7 @@ export function evaluateDecision(input:Input){
     counterexample:"Check one accepted quote against actual settlement and delivery before extrapolating."};
   const pivots=cohorts.map(c=>({businessId:c.businessId,source:c.source,stage:c.bottleneck.stage,
     action:interventionFor(c),reason:c.bottleneck.reason}));
-  return {at:now,deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
+  return {at:now,focus:reviewFocus(launch,now),deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
     refundCents:input.refundCents,reversedCents:input.reversedCents,bank:input.bank,
     unknowns:input.unknowns,gapCents,remainingMs,
     requiredDailyCents:gapCents===null||remainingMs===0?null:Math.ceil(gapCents*DAY/remainingMs),
@@ -72,12 +82,14 @@ function commercialLaunchClockForReview(launch:number,now:number){
 function interventionFor(c:Cohort){
   const count=(name:string)=>c.stages.find(s=>s.name===name)?.count??null;
   const stage=c.bottleneck.stage;
+  const exposure=count("eligible exposure");
   const variable=(count("refunds")??0)>0?"refund investigation":stage==="delivery"?"pause offer":stage==="refunds"?"refund investigation":
     stage==="payment"?"payment":stage==="accepted quote"||stage==="quotes"?"offer":
+    stage==="engagement" && (exposure===null || exposure<10)?"observe":
     stage==="engagement"?"message":stage==="negotiation"||stage==="calls"?"next step":
     stage==="eligible exposure"||stage==="discovery"||stage==="qualification"?"channel":"next step";
-  const exposure=count("eligible exposure");
   const tests:Record<string,string>={
+    observe:"Low exposure is inconclusive. Keep the current message and observe replies from the permitted cohort before changing it.",
     channel:"Compare one permitted alternative source against the current source on distinct qualified buyers per page and cost.",
     message:"Use one factual introduction in new proposals. Compare eligible replies per distinct exposure with the prior cohort.",
     "next step":"Use the clearer acceptance instruction in new proposals. Compare accepted quotes per sent quote.",
@@ -235,7 +247,8 @@ export function runCommercialDecisions(now=Date.now()){
       const previous=db.prepare<[],{report:string}>(
         "SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
       const priorReport=previous?JSON.parse(previous.report):null;
-      if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))return report;
+      if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))
+        return {...report,experiments};
       const saved={...report,experiments,priorOutcome:experiments.map(e=>({businessId:e.businessId,outcome:e.outcome})),
         previousAt:priorReport?.at??null};
       const insert=db.prepare("INSERT OR IGNORE INTO commercial_decisions VALUES(?,?,?)");
