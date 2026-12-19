@@ -2,6 +2,8 @@ import { finderPanel } from "./commercial-finders.js";
 import {el,get,button,link,primary,aud} from "./workspace-ui.js";
 import {stack,field,disclosure,toggle,status} from "./workspace-library.js";
 
+import {offerValidationPanel} from "./offer-validation.js";
+
 const api="/api/commercial-operation";
 const amount=value=>value==null?"Unreconciled":aud(value);
 const note=text=>el("p","ws-meta",text);
@@ -240,7 +242,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(servicePanel());
+    body.append(servicePanel(),offerValidationPanel(s.offerDecisions));
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");
