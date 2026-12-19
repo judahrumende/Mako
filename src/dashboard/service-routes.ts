@@ -115,7 +115,8 @@ export const serviceRoute:RouteHandler=async(context)=>{
           detail=invoice(serviceInvoice(reference));break;
         case "reconcile-checkout":
           if(!approved)throw Error("Confirm the provider check.");
-          await reconcileCustomerCheckout(reference);break;
+          await reconcileCustomerCheckout(reference);
+          fulfilServiceOrders();break;
         case "match-bank-evidence":
           matchCustomerBankEvidence({reference,approved,paymentId:b.paymentId as string,
             statementId:b.statementId as string,sellerAbn:b.sellerAbn as string});break;

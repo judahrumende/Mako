@@ -77,18 +77,20 @@ function observe(db: Database.Database, spec: EffectSpec, resolve: ResolveEffect
   const since = now - (scope?.windowHours ?? 0) * 3600000;
   const n = db.prepare<[{businessId:string;seller:string;recipient:string;since:number}], { total: number; recipient: number }>(`
     SELECT COUNT(*) total, COALESCE(SUM(recipient=@recipient),0) recipient FROM communication_effects
-    WHERE businessId=@businessId AND seller=@seller AND claimedAt>=@since
-      AND state IN ('sending','unconfirmed','sent')
+    WHERE businessId=@businessId AND seller=@seller
+      AND (state IN ('sending','unconfirmed') OR (state='sent' AND claimedAt>=@since))
   `).get({ businessId:spec.businessId, seller:spec.seller, recipient:spec.recipient, since })!;
   // Older individually approved sends also consume the mailbox frequency
   // allowance. Where legacy records lack Business attribution, count them
   // conservatively for this seller. Uncertain sends never age out.
-  const legacy = db.prepare<[{seller:string;recipient:string;since:number}], { total:number; recipient:number }>(`
+  const legacy = db.prepare<[{seller:string;recipient:string;since:number;slot:string}], { total:number; recipient:number }>(`
     SELECT COUNT(*) total,COALESCE(SUM(lower(l.email)=@recipient),0) recipient
     FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
     WHERE lower(m.account)=@seller AND
       (m.state IN ('sending','unconfirmed') OR (m.state='sent' AND COALESCE(m.sentAt,m.createdAt)>=@since))
-  `).get({seller:spec.seller,recipient:spec.recipient,since})!;
+      AND NOT EXISTS(SELECT 1 FROM communication_effects e WHERE e.slot='proposal:'||m.id
+        AND (e.state IN ('sending','unconfirmed','sent') OR e.slot=@slot))
+  `).get({seller:spec.seller,recipient:spec.recipient,since,slot:spec.slot})!;
   return { ...raw, recipientCount:n.recipient+legacy.recipient, windowCount:n.total+legacy.total };
 }
 

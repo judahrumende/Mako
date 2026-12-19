@@ -1,3 +1,4 @@
+import { introductionInquiry } from "./commerce/introduction-inquiry.js";
 import { recordScopedInbound } from "./commerce/scoped-inbound.js";
 import {brandedInbound,attachBusinessInbound,trialInbox} from "./commerce/business-sellers.js";
 export {
@@ -257,6 +258,16 @@ export function recordBusinessInbound(account: string, message: BusinessInbound)
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE email=? OR sourceUrl=?").run(email, `mailto:${email}`);
       return null;
     }
+    const introductionLead=introductionInquiry(db,account,message,email);
+    if(introductionLead===null)return null;
+    if(introductionLead){
+      db.prepare("INSERT INTO sales_inbound VALUES (?,?,?,?,?,?,?,?)")
+        .run(message.id,introductionLead,account,message.threadId,email,message.subject,message.text,message.receivedAt);
+      return {leadId:introductionLead,reply:false};
+    }
+    // An unrecognised reply to a branded thread must not become a new,
+    // unscoped enquiry through the legacy intake path.
+    if(/^\s*(?:re:\s*)+\[/i.test(message.subject))return null;
     const route=brandedInbound(db,message.subject,account);
     if(route===null)return null;
     if (existing?.stage === "declined") return null;

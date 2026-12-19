@@ -9,6 +9,7 @@ import {communicationMandate} from "./communication-mandate.js";
 import {channelEligibility} from "./communication-channel.js";
 import {queueCommunicationEffect,communicationEffects,type EffectSpec,type ResolveEffect} from "./communication-effects.js";
 import {checkProposal,latestProposal} from "./service-proposals.js";
+import {introductionRouteForCopy} from "./introduction-seller.js";
 
 type DB=Database.Database;
 type Draft={id:string;leadId:string;subject:string;body:string;state:string;replyId:string|null;
@@ -30,20 +31,21 @@ function context(db:DB,id:string):Draft|undefined {
 export const resolveProposalDelivery:ResolveEffect=(db,spec)=>{
   const id=spec.slot.startsWith("proposal:")?spec.slot.slice(9):"";
   const d=context(db,id);
+  const route=d && introductionRouteForCopy(d.businessId,spec.seller);
   if(!d || !["draft","sending"].includes(d.state) || !d.email || !d.consentAt || d.stage!=="qualified" ||
-    d.businessId!==spec.businessId || d.serviceId!==spec.offerId || d.email!==spec.recipient ||
+    (route?.businessId??d.businessId)!==spec.businessId || d.serviceId!==spec.offerId || d.email!==spec.recipient ||
     d.subject!==spec.subject || d.body!==spec.body || d.threadId!==spec.threadId ||
     (d.threadId?d.replyId:null)!==spec.replyId || spec.seller!==spec.mailbox ||
     spec.messageClass!==(d.threadId?"reply":"introduction"))throw Error("The approved proposal or conversation changed.");
   assertBusinessOfferReview(d.experimentId);
   const p=checkProposal(db,d.id,d.body,d.experimentId,d.serviceId);
-  const scope=communicationMandate().scopes.find(s=>s.businessId===d.businessId && s.seller===spec.seller);
-  const channel=channelEligibility(d.businessId,spec.seller,d.serviceId,scope?.revision??0);
+  const scope=communicationMandate().scopes.find(s=>s.businessId===spec.businessId && s.seller===spec.seller);
+  const channel=channelEligibility(spec.businessId,spec.seller,d.serviceId,scope?.revision??0);
   const box=businessSalesStatus(),budget=readFinanceOverview(null).budget;
   const suppressed=!!db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(d.email) ||
     !!db.prepare("SELECT 1 FROM sales_leads WHERE lower(email)=? AND stage='declined'").get(d.email);
   const expiry=d.consentExpiresAt??d.consentAt+30*86400000;
-  return {businessId:d.businessId,seller:spec.seller,offerId:d.serviceId,recipient:d.email,channel:"email",
+  return {businessId:spec.businessId,seller:spec.seller,offerId:d.serviceId,recipient:d.email,channel:"email",
     messageClass:spec.messageClass,permission:expiry>Date.now()?"confirmed":"unknown",...channel,
     disclosure:spec.body.includes(p.seller.name) && spec.body.includes("Reply stop to opt out."),
     owned:box.mailboxActive && box.email===spec.seller &&
@@ -68,9 +70,10 @@ export function queueApprovedProposal(id:string,account:string){
   const spec=readSales(db=>{
     const d=context(db,id);
     if(!d || !latestProposal(db,id))return null;
-    const scope=communicationMandate().scopes.find(s=>s.businessId===d.businessId && s.seller===account);
+    const businessId=introductionRouteForCopy(d.businessId,account)?.businessId??d.businessId;
+    const scope=communicationMandate().scopes.find(s=>s.businessId===businessId && s.seller===account);
     if(!scope)return null;
-    const result:EffectSpec={businessId:d.businessId,seller:account,offerId:d.serviceId,recipient:d.email,
+    const result:EffectSpec={businessId,seller:account,offerId:d.serviceId,recipient:d.email,
       messageClass:d.threadId?"reply":"introduction",mailbox:account,threadId:d.threadId,
       replyId:d.threadId?d.replyId:null,slot:"proposal:"+id,subject:d.subject,body:d.body};
     return result;
