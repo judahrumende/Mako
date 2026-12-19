@@ -226,3 +226,24 @@ export function offerChannelContextFor(experimentId:number,now=Date.now()){
   const row=readEvidence(now,experimentId)[0];
   if(row)return {decision,serviceId:row.serviceId,channel:row.channel};
 }
+
+// Owner review is always bound to the latest open observation, even when a
+// scheduled decision has not yet been refreshed.
+export function offerReviewContext(experimentId:number,now=Date.now()){
+  if(!Number.isSafeInteger(experimentId) || experimentId<1)throw Error("Choose a valid experiment.");
+  const row=readEvidence(now,experimentId)[0];
+  if(!row?.observationId || row.observedAt===null)throw Error("Review a current observation.");
+  return {experimentId,observationId:row.observationId,observedAt:row.observedAt,
+    source:row.source,buyer:row.market,problem:row.evidence,kind:row.kind,
+    reviewEvidence:reviewEvidenceFor(experimentId,row.observationId,now)};
+}
+
+export function offerReviewObservations(offset=0,now=Date.now()){
+  if(!Number.isSafeInteger(offset) || offset<0)throw Error("Choose a valid page.");
+  const rows=readEvidence(now).filter(r=>r.observationId!==null && r.observedAt!==null)
+    .sort((a,b)=>(b.observedAt??0)-(a.observedAt??0) || b.experimentId-a.experimentId);
+  return {total:rows.length,items:rows.slice(offset,offset+20).map(r=>({
+    experimentId:r.experimentId,observationId:r.observationId,observedAt:r.observedAt,
+    source:r.source,buyer:r.market,problem:r.evidence
+  }))};
+}
