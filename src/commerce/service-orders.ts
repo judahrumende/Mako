@@ -15,6 +15,7 @@ import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, checkProposal, latestProposal } from "./service-proposals.js";
+import {bindCustomerBank} from "./customer-checkout.js";
 
 const chief = "chief-of-staff";
 const keyFile = "service-delivery.key";
@@ -129,7 +130,8 @@ export function issueServiceOrder(req:ServiceRequest){
     const reference="SV"+randomBytes(7).toString("hex").toUpperCase();
     const taxable=identity.gst==="registered-taxable";
     const amount=proposal?.priceCents??service.priceCents;
-    const gstCents=taxable?Math.round(amount/11):0;
+    const currency=proposal?.currency??"AUD";
+    const gstCents=currency==="USD"?(proposal?.approvedTaxCents??0):taxable?Math.round(amount/11):0;
     const candidate=brandForTrial(db,req.experimentId,true);
     const brand=candidate && match.body.startsWith(candidate+" · ") ? candidate : "";
     const invoice=[
@@ -137,8 +139,10 @@ export function issueServiceOrder(req:ServiceRequest){
       "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
       ...(edition?[edition.title,edition.summary,line]:[]),
       ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
-      "Total "+price(amount),taxable?"GST included "+price(gstCents):"No GST charged.","",
-      "Bank: Westpac","Account name: "+bank.name,"BSB: "+bank.bsb,"Account: "+bank.accountNumber,"Reference: "+reference,
+      "Total "+currency+" $"+(amount/100).toFixed(2),
+      ...(currency==="USD"?["Tax included USD $"+(gstCents/100).toFixed(2),"Payment by approved hosted checkout."]:
+        [taxable?"GST included "+price(gstCents):"No GST charged.","","Bank: Westpac","Account name: "+bank.name,
+          "BSB: "+bank.bsb,"Account: "+bank.accountNumber]),"Reference: "+reference,
     ].join("\n");
     db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
       priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -186,6 +190,7 @@ export function confirmServicePayment(req:{reference:string;statementId:string;a
     const payment=bankPayment(req.statementId,req.amountAud,req.date);
     const localDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(row.issuedAt);
     if(payment.amountCents!==row.priceCents || req.date<localDate)throw Error("Match the exact service invoice amount and date.");
+    bindCustomerBank(req.reference);
     withFinanceDatabase((_,f)=>f.confirm({...payment,agent:chief,reference:req.reference}));
   });
 }
