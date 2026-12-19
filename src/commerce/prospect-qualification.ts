@@ -20,7 +20,7 @@ export function qualifyProspect(p:ProspectEvidence,now=Date.now(),offerId?:strin
   const explicit=source==="request" || source==="inbound";
   const supported=p.fitEvidence==="supported" && !!p.offerId && (!offerId || p.offerId===offerId);
   const unsuitable=p.fitEvidence==="unsuitable" || (!!offerId && !!p.offerId && p.offerId!==offerId);
-  const invalid=["withdrawn","rejected","service no longer approved","expired"].includes(p.disposition??"");
+  const invalid=["withdrawn","rejected","service no longer approved","expired","superseded"].includes(p.disposition??"");
   reasons.push("Source: "+source+(explicit?" buying request":" evidence"));
   reasons.push("Fit: "+(unsuitable?"unsuitable":supported?"supported for "+p.offerId:"unverified"));
   reasons.push(p.deadline!==undefined
