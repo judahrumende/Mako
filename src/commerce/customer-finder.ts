@@ -1,4 +1,5 @@
 import { referralDisposition } from "./discovery-source-referrals.js";
+import { signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
@@ -234,7 +235,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+  return {...p,...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -284,7 +285,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...signalDisposition(businessId,evidence.source,now,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
   const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}), referrals AS (${referrals}),
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
@@ -297,7 +298,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...signalDisposition(businessId,raw.source,now,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });

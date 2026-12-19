@@ -1,4 +1,5 @@
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
+import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importMarketplaceSnapshot, marketplaceRows } from "../commerce/discovery-source-marketplace.js";
@@ -206,7 +207,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
@@ -232,6 +233,9 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         if(typeof body.businessId!=="string" || typeof body.partnerId!=="string" || typeof body.purpose!=="string")
           throw Error("Select a partner permission.");
         return sendJson(response,200,revokePartnerReferral(body.businessId,body.partnerId,body.purpose,body.confirmed===true));
+      }
+      if(body.action==="finder-signal-import"){
+        return sendJson(response,200,importSignalSnapshot(body));
       }
       if(body.action==="finder-tender-import"){
         return sendJson(response,200,importTenderSnapshot(body));
