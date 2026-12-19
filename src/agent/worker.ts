@@ -16,7 +16,7 @@ import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
-import { pinSkillRole, roleForAgent } from "../skills/role-skills.js";
+import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
@@ -158,8 +158,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const assignment = roleForAgent(fleet, id);
         const report = schedule && assignment?.catalogReportSchedule === schedule
           ? catalogReport(openWorkspace(workspace)) : undefined;
-        if (!pinSkillRole(db.raw, job.id, assignment, report?.fingerprint)) {
-          throw new InferenceStop("auth", "The job's approved skills or catalog inputs changed. Restore them or resolve the job before continuing.");
+        let skillSnapshot: ReturnType<typeof resolveJobSkillRole>;
+        try {
+          skillSnapshot = resolveJobSkillRole(db.raw, job.id, fleet, assignment, report?.fingerprint, job.prompt);
+        } catch {
+          throw new InferenceStop("auth", "The job's approved skills or catalog inputs could not be verified. Restore them or resolve the job before continuing.");
         }
         const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
@@ -206,7 +209,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
-          role: mode.kind === "queue" && assignment ? { fleet, assignment } : undefined, catalogReport: !!report,
+          role: mode.kind === "queue" && skillSnapshot.role ? {
+            fleet, assignment: skillSnapshot.role, snapshot: skillSnapshot,
+            onViewed: name => markJobSkillViewed(db.raw, job.id, name),
+          } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
           active, beforeEffect: () => { if (commercial) active(); jobs.markEffect(job); }, checkpoint: jobs.checkpoint(job.id),
