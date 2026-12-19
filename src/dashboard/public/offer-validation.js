@@ -1,5 +1,6 @@
 import {el,get,button} from "./workspace-ui.js";
 import {stack,disclosure} from "./workspace-library.js";
+import {observationTime,evidenceActions,evidenceSubmission} from "./evidence-form.js";
 
 const note=text=>el("p","ws-meta",text);
 const api="/api/commercial-operation/offer-decisions";
@@ -27,12 +28,8 @@ function evidenceEntry(experimentId){
         inputs[key]=control;
         form.append(el("label","ar-stack",label,control));
       }
-      const localDate=at=>{
-        if(!at)return "";
-        const date=new Date(at);
-        return new Date(at-date.getTimezoneOffset()*60000).toISOString().slice(0,23);
-      };
-      input("at","When this evidence was observed","datetime-local",localDate(proof?.observedAt));
+      input("at","When this evidence was observed","datetime-local");
+      const readTime=observationTime(inputs.at,proof?.observedAt);
       input("problem","Buyer problem","text",proof?.buyerProblem);
       input("urgency","Urgency","text",proof?.urgency);
       input("workaround","Current workaround","text",proof?.workaround);
@@ -49,28 +46,24 @@ function evidenceEntry(experimentId){
       input("costSource","Public HTTPS cost source","url",proof?.cost.source);
       input("terms","Payment terms","text",proof?.payment.terms);
       input("paymentSource","Public HTTPS payment source","url",proof?.payment.source);
-      const confirm=document.createElement("input");confirm.type="checkbox";confirm.required=true;
-      const submit=document.createElement("button");submit.type="submit";submit.className="button button-quiet";submit.textContent="Record evidence";
-      form.append(el("label","",confirm," I verified these sources and values for this observation."),submit);
-      form.addEventListener("input",e=>{if(e.target!==confirm)confirm.checked=false;});
-      form.addEventListener("submit",async event=>{
-        event.preventDefault();submit.disabled=true;
+      const actions=evidenceActions(form,"Record evidence","I verified these sources and values for this observation.");
+      evidenceSubmission(form,{...actions,message,save:()=>{
         const value=key=>inputs[key].value.trim();
         const number=key=>Number(value(key));
-        const evidence={observationId:context.observationId,observedAt:new Date(value("at")).getTime(),
+        const evidence={observationId:context.observationId,observedAt:readTime(),
           buyerProblem:value("problem"),urgency:value("urgency"),workaround:value("workaround"),
           price:{currency:currency.value,amountMinor:number("price"),source:value("priceSource")},
           cost:{currency:currency.value,cashMinor:number("cash"),labourMinutes:number("minutes"),
             hourlyMinor:number("hourly"),source:value("costSource")},
           payment:{terms:value("terms"),source:value("paymentSource")}};
-        try{
-          await get(proofApi,{method:"POST",mode:"cors",referrerPolicy:"same-origin",
-            headers:{"Content-Type":"application/json"},body:JSON.stringify({experimentId,evidence,confirmed:confirm.checked})});
-          message.textContent="Evidence recorded. The next offer review will use the current observation.";
-          content.replaceChildren(button("Reload evidence",()=>{loaded=false;void load();}));
-        }catch(error){message.textContent="Save could not be confirmed. Check the values before retrying. "+error.message;confirm.checked=false;}
-        finally{submit.disabled=false;}
-      });
+        return get(proofApi,{method:"POST",mode:"cors",referrerPolicy:"same-origin",
+          headers:{"Content-Type":"application/json"},body:JSON.stringify({experimentId,evidence,confirmed:actions.confirmation.checked})});
+      },onSaved:()=>{
+        const focused=panel.contains(document.activeElement);
+        message.textContent="Evidence recorded. The next offer review will use the current observation.";
+        content.replaceChildren(button("Reload evidence",()=>{loaded=false;void load();}));
+        if(focused)panel.firstElementChild.focus();
+      }});
       content.replaceChildren(note("Observation · "+context.observationId+" · "+new Date(context.observedAt).toLocaleString()),
         note("Buyer · "+context.buyer+" · "+(context.problem||"No description")),
         note("Original source · "+(context.source||"Unconfirmed")),

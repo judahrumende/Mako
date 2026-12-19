@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import {chromium,webkit} from "playwright";
+import {createBrowserFixture} from "./verification-fixture.mjs";
+
+const engine=process.env.PLAYWRIGHT_ENGINE==="webkit"?webkit:chromium;
+const fixture=await createBrowserFixture({prefix:"commercial-proof-",allowPaid:"0"});
+try{
+  const {createDashboardServer}=await import("../src/dashboard/server.ts");
+  const origin=await fixture.listen(createDashboardServer());
+  await fixture.launchBrowser(engine);
+  const context=await fixture.newContext(origin,{reducedMotion:"reduce"});
+  const page=await context.newPage();
+  const at=Date.parse("2026-12-18T12:34:56.789Z");
+  const scopes=["alpha","beta"].map(businessId=>({businessId,trialId:1,source:"source",deadline:at+86400000}));
+  const scenario={settledCents:0,gapCents:10000,requiredOrders:2,ceilingCents:null,scenarioOrders:null,
+    shortfallCents:null,limitingFactor:"unknown",unconditionalFutureCents:0,missing:["reach"],nextTest:"Check reach",
+    assumptions:[],evidence:{priceUsdCents:null,conversion:null,reachableBuyers:{value:4,source:"register",observedAt:at},deliverySlots:null,settlementDelayMs:null}};
+  const cohorts=scopes.map(planningScope=>({...planningScope,planningScope,scenario}));
+  let reject=true,posts=0,detailReads=0,last;
+  await page.route("**/api/commercial-proof/**",async route=>{
+    const req=route.request(),url=new URL(req.url());
+    let body;
+    if(req.method()==="POST"){
+      posts++;last=req.postDataJSON();
+      if(reject){await route.fulfill({status:400,json:{error:"Rejected fixture"}});return;}
+      body={saved:true};
+    }else if(url.pathname.endsWith("/offer")){
+      if(!url.searchParams.has("experimentId"))body={items:[{experimentId:1}],total:1};
+      else body={experimentId:1,observationId:"obs",observedAt:at,buyer:"Buyer",source:"source",
+        reviewEvidence:{observedAt:at,buyerProblem:"Problem",urgency:"Soon",workaround:"Manual",
+          price:{currency:"USD",amountMinor:100,source:"https://example.org/price"},
+          cost:{cashMinor:1,labourMinutes:1,hourlyMinor:1,source:"https://example.org/cost"},
+          payment:{terms:"Bank",source:"https://example.org/payment"}}};
+    }else if(url.searchParams.get("detail")==="1"){
+      detailReads++;
+      body={availability:"available",cohort:cohorts.find(c=>c.businessId===url.searchParams.get("businessId"))};
+    }else{
+      body={availability:"available",deadline:scopes[0].deadline,targetCents:10000,total:2,
+        cohorts:cohorts.map(({businessId,trialId,source,planningScope})=>({businessId,trialId,source,planningScope}))};
+    }
+    await route.fulfill({json:body});
+  });
+  await page.goto(origin+"/workspace");
+  await page.evaluate(async()=>{
+    const {commercialProofPanels}=await import("/commercial-proof.js");
+    const {offerValidationPanel}=await import("/offer-validation.js");
+    const root=document.createElement("main");root.append(...commercialProofPanels(),offerValidationPanel(null));
+    document.body.replaceChildren(root);
+  });
+  for(const theme of ["dark","light"])for(const width of [1440,390]){
+    await page.setViewportSize({width,height:850});
+    await page.evaluate(t=>window.archipelagoTheme.setPreference(t),theme);
+    const feasibility=page.locator("details").filter({has:page.locator("summary", {hasText:"Revenue feasibility"})}).first();
+    if(!await feasibility.evaluate(e=>e.open))await feasibility.locator("summary").click();
+    const alpha=page.locator("summary").filter({hasText:/^alpha ·/}).locator("..");
+    const beta=page.locator("summary").filter({hasText:/^beta ·/}).locator("..");
+    assert.equal(await page.locator("form").count(),0);
+    await alpha.locator("summary").click();
+    await alpha.getByText("Record planning evidence",{exact:true}).waitFor();
+    assert.equal(await page.locator("form").count(),0);
+    await beta.locator("summary").click();
+    await beta.getByText("Record planning evidence",{exact:true}).waitFor();
+    const planning=alpha.locator("details").filter({has:page.locator("summary",{hasText:"Record planning evidence"})});
+    await planning.locator("summary").click();
+    const form=planning.locator("form"),check=form.locator('[type="checkbox"]');
+    await check.check();
+    const reference=form.getByLabel("Evidence reference").first();
+    await reference.fill("edited register");
+    assert.equal(await check.isChecked(),false);
+    await check.check();
+    await form.getByRole("button",{name:"Record planning evidence"}).click();
+    await form.getByText("Rejected fixture").waitFor();
+    assert.equal(await reference.inputValue(),"edited register");
+    assert.equal(await check.isChecked(),false);
+    reject=false;
+    await check.check();
+    await form.getByRole("button",{name:"Record planning evidence"}).click();
+    await alpha.getByText(/Evidence recorded/).waitFor();
+    assert.equal(last.evidence.reachableBuyers.observedAt,at);
+    assert.equal(await beta.evaluate(e=>e.open),true);
+    assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await feasibility.locator("summary").click();
+    await page.reload();
+    await page.evaluate(async()=>{
+      const {commercialProofPanels}=await import("/commercial-proof.js");
+      const {offerValidationPanel}=await import("/offer-validation.js");
+      const root=document.createElement("main");root.append(...commercialProofPanels(),offerValidationPanel(null));
+      document.body.replaceChildren(root);
+    });
+    reject=true;
+  }
+  await page.getByText("Offer validation",{exact:true}).click();
+  await page.getByText("Current observations",{exact:true}).click();
+  await page.getByText("Experiment 1 · Review sourced evidence",{exact:true}).click();
+  const offer=page.locator("form");
+  const confirm=offer.locator('[type="checkbox"]');
+  await confirm.check();
+  await offer.getByLabel("Buyer problem").fill("Updated problem");
+  assert.equal(await confirm.isChecked(),false);
+  await confirm.check();
+  await offer.getByRole("button",{name:"Record evidence"}).click();
+  await page.getByText("Rejected fixture",{exact:true}).waitFor();
+  assert.equal(await offer.getByLabel("Buyer problem").inputValue(),"Updated problem");
+  assert.equal(await confirm.isChecked(),false);
+  reject=false;
+  await confirm.check();
+  await offer.getByRole("button",{name:"Record evidence"}).click();
+  await page.getByText(/Evidence recorded. The next offer review/).waitFor();
+  assert.equal(last.evidence.observedAt,at);
+  assert.ok(posts>=10 && detailReads>=8);
+  await context.close();
+  console.log(engine.name()+": commercial proof checks passed");
+}finally{await fixture.dispose();}
