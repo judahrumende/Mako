@@ -1,3 +1,4 @@
+import {privateWrite} from "../../inference/chatgpt-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,7 +26,7 @@ const required: Record<string, string[]> = {
   AGENT_MAIL_REPLY_TO_MESSAGE: ["inbox_id", "message_id"],
 };
 
-export async function createBusinessSalesFixture() {
+export async function createBusinessSalesFixture(options:{commercial?:boolean}={}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-business-mcp-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
@@ -65,6 +66,8 @@ export async function createBusinessSalesFixture() {
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
+    if(options.commercial && url.origin==="https://api.openai.com" && url.pathname==="/v1/models/gpt-6-luna")
+      return Response.json({id:"gpt-6-luna"});
     expect(url.origin).toBe("https://backend.composio.dev");
     expect([key, replacementKey]).toContain(new Headers(init?.headers).get("x-api-key"));
     if (url.pathname === "/api/v3.1/tool_router/session") {
@@ -103,7 +106,7 @@ export async function createBusinessSalesFixture() {
       email = `${args.username}@composio.agentmail.to`;
       signedId = `${email}.fixture-signature`;
       inboxExpiry = Date.now() + 30 * 86400000;
-      return result({ inbox_id: signedId, email }, "2");
+      return result({ inbox_id: signedId, email, ...(options.commercial?{deactivate_at:new Date(inboxExpiry).toISOString()}: {}) }, "2");
     }
     if (name === "AGENT_MAIL_LIST_POD_INBOXES") {
       expect(args.limit).toBe(100);
@@ -113,7 +116,7 @@ export async function createBusinessSalesFixture() {
     if (name === "AGENT_MAIL_EXTEND_INBOX") {
       expect(args.months).toBe(1);
       inboxExpiry += 30 * 86400000;
-      return result({ inbox_id: signedId, email }, "2");
+      return result({ inbox_id: signedId, email, ...(options.commercial?{deactivate_at:new Date(inboxExpiry).toISOString()}: {}) }, "2");
     }
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
@@ -124,12 +127,12 @@ export async function createBusinessSalesFixture() {
       ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
       sends++;
-      expect(args.to).toEqual(name === "AGENT_MAIL_REPLY_TO_MESSAGE" ? customer : [customer]);
+      if(!options.commercial)expect(args.to).toEqual(name === "AGENT_MAIL_REPLY_TO_MESSAGE" ? customer : [customer]);
       expect(args.cc).toBeUndefined();
       expect(args.bcc).toBeUndefined();
       const message = {
         message_id: `<sent-${sends}@example.net>`, thread_id: "first-thread", labels: ["sent", ...args.labels],
-        from: email, to: [customer], subject: args.subject ?? "Re: Request a supplier audit", text: args.text,
+        from: email, to: options.commercial ? (Array.isArray(args.to)?args.to:[args.to]) : [customer], subject: args.subject ?? "Re: Request a supplier audit", text: args.text,
       };
       messages.push(message);
       if (uncertain) throw new Error("Fixture connection interrupted after send");
@@ -139,7 +142,13 @@ export async function createBusinessSalesFixture() {
   });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
-    await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review incoming enquiries.", openRouterKey: "fixture-model" });
+    if(!options.commercial)await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review incoming enquiries.", openRouterKey: "fixture-model" });
+    else {
+      const now=Date.now();
+      privateWrite("chatgpt-session.json",JSON.stringify({clientId:"fixture",subject:"fixture",email:"owner@example.invalid",
+        accessToken:"fixture",refreshToken:"fixture",idToken:"fixture",model:"gpt-6-luna",scopes:["chatgpt.tokens.use.direct"],
+        expiresAt:now+86400000,checkedAt:now,refreshedAt:now}));
+    }
     withFinance(finance => finance.saveBank({ name: "Fixture Business", bsb: "123456", accountNumber: "123456789" }));
     withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true }));
     withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
