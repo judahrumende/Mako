@@ -20,7 +20,7 @@ export type CustomerPayment={
 };
 export type PaymentReview={reference:string;reason:string};
 type Binding={reference:string;business:string;experimentId:number;seller:{abn:string};amountCents:number;currency:"AUD"|"USD";acceptedAt:number};
-type Checkout={reference:string;binding:string;bindingHash:string;provider:"stripe"|"bank";mode:"test"|"live"|"manual";sellerAccount:string;paymentId:string|null;state:string};
+type Checkout={reference:string;binding:string;bindingHash:string;provider:"stripe"|"paypal"|"bank";mode:"test"|"live"|"manual";sellerAccount:string;paymentId:string|null;state:string};
 type Observation={id:number;at:number;state:string;evidence:string};
 type Detail={requestStartedAt?:number;superseded?:boolean;paymentId?:string|null;balanceId?:string|null;
   payment?:{chargeId:string;paidAt:number|null;refundedCents:number;feeCents:number|null;settlementAvailable:boolean}|null};
@@ -58,11 +58,11 @@ export function matchCustomerBankEvidence(input:{reference:string;paymentId:stri
   const row=readSales(db=>exists(db,"customer_checkouts")?db.prepare<[string],Checkout>(
     "SELECT * FROM customer_checkouts WHERE reference=?").get(input.reference):undefined);
   const b=row&&binding(row);
-  const verified=readCustomerPaymentLedger().payments.find(p=>p.reference===input.reference && p.provider==="stripe" &&
+  const verified=readCustomerPaymentLedger().payments.find(p=>p.reference===input.reference && (p.provider==="stripe" || p.provider==="paypal") &&
     p.paymentId===input.paymentId && (p.state==="settled" || p.state==="refunded"));
   const matchesAmount=!!b && !!verified && (bank?.amountCents===b.amountCents ||
     (verified.feeCents!==null && bank?.amountCents===b.amountCents-verified.feeCents));
-  if(!row || !b || row.provider!=="stripe" || row.mode!=="live" || !row.paymentId ||
+  if(!row || !b || (row.provider!=="stripe" && row.provider!=="paypal") || row.mode!=="live" || !row.paymentId ||
     row.paymentId!==input.paymentId || b.currency!=="AUD" || b.seller.abn!==input.sellerAbn ||
     identity?.abn!==input.sellerAbn || !bank || bank.agent!=="chief-of-staff" ||
     bank.statementId!==input.statementId || !matchesAmount ||
@@ -163,7 +163,7 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
         issue(ref,"Payment identity or payment time is unverified.");
       continue;
     }
-    const key="stripe:"+row.sellerAccount+":"+paymentId;
+    const key=row.provider+":"+row.sellerAccount+":"+paymentId;
     if(seen.has(key)){issue(ref,"Provider payment is already attributed.");continue;}
     seen.add(key);
     if(!validAmount(refund) || refund>b.amountCents){issue(ref,"Invalid refund amount.");continue;}
@@ -188,7 +188,7 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
     const netCents=latestState==="settled" || latestState==="refunded"?b.amountCents-refund:0;
     payments.push({reference:ref,business:b.business,cohort:String(b.experimentId),sellerAbn:b.seller.abn,currency:b.currency,
       amountCents:b.amountCents,refundedCents:refund,reversedCents,netCents,paidAt,observedAt:history.at(-1)?.observedAt??0,
-      timePrecision:"instant",state:latestState,provider:"stripe",paymentId,bankStatementId,feeCents:fee,city:null,history,independentAt:readCustomerIndependence(ref,now).at});
+      timePrecision:"instant",state:latestState,provider:row.provider,paymentId,bankStatementId,feeCents:fee,city:null,history,independentAt:readCustomerIndependence(ref,now).at});
   }
   const extra=readAdapterPayments(now,reference);
   review.push(...extra.review);

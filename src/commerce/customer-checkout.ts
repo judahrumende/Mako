@@ -1,3 +1,4 @@
+import {paypalConfig,createPaypal,inspectPaypal} from "./customer-paypal.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {readSales,withSales} from "../sales-store.js";
@@ -5,7 +6,7 @@ import {readFinancePayments} from "../manual-finance.js";
 import {commercialEnabled} from "./commercial-mandate.js";
 import type {Proposal} from "./service-proposals.js";
 
-type Provider="stripe"|"bank";
+type Provider="stripe"|"paypal"|"bank";
 type Mode="test"|"live";
 type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
 type Binding={reference:string;business:string;experimentId:number;leadId:string;seller:Proposal["seller"];buyer:string;inputFingerprint:string;
@@ -14,7 +15,7 @@ type Checkout={reference:string;binding:Binding;bindingHash:string;provider:Prov
   sellerAccount:string;state:State;hostedUrl:string|null;sessionId:string|null;paymentId:string|null;
   verifiedAt:number|null;createdAt:number;expiresAt:number;balanceId:string|null};
 type Row=Omit<Checkout,"binding"> & {binding:string};
-export type CustomerSettlement={reference:string;provider:"stripe";paymentId:string;sellerAccount:string;
+export type CustomerSettlement={reference:string;provider:"stripe"|"paypal";paymentId:string;sellerAccount:string;
   amountCents:number;currency:"AUD"|"USD";mode:"live";verifiedAt:number;balanceId:string};
 export const customerVerificationMaxAge=5*60_000;
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -66,10 +67,10 @@ function config(binding:Binding){
   if(!mode || !/^acct_[a-zA-Z0-9]+$/.test(account)||abn!==binding.seller.abn)throw Error("Customer Stripe is unavailable for this seller.");
   return {key,account,mode};
 }
-export function customerCheckoutAvailability(reference:string){
+export function customerCheckoutAvailability(reference:string,provider:"stripe"|"paypal"="stripe"){
   try{
     const binding=readSales(db=>bindingFor(db,reference));
-    const {mode}=config(binding!);
+    const {mode}=provider==="paypal"?paypalConfig(binding!):config(binding!);
     return {state:"configured" as const,mode};
   }catch{return {state:"unavailable" as const,mode:null};}
 }
@@ -115,7 +116,7 @@ function saveObservation(reference:string,state:State,evidence:Record<string,unk
 }
 function bind(reference:string,provider:Provider,approved:boolean){
   if(!approved || !commercialEnabled())throw Error("Approve the customer payment method first.");
-  if(provider==="stripe"){
+  if(provider==="stripe" || provider==="paypal"){
     const paid=readFinancePayments(f=>f.orderPayments("chief-of-staff").some(p=>p.reference===reference) || f.orderReversals("chief-of-staff").has(reference));
     if(paid)throw Error("This order already has a confirmed payment.");
   }
@@ -128,7 +129,7 @@ function bind(reference:string,provider:Provider,approved:boolean){
     }
     if(Date.now()>=binding.expiresAt)throw Error("The accepted terms have expired.");
     if(provider==="bank" && binding.currency!=="AUD")throw Error("No approved bank transfer route for this currency.");
-    const c=provider==="stripe"?config(binding):null;
+    const c=provider==="stripe"?config(binding):provider==="paypal"?paypalConfig(binding):null;
     const now=Date.now(), expiresAt=Math.min(binding.expiresAt,now+23*3600000);
     if(c && expiresAt<now+30*60000)throw Error("Too little time remains for hosted checkout.");
     if(c)publicOrigin();
@@ -156,9 +157,16 @@ function checkedSession(s:Record<string,any>,row:Checkout,c:ReturnType<typeof co
     throw Error("Stripe session does not match the accepted order.");
 }
 export async function startCustomerCheckout(input:{reference:string;provider:Provider;approved:boolean}){
-  if(input.provider!=="stripe" && input.provider!=="bank")throw Error("Choose a payment method.");
+  if(input.provider!=="stripe" && input.provider!=="paypal" && input.provider!=="bank")throw Error("Choose a payment method.");
   const row=bind(input.reference,input.provider,input.approved===true);
   if(row.provider==="bank")return row;
+  if(row.provider==="paypal"){
+    if(row.sessionId)return reconcileCustomerCheckout(row.reference);
+    if(Date.now()-row.createdAt>= 5*3600000 || Date.now()>=row.expiresAt)throw Error("Creation needs manual reconciliation.");
+    const result=await createPaypal(row,publicOrigin());
+    saveObservation(row.reference,"open",{sessionId:result.sessionId},{sessionId:result.sessionId,hostedUrl:result.hostedUrl});
+    return customerCheckout(row.reference)!;
+  }
   const c=config(row.binding);
   if(c.mode!==row.mode || c.account!==row.sellerAccount)throw Error("Stripe configuration changed.");
   await verifyAccount(c);
@@ -185,7 +193,19 @@ export async function startCustomerCheckout(input:{reference:string;provider:Pro
 }
 export async function reconcileCustomerCheckout(reference:string){
   const row=customerCheckout(reference);
-  if(!row || row.provider!=="stripe" || !row.sessionId)throw Error("No Stripe session to reconcile.");
+  if(!row || row.provider==="bank" || !row.sessionId)throw Error("No hosted session to reconcile.");
+  if(row.provider==="paypal"){
+    const requestStartedAt=Date.now();
+    try{
+      const result=await inspectPaypal(row);
+      const {state,paymentId,balanceId,payment}=result;
+      saveObservation(reference,state,{requestStartedAt,sessionId:row.sessionId,paymentId:paymentId??null,balanceId:balanceId??null,payment:payment??null},
+        {...(paymentId?{paymentId}:{}),...(balanceId?{balanceId}:{})});
+      return customerCheckout(reference)!;
+    }catch(error){
+      saveObservation(reference,"unverified",{requestStartedAt,reason:"Provider verification failed."});throw error;
+    }
+  }
   const requestStartedAt=Date.now();
   try{
     const c=config(row.binding);
@@ -260,15 +280,15 @@ export async function reconcileCustomerCheckout(reference:string){
 }
 export function activeCustomerSettlement(reference:string,now=Date.now()):CustomerSettlement|null{
   const row=customerCheckout(reference);
-  if(!row || row.provider!=="stripe" || row.mode!=="live" || row.state!=="settled" ||
+  if(!row || row.provider==="bank" || row.mode!=="live" || row.state!=="settled" ||
     !row.paymentId || !row.balanceId || row.verifiedAt===null || row.verifiedAt>now ||
     now-row.verifiedAt>customerVerificationMaxAge)return null;
   try{
     const binding=readSales(db=>bindingFor(db,reference));
-    const c=config(binding!);
+    const c=row.provider==="paypal"?paypalConfig(binding!):config(binding!);
     if(c.mode!=="live" || c.account!==row.sellerAccount || hash(JSON.stringify(binding))!==row.bindingHash)return null;
   }catch{return null;}
-  return {reference,provider:"stripe",paymentId:row.paymentId,sellerAccount:row.sellerAccount,
+  return {reference,provider:row.provider,paymentId:row.paymentId,sellerAccount:row.sellerAccount,
     amountCents:row.binding.amountCents,currency:row.binding.currency,mode:"live",verifiedAt:row.verifiedAt,balanceId:row.balanceId};
 }
 
@@ -284,7 +304,7 @@ function due(db:Database.Database,now:number,limit:number){
   const join=polls?"LEFT JOIN customer_checkout_polls p ON p.reference=c.reference":"";
   const attempted=polls?"p.attemptedAt":"NULL";
   return db.prepare<[number,number],{reference:string}>(`SELECT c.reference FROM customer_checkouts c ${join}
-    WHERE c.provider='stripe' AND c.sessionId IS NOT NULL
+    WHERE c.provider IN ('stripe','paypal') AND c.sessionId IS NOT NULL
       AND MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0))<=?
     ORDER BY MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0)),c.createdAt,c.reference LIMIT ?`)
     .all(now-60_000,Math.min(limit,20)).map(r=>r.reference);
