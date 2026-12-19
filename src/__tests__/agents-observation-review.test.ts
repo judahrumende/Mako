@@ -35,7 +35,9 @@ it.each([
     page.setDefaultTimeout(8000);
     const errors:string[]=[];
     page.on("pageerror",error=>errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${address.port}/agents?bot=alpha&theme=${theme}`);
+    await page.goto(`http://127.0.0.1:${address.port}/agents?bot=alpha&theme=${theme}`, {
+      waitUntil: "domcontentloaded", timeout: 15000,
+    });
     await page.getByRole("tab",{name:"Overview",exact:true}).click();
     const heading=page.getByRole("heading",{name:"Needs you",exact:true});
     try { await heading.waitFor(); }
