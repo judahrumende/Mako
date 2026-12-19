@@ -61,6 +61,16 @@ function campaigns():Job[]{
     return [...records.values()];
   });
 }
+// Read-only evidence for reconciliation. The approved package and seller are
+// pinned by the publication record; unconfirmed writes cannot be imported.
+export function marketplaceCampaigns(){
+  return campaigns().filter(j=>j.phase==="monitor" && !j.uncertain && !!j.serviceId &&
+    Number.isSafeInteger(j.edition) && !!j.source && !!j.listingId).map(j=>({
+      purchase:j.purchase,serviceId:j.serviceId!,edition:j.edition!,source:j.source!,
+      shopId:j.shopId,userId:j.userId,identity:j.identity,listingId:j.listingId!,
+      listing:j.listing,pdf:j.pdf,revision:j.revision
+    }));
+}
 function store(j:Job){
   operationStore(true,db=>{
     db.exec("CREATE TABLE IF NOT EXISTS etsy_campaigns(purchase TEXT PRIMARY KEY,record TEXT NOT NULL)");
