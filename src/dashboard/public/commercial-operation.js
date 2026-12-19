@@ -355,6 +355,7 @@ function servicePanel(fleetLaunch){
           note(p.acceptance)));
       }
       const journey=disclosure("Buyer journey evidence",
+        note("Buyer · "+(o.acceptedProposal?.recipient||"Unconfirmed")),
         note("Payment · "+(o.paymentState??"Unconfirmed")),
         note("Production · "+(o.productionState??"Unconfirmed")),
         note("Delivery · "+(o.deliveryState??"Unconfirmed")),
@@ -379,8 +380,8 @@ function servicePanel(fleetLaunch){
           note("Seller · "+o.acceptedProposal.seller.name+" · "+o.acceptedProposal.seller.abn),
           ...(offer?[note("Experiment "+offer.experimentId+" · Observation "+offer.observationId),
             note("Observed · "+new Date(offer.observedAt).toLocaleString()),
-            note("Buyer · "+(offer.buyer||"Unknown")),note("Problem · "+(offer.problem||"Unknown")),
-            note("Source · "+(offer.source||"Unconfirmed"))]:[note("Quote-time buyer observation unconfirmed.")]),
+            note("Market · "+(offer.buyer||"Unconfirmed")),note("Problem · "+(offer.problem||"Unknown")),
+            note("Source · "+(offer.source||"Unconfirmed"))]:[note("Quote-time buyer observation unconfirmed."),note("Market · Unconfirmed")]),
           ...(proof?[note("Sourced evidence at quote · "+(proof.current?"Current":"Stale")+" · "+new Date(proof.observedAt).toLocaleString()),
             note("Buyer problem · "+proof.buyerProblem),note("Urgency · "+proof.urgency),note("Workaround · "+proof.workaround),
             note("Price · "+money(proof.price.currency,proof.price.amountMinor)+" · "+proof.price.source),
@@ -388,7 +389,7 @@ function servicePanel(fleetLaunch){
             note("Labour · "+proof.cost.labourMinutes+" min at "+money(proof.cost.currency,proof.cost.hourlyMinor)+" per hour · Cash · "+money(proof.cost.currency,proof.cost.cashMinor)),
             note("Payment terms · "+proof.payment.terms+" · "+proof.payment.source)]:[note("Sourced offer evidence unconfirmed.")]),
           note("Capacity revision "+c.revision+" · Recorded "+new Date(c.recordedAt).toLocaleString()),
-          note("Available · "+c.availableMinutes+" min · Committed · "+c.usedMinutes+" min · "+c.availableSlots+" slots"),
+          note("Total capacity · "+c.availableMinutes+" min · Committed · "+c.usedMinutes+" min · Remaining slots · "+c.availableSlots),
           note("Delivery · "+c.minutes+" min · Floor · "+money(o.acceptedProposal.currency,c.floorCents)),
           note("Capacity evidence · "+c.evidence),note("Valid until · "+new Date(c.validUntil).toLocaleString())));
       }else journey.lastElementChild.append(note("Quote-time evidence unavailable or unconfirmed."));

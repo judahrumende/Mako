@@ -13,10 +13,10 @@ try{
   const errors=[],reads=[];
   page.on("pageerror",error=>errors.push(error.message));
   const now=Date.now();
-  const proposal={revision:3,currency:"AUD",seller:{name:"Fixture seller",abn:"51824753556"},scope:"Clean the supplied CSV",
+  const proposal={revision:3,currency:"AUD",recipient:"accepted@example.com",seller:{name:"Fixture seller",abn:"51824753556"},scope:"Clean the supplied CSV",
     inputs:"Approved CSV",exclusions:"No enrichment",turnaroundHours:48,acceptance:"Accept exact cleaned CSV",
     quoteEvidence:{checkedAt:now,offer:{experimentId:7,observationId:"original-7",observedAt:now,
-      buyer:"Original buyer",problem:"Original CSV problem",source:"https://example.com/request",
+      buyer:"Small retailers",problem:"Original CSV problem",source:"https://example.com/request",
       reviewEvidence:{current:true,observedAt:now,buyerProblem:"Sourced problem",urgency:"This month",
         workaround:"Manual cleanup",price:{currency:"AUD",amountMinor:4900,source:"Price source"},
         cost:{currency:"AUD",cashMinor:100,labourMinutes:60,hourlyMinor:2000,source:"Cost source"},
@@ -49,12 +49,16 @@ try{
     assert.deepEqual(reads,[]);
     await open("CSV cleanup");
     await open("Buyer journey evidence");
+    await panel.getByText("Buyer · accepted@example.com",{exact:true}).waitFor();
     await panel.getByText(/Earlier owner-recorded acceptance on file/).waitFor();
     await panel.getByText(/Sale · Pending/).waitFor();
     await open("Quote-time evidence");
+    await panel.getByText("Market · Small retailers",{exact:true}).waitFor();
+    assert.equal(await panel.getByText("Buyer · Small retailers",{exact:true}).count(),0);
     await panel.getByText(/Original CSV problem/).waitFor();
     await panel.getByText(/Cost floor · AUD 21.00/).waitFor();
     await panel.getByText(/Capacity revision 4/).waitFor();
+    await panel.getByText("Total capacity · 120 min · Committed · 60 min · Remaining slots · 1",{exact:true}).waitFor();
     await panel.getByText(/Payment terms · Upfront/).waitFor();
     assert.deepEqual(reads,[]);
     assert.equal(await panel.getByRole("button",{name:"Record acceptance"}).count(),0);
@@ -62,6 +66,21 @@ try{
     assert(await panel.getByRole("button",{name:"Save costs"}).isVisible());
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.waitForLoadState("networkidle");
+    // A quote can retain its accepted recipient without an observation.
+    state.orders=[{...order,acceptedProposal:{...proposal,quoteEvidence:{...proposal.quoteEvidence,offer:null}}}];
+    await page.goto("about:blank");
+    await page.goto(origin+"/settings#commercial");
+    await page.waitForLoadState("networkidle");
+    await open("Services and orders");
+    await open("Orders · 1");
+    await open("CSV cleanup");
+    await open("Buyer journey evidence");
+    await panel.getByText("Buyer · accepted@example.com",{exact:true}).waitFor();
+    await open("Quote-time evidence");
+    await panel.getByText("Market · Unconfirmed",{exact:true}).waitFor();
+    await panel.getByText("Quote-time buyer observation unconfirmed.",{exact:true}).waitFor();
+    assert.deepEqual(reads,[]);
+    state.orders=[order];
     console.log(engine.name(),theme,width,"paid buyer evidence passed");
   }
   assert.deepEqual(errors,[]);
