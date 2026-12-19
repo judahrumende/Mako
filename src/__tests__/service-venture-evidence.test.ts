@@ -10,10 +10,8 @@ import { selectServices,catalogueRevision } from "../commerce/service-mandate.js
 import { acceptServiceDelivery,issueServiceOrder,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,fulfilServiceOrders } from "../commerce/service-orders.js";
 
-const state=vi.hoisted(()=>({enabled:true}));
-vi.mock("../commerce/commercial-mandate.js",async original=>({
-  ...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>state.enabled
-}));
+import * as mandate from "../commerce/commercial-mandate.js";
+const state={enabled:true};
 let home:string;
 const request={serviceId:"csv-cleanup",experimentId:2,leadId:"buyer",replyId:"reply",approved:true,
   inputApproved:true,input:"city,total\nPerth,10\nPerth,10\nSydney,5"};
@@ -22,6 +20,7 @@ const settle=(reference:string)=>({reference,statementId:"stmt-1",amountAud:"49.
 
 beforeEach(()=>{
   state.enabled=true;
+  vi.spyOn(mandate,"commercialEnabled").mockImplementation(()=>state.enabled);
   home=mkdtempSync(join(tmpdir(),"service-order-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   selectServices([request.serviceId],0,catalogueRevision,true);
@@ -45,7 +44,7 @@ beforeEach(()=>{
     db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid','I accept csv-cleanup AUD $49.00',?)").run(now-5000);
   });
 });
-afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
 import { growthService } from "../commerce/growth-service.js";
 import { reconcileVentures, venturePage } from "../commerce/ventures.js";
