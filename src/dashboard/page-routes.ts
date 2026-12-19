@@ -17,6 +17,7 @@ const assets = new Map([
   ["/fonts/hanken-grotesk.woff2", { file: "fonts/hanken-grotesk.woff2", type: "font/woff2" }],
   ["/fonts/geist-mono.woff2", { file: "fonts/geist-mono.woff2", type: "font/woff2" }],
   ["/commercial-tenders.js", { file: "commercial-tenders.js", type: "text/javascript; charset=utf-8" }],
+  ["/commercial-marketplace.js", { file: "commercial-marketplace.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-directory.js", { file: "commercial-directory.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-public-requests.js", { file: "commercial-public-requests.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-finders.js", { file: "commercial-finders.js", type: "text/javascript; charset=utf-8" }],
