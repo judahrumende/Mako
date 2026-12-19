@@ -47,12 +47,16 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
      delay!==null && sample && sample.exposed>0){
     const converted=Number(BigInt(reachable)*BigInt(sample.paid)/BigInt(sample.exposed));
     const inTime=now<=deadline && delay<=deadline-now;
-    scenarioOrders=inTime?Math.min(converted,slots):0;
-    const cents=BigInt(scenarioOrders)*BigInt(price);
-    if(cents>BigInt(Number.MAX_SAFE_INTEGER))throw Error("Feasibility amount exceeds safe range.");
-    ceilingCents=Number(cents);
-    limitingFactor=!inTime?"settlement":slots<converted?"delivery":
-      sample.paid<sample.exposed?"conversion":"reach";
+    const orders=inTime?Math.min(converted,slots):0;
+    const cents=BigInt(orders)*BigInt(price);
+    if(cents>BigInt(Number.MAX_SAFE_INTEGER)){
+      missing.push("scenario amount within safe range");
+    }else{
+      scenarioOrders=orders;
+      ceilingCents=Number(cents);
+      limitingFactor=!inTime?"settlement":slots<converted?"delivery":
+        sample.paid<sample.exposed?"conversion":"reach";
+    }
   }
   const shortfallCents=gapCents===null || ceilingCents===null?null:Math.max(0,gapCents-ceilingCents);
   const tests={
@@ -81,13 +85,16 @@ type PlanningScope={businessId:string;trialId:number;source:string;deadline:numb
 export type PlanningEvidence={reachableBuyers:FeasibilityEvidence<number>|null;
   deliverySlots:FeasibilityEvidence<number>|null;settlementDelayMs:FeasibilityEvidence<number>|null};
 const maxAge=30*86400000;
+// Counts larger than this cannot be useful for a local first-order plan.
+const maxPlanningCount=1_000_000_000;
 const keys=["reachableBuyers","deliverySlots","settlementDelayMs"] as const;
 function planningScope(scope:PlanningScope,now:number){
   const score=readPortfolioScoreboard(now),funnel=readCommercialFunnel(now);
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
-  return !!scope && natural(scope.trialId) && typeof scope.source==="string" && !!scope.source &&
-    natural(scope.deadline) && scope.deadline===milestone?.deadline && funnel.availability==="available" &&
-    funnel.cohorts.some(c=>c.businessId===scope.businessId && c.trialId===scope.trialId && c.source===scope.source);
+  if(!scope || !natural(scope.trialId) || typeof scope.source!=="string" || !scope.source ||
+    !natural(scope.deadline) || scope.deadline!==milestone?.deadline || funnel.availability!=="available")return null;
+  return funnel.cohorts.find(c=>c.businessId===scope.businessId && c.trialId===scope.trialId &&
+    c.source===scope.source)??null;
 }
 function currentEvidence(e:FeasibilityEvidence<number>|null,now:number){
   return !!e && natural(e.value) && natural(e.observedAt) && e.observedAt>0 &&
@@ -97,9 +104,15 @@ function currentEvidence(e:FeasibilityEvidence<number>|null,now:number){
 // Owner observations are planning inputs only. Each revision replaces the
 // complete previous snapshot, including any values explicitly cleared.
 export function recordPlanningEvidence(scope:PlanningScope,evidence:PlanningEvidence,now=Date.now()){
-  if(!planningScope(scope,now) || !evidence ||
-    keys.some(k=>evidence[k]!==null && !currentEvidence(evidence[k],now)))
-    throw Error("Provide current sourced evidence for an existing cohort and deadline.");
+  const cohort=planningScope(scope,now);
+  if(!cohort || !evidence || keys.some(k=>evidence[k]!==null && !currentEvidence(evidence[k],now)) ||
+    (evidence.reachableBuyers?.value??0)>maxPlanningCount || (evidence.deliverySlots?.value??0)>maxPlanningCount)
+    throw Error("Provide current sourced evidence within the planning limits for an existing cohort and deadline.");
+  const price=cohort.priceUsdCents?.value;
+  const counts=[evidence.reachableBuyers?.value,evidence.deliverySlots?.value].filter((n):n is number=>n!==undefined);
+  // Bound the largest possible order count even if observed conversion rises.
+  if(price!==undefined && counts.length && BigInt(Math.min(...counts))*BigInt(price)>BigInt(Number.MAX_SAFE_INTEGER))
+    throw Error("The proposed scenario exceeds the safe amount range.");
   operationStore(true,db=>{
     db.exec(`CREATE TABLE IF NOT EXISTS commercial_planning_evidence(
       id INTEGER PRIMARY KEY,businessId TEXT NOT NULL,trialId INTEGER NOT NULL,
@@ -117,7 +130,8 @@ function planningEvidence(scope:PlanningScope,now:number):PlanningEvidence|null{
       .get(scope.businessId,scope.trialId,scope.source,scope.deadline,now);
     if(!row)return null;
     const e=JSON.parse(row.evidence) as PlanningEvidence;
-    return Object.fromEntries(keys.map(k=>[k,currentEvidence(e[k],now)?e[k]:null])) as PlanningEvidence;
+    return Object.fromEntries(keys.map(k=>[k,currentEvidence(e[k],now) &&
+      (k==="settlementDelayMs" || e[k]!.value<=maxPlanningCount)?e[k]:null])) as PlanningEvidence;
   });
 }
 export function readCommercialFeasibility(now=Date.now()){

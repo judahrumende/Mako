@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts} from "../commerce/commercial-decisions.js";
 
 const hour=3600000;
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
@@ -169,4 +169,20 @@ it("requires a recent completed read under the current source permission",()=>{
     operationStore(true,db=>db.prepare("INSERT INTO discovery_attempts VALUES('b','source','v1','failed',?)").run(now));
     expect(readDiscoveryAccess("b","source",now,[source]).state).toBe("unavailable");
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("checks every distinct source even when another source for the Business is healthy",()=>{
+  const sources=[{businessId:"b",source:"healthy"},{businessId:"b",source:"revoked"},
+    {businessId:"b",source:"healthy"}];
+  const access=commercialAccessForCohorts(sources,(businessId,sourceId)=>({
+    businessId,sourceId,state:sourceId==="healthy"?"available":"revoked",observedAt:1_700_000_000_000
+  }));
+  expect(access.map(a=>[a.sourceId,a.state])).toEqual([["healthy","available"],["revoked","revoked"]]);
+  const launch=1_700_000_000_000;
+  for(const hours of [6,12]){
+    const result=evaluateDecision({launch,now:launch+hours*hour,netCents:0,refundCents:0,
+      reversedCents:0,bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,
+      days:[],cohorts:[],access});
+    expect(result.warnings.some(w=>w.includes("Acquisition access"))).toBe(true);
+  }
 });

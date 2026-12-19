@@ -139,6 +139,21 @@ function chooseCohorts(cohorts:Cohort[]){
   }
   return [...result.values()];
 }
+// Access is checked for every source before selecting one corrective
+// experiment per Business. A healthy source cannot hide another source.
+export function commercialAccessForCohorts(
+  cohorts:Pick<FunnelCohort,"businessId"|"source">[],
+  read:(businessId:string,sourceId:string)=>ReturnType<typeof readDiscoveryAccess>
+){
+  const seen=new Set<string>();
+  return cohorts.flatMap(c=>{
+    if(!c.source)return [];
+    const key=JSON.stringify([c.businessId,c.source]);
+    if(seen.has(key))return [];
+    seen.add(key);
+    return [read(c.businessId,c.source)];
+  });
+}
 function readInputs(launch:number,now:number):Input{
   const score=readPortfolioScoreboard(now);
   const funnel=readCommercialFunnel(now);
@@ -162,14 +177,12 @@ function readInputs(launch:number,now:number):Input{
   if(ledger.payments.some(p=>p.currency==="USD" && p.timePrecision==="date"))unknowns.push("Date-only payments excluded from daily repeatability.");
   unknowns.push("No verified upper bound for future settlement capacity.");
   const cohorts=chooseCohorts(funnel.cohorts);
-  const access=cohorts.flatMap(c=>{
-    if(!c.source)return [];
+  const access=commercialAccessForCohorts(funnel.cohorts,(businessId,sourceId)=>{
     try{
-      if(finderAssignment(c.businessId)?.status!=="active")
-        return [{businessId:c.businessId,sourceId:c.source,state:"unavailable" as const,observedAt:null}];
-      return [readDiscoveryAccess(c.businessId,c.source,now)];
-    }
-    catch{return [{businessId:c.businessId,sourceId:c.source,state:"unknown" as const,observedAt:null}];}
+      if(finderAssignment(businessId)?.status!=="active")
+        return {businessId,sourceId,state:"unavailable" as const,observedAt:null};
+      return readDiscoveryAccess(businessId,sourceId,now);
+    }catch{return {businessId,sourceId,state:"unknown" as const,observedAt:null};}
   });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
