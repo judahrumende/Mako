@@ -1,3 +1,4 @@
+import {readCustomerIndependence} from "./customer-independence.js";
 import {createHash} from "node:crypto";
 import {readSales,withSales} from "../sales-store.js";
 import {readFinanceDatabase,readFinanceProjection} from "../manual-finance.js";
@@ -14,7 +15,7 @@ export type CustomerPayment={
   amountCents:number;refundedCents:number;reversedCents:number;netCents:number;
   paidAt:number;observedAt:number;timePrecision:"instant"|"date";state:PaymentState;
   provider:string;paymentId:string;bankStatementId:string|null;
-  feeCents:number|null;city:string|null;history:PaymentHistory[];
+  feeCents:number|null;city:string|null;history:PaymentHistory[];independentAt:number|null;
   cityLocation?:{city:string;latitude:number;longitude:number}|null;
 };
 export type PaymentReview={reference:string;reason:string};
@@ -129,7 +130,7 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
         currency:b.currency,amountCents:b.amountCents,refundedCents:0,reversedCents:reversed?b.amountCents:0,
         netCents:reversed?0:b.amountCents,paidAt:receipt.receivedAt,observedAt:reversed?receipt.reversedAt!:receipt.confirmedAt,
         timePrecision:"date",state:reversed?"reversed":"settled",provider:"bank",paymentId:receipt.statementId,
-        bankStatementId:receipt.statementId,feeCents:null,city:null,history});
+        bankStatementId:receipt.statementId,feeCents:null,city:null,history,independentAt:readCustomerIndependence(ref,now).at});
       continue;
     }
     if(row.mode!=="live"){issue(ref,"Test checkout excluded.");continue;}
@@ -187,7 +188,7 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
     const netCents=latestState==="settled" || latestState==="refunded"?b.amountCents-refund:0;
     payments.push({reference:ref,business:b.business,cohort:String(b.experimentId),sellerAbn:b.seller.abn,currency:b.currency,
       amountCents:b.amountCents,refundedCents:refund,reversedCents,netCents,paidAt,observedAt:history.at(-1)?.observedAt??0,
-      timePrecision:"instant",state:latestState,provider:"stripe",paymentId,bankStatementId,feeCents:fee,city:null,history});
+      timePrecision:"instant",state:latestState,provider:"stripe",paymentId,bankStatementId,feeCents:fee,city:null,history,independentAt:readCustomerIndependence(ref,now).at});
   }
   const extra=readAdapterPayments(now,reference);
   review.push(...extra.review);
