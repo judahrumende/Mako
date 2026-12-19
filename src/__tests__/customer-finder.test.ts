@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { reconcileVentures } from "../commerce/ventures.js";
-import { reconcileCustomerFinders, finderAssignment, handoffProspect, managerProspects, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { reconcileCustomerFinders, finderAssignment, handoffProspect, managerProspects, managerQualifications, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
 
 const funding=vi.hoisted(()=>({available:true}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>funding.available}));
@@ -66,5 +66,30 @@ it("assigns one scoped finder per operating Business and preserves handoffs on r
     pauseCustomerFinder(a.businessId,false);
     expect(finderAssignment(a.businessId)?.status).toBe("active");
     expect(()=>handoffProspect(a.businessId,a.id,prospect)).toThrow();
+
+    const active=finderAssignment(a.businessId)!;
+    const day=86400000;
+    const request={...prospect,identity:"buyer-current",source:"request-window-1",intentKey:"window-1",
+      observedAt:now-day,sourceKind:"request" as const,offerId:"csv-cleanup",
+      fitEvidence:"supported" as const,deadline:now+day};
+    handoffProspects(a.businessId,active.id,[
+      request,
+      {...request,identity:"buyer-old",source:"old",intentKey:"old",observedAt:now-31*day},
+      {...request,identity:"buyer-mention",source:"mention",sourceKind:"signal",fitEvidence:"unverified"},
+      {...request,identity:"buyer-unsuitable",source:"unsuitable",fitEvidence:"unsuitable"}
+    ]);
+    const ranked=managerQualifications(a.businessId,a.managerId,0,now,"csv-cleanup");
+    expect(ranked[0].evidence.identity).toBe("buyer-current");
+    expect(ranked[0].qualification).toMatchObject({state:"qualified",contact:"unknown"});
+    expect(ranked.find(r=>r.evidence.identity==="buyer-old")?.qualification.state).toBe("expired");
+    expect(ranked.find(r=>r.evidence.identity==="buyer-mention")?.qualification.state).toBe("watch");
+    expect(ranked.find(r=>r.evidence.identity==="buyer-unsuitable")?.qualification.state).toBe("rejected");
+    const originalSeen=ranked[0].firstSeenAt;
+    handoffProspect(a.businessId,active.id,{...request,source:"request-window-2",intentKey:"window-2",observedAt:now});
+    const renewed=managerQualifications(a.businessId,a.managerId,0,now).find(r=>r.evidence.identity==="buyer-current")!;
+    expect(renewed.firstSeenAt).toBe(originalSeen);
+    expect(renewed.buyerDisposition).toBe("renewed");
+    expect(()=>managerQualifications(a.businessId,b.managerId)).toThrow();
+    expect(managerQualifications(a.businessId,a.managerId,0,now,"different-offer")[0].qualification.state).not.toBe("qualified");
   } finally { vi.unstubAllEnvs(); rmSync(home,{recursive:true,force:true}); }
 });

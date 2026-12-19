@@ -21,7 +21,8 @@ export const requestsSource:DiscoverySource={
       prospects:page.flatMap(r=>{
         if(!publicRequestCurrent(r) || !allowed.includes(r.serviceId))return [];
         return [{identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,
-          fit:"Explicit public request for "+r.serviceId,need:r.text,contact:"unknown" as const}];
+          fit:"Explicit public request for "+r.serviceId,need:r.text,sourceKind:"request" as const,
+          offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:"unknown" as const}];
       })};
   }
 };
