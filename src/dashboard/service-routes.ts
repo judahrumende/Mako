@@ -1,6 +1,6 @@
+import {serviceInput} from "../commerce/service-samples.js";
 import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
 import {matchCustomerBankEvidence} from "../commerce/customer-payment-ledger.js";
-import {products} from "../commerce/products/index.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 import { runningDeliveryOrigin, sendArtifact } from "./service-delivery.js";
@@ -19,7 +19,7 @@ function status(){
   const proposals=acceptedProposals();
   const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null,
     acceptedProposal:proposals.get(o.reference)??null,
-    checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference)}));
+    checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference),paypal:customerCheckoutAvailability(o.reference,"paypal")}));
   const issued=new Set(orders.map(o=>o.replyId));
   const requests=withSales(db=>{
     demandStore(db);serviceQuoteSchema(db);
@@ -47,9 +47,9 @@ function invoice(ticket:ReturnType<typeof serviceInvoice>){
   const origin=runningDeliveryOrigin();
   const url=origin?origin+"/download#"+ticket.token:null;
   const checkout=customerCheckout(ticket.reference);
-  const paymentUrl=checkout?.provider==="stripe"?checkout.hostedUrl:null;
-  const text=checkout?.provider==="stripe"?ticket.invoice.replace(/Bank: Westpac\nAccount name: [^\n]*\nBSB: [^\n]*\nAccount: [^\n]*\n?/,"")+
-    (paymentUrl?(checkout.mode==="test"?"\nTEST checkout · no real payment\n":"\nPay by card\n")+paymentUrl:"\nHosted checkout is not yet available."):ticket.invoice;
+  const paymentUrl=(checkout?.provider==="stripe" || checkout?.provider==="paypal")?checkout.hostedUrl:null;
+  const text=(checkout?.provider==="stripe" || checkout?.provider==="paypal")?ticket.invoice.replace(/Bank: Westpac\nAccount name: [^\n]*\nBSB: [^\n]*\nAccount: [^\n]*\n?/,"")+
+    (paymentUrl?(checkout.mode==="test"?"\nTEST checkout · no real payment\n":"\nPay online\n")+paymentUrl:"\nHosted checkout is not yet available."):ticket.invoice;
   return {...ticket,url,paymentUrl,checkoutMode:checkout?.mode??null,invoice:text+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
 }
 
@@ -57,10 +57,11 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
   const sample=/^\/api\/commercial-operation\/example\/([a-z0-9-]+)$/.exec(pathname);
   if(sample){
     if(request.method!=="GET" || !localReadOrMutation(request))return sendJson(response,403,{error:"Local access required."});
-    const product=products.get(sample[1]);
-    if(!product)return sendJson(response,404,{error:"No product example."});
-    const output=fulfilService(product.id,product.example);
-    if(!verifyService(product.id,product.example,output))return sendJson(response,409,{error:"Check sample output."});
+    const service=services.find(s=>s.id===sample[1]);
+    if(!service)return sendJson(response,404,{error:"No service example."});
+    const input=serviceInput(service.id);
+    const output=fulfilService(service.id,input);
+    if(!verifyService(service.id,input,output))return sendJson(response,409,{error:"Check sample output."});
     return sendArtifact(response,{...output,filename:"sample-"+output.filename});
   }
   const file=pathname==="/api/commercial-operation/service-file";
@@ -98,7 +99,7 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
           approved,inputApproved:b.inputApproved===true}));break;
         case "invoice":detail=invoice(serviceInvoice(reference));break;
         case "checkout":
-          await startCustomerCheckout({reference,provider:b.provider as "stripe"|"bank",approved});
+          await startCustomerCheckout({reference,provider:b.provider as "stripe"|"paypal"|"bank",approved});
           detail=invoice(serviceInvoice(reference));break;
         case "reconcile-checkout":
           if(!approved)throw Error("Confirm the provider check.");

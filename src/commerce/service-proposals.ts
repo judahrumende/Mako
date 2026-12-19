@@ -1,3 +1,4 @@
+import {saveDealException,approvedException,checkExceptionRevision,exceptionRecord,type RequestedTerms} from "./deal-exception-records.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {readSales,withSales} from "../sales-store.js";
@@ -16,7 +17,7 @@ type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:num
 export type Proposal={messageId:string;revision:number;leadId:string;experimentId:number;serviceId:string;
   seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
-  expiresAt:number;acceptance:string;body:string;experimentVariant?:"message"|"next step"};
+  expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step"};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 export function proposalSchema(db:DB){
@@ -109,14 +110,15 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 }
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
-  expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",
+  expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number,
   variant?:"message"|"next step"|null):Proposal{
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
   const {revision:capacityRevision,identity,c,floorCents,availableSlots}=capacity(db,serviceId,messageId,currency);
   if(!availableSlots)throw Error("Delivery capacity is already committed.");
-  if(!Number.isSafeInteger(priceCents)||priceCents<floorCents||priceCents>(currency==="USD"?c.maxPriceCents!:service.priceCents))
+  if(!Number.isSafeInteger(priceCents)||priceCents<floorCents||priceCents>100000000||
+    (exceptionId===undefined && priceCents>(currency==="USD"?c.maxPriceCents!:service.priceCents)))
     throw Error("Price is below the viable floor or above the approved catalogue price.");
   if(!Number.isSafeInteger(turnaroundHours)||turnaroundHours<c.turnaroundHours||turnaroundHours>168)
     throw Error("Delivery timing is outside the supported commitment.");
@@ -132,8 +134,13 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const base={messageId,revision,leadId,experimentId,serviceId,seller:identity,brand,recipient:lead.email,
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
       approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
+<<<<<<< HEAD
     exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt};
   const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[])])).slice(0,20);
+=======
+    exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(exceptionId===undefined?{}:{exceptionId})};
+  const token=hash(JSON.stringify([base,edition??null])).slice(0,20);
+>>>>>>> codex/portfolio-247
   const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
   const body=[(brand?brand+" · ":"")+service.name+" · "+currency+" $"+(priceCents/100).toFixed(2),
     ...(variant==="message"?["Here is the scope and price for your requested work."]:[]),
@@ -160,7 +167,7 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
   try{
     const {c}=capacity(db,serviceId,messageId);
     const service=allServices.find(s=>s.id===serviceId)!;
-    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,"AUD",commercialDraftVariant(experimentId));
+    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,"AUD",undefined,commercialDraftVariant(experimentId));
   }catch{return;}
   save(db,p);
   db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,messageId);
@@ -186,9 +193,17 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
       const reason=error instanceof Error?error.message:"Review requested terms.";
       db.prepare("INSERT INTO proposal_exceptions(leadId,messageId,reason,recommendation,at) VALUES(?,?,?,?,?)")
         .run(row.leadId,input.messageId,reason,"Keep the approved scope and price at or above the current floor. Obtain fresh approval for any new commitment.",Date.now());
+      if(Number.isSafeInteger(input.priceCents) && Number.isSafeInteger(input.turnaroundHours) &&
+          (input.currency===undefined || input.currency==="AUD" || input.currency==="USD")){
+        const text=(v:unknown)=>typeof v==="string"?v.slice(0,1000):v===undefined?undefined:"Unsupported request";
+        saveDealException(db,input.messageId,{priceCents:input.priceCents,turnaroundHours:input.turnaroundHours,
+          currency:input.currency??"AUD",claims:text(input.claims),commitments:text(input.commitments)},reason);
+      }
       return {blocked:true as const,reason};
     }
     save(db,p);
+    if(has(db,"deal_exceptions"))db.prepare("UPDATE deal_exceptions SET state='revised',decidedAt=? WHERE messageId=? AND state='pending'")
+      .run(Date.now(),p.messageId);
     db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,p.messageId);
     db.prepare("UPDATE service_quotes SET priceCents=?,expiresAt=? WHERE messageId=?").run(p.priceCents,p.expiresAt,p.messageId);
     return {blocked:false as const,proposal:p};
@@ -197,6 +212,8 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
 
 export function checkProposal(db:DB,messageId:string,body:string,experimentId:number,serviceId:string){
   assertServiceAvailable(db,serviceId);
+  if(has(db,"deal_exceptions") && db.prepare("SELECT 1 FROM deal_exceptions WHERE messageId=? AND state='pending'").get(messageId))
+    throw Error("Resolve the pending deal exception before sending.");
   const p=latestProposal(db,messageId);
   if(!p)throw Error("Review the proposal and record current delivery cost and capacity before sending.");
   const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId,p.currency);
@@ -210,6 +227,8 @@ export function checkProposal(db:DB,messageId:string,body:string,experimentId:nu
   if(newer || !service || !approvedServiceIds().includes(serviceId) || p.scope!==service.scope ||
     p.inputs!==(edition?"Fixed edition. No source material required.":service.inputGuide) ||
     p.experimentId!==experimentId || p.serviceId!==serviceId || p.body!==body || p.expiresAt<=Date.now() ||
+    (p.priceCents>(p.currency==="USD"?c.maxPriceCents!:service.priceCents) &&
+      (p.exceptionId===undefined || !approvedException(db,p.exceptionId,messageId,p.revision,p.priceCents))) ||
     p.capacityRevision!==revision ||
     JSON.stringify(identity)!==JSON.stringify(p.seller) || lead?.email!==p.recipient ||
     p.brand!==brandForTrial(db,experimentId,!quotedEdition(db,messageId)) || p.priceCents<floorCents || !availableSlots ||
@@ -246,4 +265,36 @@ export function proposalReview(){
         SELECT q.messageId,m.leadId,q.serviceId FROM service_quotes q JOIN sales_messages m ON m.id=q.messageId
         WHERE m.state='draft' ORDER BY m.createdAt DESC LIMIT 100`).all().map(r=>({...r,proposal:latestProposal(db,r.messageId)??null}))};
   });
+}
+
+// Apply an Owner decision to the saved draft. Sending remains subject to the
+// normal exact-message approval and current dispatch checks.
+export function applyDealDecision(input:{id:number;revision:string;decision:"approve"|"decline"|"revise";
+  confirmed:boolean;terms?:RequestedTerms}){
+  return withSales(db=>db.transaction(()=>{
+    const r=exceptionRecord(db,input.id);
+    if(!r || r.state!=="pending" || r.revision!==input.revision || input.confirmed!==true ||
+      !["approve","decline","revise"].includes(input.decision))throw Error("Refresh the exception before deciding.");
+    const {row,cap,scopeBinding}=checkExceptionRevision(db,r);
+    if(input.decision==="decline"){
+      db.prepare("UPDATE deal_exceptions SET state='declined',decidedAt=? WHERE id=?").run(Date.now(),r.id);
+      return {state:"declined" as const};
+    }
+    const terms=input.decision==="revise"?input.terms:r.request;
+    if(!terms || terms.claims!==undefined || terms.commitments!==undefined ||
+      (terms.currency!=="AUD" && terms.currency!=="USD") || !cap)
+      throw Error("Revise unsupported claims or commitments to the supported service scope.");
+    const c=JSON.parse(cap.terms) as Capacity;
+    if(terms.priceCents<1 || terms.turnaroundHours<c.turnaroundHours)throw Error("The requested terms exceed delivery capacity.");
+    const p=build(db,row.messageId,row.leadId,row.experimentId,row.serviceId,
+      Math.min(row.expiresAt,c.validUntil),terms.priceCents,terms.turnaroundHours,terms.currency,
+      input.decision==="approve"?r.id:undefined);
+    save(db,p);
+    db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,p.messageId);
+    db.prepare("UPDATE service_quotes SET priceCents=?,expiresAt=? WHERE messageId=?").run(p.priceCents,p.expiresAt,p.messageId);
+    const state=input.decision==="approve"?"approved" as const:"revised" as const;
+    db.prepare("UPDATE deal_exceptions SET state=?,proposalRevision=?,decidedAt=?,approvalScope=? WHERE id=?")
+      .run(state,p.revision,Date.now(),scopeBinding,r.id);
+    return {state,proposal:p};
+  }).immediate());
 }

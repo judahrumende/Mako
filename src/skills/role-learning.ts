@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { agentDirectory, fleetDirectory, stateFile } from "../local-config.js";
 import { openWorkspace } from "../agent/workspace.js";
@@ -6,7 +7,8 @@ import { roleForAgent, type Role } from "./role-skills.js";
 import { compareCatalogs, catalogReport } from "./catalog-report.js";
 
 const name = "catalog-report-correction";
-const procedure = "For an approved catalog comparison, call prepare_catalog_report to compare both complete inputs. Verify the saved report against both catalogs, including added and removed SKUs. If either input is invalid, stop for review. This guidance grants no tools or spending authority.";
+export const catalogLearningProcedure = "For an approved catalog comparison, call prepare_catalog_report to compare both complete inputs. Verify the saved report against both catalogs, including added and removed SKUs. If either input is invalid, stop for review. This guidance grants no tools or spending authority.";
+const procedure = catalogLearningProcedure;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export function initializeRoleLearning(db: Database.Database) {
@@ -75,7 +77,7 @@ export function recordCatalogLearning(db: Database.Database, job: string, role: 
 
 // Independent fixtures cover changed, removed and added values, malformed
 // inputs and deterministic replay. No providers or external effects are used.
-function testCatalogRecipe() {
+export function testCatalogRecipe() {
   const before = '{"A":100,"B":200}', after = '{"A":125,"C":300}';
   const result = compareCatalogs(before, after).artifact;
   const expected = '[{"sku":"A","beforeCents":100,"afterCents":125},{"sku":"B","beforeCents":200,"afterCents":null},{"sku":"C","beforeCents":null,"afterCents":300}]';
@@ -173,4 +175,39 @@ export function activeRoleLearning(db: Database.Database, role: Role | undefined
   const item = { name, description:"Compare approved supplier catalogs and verify the report", requiredTools:["prepare_catalog_report"],
     files:{"SKILL.md":revision}, origin:`Manager reviewed role guidance v${row.version}`, status:"active" as const, appliesTo:["catalog"] };
   return { item, body:row.body };
+}
+
+// Export only a fixed, reviewed recipe identity. Evidence, draft text, file
+// contents and customer information never leave the source agent store.
+export function validatedRoleSource(agent: string, version: number) {
+  const target = roleForAgent(fleetDirectory(), agent);
+  if (!target?.catalogReportSchedule || !Number.isSafeInteger(version) || version < 1) throw Error("Source guidance unavailable.");
+  return withRole(agent, true, db => {
+    const row = db.prepare<[number,string,string], {body:string; status:string; tests:string; reviewed_by:string|null}>(
+      "SELECT body,status,tests,reviewed_by FROM role_learning_versions WHERE version=? AND business=? AND role=?")
+      .get(version,target.business,target.role);
+    const reviewer = row?.reviewed_by && roleForAgent(fleetDirectory(),row.reviewed_by);
+    if (!row || row.status !== "active" || row.body !== procedure || !reviewer ||
+        reviewer.role !== "manager" || reviewer.business !== target.business ||
+        !validCatalogTests(JSON.parse(row.tests)) ||
+        !Object.values(testCatalogRecipe()).every(Boolean)) throw Error("Source guidance is not validated.");
+    return {business:target.business, role:target.role, agent, version, reviewer:row.reviewed_by!};
+  });
+}
+
+function validCatalogTests(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const tests = value as Record<string,unknown>;
+  return tests.success === true && tests.failure === true && tests.replay === true;
+}
+
+export function validatedRoleSources(agent: string) {
+  const target=roleForAgent(fleetDirectory(),agent);
+  if (!target?.catalogReportSchedule || !fs.existsSync(stateFile(agentDirectory(agent)))) return [];
+  return withRole(agent,true,db=>{
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='role_learning_versions'").get()) return [];
+    const rows=db.prepare<[string,string],{version:number}>(`SELECT version FROM role_learning_versions
+      WHERE business=? AND role=? AND status='active' ORDER BY version DESC`).all(target.business,target.role);
+    return rows.map(row=>validatedRoleSource(agent,row.version));
+  });
 }
