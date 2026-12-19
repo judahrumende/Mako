@@ -38,13 +38,13 @@ function binding(row:Checkout):Binding|null{
       Number.isSafeInteger(b.acceptedAt)?b:null;
   }catch{return null;}
 }
-function bankRows():Map<string,Bank>{
+function bankRows(reference?:string):Map<string,Bank>{
   return readFinanceDatabase(db=>{
     const schema=financeReadSchema(db);
     if(!schema.paymentEvidenceAvailable || !db.prepare("SELECT 1 FROM pragma_table_info('bank_receipts') WHERE name='statementId'").get())
       return new Map<string,Bank>();
-    return new Map(db.prepare<[],Bank>(schema.sql(`SELECT r.reference,r.agent,r.statementId,r.amountCents,r.receivedAt,r.confirmedAt,v.reversedAt
-      FROM bank_receipts r LEFT JOIN bank_reversals v USING(reference)`)).all().map(r=>[r.reference,r]));
+    return new Map(db.prepare<[string],Bank>(schema.sql(`SELECT r.reference,r.agent,r.statementId,r.amountCents,r.receivedAt,r.confirmedAt,v.reversedAt
+      FROM bank_receipts r LEFT JOIN bank_reversals v USING(reference) ${reference?"WHERE r.reference=?":"WHERE ? IS NULL"}`)).all(reference??null as unknown as string).map(r=>[r.reference,r]));
   })??new Map<string,Bank>();
 }
 
@@ -82,19 +82,19 @@ export function matchCustomerBankEvidence(input:{reference:string;paymentId:stri
   }).immediate());
 }
 
-export function readCustomerPaymentLedger(now=Date.now()):{payments:CustomerPayment[];review:PaymentReview[]}{
+export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{payments:CustomerPayment[];review:PaymentReview[]}{
   const payments:CustomerPayment[]=[],review:PaymentReview[]=[];
   const issue=(reference:string,reason:string)=>{review.push({reference,reason});};
   const data=readSales(db=>{
-    const rows=exists(db,"customer_checkouts")?db.prepare<[],Checkout>("SELECT * FROM customer_checkouts ORDER BY reference").all():[];
-    const legacy=exists(db,"service_orders")?db.prepare<[],{reference:string}>("SELECT reference FROM service_orders ORDER BY reference").all():[];
-    const observations=exists(db,"customer_checkout_observations")?db.prepare<[],Observation & {reference:string}>(
-      "SELECT * FROM customer_checkout_observations ORDER BY id").all():[];
-    const matches=exists(db,"customer_bank_matches")?db.prepare<[number],Match>("SELECT * FROM customer_bank_matches WHERE at<=?").all(now):[];
+    const rows=exists(db,"customer_checkouts")?db.prepare<[string|null,string|null],Checkout>("SELECT * FROM customer_checkouts WHERE (? IS NULL OR reference=?) ORDER BY reference").all(reference??null,reference??null):[];
+    const legacy=exists(db,"service_orders")?db.prepare<[string|null,string|null],{reference:string}>("SELECT reference FROM service_orders WHERE (? IS NULL OR reference=?) ORDER BY reference").all(reference??null,reference??null):[];
+    const observations=exists(db,"customer_checkout_observations")?db.prepare<[string|null,string|null],Observation & {reference:string}>(
+      "SELECT * FROM customer_checkout_observations WHERE (? IS NULL OR reference=?) ORDER BY id").all(reference??null,reference??null):[];
+    const matches=exists(db,"customer_bank_matches")?db.prepare<[number,string|null,string|null],Match>("SELECT * FROM customer_bank_matches WHERE at<=? AND (? IS NULL OR reference=?)").all(now,reference??null,reference??null):[];
     return {rows,observations,matches,legacy};
   });
-  if(!data)return readAdapterPayments(now);
-  const bank=bankRows();
+  if(!data)return readAdapterPayments(now,reference);
+  const bank=bankRows(reference);
   // Earlier invoices may have a confirmed bank receipt but no checkout row.
   // Only an exact accepted proposal supplies the seller and currency.
   for(const {reference} of data.legacy){
@@ -189,7 +189,7 @@ export function readCustomerPaymentLedger(now=Date.now()):{payments:CustomerPaym
       amountCents:b.amountCents,refundedCents:refund,reversedCents,netCents,paidAt,observedAt:history.at(-1)?.observedAt??0,
       timePrecision:"instant",state:latestState,provider:"stripe",paymentId,bankStatementId,feeCents:fee,city:null,history});
   }
-  const extra=readAdapterPayments(now);
+  const extra=readAdapterPayments(now,reference);
   review.push(...extra.review);
   for(const p of extra.payments){
     const duplicate=payments.find(x=>x.reference===p.reference);

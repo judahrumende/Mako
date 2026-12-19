@@ -18,6 +18,8 @@ export type DiscoverySource = {
   candidates?:()=>readonly string[];
   replacesLegacySearch?:boolean;
   inventory:(businessId:string,now:number)=>SourceScope|undefined;
+  // Remaining source rows, where the adapter can measure them without a paid read.
+  remaining?:(businessId:string,cursor:string|null,now:number)=>number|null;
   read:(request:SourceRequest)=>Promise<SourcePage>;
   reconcile?:(request:SourceRequest)=>Promise<SourcePage|undefined>;
 };
@@ -130,7 +132,7 @@ function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number){
   const job=operationStore(false,db=>getJob(db,b,s));
   if(!job || job.state!=="received" || !job.page || job.scopeKey!==scope.key)return;
   const page=JSON.parse(job.page) as SourcePage;
-  if(page.prospects.length) handoffProspects(b,finder.id,page.prospects);
+  if(page.prospects.length) handoffProspects(b,finder.id,page.prospects,{sourceId:source.id});
   operationStore(true,db=>{
     schema(db);
     db.transaction(()=>{
@@ -335,4 +337,41 @@ export function managerDiscoveryContext(managerId:string){
     const status=discoveryScheduleStatus(businessId,managerId);
     return status.sources.length?JSON.stringify(status):"";
   }catch{return "";}
+}
+
+// Read-only capacity evidence. Unknown inventory stays unknown. This query
+// does not create schedules or reserve future allowance.
+export function discoveryCapacity(businessId:string,managerId:string,now=Date.now(),sources:readonly DiscoverySource[]=discoverySources()){
+  const finder=finderAssignment(businessId);
+  if(!finder || finder.managerId!==managerId)throw Error("Manager scope denied.");
+  return operationStore(false,db=>{
+    const has=!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_jobs'").get();
+    return sources.map(source=>{
+      const scope=inventory(source,businessId,now);
+      const job=has?getJob(db,businessId,source.id):undefined;
+      const u=has?usage(db,businessId,source.id,now):{pages:0,cost:0};
+      const fleet=has?db.prepare<[string,string],{pages:number;cost:number}>(`
+        SELECT count(*) pages,coalesce(sum(coalesce(cost,reserved)),0) cost FROM discovery_attempts
+        WHERE sourceId=? AND day=? AND state!='not-dispatched'`).get(source.id,day(now))!:{pages:0,cost:0};
+      const completed=has?db.prepare<[string,string,string],{pages:number;rows:number}>(`
+        SELECT count(*) pages,coalesce(sum(observations),0) [rows] FROM discovery_attempts
+        WHERE businessId=? AND sourceId=? AND day=? AND state='complete'`).get(businessId,source.id,day(now))!:{pages:0,rows:0};
+      let remaining:number|null=null;
+      try{remaining=source.remaining?.(businessId,job?.cursor??null,now)??null;}catch{}
+      if(remaining!==null && (!Number.isSafeInteger(remaining)||remaining<0))remaining=null;
+      const pages=scope?Math.max(0,Math.min(scope.dailyPages-u.pages,
+        scope.fleetDailyPages===undefined?Infinity:scope.fleetDailyPages-fleet.pages,
+        scope.pageCostCents?Math.floor((scope.dailyCostCents-u.cost)/scope.pageCostCents):Infinity,
+        scope.pageCostCents && scope.fleetDailyCostCents!==undefined?Math.floor((scope.fleetDailyCostCents-fleet.cost)/scope.pageCostCents):Infinity)):0;
+      const hours=Math.max(0,(nextDay(now)-now)/3600000);
+      const startAt=Math.max(now,job?.nextRun??now);
+      const timePages=scope?Math.max(0,Math.ceil((nextDay(now)-startAt)/scope.intervalMs)):0;
+      if(job && job.nextRun>=nextDay(now) && job.state==="ready")remaining=0;
+      return {id:source.id,kind:source.kind,remaining,remainingPages:pages,usablePages:finder.status==="active" && remaining!==0?Math.min(pages,timePages):0,
+        costTodayCents:u.cost,limitCents:scope?.dailyCostCents??null,pageCostCents:scope?.pageCostCents??null,
+        completedPages:completed.pages,rows:completed.rows,reason:!scope?"Source permission or allowance unavailable":
+          finder.status!=="active"?"Finder "+finder.status:pages===0?"Daily source or fleet allowance exhausted":
+          remaining===0?"Source inventory exhausted":job?.reason??null};
+    });
+  });
 }
