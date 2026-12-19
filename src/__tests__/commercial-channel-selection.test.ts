@@ -66,6 +66,15 @@ it("shows a supported direct fallback when the preferred marketplace lacks selle
         }
       }finally{await browser.close();}
     }
+    withSales(db=>{
+      db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES (46,'Pet portraits','Pet owners','partners',?,60,'pet-portraits',1)").run(now-1000);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('partner',46,'buyer-request','https://example.invalid/partner','Need pet portrait illustration',?,?)")
+        .run(now-500,JSON.stringify({fit:"supported",responseRoute:"Reply to partner request"}));
+    });
+    await commercialTick();
+    const partner=await (await fetch(url.replace("44","46"))).json();
+    expect(partner.items[0].channelSelection).toMatchObject({preferred:"partner",selected:"partner",fallback:"direct"});
+    expect(partner.items[0].channelSelection.comparisons.find((c:{id:string})=>c.id==="direct").status).toBe("unavailable");
     withSales(db=>db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('withdrawn',44,'loss','https://example.invalid/request','Request withdrawn',?,NULL)").run(Date.now()));
     const withdrawn=await (await fetch(url)).json();
     expect(withdrawn.items[0].channelSelection).toBeUndefined();

@@ -22,18 +22,18 @@ export function channelSelectionFor(experimentId:number,now=Date.now()):ChannelS
   const template=businessTemplates.find(t=>t.id===serviceId);
   const marketplace=template?.channel.match(/etsy|gumroad|notion marketplace|amazon kdp|canva template storefront|teepublic|redbubble/i)?.[0];
   const printable=!!serviceId && printableIds.includes(serviceId);
-  const preferred:ChannelId=marketplace?.toLowerCase()==="etsy" ? "etsy"
-    : marketplace ? "other" : channel==="partners" ? "partner" : "direct";
+  const preferred:ChannelId=channel==="partners" ? "partner" : marketplace?.toLowerCase()==="etsy" ? "etsy"
+    : marketplace ? "other" : "direct";
   const validated=decision.decision==="test";
   const demand=validated
     ? "Dated buyer request · "+decision.source+" · "+new Date(decision.observedAt!).toISOString()
     : "No current validated buyer request.";
   const step=(status:ChannelStep["status"],detail:string):ChannelStep=>({status,detail});
   const comparisons:ChannelComparison[]=[
-    {id:"direct",name:"Direct site and permitted enquiry",status:validated?"supported":"unavailable",
-      demand,cost:"No marketplace fee is assumed. Bank, hosting and labour costs remain unverified.",
+    {id:"direct",name:"Direct site and permitted enquiry",status:validated&&channel!=="partners"?"supported":"unavailable",
+      demand:channel==="partners"?"No independently verified direct request.":demand,cost:"No marketplace fee is assumed. Bank, hosting and labour costs remain unverified.",
       settlement:"Bank settlement must match the exact order. Timing depends on the bank and is unverified.",
-      eligibility:validated?"Approved offer and a recorded response route support private validation. Site launch requires separate authority.":"A fresh supported request and approved offer are required.",
+      eligibility:validated&&channel!=="partners"?"Approved offer and a recorded response route support private validation. Site launch requires separate authority.":"A fresh direct request and approved offer are required.",
       steps:[step("automated","Verify the built-in sample and eligible order output."),
         step("manual","Confirm buyer scope, price, input rights and permitted response route."),
         step("awaiting authority","Public launch, exact quote, payment and release retain their existing checks.")]},
@@ -70,7 +70,7 @@ export function channelSelectionFor(experimentId:number,now=Date.now()):ChannelS
     : fallback===selected ? "Use only for private validation while the preferred route remains unavailable."
     : comparisons.find(c=>c.id===fallback)?.status==="supported"
       ? "Recheck the recorded request and permission before switching."
-      : "Conditional only. Verify a willing partner, buyer permission and written terms before switching.";
+      : "Conditional only. Verify a fresh request, permission and any written terms before switching.";
   const reason=!selected?"No supported route until fresh offer evidence and authority are available."
     :selected===preferred?"The recorded request supports private validation on the preferred route."
     :"The preferred route lacks verified seller authority or capability. Use the supported route for private validation.";
