@@ -58,7 +58,7 @@ function order(currency:"AUD"|"USD"="AUD"){
 
 function stripeFixture(){
   let session:Record<string,any>|undefined, creationCount=0, loseAck=false;
-  let state="open",wrong="",balanceStatus="available";
+  let state="open",wrong="",balanceStatus="available",refund=0;
   const keys:string[]=[];
   vi.stubGlobal("fetch",vi.fn(async(url:string,options?:RequestInit)=>{
     const path=new URL(url).pathname;
@@ -86,14 +86,15 @@ function stripeFixture(){
       metadata:session!.metadata,status:state==="authorised"?"requires_capture":"succeeded",latest_charge:"ch_fixture"});
     if(path==="/v1/charges/ch_fixture")return response({object:"charge",id:"ch_fixture",payment_intent:"pi_fixture",
       livemode:live,amount:session!.amount_total,amount_captured:session!.amount_total,currency:wrong==="currency"?"eur":session!.currency,
-      disputed:state==="disputed",refunded:state==="refunded",amount_refunded:state==="refunded"?1:0,
+      created:Math.floor(Date.now()/1000),disputed:state==="disputed",refunded:refund===session!.amount_total,
+      amount_refunded:refund,
       captured:true,paid:true,status:"succeeded",balance_transaction:"txn_fixture"});
     if(path==="/v1/balance_transactions/txn_fixture")return response({object:"balance_transaction",id:"txn_fixture",
-      source:"ch_fixture",amount:session!.amount_total,currency:session!.currency,status:balanceStatus});
+      source:"ch_fixture",amount:session!.amount_total,currency:session!.currency,status:balanceStatus,fee:100});
     throw Error("Unexpected fixture request: "+path);
   }));
   return {keys,count:()=>creationCount,loseAck:()=>{loseAck=true;},state:(s:string)=>{state=s;},
-    wrong:(s:string)=>{wrong=s;},balance:(s:string)=>{balanceStatus=s;}};
+    wrong:(s:string)=>{wrong=s;},balance:(s:string)=>{balanceStatus=s;},refund:(n:number)=>{refund=n;}};
 }
 
 it("recovers creation with one identity, verifies capture separately and suspends disputed settlement",async()=>{
@@ -172,4 +173,115 @@ it("rejects expired terms and invalidates previously fresh evidence on provider 
   expect(activeCustomerSettlement(reference)).toBeNull();
   const clock=vi.spyOn(Date,"now").mockReturnValue(Date.now()+86400001);
   try{expect(activeCustomerSettlement(reference)).toBeNull();}finally{clock.mockRestore();}
+});
+
+import {readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
+
+it("attributes a confirmed bank invoice once and corrects its reversal without losing the original",async()=>{
+  const reference=order();
+  await startCustomerCheckout({reference,provider:"bank",approved:true});
+  const receivedAt=Date.now();
+  withFinance(f=>f.confirm({reference,agent:"chief-of-staff",statementId:"WESTPAC-1",amountCents:4900,receivedAt}));
+  const first=readCustomerPaymentLedger();
+  expect(first.payments).toMatchObject([{reference,business:expect.any(String),cohort:"2",currency:"AUD",
+    amountCents:4900,netCents:4900,provider:"bank",bankStatementId:"WESTPAC-1"}]);
+  expect(readCustomerPaymentLedger().payments).toEqual(first.payments);
+  withFinance(f=>f.reverse(reference,"chief-of-staff","Bank reversed the transfer"));
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,amountCents:4900,
+    reversedCents:4900,netCents:0,state:"reversed"}]);
+});
+
+import {recordVerifiedCustomerPayment,customerReceiptsAt} from "../commerce/customer-payment-ledger.js";
+
+it("orders verified provider revisions and preserves deadline knowledge through later corrections",async()=>{
+  const initial=Date.now()-5000, deadline=initial+1000;
+  const terms={reference:"ORDER-1",business:"North",cohort:"trial-3",sellerAbn:"51824753556",
+    currency:"USD" as const,amountCents:10000};
+  const observation={terms,source:{reference:terms.reference,sellerAbn:terms.sellerAbn,currency:terms.currency,amountCents:terms.amountCents},paymentId:"PAY-1",eventId:"EVENT-1",revision:1,
+    paidAt:initial,mode:"live" as const,independent:true,state:"settled" as const,
+    capturedCents:10000,refundedCents:0,reversedCents:0,feeCents:300};
+  const adapter={provider:"paypal",verify:async(id:string)=>({...observation,eventId:id,
+    revision:id==="EVENT-2"?2:1,refundedCents:id==="EVENT-2"?2500:0,
+    state:id==="EVENT-2"?"refunded" as const:"settled" as const})};
+  const clock=vi.spyOn(Date,"now");
+  clock.mockReturnValue(initial);
+  await recordVerifiedCustomerPayment(adapter,"EVENT-1");
+  clock.mockReturnValue(deadline+1000);
+  await recordVerifiedCustomerPayment(adapter,"EVENT-2");
+  await recordVerifiedCustomerPayment(adapter,"EVENT-1");
+  expect(customerReceiptsAt(deadline,deadline).payments).toMatchObject([{netCents:10000}]);
+  expect(customerReceiptsAt(deadline).payments).toMatchObject([{netCents:7500,refundedCents:2500}]);
+});
+
+it("suspends a disputed payment, releases it and corrects a partial refund exactly once",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  f.state("captured");
+  await reconcileCustomerCheckout(reference);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,netCents:4900,feeCents:100}]);
+  f.state("disputed");
+  await reconcileCustomerCheckout(reference);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{state:"disputed",netCents:0}]);
+  f.state("captured");
+  await reconcileCustomerCheckout(reference);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{state:"settled",netCents:4900}]);
+  f.refund(1000);
+  await reconcileCustomerCheckout(reference);
+  await reconcileCustomerCheckout(reference);
+  const result=readCustomerPaymentLedger().payments[0];
+  expect(result).toMatchObject({state:"refunded",refundedCents:1000,netCents:3900});
+  expect(result.history.map(h=>h.state)).toEqual(["unverified","settled","disputed","settled","refunded"]);
+  f.refund(4900);
+  await reconcileCustomerCheckout(reference);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{state:"refunded",refundedCents:4900,netCents:0}]);
+});
+
+it("rejects conflicting adapter events and keeps test evidence separate from live",async()=>{
+  const now=Date.now();
+  const terms={reference:"ORDER-2",business:"North",cohort:"trial-3",sellerAbn:"51824753556",
+    currency:"USD" as const,amountCents:10000};
+  const observation={terms,source:{reference:terms.reference,sellerAbn:terms.sellerAbn,currency:terms.currency,amountCents:terms.amountCents},
+    paymentId:"PAY-2",eventId:"E-1",revision:1,paidAt:now-1000,mode:"live" as const,independent:true,
+    state:"settled" as const,capturedCents:10000,refundedCents:0,reversedCents:0,feeCents:300};
+  const record=(o:typeof observation|Omit<typeof observation,"mode"> & {mode:"test"})=>
+    recordVerifiedCustomerPayment({provider:"paypal",verify:async()=>o},"lookup");
+  await record({...observation,mode:"test"});
+  await record(observation);
+  expect(readCustomerPaymentLedger().payments.filter(p=>p.netCents>0)).toHaveLength(1);
+  await expect(record({...observation,refundedCents:1000})).rejects.toThrow("Conflicting");
+  expect(readCustomerPaymentLedger().payments.filter(p=>p.netCents>0)).toHaveLength(0);
+  expect(readCustomerPaymentLedger().review).toEqual(expect.arrayContaining([expect.objectContaining({reference:"ORDER-2"})]));
+});
+
+import {matchCustomerBankEvidence} from "../commerce/customer-payment-ledger.js";
+
+it("matches existing bank evidence without creating or counting a second receipt",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  f.state("captured");await reconcileCustomerCheckout(reference);
+  const input={reference,paymentId:"pi_fixture",statementId:"WESTPAC-MATCH",sellerAbn:"51824753556",approved:true};
+  expect(()=>matchCustomerBankEvidence(input)).toThrow();
+  withFinance(fin=>fin.confirm({reference,agent:"chief-of-staff",statementId:input.statementId,amountCents:4800,receivedAt:Date.now()}));
+  expect(readCustomerPaymentLedger().review).toEqual(expect.arrayContaining([expect.objectContaining({reference})]));
+  expect(()=>matchCustomerBankEvidence({...input,sellerAbn:"00000000000"})).toThrow();
+  matchCustomerBankEvidence(input);matchCustomerBankEvidence(input);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,netCents:4900,bankStatementId:input.statementId}]);
+  withFinance(fin=>fin.reverse(reference,"chief-of-staff","Bank reversal"));
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,state:"reversed",netCents:0}]);
+});
+
+it("does not let an older provider revision replace a later one",async()=>{
+  const now=Date.now(), terms={reference:"ORDER-3",business:"North",cohort:"trial-3",sellerAbn:"51824753556",
+    currency:"USD" as const,amountCents:10000};
+  const adapter={provider:"paypal",verify:async(id:string)=>({terms,source:{reference:terms.reference,sellerAbn:terms.sellerAbn,
+    currency:terms.currency,amountCents:terms.amountCents},paymentId:"PAY-3",eventId:id,revision:id==="new"?2:1,
+    paidAt:now-1000,mode:"live" as const,independent:true,state:id==="new"?"reversed" as const:"settled" as const,
+    capturedCents:10000,refundedCents:0,reversedCents:id==="new"?10000:0,feeCents:null})};
+  await recordVerifiedCustomerPayment(adapter,"new");
+  await recordVerifiedCustomerPayment(adapter,"old");
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference:terms.reference,state:"reversed",netCents:0}]);
 });

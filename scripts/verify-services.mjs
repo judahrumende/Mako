@@ -87,7 +87,7 @@ try{
     switch(cmd?.action){
       case "select":state.ids=cmd.ids;state.version++;state.requests=[request];break;
       case "issue":state.requests=[];state.orders=[{...order}];break;
-      case "confirm":state.orders[0].paid=state.orders[0].ready=true;state.orders[0].downloadedAt=Date.now();break;
+      case "confirm":state.orders[0].paid=state.orders[0].ready=true;state.orders[0].transmittedAt=Date.now();break;
       case "cost":state.orders[0].costCents=cmd.cents;break;
       case "accept":state.orders[0].accepted=true;break;
       case "reverse":state.orders[0].reversed=true;break;
@@ -99,7 +99,7 @@ try{
   await page.route("**/commercial-operation/service-file",route=>route.fulfill({
     headers:{"Content-Disposition":'attachment; filename="cleaned.csv"'},contentType:"text/csv",body:"Name\nTest\n"}));
   for(const theme of ["light","dark"])for(const width of [320,390,768,1024,1440]){
-    state={services,ids:[],version:0,catalogue:"fixture",deliveryConfigured:true,orders:[],requests:[],ranks:[{serviceId,score:1,reason:"Fixture comparison"}]};
+    state={services,ids:[],version:0,catalogue:"fixture",deliveryConfigured:true,proposals:{capacity:[],drafts:[],exceptions:[]},orders:[],requests:[],ranks:[{serviceId,score:1,reason:"Fixture comparison"}]};
     calls.length=0;
     await page.setViewportSize({width,height:width===320?600:900});
     await page.goto(origin+"/settings?theme="+theme+"&width="+width+"#commercial");
@@ -140,7 +140,7 @@ try{
     await click("Confirm deposit");
     await panel.getByText("Saved.",{exact:true}).waitFor();
     await open("Orders · 1");
-    await open("Downloaded");
+    await open("Transmitted");
     await open("Record costs");
     await fill("Total verified","1.25");
     await fill("Supporting reference","receipt");
@@ -149,7 +149,7 @@ try{
     await panel.getByText("Saved.",{exact:true}).waitFor();
     assert.equal(calls.at(-1).cents,125);
     await open("Orders · 1");
-    await open("Downloaded");
+    await open("Transmitted");
     await open("Confirm acceptance");
     await fill("Buyer confirmation reference","Buyer email #184");
     await check("The buyer confirmed");
@@ -175,6 +175,22 @@ try{
     await open("Reversed");
     await fits();
     assert.deepEqual(calls.map(c=>c.action),["select","issue","confirm","cost","accept","invoice","reverse"]);
+    if(width===1440 || width===390){
+      state.orders[0].reversed=false;
+      state.orders[0].checkout={provider:"stripe",mode:"live",state:"settled",paymentId:"pi_fixture",
+        binding:{seller:{abn:"51824753556"}}};
+      await page.reload();
+      await open("Services and orders");
+      await open("Orders · 1");
+      await open("Accepted");
+      await open("Match existing bank evidence");
+      await fill("Existing bank statement ID","WESTPAC-MATCH");
+      await check("I verified the bank entry");
+      await click("Match bank evidence");
+      await panel.getByText("Saved.",{exact:true}).waitFor();
+      assert.equal(calls.at(-1).paymentId,"pi_fixture");
+      assert.equal(calls.at(-1).statementId,"WESTPAC-MATCH");
+    }
     console.log(engine.name(),theme,width,"passed");
   }
   assert.deepEqual(errors,[]);

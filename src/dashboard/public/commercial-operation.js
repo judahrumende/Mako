@@ -314,6 +314,16 @@ function servicePanel(){
             })));
         }
       }
+      if(o.checkout?.provider==="stripe" && o.checkout.mode==="live" &&
+        ["settled","refunded"].includes(o.checkout.state) && o.checkout.paymentId){
+        const statement=field("Existing bank statement ID");
+        details.append(disclosure("Match existing bank evidence",
+          note("Use only an existing bank record for this payment. This does not create a deposit."),statement,
+          approval("I verified the bank entry belongs to this seller and payment.","Match bank evidence",()=>({
+            action:"match-bank-evidence",reference,approved:true,paymentId:o.checkout.paymentId,
+            sellerAbn:o.checkout.binding.seller.abn,statementId:value(statement).trim(),
+          }))));
+      }
       if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe"){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,

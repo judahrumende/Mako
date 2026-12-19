@@ -1,4 +1,5 @@
 import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
+import {matchCustomerBankEvidence} from "../commerce/customer-payment-ledger.js";
 import {products} from "../commerce/products/index.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
@@ -102,6 +103,9 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
         case "reconcile-checkout":
           if(!approved)throw Error("Confirm the provider check.");
           await reconcileCustomerCheckout(reference);break;
+        case "match-bank-evidence":
+          matchCustomerBankEvidence({reference,approved,paymentId:b.paymentId as string,
+            statementId:b.statementId as string,sellerAbn:b.sellerAbn as string});break;
         case "confirm":
           confirmServicePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});
           fulfilServiceOrders();break;
