@@ -1,6 +1,6 @@
 /* Revision 36. Keep the dashboard's native controls and scoped state. */
 :root.ac-scope[data-theme]{
- --cloud-wall:none;--cloud-inner:0px;--cloud-rim:0px;
+ --cloud-inner:0px;--cloud-rim:0px;
  --cloud-shadow:none;--cloud-blur:none;
  --cloud-radius:12px;--ac-control:#ffffff24;
  --ac-accent:#eee;--ac-on-accent:#171717;--ac-attention:#f4b27b;

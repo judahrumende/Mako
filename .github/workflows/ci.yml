@@ -14,8 +14,8 @@ jobs:
       - run: pnpm build
       - name: Check built commands
         run: |
-          node dist/index.js --help | grep -F 'Archipelago v'
-          node dist/index.js --version | grep -F 'Archipelago v'
+          node dist/index.js --help | grep -F 'Mako v'
+          node dist/index.js --version | grep -F 'Mako v'
           node packages/cli/dist/index.js --help | grep -F 'Archipelago creator CLI v'
           node packages/cli/dist/index.js --version | grep -F 'Archipelago creator CLI v'
       - name: Install Chromium for dashboard checks
