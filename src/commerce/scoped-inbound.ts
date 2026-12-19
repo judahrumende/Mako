@@ -1,3 +1,4 @@
+import { suppressBuyerContact } from "./portfolio-buyers.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { withSales, readSales, salesEmail, type Inbound } from "../sales-store.js";
@@ -48,6 +49,7 @@ export function recordScopedInbound(account:string,message:BusinessInbound) {
     db.prepare('INSERT INTO communication_inbound VALUES(?,?,?,?,?,?,?)')
       .run(account,message.id,message.threadId,from,message.subject,message.text,message.receivedAt);
     if(optOut.test(message.text) || optOut.test(message.subject)) {
+      suppressBuyerContact(from,message.receivedAt);
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(from,message.receivedAt);
       db.prepare("UPDATE sales_leads SET stage='declined' WHERE lower(email)=?").run(from);
     }

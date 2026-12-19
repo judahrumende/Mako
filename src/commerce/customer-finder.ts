@@ -1,3 +1,4 @@
+import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
@@ -18,7 +19,7 @@ type Assignment = {
 export type FinderStatus = "active" | "paused" | "unavailable" | "unfunded" | "unprovisioned";
 export type FinderAssignment = Omit<Assignment,"paused"> & { status:FinderStatus; locallyPaused:boolean; manifest:Role };
 export type ProspectHandoff = {
-  identity:string; source:string; observedAt:number; fit:string; need:string;
+  identity:string; aliases?:string[]; intentKey?:string; source:string; observedAt:number; fit:string; need:string;
   contact:"unknown"|"allowed"|"denied";
 };
 
@@ -174,12 +175,15 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");
       const refresh=db.prepare(`UPDATE finder_handoffs SET finderId=?, evidence=?
         WHERE businessId=? AND identity=? AND json_extract(evidence,'$.observedAt')<?`);
+      const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
-      for (const p of prospects) {
-        const evidence=JSON.stringify({identity:p.identity,source:p.source,observedAt:p.observedAt,fit:p.fit,need:p.need,contact:p.contact});
-        if (!event.run(businessId,p.identity,p.source,p.observedAt,finderId,evidence).changes) continue;
-        if (current.run(businessId,p.identity,finderId,evidence).changes) inserted++;
-        else refresh.run(finderId,evidence,businessId,p.identity,p.observedAt);
+      for (const [i,p] of prospects.entries()) {
+        const match=matches[i];
+        const evidence=JSON.stringify({...p,disposition:match.disposition});
+        if(match.disposition==="review")continue;
+        if (!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes) continue;
+        if (current.run(businessId,match.buyer,finderId,evidence).changes) inserted++;
+        else refresh.run(finderId,evidence,businessId,match.buyer,p.observedAt);
       }
       return {inserted};
     }).immediate();
