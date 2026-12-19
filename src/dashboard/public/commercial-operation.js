@@ -169,7 +169,7 @@ function subscriptionPanel(){
   return panel;
 }
 
-function servicePanel(){
+function servicePanel(fleetLaunch){
   const content=stack(),alert=note(""),receipt=stack();
   alert.setAttribute("role","status");
   alert.tabIndex=-1;
@@ -354,6 +354,56 @@ function servicePanel(){
           note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
+      const journey=disclosure("Buyer journey evidence",
+        note("Payment · "+(o.paymentState??"Unconfirmed")),
+        note("Production · "+(o.productionState??"Unconfirmed")),
+        note("Delivery · "+(o.deliveryState??"Unconfirmed")),
+        note("Delivery acceptance · "+(o.deliveryAcceptanceState??"Unconfirmed")),
+        note("Sale · "+(o.saleState==="accepted"?"Accepted":o.saleState==="pending"?"Pending":"Unconfirmed")));
+      if(fleetLaunch!=null)journey.lastElementChild.append(note("Historical fleet launch · "+new Date(fleetLaunch).toLocaleString()));
+      if(o.transmittedAt)journey.lastElementChild.append(note("Transmission · "+new Date(o.transmittedAt).toLocaleString()));
+      if(o.buyerAcceptance)journey.lastElementChild.append(note("Buyer acceptance · Version "+o.buyerAcceptance.version+
+        " · "+new Date(o.buyerAcceptance.at).toLocaleString()));
+      if(o.recordedAcceptance)journey.lastElementChild.append(note("Owner-recorded acceptance on file."));
+      if(o.reversed)journey.lastElementChild.append(note("Payment reversed. Delivery access is suspended. Earlier evidence remains on record."));
+      if(o.review)journey.lastElementChild.append(note("Order requires review."));
+      const offerContent=stack(),offerMessage=note("");
+      offerMessage.setAttribute("role","status");
+      const currentOffer=disclosure("Current offer evidence",offerContent,offerMessage);
+      let offerRead=0;
+      async function loadOffer(){
+        const read=++offerRead;
+        offerContent.replaceChildren();
+        offerMessage.textContent="Checking current offer observation…";
+        try{
+          const current=await get("/api/commercial-proof/offer?experimentId="+encodeURIComponent(o.experimentId));
+          if(read!==offerRead)return;
+          const proof=current.reviewEvidence;
+          const money=(currency,minor)=>currency+" "+(minor/100).toFixed(2);
+          offerContent.replaceChildren(note("Current observation · "+current.observationId+" · "+
+            new Date(current.observedAt).toLocaleString()),note("Buyer · "+(current.buyer||"Unknown")),
+            note("Problem · "+(current.problem||"Unknown")),note("Source · "+(current.source||"Unconfirmed")),
+            ...(proof?[note("Sourced evidence · "+(proof.current?"Current":"Stale")+" · "+new Date(proof.observedAt).toLocaleString()),
+              note("Buyer problem · "+proof.buyerProblem),note("Urgency · "+proof.urgency),note("Workaround · "+proof.workaround),
+              note("Price · "+money(proof.price.currency,proof.price.amountMinor)+" · "+proof.price.source),
+              note("Cost floor · "+money(proof.cost.currency,proof.costFloorMinor)+" · "+proof.cost.source),
+              note("Labour · "+proof.cost.labourMinutes+" min at "+money(proof.cost.currency,proof.cost.hourlyMinor)+" per hour · Cash · "+money(proof.cost.currency,proof.cost.cashMinor)),
+              note("Payment terms · "+proof.payment.terms+" · "+proof.payment.source)]:[note("Sourced offer evidence unconfirmed.")]));
+          offerMessage.textContent="Current observation only. The accepted proposal above preserves the agreed terms.";
+        }catch{
+          if(read!==offerRead)return;
+          offerContent.replaceChildren(button("Retry current offer evidence",loadOffer));
+          offerMessage.textContent="Current offer evidence unavailable or unconfirmed.";
+        }
+      }
+      if(Number.isSafeInteger(o.experimentId) && o.experimentId>0){
+        journey.lastElementChild.append(currentOffer);
+        currentOffer.addEventListener("toggle",()=>{
+          if(currentOffer.open)void loadOffer();
+          else{offerRead++;offerContent.replaceChildren();offerMessage.textContent="";}
+        });
+      }else journey.lastElementChild.append(note("Current offer evidence unavailable. No experiment is linked."));
+      details.append(journey);
       if(o.milestones){
         for(const s of o.milestones){
           const stage=disclosure("Stage "+(s.ordinal+1)+" · "+s.label,
@@ -396,7 +446,7 @@ function servicePanel(){
           }
           details.append(stage);
         }
-        if(o.paid && o.transmittedAt && !o.accepted && !o.review){
+        if(o.paid && o.transmittedAt && !o.accepted && !o.recordedAcceptance && !o.review){
           const proof=field("Buyer confirmation reference");
           details.append(approval("The buyer confirmed all agreed stages.","Record acceptance",()=>({
             action:"accept-milestones",reference,evidence:value(proof).trim(),approved:true})));
@@ -450,22 +500,21 @@ function servicePanel(){
             action:"reverse",reference,reason:value(reason).trim(),approved:true,
           }))));
       }
-      if(o.accepted && !o.reversed)details.append(note("Buyer acceptance recorded in Finance."));
-      else if(o.paid && o.transmittedAt && !o.reversed && !o.review){
+      if(o.paid && o.transmittedAt && !o.reversed && !o.review){
         const total=field("Total verified costs (AUD)"),evidence=field("Supporting reference");
-        details.append(disclosure("Record costs",total,evidence,approval("I checked the full cost, including fees and labour.","Save costs",()=>{
+        if(!(o.recordedAcceptance && o.costCents!=null))details.append(disclosure("Record costs",total,evidence,approval("I checked the full cost, including fees and labour.","Save costs",()=>{
           const dollars=value(total).trim();
           return {action:"cost",reference,cents:/^\d+(\.\d{1,2})?$/.test(dollars)?Math.round(Number(dollars)*100):NaN,
             evidence:value(evidence).trim(),approved:true};
         })));
-        if(o.costCents!=null){
+        if(o.costCents!=null && !o.accepted && !o.buyerAcceptance && !o.recordedAcceptance){
           const proof=field("Buyer confirmation reference");
           details.append(disclosure("Confirm acceptance",proof,
             approval("The buyer confirmed the delivered work meets the agreed scope.","Record acceptance",()=>({
               action:"accept",reference,evidence:value(proof).trim(),approved:true,
             }))));
         }
-      }else if(o.paid && !o.reversed && !o.review) details.append(note("Record costs after the buyer downloads the file."));
+      }else if(o.paid && !o.reversed && !o.review) details.append(note("Record costs after delivery transmission is confirmed."));
       orders.lastElementChild.append(item);
     }
     body.append(requests,orders);
@@ -539,14 +588,14 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");
       const utc=value=>new Date(value).toISOString().replace("T"," ").replace(/\.\d{3}Z$/," UTC");
       body.append(stack(el("h3","","Commercial launch targets"),
-        note(commercialClock.launch===null?"Starts when an authorised launch has a ready seller, receiving path, delivery and acquisition channel.":
-          "Commercial launch · "+utc(commercialClock.launch)),
+        note(commercialClock.launch===null?"Fleet launch has not been recorded. It starts when an authorised launch has a ready seller, receiving path, delivery and acquisition channel.":
+          "Historical fleet launch · "+utc(commercialClock.launch)+" · Current order readiness may change."),
         ...commercialClock.milestones.map(m=>note("Day "+m.days+" · "+usd(m.targetCents)+" · "+
           (m.deadline===null?"Awaiting launch":utc(m.deadline)+" · "+m.state)))));
     }
