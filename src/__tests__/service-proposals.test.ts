@@ -32,6 +32,36 @@ import * as mandate from "../commerce/commercial-mandate.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
 import {issueServiceOrder} from "../commerce/service-orders.js";
+import {recordOfferReviewEvidence} from "../commerce/offer-validation.js";
+
+it("keeps the quote-time observation and capacity when research is replaced",()=>{
+  draft();
+  const now=Date.now();
+  const observe=(id:string,at:number)=>withSales(db=>db.prepare(
+    "INSERT INTO demand_observations(id,experimentId,kind,leadId,sourceUrl,evidence,recordedAt,details) VALUES (?,2,'buyer-request','buyer','https://example.com/request',?,?, '{}')"
+  ).run(id,"Problem "+id,at));
+  observe("original",now-2000);
+  const evidence={observationId:"original",observedAt:now-1000,buyerProblem:"Original problem",urgency:"This week",
+    workaround:"Manual",price:{currency:"AUD" as const,amountMinor:3000,source:"https://example.com/price"},
+    cost:{currency:"AUD" as const,cashMinor:200,labourMinutes:20,hourlyMinor:6000,source:"https://example.com/cost"},
+    payment:{terms:"Upfront",source:"https://example.com/payment"}};
+  recordOfferReviewEvidence(2,evidence);
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  const pinned=result.proposal.quoteEvidence;
+  expect(pinned).toMatchObject({offer:{observationId:"original",reviewEvidence:evidence},
+    capacity:{availableMinutes:40,minutes:20,floorCents:2420,evidence:"Measured fixture"}});
+  expect(result.proposal.body).not.toContain("Original problem");
+  observe("replacement",now+1);
+  expect(withSales(db=>latestProposal(db,"draft")!.quoteEvidence)).toEqual(pinned);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(now-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(result.proposal.acceptance,Date.now());
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(acceptedProposalFor(order.reference)?.proposal.quoteEvidence).toEqual(pinned);
+});
 
 function draft(){
   withFinance(f=>f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"}));
