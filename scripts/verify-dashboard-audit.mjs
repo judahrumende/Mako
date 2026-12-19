@@ -583,11 +583,15 @@ try {
       el.append(probe);
       const glass = getComputedStyle(probe).backgroundColor;
       probe.remove();
-      return { background: css.backgroundColor, glass, radius: parseFloat(css.borderRadius) };
+      return { background: css.backgroundColor, glass, radius: parseFloat(css.borderRadius),
+        border: parseFloat(css.borderTopWidth), borderStyle: css.borderTopStyle };
     }, role);
     assert.equal(style.background, style.glass, role);
     assert.notEqual(style.background, "rgba(0, 0, 0, 0)", role);
     assert.ok(style.radius > 0, role);
+    if (role === "pending" || role === "composer") {
+      assert.ok(style.border > 0 && style.borderStyle !== "none", role);
+    }
   };
   for (const role of ["owner", "pending", "composer"]) await checkGlass(role);
   await page.emulateMedia({ reducedMotion: "no-preference" });
