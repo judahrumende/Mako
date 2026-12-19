@@ -36,7 +36,7 @@ try{
     await page.setViewportSize({width,height:900});
     await page.goto(origin+"/settings#commercial");
     await page.evaluate(value=>window.archipelagoTheme.setPreference(value),theme);
-    await page.reload();
+    await page.waitForLoadState("networkidle");
     const panel=page.locator("#commercial details").filter({hasText:"Services and orders"}).first();
     const open=async text=>panel.locator("summary").filter({hasText:text}).first().press("Enter");
     await open("Services and orders");
@@ -59,6 +59,7 @@ try{
     await open("Record costs");
     assert(await panel.getByRole("button",{name:"Save costs"}).isVisible());
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.waitForLoadState("networkidle");
     console.log(engine.name(),theme,width,"paid buyer evidence passed");
   }
   assert.deepEqual(errors,[]);
