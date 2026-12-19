@@ -5,7 +5,7 @@ import {fleetDirectory} from "../fleet-paths.js";
 import {readSales,publicSource} from "../sales-store.js";
 import {operationStore} from "./commercial-mandate.js";
 import {allServices,fulfilService,verifyService} from "./service-catalog.js";
-import {approvedServiceIds} from "./service-mandate.js";
+import {serviceMandate} from "./service-mandate.js";
 import {matchService} from "./service-discovery.js";
 import {products} from "./products/index.js";
 import {auditOfferVersions,auditVersion} from "../sales-store.js";
@@ -141,8 +141,39 @@ function readEvidence(now:number,experimentId?:number):Evidence[]{
   })??[];
 }
 
-function fingerprintFor(row:Evidence,decision:OfferDecision){
-  return createHash("sha256").update(JSON.stringify([row,{...decision,checkedAt:undefined}])).digest("hex");
+// The identity contains the inputs to the decision, never its rendered copy or
+// sample artifact. Bump this version when the decision policy changes. Legacy
+// hashes cannot match and are reassessed by the scheduler, preserving history.
+const identityVersion="offer-decision-v2";
+function fingerprintFor(row:Evidence,decision:OfferDecision,mandate:ReturnType<typeof serviceMandate>){
+  const service=allServices.find(s=>s.id===row.serviceId);
+  const audit=auditOfferVersions[auditVersion(row.offerVersion)];
+  let details:{fit?:unknown;responseRoute?:unknown;deadline?:unknown}={};
+  try{details=JSON.parse(row.details??"{}")??{};}catch{}
+  const proof=decision.reviewEvidence;
+  const observationCurrent=row.observedAt!==null && row.observedAt<=decision.checkedAt &&
+    decision.checkedAt-row.observedAt<freshness;
+  const deadlineCurrent=!details.deadline || (typeof details.deadline==="string" &&
+    Number.isFinite(Date.parse(details.deadline)) && Date.parse(details.deadline)+86400000>decision.checkedAt);
+  const identity={
+    experimentId:row.experimentId,serviceId:row.serviceId,offerVersion:row.offerVersion,
+    hypothesis:row.hypothesis,market:row.market,channel:row.channel,
+    observation:{id:row.observationId,kind:row.kind,source:row.source,at:row.observedAt,
+      evidence:row.evidence,fit:details.fit,responseRoute:details.responseRoute,deadline:details.deadline,
+      current:observationCurrent,deadlineCurrent},
+    offer:service
+      ? {id:service.id,priceCents:service.priceCents,minutes:service.minutes,scope:service.scope,inputGuide:service.inputGuide}
+      : {version:row.offerVersion,amountCents:audit.amountCents,rowLimit:audit.rowLimit},
+    approval:row.serviceId ? {version:mandate.version,approved:mandate.ids.includes(row.serviceId)} : null,
+    review:proof ? {observationId:proof.observationId,observedAt:proof.observedAt,
+      buyerProblem:proof.buyerProblem,urgency:proof.urgency,workaround:proof.workaround,
+      price:{currency:proof.price.currency,amountMinor:proof.price.amountMinor,source:proof.price.source},
+      cost:{currency:proof.cost.currency,cashMinor:proof.cost.cashMinor,labourMinutes:proof.cost.labourMinutes,
+        hourlyMinor:proof.cost.hourlyMinor,source:proof.cost.source},
+      payment:{terms:proof.payment.terms,source:proof.payment.source},current:proof.current} : null,
+    outcome:decision.decision
+  };
+  return identityVersion+":"+createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
 // Accept evidence only for the latest open experiment observation. A later
@@ -163,10 +194,10 @@ export function refreshOfferDecisions(now:number){
   if(!Number.isSafeInteger(now)||now<=0)throw Error("Invalid review time.");
   const rows=readEvidence(now);
   if(!rows.length)return;
-  const approved=approvedServiceIds(),samples=new Map<string,string>();
+  const mandate=serviceMandate(),samples=new Map<string,string>();
   const decisions=rows.map(row=>{
-    const decision=assess(row,now,approved,samples);
-    const fingerprint=fingerprintFor(row,decision);
+    const decision=assess(row,now,mandate.ids,samples);
+    const fingerprint=fingerprintFor(row,decision,mandate);
     return {decision,fingerprint};
   });
   operationStore(true,db=>{
@@ -210,12 +241,13 @@ export function offerDecisionFor(experimentId:number,now=Date.now()):OfferDecisi
     !existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
   const row=readEvidence(now,experimentId)[0];
   if(!row)return;
-  const decision=assess(row,now,approvedServiceIds(),new Map());
+  const mandate=serviceMandate();
+  const decision=assess(row,now,mandate.ids,new Map());
   return operationStore(false,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='offer_validation'").get())return;
     const saved=db.prepare<[number],{decision:string;fingerprint:string}>(
       "SELECT decision,fingerprint FROM offer_validation WHERE experimentId=? ORDER BY id DESC LIMIT 1").get(experimentId);
-    return saved?.fingerprint===fingerprintFor(row,decision) ? JSON.parse(saved.decision) as OfferDecision : undefined;
+    return saved?.fingerprint===fingerprintFor(row,decision,mandate) ? JSON.parse(saved.decision) as OfferDecision : undefined;
   });
 }
 
