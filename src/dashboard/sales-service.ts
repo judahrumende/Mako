@@ -1,3 +1,4 @@
+import { communicationMandate, decideCommunication, revokeCommunication, previewCommunication } from "../commerce/communication-mandate.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
 import { loadAgent, canRunUnattended } from "../local-config.js";
 import { withSalesLock, type SalesLease } from "../dispatch-lock.js";
@@ -273,7 +274,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       return { ...lead, messages: [...lead.messages.slice(0, -1), draft] };
     });
     return {
-      leads: reviewed, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
+      communicationMandate: communicationMandate(), leads: reviewed, summary: salesSummary(), offset, search: salesSearchStatus(), brave: sharedBraveConnection(), mailbox, gmail,
       gmailConnection: sharedMailConnection(), business, offer: salesOffer, offers: salesOffers, chiefConfigured, automatic,
       experiments, auditOfferVersions, customers: new Set(accepted.filter(sale => sale.kind !== "product").map(sale => sale.customerId)).size,
       outcomes: salesOutcomes(),
@@ -288,6 +289,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
   }
   const input = fields(payload);
   const result = await withSalesLock(fleetDirectory(), async lease => {
+    if (input.action === "preview-communication-mandate") return previewCommunication(input.scope);
+    if (input.action === "communication-mandate") return decideCommunication(input.scope, input.revision, input.approved);
+    if (input.action === "revoke-communication-mandate") return revokeCommunication(input.businessId, input.seller, input.revision);
     if (input.action === "connect-business") {
       return connectBusinessSales(lease, salesText(input.key, "Composio project API key", 512));
     }
