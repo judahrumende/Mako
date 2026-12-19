@@ -19,9 +19,10 @@ The real commercial and sales ticks run in fresh processes as well. Each
 checkout is reconciled twice across restarts. Read-only processes also inspect
 the saved state at journey boundaries.
 The Owner's launch clock is checked across the journey. Before quoting, the
-Owner records sourced fixture evidence against the current buyer observation.
+Owner records the qualified buyer's conversation and sources fixture evidence
+against that observation. The quote pins the observation and capacity review.
 The accepted proposal is checked against the exact sent message, price,
-currency and turnaround. Issuing the same terms again returns the original
+currency, turnaround and pinned evidence. Issuing the same terms again returns the original
 order and capability; changed input is rejected.
 
 Provider counters are shared through a loopback bridge. The buyer retrieves
