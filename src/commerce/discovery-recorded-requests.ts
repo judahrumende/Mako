@@ -110,7 +110,9 @@ export const recordedRequestsSource:DiscoverySource={
           matchService(r.evidence,[b.serviceId])!==b.serviceId) return [];
         const source=publicSource(r.sourceUrl);
         if(source.length>400 || r.identity.length>160 || !r.identity)return [];
-        return [{identity:r.identity,source,observedAt:r.recordedAt,
+        return [{identity:r.identity,source,observedAt:r.recordedAt,sourceKind:"request" as const,
+          offerId:b.serviceId,fitEvidence:"supported" as const,intentKey:source,
+          deadline:detail.deadline ? Date.parse(detail.deadline)+day : undefined,
           fit:"Recorded supported request for "+b.serviceId,need:plain(r.evidence,1000),contact:"unknown" as const}];
       }catch{return [];}
     });
