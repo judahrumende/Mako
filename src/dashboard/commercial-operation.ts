@@ -1,3 +1,4 @@
+import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
 import { importPublicRequest, recentPublicRequests } from "../commerce/public-request-records.js";
 import { bindRecordedRequests, unbindRecordedRequests, recordedRequestChoices } from "../commerce/discovery-recorded-requests.js";
@@ -201,11 +202,11 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       if(businessId){
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
-        const offset=Number(searchParams.get("offset")??0);
-        return sendJson(response,200,{finder,schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
+const offset=Number(searchParams.get("offset")??0);
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset)});
       }
       const offset=Number(searchParams.get("offset")??0);
-      return sendJson(response,200,finderStatus(offset));
+      return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
     }
     if(ventures){
       const offset=Number(searchParams.get("offset")??0);

@@ -1,3 +1,4 @@
+import {operationStore} from "./commercial-mandate.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { publicRequestRows, publicRequestCurrent } from "./public-request-records.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
@@ -9,6 +10,15 @@ export const requestsSource:DiscoverySource={
     if(!publicRequestRows(businessId).length)return;
     return {key:"owner-public-requests-v1:"+businessId,permission:"Owner-attested public request snapshots for this Business",
       dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+  },
+  remaining(businessId,cursor,now){
+    return operationStore(false,db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return 0;
+      return db.prepare<[string,number,number],{n:number}>(`SELECT count(*) n FROM public_request_observations o
+        WHERE o.businessId=? AND o.seq>? AND o.deadline>? AND o.disposition='eligible'
+        AND NOT EXISTS(SELECT 1 FROM public_request_observations n WHERE n.businessId=o.businessId
+          AND n.requestKey=o.requestKey AND n.seq>o.seq)`).get(businessId,Number(cursor??0),now)!.n;
+    });
   },
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
