@@ -3,6 +3,7 @@ import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
+import { marketplaceDisposition } from "./discovery-source-marketplace.js";
 import { directoryDisposition } from "./discovery-source-directory.js";
 import { requestDisposition } from "./public-request-records.js";
 import type Database from "better-sqlite3";
@@ -229,7 +230,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source)};
+  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...marketplaceDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -253,6 +254,11 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     FROM public_request_observations o JOIN
       (SELECT max(seq) seq FROM public_request_observations WHERE businessId=@business GROUP BY requestKey) latest
       ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
+  const marketplace=exists("marketplace_observations") ? `
+    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId
+    FROM marketplace_observations o JOIN
+      (SELECT max(seq) seq FROM marketplace_observations WHERE businessId=@business GROUP BY recordKey) latest
+      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
   const approved=new Set(approvedServiceIds());
   const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
     if(disposition===null)return undefined;
@@ -265,7 +271,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     const evidence=JSON.parse(raw) as ProspectHandoff;
     return qualifyProspect({...evidence,...(status?{disposition:status}:{})},now,offerId).score;
   });
-  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests}),
+  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}),
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
       finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId) status
       FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source
@@ -276,7 +282,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...marketplaceDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
