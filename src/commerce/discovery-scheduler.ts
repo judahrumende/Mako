@@ -153,6 +153,19 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
       db.prepare(`INSERT OR IGNORE INTO discovery_jobs
         (businessId,sourceId,scopeKey,nextRun,state) VALUES(?,?,?,?,'ready')`).run(b,s,scope.key,now);
       let j=getJob(db,b,s)!;
+      // A superseded local/free read can be abandoned safely. Its request ID
+      // is invalidated before the new scope is claimed, so a late result cannot
+      // be stored. Paid or uncertain effects retain their original checkpoint.
+      if(j.scopeKey!==scope.key && j.requestId && ["running","received"].includes(j.state)){
+        const attempt=db.prepare<[string],Attempt>("SELECT * FROM discovery_attempts WHERE id=?").get(j.requestId);
+        if(attempt && attempt.reserved===0){
+          db.prepare("UPDATE discovery_attempts SET state='superseded' WHERE id=?").run(j.requestId);
+          db.prepare(`UPDATE discovery_jobs SET state='ready',requestId=NULL,leaseUntil=NULL,
+            page=NULL,reason='Source permission changed.',nextRun=? WHERE businessId=? AND sourceId=?`)
+            .run(now,b,s);
+          j=getJob(db,b,s)!;
+        }
+      }
       // A changed authorization cannot discard an outstanding effect.
       if(j.scopeKey!==scope.key && j.state==="ready" && !j.requestId){
         db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=NULL,nextRun=?,reason=NULL,failures=0
@@ -269,7 +282,10 @@ export async function runDiscoverySchedules(now=Date.now(),sources:readonly Disc
   const due:typeof ordered=[];
   for(const item of ordered){
     const j=operationStore(false,db=>getJob(db,item.businessId,item.source.id));
-    if(j && ((j.scopeKey!==item.scope.key && j.state!=="ready") ||
+    const supersededFree=!!j && j.scopeKey!==item.scope.key && !!j.requestId &&
+      ["running","received"].includes(j.state) && operationStore(false,db=>
+        db.prepare<[string],Attempt>("SELECT * FROM discovery_attempts WHERE id=?").get(j.requestId!)?.reserved===0);
+    if(j && !supersededFree && ((j.scopeKey!==item.scope.key && j.state!=="ready") ||
       (j.state==="review" && (!item.source.reconcile || j.nextRun>now || (j.leaseUntil??0)>now)) ||
       (j.state==="running" && (j.leaseUntil??0)>now)))continue;
     if(finderAssignment(item.businessId)?.status==="active")due.push(item);

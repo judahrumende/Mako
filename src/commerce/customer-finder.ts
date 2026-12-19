@@ -2,6 +2,7 @@ import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
+import { directoryDisposition } from "./discovery-source-directory.js";
 import { requestDisposition } from "./public-request-records.js";
 import type Database from "better-sqlite3";
 import type { Role } from "../skills/role-skills.js";
@@ -222,7 +223,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...requestDisposition(businessId,p.source)};
+  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -269,7 +270,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
