@@ -1,3 +1,4 @@
+import { claimBuyerContact } from "./portfolio-buyers.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
@@ -173,6 +174,13 @@ export async function dispatchCommunicationEffect(
       db.prepare("UPDATE communication_effects SET state='blocked',evidence=?,reasons=? WHERE id=?")
         .run(JSON.stringify(evidence),JSON.stringify(decision.reasons),id);
       return { denied: decision.reasons.join(" ") } as const;
+    }
+    const ownership=claimBuyerContact(effect.spec.businessId,effect.spec.recipient);
+    if(ownership!=="allowed"){
+      const reason="Portfolio contact responsibility or withdrawal blocks this action.";
+      db.prepare("UPDATE communication_effects SET state='blocked',reasons=? WHERE id=?")
+        .run(JSON.stringify([reason]),id);
+      return {denied:reason} as const;
     }
     db.prepare("UPDATE communication_effects SET state='sending',claimedAt=?,evidence=? WHERE id=?")
       .run(now,JSON.stringify(evidence),id);
