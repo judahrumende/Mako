@@ -15,6 +15,7 @@ import { readWorkerProposal } from "../business-playbook.js";
 import { workerApprovalStatuses, workerProposalPending } from "../worker-approval.js";
 import { conversationJobId, conversationJobTitleExpression as jobTitleExpression, countUndispatchedConversationMessages, hasConversationMessages, messageForJob, unlinkedConversationMessages } from "../conversations/conversation-records.js";
 import { conversationTurnRelation, unlinkedTurnEvidence } from "../conversations/conversation-turns.js";
+import { readJobSkillPins } from "../skills/role-skills.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
 
 interface JobRow {
@@ -183,6 +184,7 @@ export function workspaceJob(agentId: string, jobId: string) {
     const { id, state, dueAt, trigger, output, error } = job;
     return { id, state, dueAt, trigger, prompt: visibleJobPrompt(db, job), output, error, agentId, agentName,
       conversationId: messageForJob(db, id)?.conversationId,
+      skillPins: readJobSkillPins(db, id),
       ...jobExecutionEvidence(db, agentId).detail(job),
       proposal: agentId === "chief-of-staff" && state === "succeeded" && !!output && !!readWorkerProposal(output),
     };
@@ -373,6 +375,7 @@ export function workspaceChiefEvidence(now = Date.now()): {
         chiefOutputs: outputs.map(({ id, title, finishedAt }) => ({
           id, title, finishedAt, agentId, agentName,
           conversationId: messageForJob(db, id)?.conversationId,
+      skillPins: readJobSkillPins(db, id),
         })),
         chiefOutputsPartial: history.outputsPartial > 0,
       };
