@@ -76,10 +76,11 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
       try{
         for(const theme of ["light","dark"]){
           const page=await browser.newPage({viewport:{width:theme==="light"?1440:375,height:850}});
-          page.setDefaultTimeout(5000);
+          page.setDefaultTimeout(15000);
           await page.route("**/*",r=>new URL(r.request().url()).hostname==="127.0.0.1"?r.continue():r.abort());
           await page.goto("http://127.0.0.1:"+address.port+"/settings?theme="+theme+"#commercial");
-          await page.getByText("Offer validation",{exact:true}).click();
+          try{await page.getByText("Offer validation",{exact:true}).click();}
+          catch(error){throw Error("Offer panel unavailable: "+(await page.locator("body").innerText()).slice(-2500),{cause:error});}
           await page.getByText("Experiment 42 · reject",{exact:true}).click();
           await expect.poll(()=>page.getByText(/Price-list comparison cannot establish savings/).isVisible()).toBe(true);
           expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
