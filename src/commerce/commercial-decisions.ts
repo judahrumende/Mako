@@ -22,23 +22,36 @@ type Input={
   milestones?:{deadline:number|null;targetCents:number;originalCents:number|null;correctedCents:number|null}[];
 };
 
+// The same policy drives admission, the focus shown to the Chief, and the
+// intended time recorded for each review. Actual observation time remains `at`.
+const reviewCheckpoints=[
+  {key:"access-6",hours:6,focus:"access at 6 hours"},
+  {key:"access-12",hours:12,focus:"access at 12 hours"},
+  {key:"exposure-24",hours:24,focus:"exposure"},
+  {key:"results-48",hours:48,focus:"results and costs"},
+  {key:"allocation-72",hours:72,focus:"allocation"},
+] as const;
+const initialFocus="initial access";
+
 export function decisionSchedule(launch:number,now:number){
   if(!Number.isSafeInteger(launch)||!Number.isSafeInteger(now)||launch<=0||now<launch)return [];
-  const due:[[string,number],[string,number],[string,number],[string,number],[string,number]]=[
-    ["access-6",6],["access-12",12],["exposure-24",24],["results-48",48],["allocation-72",72]];
-  const keys=due.filter(([,h])=>now>=launch+h*HOUR).map(([key])=>key);
+  const keys:string[]=reviewCheckpoints.filter(c=>now>=launch+c.hours*HOUR).map(c=>c.key);
   keys.push("daily-"+Math.floor((now-launch)/DAY));
   return keys;
 }
 
-// The schedule uses the immutable launch. A late scheduler records the
-// observation at its actual time, while retaining the intended checkpoint.
 export function reviewFocus(launch:number,now:number){
-  if(!Number.isSafeInteger(launch) || !Number.isSafeInteger(now) || launch<=0 || now<launch)
-    return null;
-  const hours=(now-launch)/HOUR;
-  return hours>=72?"allocation":hours>=48?"results and costs":hours>=24?"exposure":
-    hours>=12?"access at 12 hours":hours>=6?"access at 6 hours":"initial access";
+  if(!Number.isSafeInteger(launch)||!Number.isSafeInteger(now)||launch<=0||now<launch)return null;
+  return [...reviewCheckpoints].reverse().find(c=>now>=launch+c.hours*HOUR)?.focus??initialFocus;
+}
+
+function scheduledCheckpoint(launch:number,key:string){
+  const timed=reviewCheckpoints.find(c=>c.key===key);
+  if(timed)return {checkpoint:key,scheduledAt:launch+timed.hours*HOUR,focus:timed.focus};
+  const day=Number(key.slice("daily-".length));
+  if(!key.startsWith("daily-") || !Number.isSafeInteger(day) || day<0)throw Error("Unknown review checkpoint.");
+  const scheduledAt=launch+day*DAY;
+  return {checkpoint:key,scheduledAt,focus:reviewFocus(launch,scheduledAt)};
 }
 
 export function evaluateDecision(input:Input){
@@ -272,7 +285,7 @@ export function runCommercialDecisions(now=Date.now()){
         }
       }
       const previous=db.prepare<[],{report:string}>(
-        "SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
+        "SELECT key,report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
       const priorReport=previous?JSON.parse(previous.report):null;
       if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))
         return {...report,experiments};
@@ -280,9 +293,8 @@ export function runCommercialDecisions(now=Date.now()){
         previousAt:priorReport?.at??null};
       const insert=db.prepare("INSERT OR IGNORE INTO commercial_decisions VALUES(?,?,?)");
       for(const key of pending){
-        const hours:Record<string,number>={"access-6":6,"access-12":12,"exposure-24":24,"results-48":48,"allocation-72":72};
-        const scheduledAt=key.startsWith("daily-")?launch+Number(key.slice(6))*DAY:launch+hours[key]*HOUR;
-        insert.run(launch+":"+key,now,JSON.stringify({...saved,scheduledAt,lateByMs:Math.max(0,now-scheduledAt)}));
+        const checkpoint=scheduledCheckpoint(launch,key);
+        insert.run(launch+":"+key,now,JSON.stringify({...saved,...checkpoint,lateByMs:Math.max(0,now-checkpoint.scheduledAt)}));
       }
       // Warnings are recorded immediately when the warning state changes.
       if(JSON.stringify(priorReport?.warnings??[])!==JSON.stringify(report.warnings))
@@ -292,18 +304,33 @@ export function runCommercialDecisions(now=Date.now()){
   });
 }
 
+// Older reports stored the focus at observation time. Project the intended
+// focus from their immutable key without changing the historical record.
+function projectRecordedCheckpoint(key:string){
+  const separator=key.indexOf(":");
+  if(separator<0)return null;
+  const launch=Number(key.slice(0,separator)),checkpoint=key.slice(separator+1);
+  if(!Number.isSafeInteger(launch) || launch<=0 ||
+    !reviewCheckpoints.some(c=>c.key===checkpoint) && !/^daily-\d+$/.test(checkpoint))return null;
+  return scheduledCheckpoint(launch,checkpoint);
+}
+
 export function readCommercialDecisions(){
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {latest:null,history:[]};
   return operationStore(false,db=>{
     if(!has(db,"commercial_decisions"))return {latest:null,history:[]};
-    const latest=db.prepare<[],{report:string}>(
-      "SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
-    const history=db.prepare<[],{key:string;at:number;warnings:string}>(
-      "SELECT key,at,json_extract(report,'$.warnings') warnings FROM commercial_decisions ORDER BY rowid DESC LIMIT 60").all();
-    return {latest:latest?JSON.parse(latest.report):null,
+    const latest=db.prepare<[],{key:string;report:string}>(
+      "SELECT key,report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
+    const history=db.prepare<[],{key:string;at:number;warnings:string;checkpoint:string|null;focus:string|null;scheduledAt:number|null}>(
+      `SELECT key,at,json_extract(report,'$.warnings') warnings,
+        json_extract(report,'$.checkpoint') checkpoint,json_extract(report,'$.focus') focus,
+        json_extract(report,'$.scheduledAt') scheduledAt
+        FROM commercial_decisions ORDER BY rowid DESC LIMIT 60`).all();
+    const latestReport=latest?JSON.parse(latest.report):null;
+    return {latest:latestReport && latest?{...latestReport,...(projectRecordedCheckpoint(latest.key)??{})}:null,
       channelTrials:has(db,"commercial_channel_trials")?db.prepare(
         "SELECT businessId,day,sourceId,at FROM commercial_channel_trials ORDER BY at DESC LIMIT 100").all():[],
-      history:history.map(r=>({...r,warnings:JSON.parse(r.warnings)}))};
+      history:history.map(r=>({...r,...(projectRecordedCheckpoint(r.key)??{}),warnings:JSON.parse(r.warnings)}))};
   });
 }
 

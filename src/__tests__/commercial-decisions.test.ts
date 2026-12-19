@@ -74,6 +74,15 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     expect(report.latest.at).toBe(now);
     expect(report.latest.warnings).toContain("Serious risk. No payment or credible near-term buying evidence by day three.");
     expect(report.history.some(r=>r.key.endsWith(":allocation-72"))).toBe(true);
+    const checkpoints=report.history.filter(r=>r.key.includes(":access-") ||
+      r.key.includes(":exposure-") || r.key.includes(":results-") || r.key.includes(":allocation-"));
+    expect(checkpoints.map(r=>[r.checkpoint,r.focus,r.scheduledAt,r.at]).reverse()).toEqual([
+      ["access-6","access at 6 hours",launch+6*hour,now],
+      ["access-12","access at 12 hours",launch+12*hour,now],
+      ["exposure-24","exposure",launch+24*hour,now],
+      ["results-48","results and costs",launch+48*hour,now],
+      ["allocation-72","allocation",launch+72*hour,now]
+    ]);
     operationStore(true,db=>{
       db.exec(`INSERT INTO ventures(key,id,managerId,name,brief,startedAt,state,exposure,priority,evidence,reason,generation,eligible)
         VALUES('k1','b1','m1','One','Brief',1,'active',0,0,'','',1,1),('k2','b2','m2','Two','Brief',1,'active',0,0,'','',1,1);
@@ -125,6 +134,15 @@ it("records timed reviews through the commercial scheduler and serves the dated 
       }finally{await browser.close();}
       }
     }
+    const first=decisions?.experiments.find(e=>e.businessId==="b1");
+    expect(first).toMatchObject({businessId:"b1",day:new Date(now).toISOString().slice(0,10),
+      variable:expect.any(String),baseline:expect.any(Object),test:expect.any(String),stop:expect.stringContaining("Stop")});
+    const replay=runCommercialDecisions(now+1);
+    expect(replay?.experiments.find(e=>e.businessId==="b1")).toEqual(first);
+    const next=runCommercialDecisions(now+24*hour);
+    expect(next?.experiments.find(e=>e.businessId==="b1")?.outcome).toMatchObject({
+      from:first?.day,previousVariable:first?.variable,before:first?.baseline
+    });
     decideOperation(false,1,true);
     expect(runCommercialDecisions(now+hour)).toBeNull();
   }finally{
@@ -185,4 +203,25 @@ it("checks every distinct source even when another source for the Business is he
       days:[],cohorts:[],access});
     expect(result.warnings.some(w=>w.includes("Acquisition access"))).toBe(true);
   }
+});
+
+it("projects the intended focus of an older late review without rewriting its history",()=>{
+  const home=mkdtempSync(join(tmpdir(),"legacy-checkpoint-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const launch=1_700_000_000_000,observed=launch+72*hour;
+  try{
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_decisions(key TEXT PRIMARY KEY,at INTEGER NOT NULL,report TEXT NOT NULL)");
+      db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run(launch+":access-6",observed,
+        JSON.stringify({at:observed,focus:"allocation",scheduledAt:launch+6*hour,warnings:[]}));
+    });
+    const report=readCommercialDecisions();
+    expect(report.latest).toMatchObject({checkpoint:"access-6",focus:"access at 6 hours",at:observed,
+      scheduledAt:launch+6*hour});
+    expect(report.history[0]).toMatchObject({checkpoint:"access-6",focus:"access at 6 hours",at:observed});
+    operationStore(false,db=>{
+      const row=db.prepare("SELECT report FROM commercial_decisions").get() as {report:string};
+      expect(JSON.parse(row.report).focus).toBe("allocation");
+    });
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
