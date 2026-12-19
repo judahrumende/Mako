@@ -1,3 +1,5 @@
+import { referralDisposition } from "./discovery-source-referrals.js";
+import { signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
@@ -5,6 +7,7 @@ import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
 import { marketplaceDisposition } from "./discovery-source-marketplace.js";
+import { inboundDisposition } from "./discovery-inbound.js";
 import { directoryDisposition } from "./discovery-source-directory.js";
 import { requestDisposition } from "./public-request-records.js";
 import type Database from "better-sqlite3";
@@ -188,6 +191,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       (p.fitEvidence!==undefined && !["supported","unsuitable","unverified"].includes(p.fitEvidence)) ||
       (p.offerId!==undefined && !validText(p.offerId,160)) ||
       (p.deadline!==undefined && (!Number.isSafeInteger(p.deadline) || p.deadline<=0 || p.deadline>8640000000000000)) ||
+      (p.costCents!==undefined && (!Number.isSafeInteger(p.costCents) || p.costCents<0)) ||
       (p.intentKey!==undefined && !validText(p.intentKey,500)) ||
       !["unknown","allowed","denied"].includes(p.contact)) throw Error("Invalid prospect evidence.");
   }
@@ -231,7 +235,7 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source)};
+  return {...p,...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -260,7 +264,18 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     FROM marketplace_observations o JOIN
       (SELECT max(seq) seq FROM marketplace_observations WHERE businessId=@business GROUP BY recordKey) latest
       ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
+  const referrals=exists("referral_observations") ? `
+    SELECT o.source,CASE WHEN g.enabled IS NULL OR g.enabled=0 OR g.revision!=o.revision THEN 'withdrawn'
+      WHEN NOT finderReferralApproved(o.purpose) THEN 'service no longer approved'
+      WHEN o.disposition='eligible' AND o.observedAt<@now-2592000000 THEN 'expired'
+      ELSE o.disposition END status
+    FROM referral_observations o LEFT JOIN referral_grants g ON
+      g.businessId=o.businessId AND g.partnerId=o.partnerId AND g.purpose=o.purpose
+    WHERE o.businessId=@business AND NOT EXISTS(SELECT 1 FROM referral_observations n
+      WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
+    : "SELECT NULL source,NULL status WHERE 0";
   const approved=new Set(approvedServiceIds());
+  db.function("finderReferralApproved",(id:string)=>+approved.has(id));
   const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
     if(disposition===null)return undefined;
     if(disposition==="eligible" && (Number(deadline)<=now || Number(observed)<now-30*86400000))return "expired";
@@ -270,20 +285,20 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...signalDisposition(businessId,evidence.source,now,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
-  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}),
+  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}), referrals AS (${referrals}),
     joined AS (SELECT s.*,v.firstAt,v.suppressed,
-      finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId) status
-      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source
+      coalesce(finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId),t.status) status
+      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source
       WHERE coalesce(v.review,0)=0 AND (@buyer IS NULL OR s.buyer=@buyer)),
     scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
     ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
     SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
-    .all({business:businessId,limit,offset,buyer:buyerId??null}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+    .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...signalDisposition(businessId,raw.source,now,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });

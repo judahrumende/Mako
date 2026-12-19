@@ -1,0 +1,90 @@
+// Read only authenticated, original inbox records. A source observation never
+// grants permission to introduce, market, or send a reply.
+import { createHash } from "node:crypto";
+import { readSales } from "../sales-store.js";
+import { operationStore } from "./commercial-mandate.js";
+import { sellerFor, copyFor } from "./introduction-seller.js";
+import { communicationMandate } from "./communication-mandate.js";
+import { approvedServiceIds } from "./service-mandate.js";
+import { matchService } from "./service-discovery.js";
+import type { DiscoverySource } from "./discovery-scheduler.js";
+
+type InboundRow={seq:number;id:string;account:string;threadId:string;from:string;subject:string;text:string;receivedAt:number};
+const day=86400000;
+const has=(db:import("better-sqlite3").Database,name:string)=>
+  !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+const digest=(account:string,thread:string)=>createHash("sha256").update(JSON.stringify([account,thread])).digest("hex");
+const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g," ").trim().slice(0,1000);
+function binding(businessId:string,now:number){
+  const seller=sellerFor(businessId);
+  if(!seller?.enabled || !approvedServiceIds().includes(seller.offerId))return;
+  const copy=copyFor(seller.copyId);
+  const scope=communicationMandate().scopes.find(s=>s.enabled && s.businessId===businessId &&
+    s.seller===seller.seller && s.scope.offerId===seller.offerId && s.scope.expiresAt>now && s.scope.classes.some(c=>["reply","sample","follow-up"].includes(c)));
+  if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId || !scope)return;
+  return {seller,copy,scope};
+}
+function rows(businessId:string,now:number):InboundRow[]{
+  const b=binding(businessId,now);
+  if(!b)return [];
+  return readSales(db=>{
+    if(!has(db,"communication_inbound") || !has(db,"sales_suppressed"))return [];
+    // Only the first message of an unambiguous original thread can establish
+    // discovery. Replies remain on the existing scoped conversation.
+    const all=db.prepare<[string],InboundRow>(`
+      SELECT i.rowid seq,i.* FROM communication_inbound i WHERE i.account=?
+      AND NOT EXISTS(SELECT 1 FROM communication_inbound p WHERE p.account=i.account
+        AND p.threadId=i.threadId AND (p.receivedAt<i.receivedAt OR
+          (p.receivedAt=i.receivedAt AND p.rowid<i.rowid)))
+      AND NOT EXISTS(SELECT 1 FROM communication_inbound p WHERE p.account=i.account
+        AND p.threadId=i.threadId AND p."from"!=i."from")
+      AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE lower(x.email)=lower(i."from"))
+      AND i.receivedAt BETWEEN ${now-30*day} AND ${now}
+      ORDER BY i.rowid`).all(b.seller.seller);
+    const brand=b.copy.brand.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+    return all.filter(r=>{
+      const name=/^\s*\[([^\]]+)\]/.exec(r.subject)?.[1]?.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+      return name===brand && r.from!==b.seller.seller && r.from.length<=160 &&
+        !/forwarded message|begin forwarded message|^\s*(?:fw|fwd):/im.test(r.subject+"\n"+r.text) &&
+        /\b(?:need|looking for|can you|could you|please|price|cost|quote|help|sample|inputs?|files?)\b/i.test(r.text) &&
+        matchService(r.subject+" "+r.text,[b.seller.offerId])===b.seller.offerId;
+    });
+  })??[];
+}
+export function inboundDisposition(businessId:string,source:string,now=Date.now()){
+  if(!/^inbound:[a-f0-9]{64}$/.test(source))return;
+  const current=rows(businessId,now).some(r=>"inbound:"+digest(r.account,r.threadId)===source);
+  return {disposition:current?"eligible":"withdrawn"};
+}
+export const inboundSource:DiscoverySource={
+  id:"recorded-inbound",kind:"inbound",
+  candidates:()=>operationStore(false,db=>{
+    if(!has(db,"introduction_sellers"))return [];
+    return db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM introduction_sellers").all().map(r=>r.businessId);
+  }),
+  inventory(businessId,now){
+    const b=binding(businessId,now);
+    if(!b)return;
+    return {key:JSON.stringify(["inbound",businessId,b.seller.copyId,b.seller.revision,b.scope.revision]),
+      permission:"Original authenticated Business inbox enquiries, for scoped response research only",
+      dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+  },
+  remaining(businessId,cursor,now){return rows(businessId,now).filter(r=>r.seq>Number(cursor??0)).length;},
+  async read({businessId,scope,cursor,signal}){
+    signal.throwIfAborted();
+    if(inboundSource.inventory(businessId,Date.now())?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))
+      throw Error("Inbox authority changed.");
+    const b=binding(businessId,Date.now())!;
+    const remaining=rows(businessId,Date.now()).filter(r=>r.seq>Number(cursor??0));
+    const page=remaining.slice(0,100);
+    return {nextCursor:remaining.length>100?String(page[page.length-1].seq):null,costCents:0,
+      prospects:page.map(r=>({
+        identity:r.from,source:"inbound:"+digest(r.account,r.threadId),observedAt:r.receivedAt,
+        costCents:0,sourceKind:"inbound" as const,offerId:b.seller.offerId,fitEvidence:"supported" as const,
+        fit:clean("Original enquiry for "+b.seller.offerId+" · "+r.subject),
+        need:clean(r.text),permission:clean("Original inbox "+r.account+" · thread "+r.threadId+" · message "+r.id+
+          " · requested response only, no marketing"),
+        contact:"unknown" as const
+      }))};
+  }
+};
