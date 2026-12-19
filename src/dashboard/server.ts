@@ -1,3 +1,4 @@
+import { storefrontDesignRoutes } from "./storefront-design-routes.js";
 import { serviceRoute } from "./service-routes.js";
 import { commercialRoute } from "./commercial-operation.js";
 import { portfolioRoutes } from "./portfolio-runtime.js";
@@ -25,7 +26,7 @@ export function createDashboardServer() {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);

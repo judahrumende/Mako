@@ -5,6 +5,8 @@ import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
 import { businessSellerSummary } from "./business-sellers.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
+import { readFinanceProjection } from "../manual-finance.js";
+import { channelSelectionFor } from "./channel-selection.js";
 import { offerDecisionFor } from "./offer-validation.js";
 
 export type CanvasContent = {
@@ -84,8 +86,11 @@ export function siteAuthorityFor(businessId: string): SiteAuthority | undefined 
   if (!venture || !/^demand:[1-9][0-9]*$/.test(venture.key)) return;
   const decision=offerDecisionFor(Number(venture.key.slice(7)));
   const seller=businessSellerSummary(businessId)?.seller;
-  if (!decision || decision.decision!=="test" || !seller?.inbox || !seller.catalogue.length) return;
-  return {revision:canvasFingerprint({businessId, seller, offer: {
+  const channel=channelSelectionFor(Number(venture.key.slice(7)));
+  const identity=(()=>{try { return readFinanceProjection((_db,f)=>f.businessIdentity()); } catch { return null; }})();
+  if (!decision || decision.decision!=="test" || !seller?.inbox || !seller.catalogue.length ||
+      !identity || channel?.selected!=="direct" || !channel.comparisons.some(c=>c.id==="direct" && c.status==="supported")) return;
+  return {revision:canvasFingerprint({businessId, seller, identity, channel:channel.selected, offer: {
     buyer:decision.buyer, problem:decision.problem, price:decision.price, sample:decision.sample,
     paymentPath:decision.paymentPath, trigger:decision.trigger
   }})};

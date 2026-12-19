@@ -344,7 +344,7 @@ export function mountWorkspaceView(root, route, background = false) {
       group.id = id;
       return group;
     }));
-    show(heading("Settings"), el("div", "ws-settings-layout", settingsNav, content));
+    show(heading("Settings"), el("div", "ws-settings-layout", settingsNav, content), link("Private storefront design previews", "/storefront-designs"));
     await refresh();
     watchVisible(() => { if (!checking && !apiSave.disabled && !chatConnect.disabled) return refreshConnections(); });
   }
