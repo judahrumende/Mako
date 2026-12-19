@@ -2,6 +2,7 @@ import { storefrontDesignRoutes } from "./storefront-design-routes.js";
 import { serviceRoute } from "./service-routes.js";
 import { commercialRoute } from "./commercial-operation.js";
 import { portfolioRoutes } from "./portfolio-runtime.js";
+import { makoLiveRoutes } from "./mako-live.js";
 import { businessRoutes } from "./businesses.js";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -35,7 +36,7 @@ export function createDashboardServer() {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams });
   });
-  routes.unshift(businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades);
   return server;
