@@ -1,4 +1,4 @@
-import {assertBusinessOfferReview} from "./commercial-decisions.js";
+import {assertBusinessOfferReview} from "./commercial-offer-policy.js";
 import type Database from "better-sqlite3";
 import {readSales,withSales} from "../sales-store.js";
 import {readFinanceOverview} from "../manual-finance.js";

@@ -8,7 +8,7 @@ import {allServices} from "./service-catalog.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
-import {commercialDraftVariant} from "./commercial-decisions.js";
+import {commercialDraftVariant} from "./commercial-offer-policy.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 
 type DB=Database.Database;
