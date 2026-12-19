@@ -59,7 +59,7 @@ it("keeps planning and access query and connection counts bounded as the portfol
     }
     const small=measure(10),large=measure(100);
     expect(small.planning).toBe(1);expect(small.access).toBe(1);
-    expect(large.opens).toBe(small.opens);
+    expect(large).toEqual(small);
     expect(large.planning).toBe(1);expect(large.access).toBe(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

@@ -21,6 +21,7 @@ export type DiscoverySource = {
   candidates?:()=>readonly string[];
   replacesLegacySearch?:boolean;
   inventory:(businessId:string,now:number)=>SourceScope|undefined;
+  inventoryBatch?:(businessIds:readonly string[],now:number)=>Map<string,SourceScope>;
   // Remaining source rows, where the adapter can measure them without a paid read.
   remaining?:(businessId:string,cursor:string|null,now:number)=>number|null;
   read:(request:SourceRequest)=>Promise<SourcePage>;

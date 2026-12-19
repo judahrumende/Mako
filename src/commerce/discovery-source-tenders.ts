@@ -146,6 +146,7 @@ export const tendersSource:DiscoverySource={
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM tender_observations").all().map(r=>r.businessId)),
   inventory(businessId){return tenderInventoryBatch([businessId]).get(businessId);},
+  inventoryBatch:tenderInventoryBatch,
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     if(tendersSource.inventory(businessId,Date.now())?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))

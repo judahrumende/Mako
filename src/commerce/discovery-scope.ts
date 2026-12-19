@@ -13,3 +13,24 @@ function validScope(scope:SourceScope|undefined):scope is SourceScope {
 export function sourceInventory(source:DiscoverySource,businessId:string,now:number){
   try{const scope=source.inventory(businessId,now);return validScope(scope)?scope:undefined;}catch{return undefined;}
 }
+
+// Batch-capable adapters must satisfy the same permission contract as the
+// single-Business path. An adapter failure cannot grant access.
+export function sourceInventoryBatch(source:DiscoverySource,businessIds:readonly string[],now:number){
+  const result=new Map<string,SourceScope>();
+  if(source.inventoryBatch){
+    try{
+      const scopes=source.inventoryBatch(businessIds,now);
+      for(const id of businessIds){
+        const scope=scopes.get(id);
+        if(validScope(scope))result.set(id,scope);
+      }
+    }catch{}
+  }else{
+    for(const id of businessIds){
+      const scope=sourceInventory(source,id,now);
+      if(scope)result.set(id,scope);
+    }
+  }
+  return result;
+}

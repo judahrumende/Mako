@@ -121,6 +121,7 @@ export const directorySource:DiscoverySource={
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM directory_observations").all().map(r=>r.businessId)),
   inventory(businessId){return directoryInventoryBatch([businessId]).get(businessId);},
+  inventoryBatch:directoryInventoryBatch,
   remaining(businessId,cursor,now){
     return operationStore(false,db=>!exists(db)?0:db.prepare<[string,number,number],{n:number}>(`
       SELECT count(*) n FROM directory_observations o WHERE o.businessId=? AND o.seq>?

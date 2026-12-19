@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore,withOperationReadSnapshot} from "./commercial-mandate.js";
 import {discoverySources} from "./discovery-sources.js";
-import {sourceInventory} from "./discovery-scope.js";
+import {sourceInventory,sourceInventoryBatch} from "./discovery-scope.js";
 import type {DiscoverySource} from "./discovery-scheduler.js";
 
 export type DiscoveryAccess={
@@ -20,9 +20,19 @@ export function readDiscoveryAccessBatch(scopes:readonly Scope[],now=Date.now(),
   const registry=new Map(sources.map(s=>[s.id,s]));
   const unknown=(s:Scope):DiscoveryAccess=>({...s,state:"unknown",observedAt:null});
   const project=()=>{
+    const grouped=new Map<DiscoverySource,Set<string>>();
+    for(const s of scopes){
+      const source=registry.get(s.sourceId);
+      if(!source)continue;
+      const ids=grouped.get(source)??new Set<string>();
+      ids.add(s.businessId);grouped.set(source,ids);
+    }
+    const permissions=new Map<DiscoverySource,ReturnType<typeof sourceInventoryBatch>>();
+    for(const [source,ids] of grouped)
+      permissions.set(source,sourceInventoryBatch(source,[...ids],now));
     const requested=scopes.map(s=>{
       const source=registry.get(s.sourceId);
-      return {scope:s,permission:source && sourceInventory(source,s.businessId,now)};
+      return {scope:s,permission:source && permissions.get(source)?.get(s.businessId)};
     });
     let last=new Map<string,{scopeKey:string;state:string;createdAt:number}>();
     if(existsSync(join(fleetDirectory(),"commercial-operation.db"))){
