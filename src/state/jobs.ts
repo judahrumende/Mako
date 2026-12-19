@@ -19,6 +19,7 @@ export interface JobCheckpoint {
   messages: ChatMessage[];
   continuation?: Continuation;
   writtenFiles?: string[];
+  catalogPrepared?: boolean;
   loadedSkills?: string[];
   skillDraft?: { procedure: string; artifact: string };
 }
