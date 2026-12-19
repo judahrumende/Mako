@@ -9,7 +9,7 @@ const pageSize=20;
 function page<T>(items:T[],params:URLSearchParams){
   const offset=Number(params.get("offset")??0);
   if(!Number.isSafeInteger(offset) || offset<0 || offset>1_000_000)throw Error("Invalid offset.");
-  return {offset,total:items.length,items:items.slice(offset,offset+pageSize)};
+  return {offset,total:items.length,cohorts:items.slice(offset,offset+pageSize)};
 }
 function scope(params:URLSearchParams){
   const businessId=params.get("businessId"),source=params.get("source");
@@ -46,9 +46,10 @@ export const commercialProofRoute:RouteHandler=async({request,response,pathname,
         const result=readScopedCommercialFunnel(selected);
         return sendJson(response,200,{availability:result.availability,cohort:result.cohorts[0]??null});
       }
-      const deadline=Number(searchParams.get("deadline"));
-      if(selected.trialId===null || !selected.source || !Number.isSafeInteger(deadline) || deadline<=0)throw Error("Invalid planning scope.");
-      const cohort=readCommercialFeasibilityDetail({...selected,trialId:selected.trialId,source:selected.source,deadline});
+      const rawDeadline=searchParams.get("deadline");
+      const deadline=rawDeadline===null?null:Number(rawDeadline);
+      if(deadline!==null && (!Number.isSafeInteger(deadline) || deadline<=0))throw Error("Invalid planning scope.");
+      const cohort=readCommercialFeasibilityDetail({...selected,deadline});
       return sendJson(response,200,{availability:"available",cohort});
     }
     if(pathname.endsWith("/funnel")){
@@ -60,13 +61,14 @@ export const commercialProofRoute:RouteHandler=async({request,response,pathname,
         result={availability:"available" as const,cohorts:managerCommercialFunnel(business,finder.managerId)};
       }else result=readCommercialFunnel();
       return sendJson(response,200,{availability:result.availability,...page(result.cohorts.map(
-        ({businessId,trialId,source})=>({businessId,trialId,source})),searchParams)});
+        ({businessId,trialId,source,evidenceStrength,bottleneck})=>({businessId,trialId,source,evidenceStrength,
+          bottleneck:bottleneck.stage})),searchParams)});
     }
     const result=readCommercialFeasibility();
     const {cohorts,...context}=result;
     return sendJson(response,200,{...context,...page(cohorts.map(({businessId,trialId,source,planningScope,scenario})=>({
       businessId,trialId,source,planningScope,scenario:{ceilingCents:scenario.ceilingCents,
-        shortfallCents:scenario.shortfallCents,limitingFactor:scenario.limitingFactor}
+        gapCents:scenario.gapCents,shortfallCents:scenario.shortfallCents,limitingFactor:scenario.limitingFactor}
     })),searchParams)});
   }catch{
     return sendJson(response,400,{error:"Proof unavailable or invalid. Check the current observation and sourced values before retrying."});

@@ -10,6 +10,9 @@ try{
   await fixture.launchBrowser(engine);
   const context=await fixture.newContext(origin,{reducedMotion:"reduce"});
   const page=await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors=[];
+  page.on("pageerror",error=>errors.push(error.message));
   const at=Date.parse("2026-12-18T12:34:56.789Z");
   const scopes=["alpha","beta"].map(businessId=>({businessId,trialId:1,source:"source",deadline:at+86400000}));
   const scenario={settledCents:0,gapCents:10000,requiredOrders:2,ceilingCents:null,scenarioOrders:null,
@@ -51,7 +54,7 @@ try{
     await page.setViewportSize({width,height:850});
     await page.evaluate(t=>window.archipelagoTheme.setPreference(t),theme);
     const feasibility=page.locator("details").filter({has:page.locator("summary", {hasText:"Revenue feasibility"})}).first();
-    if(!await feasibility.evaluate(e=>e.open))await feasibility.locator("summary").click();
+    if(!await feasibility.evaluate(e=>e.open))await feasibility.locator("summary").first().click();
     const alpha=page.locator("summary").filter({hasText:/^alpha ·/}).locator("..");
     const beta=page.locator("summary").filter({hasText:/^beta ·/}).locator("..");
     assert.equal(await page.locator("form").count(),0);
@@ -78,9 +81,9 @@ try{
     await alpha.getByText(/Evidence recorded/).waitFor();
     assert.equal(last.evidence.reachableBuyers.observedAt,at);
     assert.equal(await beta.evaluate(e=>e.open),true);
-    assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+    await page.waitForFunction(()=>document.activeElement?.textContent?.startsWith("alpha ·"));
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await feasibility.locator("summary").click();
+    await feasibility.locator("summary").first().click();
     await page.reload();
     await page.evaluate(async()=>{
       const {commercialProofPanels}=await import("/commercial-proof.js");
@@ -109,6 +112,7 @@ try{
   await page.getByText(/Evidence recorded. The next offer review/).waitFor();
   assert.equal(last.evidence.observedAt,at);
   assert.ok(posts>=10 && detailReads>=8);
+  assert.deepEqual(errors,[]);
   await context.close();
   console.log(engine.name()+": commercial proof checks passed");
 }finally{await fixture.dispose();}

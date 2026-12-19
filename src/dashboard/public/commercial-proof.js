@@ -65,7 +65,7 @@ function planningEntry(c,onSaved){
 function scenarioView(c,onSaved){
   const s=c.scenario;
   const evidence=Object.entries(s.evidence).map(([key,e])=>
-    note(key+" · "+(e?JSON.stringify(e.value)+" · "+e.source+" · "+date(e.observedAt):"Unconfirmed")));
+    note(key+" · "+(e?JSON.stringify(e.value)+" · "+e.source+" · "+date(e.observedAt):c.evidenceStates?.[key]??"Unconfirmed")));
   return stack(note("Settled revenue · "+usd(s.settledCents)+" · Gap · "+usd(s.gapCents)),
     note("Required orders · "+count(s.requiredOrders)),
     note("Conditional scenario · "+usd(s.ceilingCents)+" · Orders · "+count(s.scenarioOrders)),
@@ -76,14 +76,16 @@ function scenarioView(c,onSaved){
 }
 
 function cohortPanel(kind,c){
-  const title=c.businessId+" · "+(c.source||"Unknown source")+" · Trial "+(c.trialId??"Unbound");
+  const titleFor=row=>row.businessId+" · "+(row.source||"Unknown source")+" · Trial "+(row.trialId??"Unbound")+
+    (row.scenario?" · Scenario "+usd(row.scenario.ceilingCents):row.evidenceStrength?" · "+row.evidenceStrength:"");
+  const title=titleFor(c);
   const content=stack(),message=note("");
   message.setAttribute("role","status");
   const panel=disclosure(title,content,message);
   const params=new URLSearchParams({detail:"1",businessId:c.businessId});
   if(c.trialId!=null)params.set("trialId",String(c.trialId));
   if(c.source!=null)params.set("source",c.source);
-  if(c.planningScope)params.set("deadline",String(c.planningScope.deadline));
+  if(c.deadline!=null)params.set("deadline",String(c.deadline));
   let loaded=false,loading=false;
   async function load(saved=false){
     if(loading)return;
@@ -95,8 +97,9 @@ function cohortPanel(kind,c){
       if(!data.cohort){
         content.replaceChildren(note("This cohort is no longer available."));
       }else{
+        if(saved)panel.firstElementChild.textContent=titleFor(data.cohort);
         const onSaved=async()=>{
-          const hadFocus=panel.contains(document.activeElement);
+          const hadFocus=panel.contains(document.activeElement) || document.activeElement===document.body;
           // Release the read guard before refreshing the one affected cohort.
           await load(true);
           if(hadFocus && (panel.contains(document.activeElement) || document.activeElement===document.body))
@@ -135,11 +138,11 @@ function readPanel(title,kind){
         note("Target · "+usd(data.targetCents)+" · Deadline · "+date(data.deadline)),
         note("Each cohort is a separate conditional scenario. Future purchases are not guaranteed.")
       ]:[];
-      content.replaceChildren(...headings,...data.items.map(c=>cohortPanel(kind,c)),
+      content.replaceChildren(...headings,...data.cohorts.map(c=>cohortPanel(kind,{...c,deadline:data.deadline})),
         ...(!data.total?[note(kind==="funnel"?"No recorded acquisition cohorts.":"No acquisition cohorts available for a scenario.")]:[]),
         el("div","ws-actions",previous,next,refresh));
-      previous.disabled=offset===0;next.disabled=offset+data.items.length>=data.total;
-      message.textContent=data.total?(offset+1)+"–"+(offset+data.items.length)+" of "+data.total:"";
+      previous.disabled=offset===0;next.disabled=offset+data.cohorts.length>=data.total;
+      message.textContent=data.total?(offset+1)+"–"+(offset+data.cohorts.length)+" of "+data.total:"";
     }catch(error){
       message.textContent=error.message||"Records unavailable.";
       if(!loaded)content.replaceChildren(button("Try again",()=>load(start)));

@@ -20,7 +20,7 @@ export function evidenceSubmission(form,{confirmation,submit,message,save,onSave
   form.addEventListener("submit",async event=>{
     event.preventDefault();
     if(pending || !confirmation.checked)return;
-    pending=true;submit.disabled=true;
+    pending=true;submit.setAttribute("aria-disabled","true");
     message.textContent="Saving…";
     try{
       await save();
@@ -29,7 +29,7 @@ export function evidenceSubmission(form,{confirmation,submit,message,save,onSave
     }catch(error){
       confirmation.checked=false;
       message.textContent=error.message||"Save could not be confirmed. Check the values before retrying.";
-    }finally{pending=false;submit.disabled=false;}
+    }finally{pending=false;submit.removeAttribute("aria-disabled");}
   });
 }
 
