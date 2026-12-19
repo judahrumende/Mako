@@ -38,13 +38,15 @@ it("requires explicit authority and exposes the exact recurring terms",async()=>
 import {createDeliveryServer} from "../dashboard/service-delivery.js";
 import {createDashboardServer} from "../dashboard/server.js";
 import {readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
-import {downloadSubscription} from "../commerce/subscriptions.js";
+import {downloadSubscription,refreshSubscription} from "../commerce/subscriptions.js";
 import {createServer,type Server} from "node:http";
 import {subscriptionBuyer} from "../dashboard/subscription-buyer.js";
 
 function stripeFixture(suffix="fixture"){
   let session:Record<string,any>|undefined,sub:Record<string,any>|undefined;
   let lostCreate=true,lostCancel=true,renewal=false,failed=true,refund=0,wrong=false;
+  let chargeOffset=0,disputed:boolean|undefined=false;
+  let balanceGate:{started:()=>void;wait:Promise<void>}|undefined;
   const keys:string[]=[];
   const live=process.env.ARCHIPELAGO_CUSTOMER_STRIPE_KEY!.includes("_live_");
   const sessionId="cs_"+(live?"live":"test")+"_"+suffix;
@@ -101,17 +103,27 @@ function stripeFixture(suffix="fixture"){
       const suffix=path.split("_").at(-1)!;
       return response({object:"charge",id:"ch_"+suffix,invoice:"in_"+suffix,customer:"cus_fixture",
         livemode:live,currency:"aud",amount:4900,amount_captured:4900,captured:true,paid:true,
-        created:initial+(suffix==="renewal"?month:0),amount_refunded:suffix==="initial"?refund:0,
-        balance_transaction:"txn_"+suffix,payment_intent:"pi_"+suffix,disputed:false});
+        created:initial+(suffix==="renewal"?month:0)+chargeOffset,amount_refunded:suffix==="initial"?refund:0,
+        balance_transaction:"txn_"+suffix,payment_intent:"pi_"+suffix,disputed});
     }
     if(path.startsWith("/v1/balance_transactions/")){
       const suffix=path.split("_").at(-1)!;
+      if(balanceGate){
+        const gate=balanceGate;balanceGate=undefined;gate.started();await gate.wait;
+      }
       return response({object:"balance_transaction",id:"txn_"+suffix,source:"ch_"+suffix,amount:4900,currency:"aud",status:"available"});
     }
     throw Error("Unexpected provider request "+path);
   }));
   return {keys,initial,month,complete:()=>{session!.status="complete";session!.subscription="sub_fixture";session!.customer_details={email:session!.customer_email};},
-    renewal:()=>{renewal=true;},retry:()=>{failed=false;},refund:()=>{refund=4900;},wrong:()=>{wrong=true;}};
+    renewal:()=>{renewal=true;},retry:()=>{failed=false;},refund:()=>{refund=4900;},wrong:()=>{wrong=true;},
+    refundAmount:(n:number)=>{refund=n;},chargeOffset:(n:number)=>{chargeOffset=n;},disputed:(v:boolean|undefined)=>{disputed=v;},
+    holdNextBalance:()=>{
+      let started!:()=>void,release!:()=>void;
+      const reached=new Promise<void>(r=>{started=r;});
+      const wait=new Promise<void>(r=>{release=r;});
+      balanceGate={started,wait};return {reached,release};
+    }};
 }
 async function listen(server:Server){
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -219,6 +231,7 @@ it("excludes test payments and expires an unfinished checkout",async()=>{
   provider.complete();
   await refreshSubscriptions();
   expect(inspectSubscription(offer.token).periods[0]).toMatchObject({state:"settled",eligible:false});
+  expect(subscriptionReceipts()).toMatchObject([{mode:"test",state:"settled",netCents:0,simulatedNetCents:4900,eligible:false}]);
   expect(readCustomerPaymentLedger().payments).toHaveLength(0);
   await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow();
 
@@ -241,4 +254,42 @@ it("keeps provider credentials unused while the fleet is paused",async()=>{
   await expect(authoriseSubscription(offer.token,true)).rejects.toThrow();
   expect(await refreshSubscriptions()).toEqual({refreshed:0,failed:0});
   expect(provider.keys).toHaveLength(0);
+});
+
+async function authorisedLive(){
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const provider=stripeFixture();
+  const offer=createSubscriptionOffer({businessId:"copy",buyer:"buyer@example.invalid",input:"a,b\n1,2",approved:true});
+  await expect(authoriseSubscription(offer.token,true)).rejects.toThrow();
+  await authoriseSubscription(offer.token,true);
+  provider.complete();
+  return {provider,offer};
+}
+
+it("rejects future charge timestamps and missing dispute evidence before releasing output",async()=>{
+  const {provider,offer}=await authorisedLive();
+  provider.chargeOffset(3600);
+  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow();
+  expect(subscriptionReceipts().every(r=>r.netCents===0 && !r.eligible)).toBe(true);
+  provider.chargeOffset(0);
+  provider.disputed(undefined);
+  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow();
+  expect(subscriptionReceipts().every(r=>r.netCents===0 && !r.eligible)).toBe(true);
+  provider.disputed(false);
+  expect((await downloadSubscription(offer.token,"in_initial")).filename).toBeTruthy();
+});
+
+it("does not release against stale settled evidence when a concurrent check observes a refund",async()=>{
+  const {provider,offer}=await authorisedLive();
+  await refreshSubscription(offer.token);
+  provider.refund();
+  const gate=provider.holdNextBalance();
+  const download=downloadSubscription(offer.token,"in_initial");
+  await gate.reached;
+  // A second provider response was captured before the refund became visible.
+  provider.refundAmount(0);
+  try{await refreshSubscription(offer.token);}finally{gate.release();}
+  await expect(download).rejects.toThrow();
+  expect(subscriptionReceipts().every(r=>!r.eligible && r.netCents===0)).toBe(true);
 });
