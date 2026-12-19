@@ -62,9 +62,16 @@ function cohort(db:Database.Database,business:string|null,now:number){
       (SELECT CASE WHEN x.disposition='eligible' AND x.observedAt<@now-2592000000
         THEN 'expired' ELSE x.disposition END FROM directory_observations x
         WHERE x.businessId=s.businessId AND x.source=s.source ORDER BY x.seq DESC LIMIT 1)`:"NULL";
+    const referrals=has(db,"referral_observations")?`
+      (SELECT CASE WHEN g.enabled IS NULL OR g.enabled=0 OR g.revision!=x.revision THEN 'withdrawn'
+        WHEN NOT acq_approved(x.purpose) THEN 'service no longer approved'
+        WHEN x.disposition='eligible' AND x.observedAt<@now-2592000000 THEN 'expired'
+        ELSE x.disposition END FROM referral_observations x LEFT JOIN referral_grants g
+        ON g.businessId=x.businessId AND g.partnerId=x.partnerId AND g.purpose=x.purpose
+        WHERE x.businessId=s.businessId AND x.source=s.source ORDER BY x.seq DESC LIMIT 1)`:"NULL";
     db.function("acq_approved",(id:string)=>+approved.has(id));
     const q=db.prepare<typeof args,{qualified:number;contactable:number}>(`WITH credited AS (${credited}),
-      scored AS (SELECT s.buyer,acq_qualification(s.evidence,coalesce(${requests},${directory}),b.suppressed) score
+      scored AS (SELECT s.buyer,acq_qualification(s.evidence,coalesce(${requests},${directory},${referrals}),b.suppressed) score
         FROM credited f JOIN finder_qualification_sources s ON s.businessId=f.business AND s.buyer=f.buyer
         JOIN portfolio_buyers b ON b.id=s.buyer AND b.review=0),
       best AS (SELECT buyer,max(score) score FROM scored GROUP BY buyer)

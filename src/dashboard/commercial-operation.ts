@@ -1,3 +1,4 @@
+import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
 import { importPublicRequest, recentPublicRequests } from "../commerce/public-request-records.js";
@@ -199,7 +200,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       if(businessId){
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0)),history:managerProspectHistory(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,Number(searchParams.get("offset")??0)),history:managerProspectHistory(businessId,finder.managerId,Number(searchParams.get("offset")??0))});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});
@@ -218,6 +219,13 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         if(!commercialEnabled() || !email || channels().length)throw Error("Check inbox");
         const html=publicOffer(email);
         return sendJson(response,200,{html});
+      }
+      if(body.action==="finder-referral-authorize")return sendJson(response,200,authorizePartnerReferral(body));
+      if(body.action==="finder-referral-import")return sendJson(response,200,importPartnerReferrals(body));
+      if(body.action==="finder-referral-revoke"){
+        if(typeof body.businessId!=="string" || typeof body.partnerId!=="string" || typeof body.purpose!=="string")
+          throw Error("Select a partner permission.");
+        return sendJson(response,200,revokePartnerReferral(body.businessId,body.partnerId,body.purpose,body.confirmed===true));
       }
       if(body.action==="finder-directory-import"){
         return sendJson(response,200,importDirectorySnapshot(body));
