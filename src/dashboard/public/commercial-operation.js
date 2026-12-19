@@ -24,6 +24,55 @@ function businesses(summary){
   const panel=disclosure(title(summary),note("Contribution is shown before shared costs."),el("div","ws-actions",switchView,refresh),range,alert,rows,
     el("div","ws-actions",previous,next));
   panel.addEventListener("toggle",()=>{if(panel.open)void load(view,offset);});
+  function sellerPanel(businessId){
+    const content=stack(), message=note("");
+    message.setAttribute("role","status");
+    const panel=disclosure("Seller, catalogue and support",content,message);
+    let loading=false;
+    const endpoint=api+"/business-seller";
+    async function load(command){
+      if(loading)return;
+      loading=true;
+      try{
+        let data=await get(command?endpoint:endpoint+"?businessId="+encodeURIComponent(businessId),
+          command?{method:"POST",mode:"cors",referrerPolicy:"same-origin",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({...command,businessId})}:undefined);
+        if(command)data=await get(endpoint+"?businessId="+encodeURIComponent(businessId));
+        const seller=data.seller;
+        const parts=[note("Seller · "+seller.brand),note("Inbox · "+(seller.inbox||"Not connected")),
+          ...seller.catalogue.map(c=>note(c.name+" · "+amount(c.priceCents)+" · "+c.scope))];
+        if(seller.enquirySubject)parts.push(note("Enquiry subject · "+seller.enquirySubject));
+        if(!seller.inbox && data.accounts?.length){
+          for(const account of data.accounts)parts.push(button("Connect "+account,()=>load({account,confirmed:true})));
+        }
+        if(!seller.inbox && !data.accounts?.length)parts.push(note("Connect a sales inbox in Settings."));
+        parts.push(disclosure("Enquiry and reply history",...(data.support||[]).map(s=>note(s.kind+" · "+s.id+" · "+new Date(s.at).toLocaleString()))));
+        parts.push(disclosure("Orders",...(data.orders||[]).map(o=>note(o.reference+" · "+o.serviceId+" · "+amount(o.priceCents)))));
+        parts.push(disclosure("Support outcomes",...(data.notes||[]).map(n=>note(n.kind+" · "+n.reference+" · "+new Date(n.at).toLocaleString()))));
+        if(data.orders?.length){
+          const form=document.createElement("form");
+          const order=document.createElement("select"), kind=document.createElement("select"), evidence=document.createElement("textarea");
+          order.setAttribute("aria-label","Order");kind.setAttribute("aria-label","Support outcome");
+          for(const o of data.orders)order.add(new Option(o.reference,o.reference));
+          for(const k of ["feedback","correction","resolved"])kind.add(new Option(k,k));
+          evidence.required=true;evidence.maxLength=1200;evidence.placeholder="Actual customer outcome";
+          evidence.setAttribute("aria-label","Customer outcome evidence");
+          const confirm=document.createElement("input");confirm.type="checkbox";confirm.required=true;
+          const label=document.createElement("label");label.append(confirm," Confirm this is the actual customer outcome");
+          const submit=document.createElement("button");submit.type="submit";submit.textContent="Record support outcome";
+          form.append(order,kind,evidence,label,submit);
+          form.addEventListener("submit",e=>{e.preventDefault();void load({action:"support",reference:order.value,
+            kind:kind.value,evidence:evidence.value,confirmed:confirm.checked,requestId:crypto.randomUUID()});});
+          parts.push(disclosure("Record support outcome",form));
+        }
+        content.replaceChildren(...parts);
+        message.textContent=command?"Saved.":"";
+      }catch(e){message.textContent=e.message;}
+      finally{loading=false;}
+    }
+    panel.addEventListener("toggle",()=>{if(panel.open)void load();});
+    return panel;
+  }
   function row(v){
     const state={active:"Active",profitable:"Positive contribution",retired:"Retired"}[v.state];
     const item=disclosure(v.name+" · "+state+" · "+amount(v.netCents),
@@ -33,6 +82,7 @@ function businesses(summary){
     if(v.predecessor)details.append(note("Replaces "+v.predecessor));
     if(v.successor)details.append(note("Replaced by "+v.successor));
     if(v.jobId)details.append(note("Assignment reference · "+v.jobId));
+    if(v.name.includes(" · "))details.append(sellerPanel(v.id));
     return item;
   }
   async function load(target,start){

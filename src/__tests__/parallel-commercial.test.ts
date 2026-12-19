@@ -160,9 +160,10 @@ it("screens 3000 cross-industry opportunities and quotes only six qualified matc
 import {planCommand,saveBusinessCopy} from "../commerce/business-copies.js";
 import {businessTemplates,renderBusinessPlan} from "../commerce/business-templates.js";
 import {catalogueRevision,selectServices,recordServiceCost} from "../commerce/service-mandate.js";
-import {salesLead,claimSalesMail,finishSalesMail,recordSalesReply} from "../sales.js";
+import {salesLead,salesLeads,salesMailAccount,recordBusinessInbound,claimSalesMail,finishSalesMail,recordSalesReply} from "../sales.js";
 import {issueServiceOrder,confirmServicePayment,downloadServiceOrder,fulfilServiceOrders,acceptServiceDelivery,reverseServicePayment} from "../commerce/service-orders.js";
 import {ventureEvidence} from "../commerce/venture-evidence.js";
+import {businessSellerView,configureBusinessInbox,recordBusinessSupport} from "../commerce/business-sellers.js";
 
 it("renders each distinct plan with all fallback stages and no implied authority",()=>{
   expect(new Set(businessTemplates.map(t=>t.id)).size).toBe(57);
@@ -198,10 +199,15 @@ it("isolates two brands from qualification through settlement, delivery and reve
   const read=()=>copies.map(c=>JSON.parse(planCommand({action:"read",id:c.id},()=>{})));
   const states=read();
   expect(states[0].metrics.managerId).not.toBe(states[1].metrics.managerId);
+  expect(()=>businessSellerView(copies[0].id,states[1].metrics.managerId)).toThrow("scope denied");
+  expect(businessSellerView(copies[0].id,states[0].metrics.managerId).seller.brand).toBe(brands[0]);
+  configureBusinessInbox(copies[0].id,"seller@example.invalid",true);
+  expect(()=>configureBusinessInbox(copies[0].id,"other@example.invalid",true)).toThrow("original");
   const tickets=buyers.map(({id,email},i)=>{
     const draft=salesLead(id).messages[0];
     expect(draft.body).toContain(brands[i]);
     expect(draft.body).not.toContain(brands[1-i]);
+    if(i===0)expect(()=>claimSalesMail(draft.id,"other@example.invalid",true,true)).toThrow("original");
     claimSalesMail(draft.id,"seller@example.invalid",true,true);
     finishSalesMail(draft.id,{id:"sent"+i,threadId:"thread"+i});
     const replyId="reply"+i;
@@ -210,6 +216,10 @@ it("isolates two brands from qualification through settlement, delivery and reve
     expect(()=>issueServiceOrder({...req,experimentId:states[1-i].trial})).toThrow();
     return issueServiceOrder({...req,experimentId:states[i].trial});
   });
+  const supportId=recordBusinessSupport(copies[0].id,tickets[0].reference,"correction","Buyer requested a correction","fixture",true);
+  expect(recordBusinessSupport(copies[0].id,tickets[0].reference,"correction","Buyer requested a correction","fixture",true)).toBe(supportId);
+  expect(()=>recordBusinessSupport(copies[1].id,tickets[0].reference,"resolved","Wrong order","fixture",true)).toThrow("different Business");
+  expect(businessSellerView(copies[1].id,"chief-of-staff").notes).toEqual([]);
   const pay=(i:number,n:number)=>confirmServicePayment({reference:tickets[i].reference,approved:true,statementId:"stmt-"+n,amountAud:"49.00",date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())});
   pay(0,1);
   expect(()=>pay(1,1)).toThrow();
@@ -256,5 +266,30 @@ it("keeps private plans and conflicting labels out of live sales and replays a s
   expect((await tick()).parallel).toMatchObject({created:1,assigned:1,drafts:1});
   expect(withSales(db=>db.prepare("SELECT body FROM sales_messages").pluck().get())).toContain("North");
   expect(JSON.parse(planCommand({action:"read",id:result.id},blocked)).trial).toBeNull();
+  expect((await tick()).parallel).toMatchObject({created:0,assigned:0,drafts:0});
+}));
+
+it("routes two branded enquiries to their original Business after reopening",()=>withScheduler(async tick=>{
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  const copies=["Harbour Studio","Cedar Studio"].map(brand=>saveBusinessCopy({template:"csv-cleanup",brand}));
+  copies.forEach((c,i)=>configureBusinessInbox(c.id,"seller"+i+"@example.invalid",true));
+  for(const [i,brand] of ["Harbour Studio","Cedar Studio"].entries()){
+    recordBusinessInbound("seller"+i+"@example.invalid",{id:"in-"+i,threadId:"thread-"+i,
+      from:"buyer"+i+"@example.invalid",subject:"["+brand+"] CSV cleanup enquiry",
+      text:"Please quote CSV cleanup.",receivedAt:Date.now()});
+  }
+  const leads=salesLeads();
+  expect(leads).toHaveLength(2);
+  leads.forEach(l=>qualifySalesLead(l.id,l.enquiry!.from,"Requested this exact quote"));
+  expect((await tick()).parallel).toMatchObject({created:2,assigned:2,drafts:2});
+  const views=copies.map(c=>businessSellerView(c.id,"chief-of-staff"));
+  expect(views.map(v=>v.support.map(s=>s.id))).toEqual([["in-0"],["in-1"]]);
+  for(const [i,c] of copies.entries()){
+    const lead=leads.find(l=>l.enquiry?.id==="in-"+i)!;
+    const draft=salesLead(lead.id).messages[0];
+    expect(salesMailAccount(draft.id)).toBe("seller"+i+"@example.invalid");
+    expect(()=>claimSalesMail(draft.id,"seller"+(1-i)+"@example.invalid",true,true)).toThrow();
+    expect(businessSellerView(c.id,"chief-of-staff").seller.brand).toBe(i===0?"Harbour Studio":"Cedar Studio");
+  }
   expect((await tick()).parallel).toMatchObject({created:0,assigned:0,drafts:0});
 }));
