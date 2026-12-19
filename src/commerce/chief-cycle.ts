@@ -12,7 +12,7 @@ import { growthSnapshot } from "./growth-service.js";
 import { chiefConstitution, chiefReviewDecision } from "./chief-constitution.js";
 
 type Outcome = { status: "idle" | "blocked" | "queued"; reason: string; jobId?: string };
-type Goal = { editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
+type Goal = { decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null}; editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
 const blocked = (reason: string): Outcome => ({ status: "blocked", reason });
 const idle = (reason: string): Outcome => ({ status: "idle", reason });
 const hour = 3600_000;
@@ -41,7 +41,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
     });
     const recovery = goal?.status === "recovery" || goal?.status === "missed";
     const evidence = {
-      funnel:chiefCommercialFunnel(now), focus:goal?.focus, editionBrief:goal?.editionBrief, digital:goal?.digital || undefined, stage: growth.stage, customers: growth.customers, acceptedCents: growth.acceptedCents,
+      decision:goal?.decision, funnel:chiefCommercialFunnel(now), focus:goal?.focus, editionBrief:goal?.editionBrief, digital:goal?.digital || undefined, stage: growth.stage, customers: growth.customers, acceptedCents: growth.acceptedCents,
       reconciled: growth.reconciled, availableCents: growth.availableCents, corrections: growth.customerCorrections,
       dueFollowUps: growth.dueFollowUps, paidUndelivered: growth.orders.filter(o => o.paid && !o.deliveryReceipt).length,
       demand: growth.demand && { conversations: growth.demand.conversations, offers: growth.demand.offers, accepted: growth.demand.accepted },

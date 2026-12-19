@@ -1,6 +1,7 @@
 import {buyerPortalOwnerRoute} from "./buyer-portal-route.js";
 import {serviceInput} from "../commerce/service-samples.js";
 import {customerCheckout,customerCheckoutAvailability,startCustomerCheckout,reconcileCustomerCheckout} from "../commerce/customer-checkout.js";
+import {customerOnlinePayConfig} from "./onlinepay.js";
 import {matchCustomerBankEvidence} from "../commerce/customer-payment-ledger.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
@@ -20,7 +21,10 @@ function status(){
   const proposals=acceptedProposals();
   const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null,
     acceptedProposal:proposals.get(o.reference)??null,
-    checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference),paypal:customerCheckoutAvailability(o.reference,"paypal")}));
+    checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference),paypal:customerCheckoutAvailability(o.reference,"paypal"),
+    onlinepay:(()=>{try{const b=customerCheckout(o.reference)?.binding; const abn=b?.seller.abn??proposals.get(o.reference)?.seller.abn;
+      const c=customerOnlinePayConfig(abn??"");return {state:"configured",mode:c.mode};
+    }catch{return {state:"unavailable",mode:null};}})()}));
   const issued=new Set(orders.map(o=>o.replyId));
   const requests=withSales(db=>{
     demandStore(db);serviceQuoteSchema(db);
@@ -48,8 +52,8 @@ function invoice(ticket:ReturnType<typeof serviceInvoice>){
   const origin=runningDeliveryOrigin();
   const url=origin?origin+"/download#"+ticket.token:null;
   const checkout=customerCheckout(ticket.reference);
-  const paymentUrl=(checkout?.provider==="stripe" || checkout?.provider==="paypal")?checkout.hostedUrl:null;
-  const text=(checkout?.provider==="stripe" || checkout?.provider==="paypal")?ticket.invoice.replace(/Bank: Westpac\nAccount name: [^\n]*\nBSB: [^\n]*\nAccount: [^\n]*\n?/,"")+
+  const paymentUrl=(checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider))?checkout.hostedUrl:null;
+  const text=(checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider))?ticket.invoice.replace(/Bank: Westpac\nAccount name: [^\n]*\nBSB: [^\n]*\nAccount: [^\n]*\n?/,"")+
     (paymentUrl?(checkout.mode==="test"?"\nTEST checkout · no real payment\n":"\nPay online\n")+paymentUrl:"\nHosted checkout is not yet available."):ticket.invoice;
   return {...ticket,url,paymentUrl,checkoutMode:checkout?.mode??null,invoice:text+(url?"\n\nPrivate download after cleared payment and processing\n"+url:"")};
 }
@@ -102,7 +106,7 @@ export const serviceRoute:RouteHandler=async(context)=>{
           approved,inputApproved:b.inputApproved===true}));break;
         case "invoice":detail=invoice(serviceInvoice(reference));break;
         case "checkout":
-          await startCustomerCheckout({reference,provider:b.provider as "stripe"|"paypal"|"bank",approved});
+          await startCustomerCheckout({reference,provider:b.provider as "stripe"|"paypal"|"bank"|"onlinepay",approved});
           detail=invoice(serviceInvoice(reference));break;
         case "reconcile-checkout":
           if(!approved)throw Error("Confirm the provider check.");

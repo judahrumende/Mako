@@ -7,7 +7,7 @@ import { businessSalesStatus } from "../integrations/business-sales.js";
 import { approvedServiceIds } from "./service-mandate.js";
 
 const day = 86_400_000;
-const targets = [[7,1_000_000],[30,20_000_000],[90,100_000_000],[180,300_000_000],[365,600_000_000]] as const;
+export const commercialTargets = [[7,1_000_000],[30,20_000_000],[90,100_000_000],[180,300_000_000],[365,600_000_000]] as const;
 
 // The existing operation launch controls Owner payout history. This separate
 // record establishes when the portfolio first had permission and capability
@@ -63,7 +63,7 @@ export function startCommercialClockIfReady(now = Date.now()) {
 export function commercialLaunchClock(now = Date.now()) {
   if (!Number.isSafeInteger(now) || now < 0) throw Error("Invalid clock time.");
   const launch = commercialMandate() ? operationStore(false, clockRow) : null;
-  return { launch, milestones: targets.map(([days,targetCents]) => {
+  return { launch, milestones: commercialTargets.map(([days,targetCents]) => {
     const deadline = launch === null ? null : launch + days * day;
     return {days,targetCents,deadline,state:deadline === null ? "setup" :
       now < deadline ? "upcoming" : now === deadline ? "due" : "elapsed"};

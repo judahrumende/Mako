@@ -1,12 +1,14 @@
 import {paypalConfig,createPaypal,inspectPaypal} from "./customer-paypal.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
+import {customerOnlinePayConfig,customerOnlinePayRequest,onlinePayLookupPath,onlinePayCheckoutUrl} from "../dashboard/onlinepay.js";
+import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales,withSales} from "../sales-store.js";
 import {readFinancePayments} from "../manual-finance.js";
 import {commercialEnabled} from "./commercial-mandate.js";
 import type {Proposal} from "./service-proposals.js";
 
-type Provider="stripe"|"paypal"|"bank";
+type Provider="stripe"|"paypal"|"bank"|"onlinepay";
 type Mode="test"|"live";
 type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
 type Binding={reference:string;business:string;experimentId:number;leadId:string;seller:Proposal["seller"];buyer:string;inputFingerprint:string;
@@ -15,7 +17,7 @@ type Checkout={reference:string;binding:Binding;bindingHash:string;provider:Prov
   sellerAccount:string;state:State;hostedUrl:string|null;sessionId:string|null;paymentId:string|null;
   verifiedAt:number|null;createdAt:number;expiresAt:number;balanceId:string|null};
 type Row=Omit<Checkout,"binding"> & {binding:string};
-export type CustomerSettlement={reference:string;provider:"stripe"|"paypal";paymentId:string;sellerAccount:string;
+export type CustomerSettlement={reference:string;provider:"stripe"|"paypal"|"onlinepay";paymentId:string;sellerAccount:string;
   amountCents:number;currency:"AUD"|"USD";mode:"live";verifiedAt:number;balanceId:string};
 export const customerVerificationMaxAge=5*60_000;
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -27,7 +29,8 @@ function schema(db:Database.Database){
     paymentId TEXT UNIQUE,verifiedAt INTEGER,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,balanceId TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS customer_checkout_observations(
       id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS customer_checkout_polls(reference TEXT PRIMARY KEY,attemptedAt INTEGER NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS customer_checkout_polls(reference TEXT PRIMARY KEY,attemptedAt INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS customer_checkout_creation_claims(reference TEXT PRIMARY KEY,claimedAt INTEGER NOT NULL);`);
 }
 function decode(row:Row):Checkout{return {...row,binding:JSON.parse(row.binding) as Binding};}
 function rowFor(db:Database.Database,reference:string){
@@ -130,12 +133,14 @@ function bind(reference:string,provider:Provider,approved:boolean){
     if(Date.now()>=binding.expiresAt)throw Error("The accepted terms have expired.");
     if(provider==="bank" && binding.currency!=="AUD")throw Error("No approved bank transfer route for this currency.");
     const c=provider==="stripe"?config(binding):provider==="paypal"?paypalConfig(binding):null;
+    const op=provider==="onlinepay"?customerOnlinePayConfig(binding.seller.abn):null;
+    if(op && binding.currency!=="AUD")throw Error("OnlinePay requires AUD.");
     const now=Date.now(), expiresAt=Math.min(binding.expiresAt,now+23*3600000);
     if(c && expiresAt<now+30*60000)throw Error("Too little time remains for hosted checkout.");
     if(c)publicOrigin();
     const json=JSON.stringify(binding);
     db.prepare(`INSERT INTO customer_checkouts(reference,binding,bindingHash,provider,mode,sellerAccount,state,createdAt,expiresAt)
-      VALUES(?,?,?,?,?,?,?, ?,?)`).run(reference,json,hash(json),provider,c?.mode??"manual",c?.account??binding.seller.abn,
+      VALUES(?,?,?,?,?,?,?, ?,?)`).run(reference,json,hash(json),provider,c?.mode??op?.mode??"manual",c?.account??op?.entityId??binding.seller.abn,
         provider==="bank"?"open":"creating",now,expiresAt);
     return decode(rowFor(db,reference)!);
   }).immediate());
@@ -157,8 +162,32 @@ function checkedSession(s:Record<string,any>,row:Checkout,c:ReturnType<typeof co
     throw Error("Stripe session does not match the accepted order.");
 }
 export async function startCustomerCheckout(input:{reference:string;provider:Provider;approved:boolean}){
-  if(input.provider!=="stripe" && input.provider!=="paypal" && input.provider!=="bank")throw Error("Choose a payment method.");
+  if(!["stripe","paypal","bank","onlinepay"].includes(input.provider))throw Error("Choose a payment method.");
+  const prior=customerCheckout(input.reference);
   const row=bind(input.reference,input.provider,input.approved===true);
+  if(row.provider==="onlinepay"){
+    if(prior)return reconcileCustomerCheckout(row.reference);
+    const claimed=withSales(db=>db.transaction(()=>{
+      schema(db);
+      return db.prepare("INSERT OR IGNORE INTO customer_checkout_creation_claims VALUES(?,?)").run(row.reference,Date.now()).changes===1;
+    }).immediate());
+    if(!claimed)return reconcileCustomerCheckout(row.reference);
+    const c=customerOnlinePayConfig(row.binding.seller.abn);
+    if(c.mode!==row.mode || c.entityId!==row.sellerAccount)throw Error("OnlinePay merchant changed.");
+    const name=row.binding.business+" · "+row.binding.fulfilment;
+    const checkout=opRecord(await customerOnlinePayRequest(row.binding.seller.abn,c.entityId,c.mode,"/checkout-service/v2/checkout",{
+      entity_id:c.entityId,currency_code:"AUD",amount:row.binding.amountCents,merchant_reference:row.reference,
+      interaction_type:"PAYMENT_LINK",receipt_type:"FULL_RECEIPT",allow_customer_inputs:true,
+      sales_description:name,line_items:[{name,quantity:1,unit_price:row.binding.amountCents,total_amount:row.binding.amountCents}],
+      expiry_time:new Date(Math.min(row.expiresAt,Date.now()+86400000)).toISOString(),
+      configurations:{card:{mode:"3DS_PAYMENT",payment_contract_id:c.contractId,capture_now:true,shopper_interaction:"ECOMMERCE",
+        threed_secure:{enabled:true,threeds_contract_id:c.threeDsId}}}
+    }));
+    checkOpCheckout(checkout,row);
+    const id=opId(checkout.id),url=onlinePayCheckoutUrl(checkout.url,id);
+    saveObservation(row.reference,"open",{checkoutId:id},{sessionId:id,hostedUrl:url});
+    return customerCheckout(row.reference)!;
+  }
   if(row.provider==="bank")return row;
   if(row.provider==="paypal"){
     if(row.sessionId)return reconcileCustomerCheckout(row.reference);
@@ -193,6 +222,7 @@ export async function startCustomerCheckout(input:{reference:string;provider:Pro
 }
 export async function reconcileCustomerCheckout(reference:string){
   const row=customerCheckout(reference);
+  if(row?.provider==="onlinepay")return reconcileOnlinePay(row);
   if(!row || row.provider==="bank" || !row.sessionId)throw Error("No hosted session to reconcile.");
   if(row.provider==="paypal"){
     const requestStartedAt=Date.now();
@@ -280,6 +310,17 @@ export async function reconcileCustomerCheckout(reference:string){
 }
 export function activeCustomerSettlement(reference:string,now=Date.now()):CustomerSettlement|null{
   const row=customerCheckout(reference);
+  if(row?.provider==="onlinepay"){
+    if(row.mode!=="live" || row.state!=="captured" || !row.paymentId || !row.verifiedAt ||
+      row.verifiedAt>now || now-row.verifiedAt>customerVerificationMaxAge)return null;
+    try{
+      const c=customerOnlinePayConfig(row.binding.seller.abn);
+      const p=readCustomerPaymentLedger(now,reference).payments.find(p=>p.provider==="onlinepay" && p.paymentId===row.paymentId);
+      if(c.mode!=="live" || c.entityId!==row.sellerAccount || !p || p.state!=="settled" || !p.bankStatementId)return null;
+      return {reference,provider:"onlinepay",paymentId:row.paymentId,sellerAccount:row.sellerAccount,
+        amountCents:row.binding.amountCents,currency:row.binding.currency,mode:"live",verifiedAt:row.verifiedAt,balanceId:p.bankStatementId};
+    }catch{return null;}
+  }
   if(!row || row.provider==="bank" || row.mode!=="live" || row.state!=="settled" ||
     !row.paymentId || !row.balanceId || row.verifiedAt===null || row.verifiedAt>now ||
     now-row.verifiedAt>customerVerificationMaxAge)return null;
@@ -304,7 +345,7 @@ function due(db:Database.Database,now:number,limit:number){
   const join=polls?"LEFT JOIN customer_checkout_polls p ON p.reference=c.reference":"";
   const attempted=polls?"p.attemptedAt":"NULL";
   return db.prepare<[number,number],{reference:string}>(`SELECT c.reference FROM customer_checkouts c ${join}
-    WHERE c.provider IN ('stripe','paypal') AND c.sessionId IS NOT NULL
+    WHERE ((c.provider IN ('stripe','paypal') AND c.sessionId IS NOT NULL) OR (c.provider='onlinepay' AND c.state NOT IN ('failed')))
       AND MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0))<=?
     ORDER BY MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0)),c.createdAt,c.reference LIMIT ?`)
     .all(now-60_000,Math.min(limit,20)).map(r=>r.reference);
@@ -327,4 +368,79 @@ export async function refreshDueCustomerCheckouts(limit=20){
     try{await reconcileCustomerCheckout(reference);refreshed++;}catch{failed++;}
   }
   return {refreshed,failed};
+}
+
+function opRecord(v:unknown):Record<string,any>{
+  if(!v || typeof v!=="object" || Array.isArray(v))throw Error("Invalid OnlinePay response.");
+  return v as Record<string,any>;
+}
+function opId(v:unknown){
+  if(typeof v!=="string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v))throw Error("Invalid OnlinePay identity.");
+  return v.toLowerCase();
+}
+function checkOpCheckout(c:Record<string,any>,row:Checkout){
+  if(c.entity_id!==row.sellerAccount || c.merchant_reference!==row.reference || c.currency_code!=="AUD" ||
+    c.amount!==row.binding.amountCents || c.interaction_type!=="PAYMENT_LINK" ||
+    (row.sessionId && opId(c.id)!==row.sessionId))throw Error("OnlinePay checkout does not match the accepted order.");
+  opId(c.id);
+}
+async function reconcileOnlinePay(row:Checkout){
+  const requestStartedAt=Date.now();
+  try{
+    if(row.mode!=="test" && row.mode!=="live")throw Error("Invalid OnlinePay mode.");
+    const mode=row.mode,abn=row.binding.seller.abn,entity=row.sellerAccount;
+    const request=(endpoint:string)=>customerOnlinePayRequest(abn,entity,mode,endpoint);
+    let c:Record<string,any>;
+    if(row.sessionId)c=opRecord(await request("/checkout-service/v2/checkout/"+opId(row.sessionId)));
+    else{
+      const found=await request(onlinePayLookupPath(entity,row.reference));
+      if(!Array.isArray(found) || found.length!==1)throw Error("Checkout creation is unconfirmed. Check OnlinePay before retrying.");
+      c=opRecord(found[0]);
+    }
+    checkOpCheckout(c,row);
+    const sessionId=opId(c.id),hostedUrl=onlinePayCheckoutUrl(c.url,sessionId);
+    if(!c.transaction_id){
+      if(row.paymentId)throw Error("Previously observed transaction is missing.");
+      saveObservation(row.reference,"open",{requestStartedAt},{sessionId,hostedUrl});
+      return customerCheckout(row.reference)!;
+    }
+    const paymentId=opId(c.transaction_id);
+    if(row.paymentId && row.paymentId!==paymentId)throw Error("Conflicting OnlinePay transaction.");
+    const t=opRecord(await request("/api/v2/transaction/"+paymentId));
+    if(t.id!==paymentId || t.entity_id!==entity || t.merchant_reference!==row.reference || t.currency_code!=="AUD")
+      throw Error("OnlinePay transaction does not match the order.");
+    const money=(v:unknown)=>typeof v==="string" && /^\d+(\.\d{1,2})?$/.test(v)?Math.round(Number(v)*100):-1;
+    const exact=money(t.amount)===row.binding.amountCents && money(t.payment_summary?.captured_amount)===row.binding.amountCents;
+    const successful=["APPROVED","AUTHORISED","COMPLETED","SETTLED","RECONCILED"].includes(String(t.transaction_status));
+    let state:State="held";
+    if(t.transaction_type==="SALE" && exact && successful){
+      const end=Date.now(),window=29*86400000,start=(row.createdAt||end)-60000;
+      if(end-start>6*window)throw Error("Older OnlinePay history requires review.");
+      let changed=false;
+      for(let since=start;since<end;since+=window){
+        const q=new URLSearchParams({merchant_reference:row.reference,_limit:"100",created_start:new Date(since).toISOString(),
+          created_end:new Date(Math.min(end,since+window)).toISOString()});
+        const related=await request("/api/v2/transactions?"+q);
+        if(!Array.isArray(related) || related.length>=100)throw Error("OnlinePay history is incomplete.");
+        changed ||= related.some(v=>{
+          const x=opRecord(v);
+          return x.id!==paymentId && (x.parent_id===paymentId || x.merchant_reference===row.reference) &&
+            ["REFUND","VOID","CANCEL","SALE","CHARGEBACK"].includes(String(x.transaction_type)) &&
+            !["DECLINED","FAILED","REJECTED","CANCELLED"].includes(String(x.transaction_status));
+        });
+      }
+      state=changed?"disputed":"captured";
+    }else if(["REFUNDED","PARTIALLY_REFUNDED"].includes(String(t.transaction_status)))state="refunded";
+    else if(["REVERSED","DISPUTED"].includes(String(t.transaction_status)))state="disputed";
+    // Provider capture has no bank authority. The separate exact bank match
+    // controls settlement and release.
+    saveObservation(row.reference,state,{requestStartedAt,paymentId,payment:{chargeId:paymentId,
+      paidAt:typeof t.created_at==="string" && Number.isFinite(Date.parse(t.created_at))?Date.parse(t.created_at):null,
+      refundedCents:state==="refunded"?row.binding.amountCents:0,feeCents:null,settlementAvailable:state==="captured"}},
+      {sessionId,hostedUrl,paymentId});
+    return customerCheckout(row.reference)!;
+  }catch(error){
+    saveObservation(row.reference,"unverified",{requestStartedAt,reason:"OnlinePay verification failed."});
+    throw error;
+  }
 }

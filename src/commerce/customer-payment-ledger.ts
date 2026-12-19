@@ -20,7 +20,7 @@ export type CustomerPayment={
 };
 export type PaymentReview={reference:string;reason:string};
 type Binding={reference:string;business:string;experimentId:number;seller:{abn:string};amountCents:number;currency:"AUD"|"USD";acceptedAt:number};
-type Checkout={reference:string;binding:string;bindingHash:string;provider:"stripe"|"paypal"|"bank";mode:"test"|"live"|"manual";sellerAccount:string;paymentId:string|null;state:string};
+type Checkout={reference:string;binding:string;bindingHash:string;provider:"stripe"|"paypal"|"bank"|"onlinepay";mode:"test"|"live"|"manual";sellerAccount:string;paymentId:string|null;state:string};
 type Observation={id:number;at:number;state:string;evidence:string};
 type Detail={requestStartedAt?:number;superseded?:boolean;paymentId?:string|null;balanceId?:string|null;
   payment?:{chargeId:string;paidAt:number|null;refundedCents:number;feeCents:number|null;settlementAvailable:boolean}|null};
@@ -58,16 +58,16 @@ export function matchCustomerBankEvidence(input:{reference:string;paymentId:stri
   const row=readSales(db=>exists(db,"customer_checkouts")?db.prepare<[string],Checkout>(
     "SELECT * FROM customer_checkouts WHERE reference=?").get(input.reference):undefined);
   const b=row&&binding(row);
-  const verified=readCustomerPaymentLedger().payments.find(p=>p.reference===input.reference && (p.provider==="stripe" || p.provider==="paypal") &&
-    p.paymentId===input.paymentId && (p.state==="settled" || p.state==="refunded"));
+  const verified=readCustomerPaymentLedger().payments.find(p=>p.reference===input.reference && (["stripe","paypal","onlinepay"].includes(p.provider)) &&
+    p.paymentId===input.paymentId && (p.state==="settled" || p.state==="refunded" || (p.provider==="onlinepay" && p.state==="held")));
   const matchesAmount=!!b && !!verified && (bank?.amountCents===b.amountCents ||
     (verified.feeCents!==null && bank?.amountCents===b.amountCents-verified.feeCents));
-  if(!row || !b || (row.provider!=="stripe" && row.provider!=="paypal") || row.mode!=="live" || !row.paymentId ||
+  if(!row || !b || !["stripe","paypal","onlinepay"].includes(row.provider) || row.mode!=="live" || !row.paymentId ||
     row.paymentId!==input.paymentId || b.currency!=="AUD" || b.seller.abn!==input.sellerAbn ||
     identity?.abn!==input.sellerAbn || !bank || bank.agent!=="chief-of-staff" ||
     bank.statementId!==input.statementId || !matchesAmount ||
     sydneyDay(bank.receivedAt)<sydneyDay(b.acceptedAt) || bank.reversedAt!==null ||
-    !["settled","refunded"].includes(row.state))throw Error("Bank and provider evidence do not match.");
+    !(row.provider==="onlinepay"?row.state==="captured": ["settled","refunded"].includes(row.state)))throw Error("Bank and provider evidence do not match.");
   return withSales(db=>db.transaction(()=>{
     db.exec(`CREATE TABLE IF NOT EXISTS customer_bank_matches(
       reference TEXT PRIMARY KEY,paymentId TEXT UNIQUE NOT NULL,statementId TEXT UNIQUE NOT NULL,sellerAbn TEXT NOT NULL,at INTEGER NOT NULL)`);
@@ -178,6 +178,10 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
       sydneyDay(receipt.receivedAt)>=sydneyDay(b.acceptedAt) && receipt.receivedAt<=now &&
       receipt.confirmedAt<=now && b.currency==="AUD"){
       bankStatementId=receipt.statementId;
+      if(row.provider==="onlinepay" && row.state==="captured" && latest?.payment?.settlementAvailable){
+        latestState="settled";
+        history.push({observedAt:Math.max(match.at,receipt.confirmedAt),state:"settled",netCents:b.amountCents});
+      }
       if(receipt.reversedAt!==null && receipt.reversedAt<=now){
         latestState="reversed";
         history.push({observedAt:Math.max(receipt.reversedAt,match.at),state:"reversed",netCents:0});
