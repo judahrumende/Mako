@@ -47,7 +47,14 @@ function businesses(summary){
         }
         if(!seller.inbox && !data.accounts?.length)parts.push(note("Connect a sales inbox in Settings."));
         parts.push(disclosure("Enquiry and reply history",...(data.support||[]).map(s=>note(s.kind+" · "+s.id+" · "+new Date(s.at).toLocaleString()))));
-        parts.push(disclosure("Orders",...(data.orders||[]).map(o=>note(o.reference+" · "+o.serviceId+" · "+amount(o.priceCents)))));
+        parts.push(disclosure("Orders",...(data.orders||[]).map(o=>{
+          const p=o.acceptedProposal;
+          return disclosure(o.reference+" · "+o.serviceId+" · "+amount(o.priceCents),
+            ...(p?[note("Accepted proposal "+p.revision+" · "+p.currency+" · "+p.seller.name),
+              note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
+              note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+              note("Acceptance · "+p.acceptance)]:[note("Legacy order. Review the original invoice.")]));
+        })));
         parts.push(disclosure("Support outcomes",...(data.notes||[]).map(n=>note(n.kind+" · "+n.reference+" · "+new Date(n.at).toLocaleString()))));
         if(data.orders?.length){
           const form=document.createElement("form");
@@ -179,7 +186,7 @@ function servicePanel(){
       const body=render(data);
       if(data.invoice)invoice(data);
       content.replaceChildren(body);
-      alert.textContent=command?(data.invoice?"Invoice ready.":"Saved."):"";
+      alert.textContent=command?(data.blocked?data.reason:data.invoice?"Invoice ready.":"Saved."):"";
     }catch(error){
       alert.textContent=error.message||"Services unavailable. Refresh to retry.";
     }finally{
@@ -204,6 +211,40 @@ function servicePanel(){
       el("strong","",(i+1)+". "+names(r.serviceId)),note(r.reason))));
     if(!data.ranks.length)ranks.lastElementChild.append(note("Waiting for evidence."));
     const body=stack(choices,ranks);
+    const proposals=disclosure("Proposal capacity and revisions");
+    const number=(label,initial)=>field(label,{type:"number",value:String(initial)});
+    for(const s of data.services.filter(s=>selected.has(s.id))){
+      const current=data.proposals.capacity.find(c=>c.serviceId===s.id);
+      const minutes=number("Minutes per order",current?.minutes??s.minutes);
+      const hourly=number("All-in labour cost (AUD per hour)",(current?.hourlyCents??0)/100);
+      const other=number("Other cost per order (AUD)",(current?.otherCents??0)/100);
+      const available=number("Minutes available for this service",current?.availableMinutes??0);
+      const timing=number("Minimum delivery hours",current?.turnaroundHours??48);
+      const until=field("Review valid until (UTC)",{type:"date",value:current?new Date(current.validUntil).toISOString().slice(0,10):""});
+      const evidence=field("Cost and capacity evidence",{type:"textarea",value:current?.evidence??""});
+      proposals.lastElementChild.append(disclosure(s.name+" · capacity",minutes,hourly,other,available,timing,until,evidence,
+        approval("I verified the achievable cost and dedicated available time.","Save capacity",()=>({
+          action:"capacity",serviceId:s.id,minutes:Number(value(minutes)),hourlyCents:Math.round(Number(value(hourly))*100),
+          otherCents:Math.round(Number(value(other))*100),availableMinutes:Number(value(available)),
+          turnaroundHours:Number(value(timing)),validUntil:Date.parse(value(until))+86400000-1,evidence:value(evidence),approved:true,
+        }))));
+    }
+    for(const d of data.proposals.drafts){
+      const s=lookup(d.serviceId);
+      if(!s)continue;
+      const p=d.proposal;
+      const price=number("Price (AUD)",(p?.priceCents??s.priceCents)/100);
+      const hours=number("Delivery hours",p?.turnaroundHours??48);
+      proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
+        ...(p?[note("Viable floor "+amount(p.floorCents)),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
+        price,hours,approval("I checked these exact terms.","Save revision",()=>({
+          action:"revise",messageId:d.messageId,priceCents:Math.round(Number(value(price))*100),
+          turnaroundHours:Number(value(hours)),approved:true,
+        }))));
+    }
+    for(const e of data.proposals.exceptions)
+      proposals.lastElementChild.append(stack(note(e.reason),note(e.recommendation)));
+    body.append(proposals);
     if(!data.deliveryConfigured)body.append(note("Buyer delivery is not connected."));
     const requests=disclosure("Buyer requests · "+data.requests.length);
     for(const r of data.requests){
@@ -229,6 +270,13 @@ function servicePanel(){
         note("GST "+amount(o.gstCents)+" · Costs "+amount(o.costCents)),
         button("View invoice",()=>load({action:"invoice",reference})));
       const details=item.lastElementChild;
+      if(o.acceptedProposal){
+        const p=o.acceptedProposal;
+        details.append(disclosure("Accepted proposal "+p.revision,note(p.seller.name+" · "+p.currency),
+          note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
+          note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+          note(p.acceptance)));
+      }
       if(!o.reversed && !o.paid){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,

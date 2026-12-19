@@ -7,13 +7,16 @@ import { allServices as services } from "../commerce/service-catalog.js";
 import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
 import { acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
 import { acceptanceLine, quotedEdition, serviceQuoteSchema } from "../commerce/service-quotes.js";
+import {acceptedProposals,latestProposal, proposalReview, recordProposalCapacity, reviseServiceProposal} from "../commerce/service-proposals.js";
 import { demandStore } from "../sales-demand.js";
 import { withSales } from "../sales-store.js";
 
 function status(){
   const mandate=serviceMandate();
   const costs=serviceCosts();
-  const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null}));
+  const proposals=acceptedProposals();
+  const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null,
+    acceptedProposal:proposals.get(o.reference)??null}));
   const issued=new Set(orders.map(o=>o.replyId));
   const requests=withSales(db=>{
     demandStore(db);serviceQuoteSchema(db);
@@ -27,13 +30,13 @@ function status(){
       ORDER BY r.receivedAt DESC`).all().filter(r=>{
         const service=services.find(s=>s.id===r.serviceId);
         return service && !issued.has(r.replyId) && r.reply.split(/\r?\n/,1)[0].trim()===
-          acceptanceLine(r.serviceId,service.priceCents,quotedEdition(db,r.messageId));
+          (latestProposal(db,r.messageId)?.acceptance??acceptanceLine(r.serviceId,service.priceCents,quotedEdition(db,r.messageId)));
       }).slice(0,50).map(({messageId,...r})=>{
         const edition=quotedEdition(db,messageId);
         return edition?{...r,reply:edition.title+" · Fixed edition. Leave source text empty.\n"+r.reply}:r;
       });
   });
-  return {...mandate,catalogue:catalogueRevision,services,orders,requests,
+  return {...mandate,catalogue:catalogueRevision,services,orders,requests,proposals:proposalReview(),
     ranks:rankServices(mandate.ids,serviceSignals(mandate.ids)),deliveryConfigured:!!runningDeliveryOrigin()};
 }
 
@@ -64,6 +67,13 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
       if(file)return sendArtifact(response,previewServiceOrder(b.token as string));
       const reference=b.reference as string,approved=b.approved===true;
       switch(b.action){
+        case "capacity":
+          recordProposalCapacity({serviceId:b.serviceId as string,minutes:b.minutes as number,hourlyCents:b.hourlyCents as number,
+            otherCents:b.otherCents as number,availableMinutes:b.availableMinutes as number,turnaroundHours:b.turnaroundHours as number,
+            validUntil:b.validUntil as number,evidence:b.evidence as string,approved});break;
+        case "revise":
+          detail=reviseServiceProposal({messageId:b.messageId as string,priceCents:b.priceCents as number,
+            turnaroundHours:b.turnaroundHours as number,approved,claims:b.claims,commitments:b.commitments});break;
         case "select":{
           selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{

@@ -1,6 +1,8 @@
 import { hasEligibleDiscoverySources } from "../commerce/discovery-scheduler.js";
 import { decideCommunicationChannel, revokeCommunicationChannel, communicationChannels } from "../commerce/communication-channel.js";
 import { communicationEffects } from "../commerce/communication-effects.js";
+import {dispatchCommunicationEffect,reconcileCommunicationEffect} from "../commerce/communication-effects.js";
+import {queueApprovedProposal,proposalDeliveryEffect,resolveProposalDispatch,releaseBlockedProposal} from "../commerce/proposal-delivery.js";
 import { runScopedInbound, scopedInboundReviews } from "../commerce/scoped-inbound.js";
 import { communicationMandate, decideCommunication, revokeCommunication, previewCommunication } from "../commerce/communication-mandate.js";
 import { fleetDirectory, agentDirectory } from "../fleet-paths.js";
@@ -94,6 +96,16 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
   const id = salesText(input.id, "message ID", 80);
   const account = chooseMailbox(salesMailAccount(id));
   const draft = unconfirmedSalesMail(id, account.email);
+  const effect=proposalDeliveryEffect(id);
+  if(effect){
+    if(account.kind!=="mcp")throw Error("Reconnect the original business mailbox.");
+    const result=effect.state==="sent"?effect:await reconcileCommunicationEffect(lease,effect.id,(spec,effectId)=>
+      confirmBusinessMail(lease,{to:spec.recipient,subject:spec.subject,body:spec.body,
+        messageId:effectId+"@archipelago.local",threadId:spec.threadId??undefined}));
+    if(!result.receipt)throw Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
+    finishSalesMail(id,result.receipt);
+    return result.receipt;
+  }
   const outgoing = { to: draft.to, subject: draft.subject, body: draft.body, messageId: `${id}@archipelago.local`, threadId: salesMailThread(id) ?? undefined };
   const receipt = await (account.kind === "mcp" ? confirmBusinessMail(lease, outgoing) : confirmSentMail(outgoing));
   if (!receipt) throw new Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
@@ -151,6 +163,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       throw new Error("The original report payment is no longer active.");
     }
   }
+  const effect=account.kind==="mcp"?queueApprovedProposal(messageId,account.email):null;
   const draft = claimSalesMail(messageId, account.email, input.approved === true, input.qualifiedQuote === true, catalogCurrency(input.currency));
   let receipt;
   try {
@@ -158,8 +171,14 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       to: draft.to, subject: draft.subject, body: draft.body,
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
-    receipt = await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
+    receipt = effect
+      ? (await dispatchCommunicationEffect(lease,effect.id,resolveProposalDispatch,(spec,id)=>sendBusinessMail(lease,{
+        to:spec.recipient,subject:spec.subject,body:spec.body,messageId:id+"@archipelago.local",
+        threadId:spec.threadId??undefined,replyId:spec.replyId??undefined}))).receipt!
+      : await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
   } catch {
+    if(effect && releaseBlockedProposal(messageId,effect.id))
+      throw new Error("Proposal blocked before sending. Review the current terms and authority.");
     finishSalesMail(messageId);
     throw new Error("Message delivery is unconfirmed. Check the original mailbox before trying another message. Mako will not resend it.");
   }
