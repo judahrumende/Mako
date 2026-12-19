@@ -29,6 +29,7 @@ type Order = {
   priceCents:number; issuedAt:number; gstCents:number; downloadedAt:number|null;
 };
 export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean;
+  buyerAcceptance:{version:number;at:number}|null; recordedAcceptance:boolean;
   milestones?:MilestoneStatus[]; currency:"AUD"|"USD"; paymentState:string; productionState:string; deliveryState:string; deliveryAcceptanceState:string; saleState:string };
 type MilestoneStatus={reference:string;ordinal:number;label:string;amountCents:number;filename:string;
   paid:boolean;reversed:boolean;released:boolean;eligible:boolean;correctionPending:boolean;netCents:number;outstandingCents:number};
@@ -199,15 +200,15 @@ export function serviceOrders():ServiceStatus[]{
   // version. A correction supersedes acceptance of the original file.
   const buyerVersions=readSales(db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='buyer_delivery_acceptance'").get())
-      return {corrected:new Set<string>(),accepted:new Set<string>()};
+      return {corrected:new Set<string>(),accepted:new Map<string,{version:number;at:number}>()};
     const corrected=new Set(db.prepare<[],{reference:string}>(
       "SELECT DISTINCT reference FROM buyer_corrections WHERE state='released'").all().map(r=>r.reference));
-    const accepted=new Set(db.prepare<[],{reference:string}>(`
-      SELECT a.reference FROM buyer_delivery_acceptance a
+    const accepted=new Map(db.prepare<[],{reference:string;version:number;at:number}>(`
+      SELECT a.reference,a.version,a.at FROM buyer_delivery_acceptance a
       LEFT JOIN buyer_corrections c ON c.reference=a.reference AND c.state='released'
         AND c.version=(SELECT MAX(version) FROM buyer_corrections WHERE reference=a.reference AND state='released')
       WHERE a.version=COALESCE(c.version,1) AND (a.version=1 OR c.transmittedAt IS NOT NULL)
-    `).all().map(r=>r.reference));
+    `).all().map(({reference,version,at})=>[reference,{version,at}] as const));
     return {corrected,accepted};
   });
   return rows.map(row=>{
@@ -218,11 +219,12 @@ export function serviceOrders():ServiceStatus[]{
       const paid=stages.length===proposal.milestones.length && stages.every(s=>s.paid);
       const reversed=stages.some(s=>s.reversed);
       const transmitted=stages.length===proposal.milestones.length && stages.every(s=>s.released);
-      const accepted=transmitted && paid && !!readSales(db=>db.prepare(
+      const recordedAcceptance=!!readSales(db=>db.prepare(
         "SELECT 1 FROM sqlite_master WHERE name='service_milestone_acceptances'").get() &&
         db.prepare("SELECT 1 FROM service_milestone_acceptances WHERE orderRef=?").get(row.reference));
+      const accepted=transmitted && paid && recordedAcceptance;
       const transmittedAt=transmitted?Math.max(...(readSales(db=>milestoneRows(db,row.reference).map(s=>s.transmittedAt??0))??[])):null;
-      return {...row,transmittedAt,milestones:stages,paid,reversed,accepted,ready:paid,review:!!row.review,currency,
+      return {...row,transmittedAt,milestones:stages,paid,reversed,accepted,buyerAcceptance:null,recordedAcceptance,ready:paid,review:!!row.review,currency,
         paymentState:paid?"settled":reversed?"reversed":"outstanding",productionState:"verified",
         deliveryState:transmitted?"transmitted":"pending",deliveryAcceptanceState:accepted?"accepted":"pending",
         saleState:accepted?"accepted":"pending"};
@@ -233,10 +235,12 @@ export function serviceOrders():ServiceStatus[]{
     const paid=!reversed && ((checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider)) ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===currency :
       currency==="AUD" && payments?.amounts.get(row.reference)===row.priceCents);
     const transmitted=row.transmittedAt!==null && row.transmittedAt>=row.issuedAt && row.transmittedAt<=Date.now();
-    const deliveredAccepted=transmitted && (!!buyerVersions?.accepted.has(row.reference) ||
-      (!buyerVersions?.corrected.has(row.reference) && (!!accepted?.has(row.reference) || !!deliveryAcceptances?.has(row.reference))));
+    const buyerAcceptance=transmitted?buyerVersions?.accepted.get(row.reference)??null:null;
+    const recordedAcceptance=!!accepted?.has(row.reference) || !!deliveryAcceptances?.has(row.reference);
+    const deliveredAccepted=transmitted && (!!buyerAcceptance ||
+      (!buyerVersions?.corrected.has(row.reference) && recordedAcceptance));
     const sale=paid && deliveredAccepted;
-    return {...row,paid,accepted:sale,reversed,ready:paid && !!row.ready,review:!!row.review,currency,
+    return {...row,paid,accepted:sale,buyerAcceptance,recordedAcceptance,reversed,ready:paid && !!row.ready,review:!!row.review,currency,
       paymentState:paid?"settled":reversed?"reversed":checkout?.state??"unpaid",
       productionState:row.review?"review":row.ready?"verified":"pending",
       deliveryState:reversed?"suspended":transmitted?"transmitted":paid && row.ready?"available":"pending",
