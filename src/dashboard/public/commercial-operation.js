@@ -254,14 +254,15 @@ function servicePanel(){
       const s=lookup(d.serviceId);
       if(!s)continue;
       const p=d.proposal;
+      const stages=field("Agreed stages (optional JSON array of label, amountCents and input)",{type:"textarea",value:p?.milestones?JSON.stringify(p.milestones.map(({label,amountCents,input})=>({label,amountCents,input})),null,2):""});
       const currency=field("Currency",{options:["AUD","USD"],value:p?.currency??"AUD"});
       const price=number("Price in selected currency",(p?.priceCents??s.priceCents)/100);
       const hours=number("Delivery hours",p?.turnaroundHours??48);
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
-        currency,price,hours,approval("I checked these exact terms.","Save revision",()=>({
+        currency,price,hours,stages,approval("I checked these exact terms.","Save revision",()=>({
           action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
-          turnaroundHours:Number(value(hours)),approved:true,
+          turnaroundHours:Number(value(hours)),approved:true,...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));
     }
     for(const e of data.proposals.exceptions)
@@ -301,6 +302,55 @@ function servicePanel(){
           note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
+      if(o.milestones){
+        for(const s of o.milestones){
+          const stage=disclosure("Stage "+(s.ordinal+1)+" · "+s.label,
+            note(currency+" $"+(s.amountCents/100).toFixed(2)+" · "+s.filename),
+            note((s.paid?"Settled":s.reversed?"Reversed":"Outstanding")+" · "+(s.released?"Released":s.eligible?"Available":"Locked")),
+            button("View stage invoice",()=>load({action:"invoice",reference:s.reference})));
+          const part=stage.lastElementChild;
+          if(!s.paid && !s.reversed && !s.checkout && currency==="AUD"){
+            const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
+            part.append(disclosure("Confirm stage settlement",statement,money,date,
+              approval("I matched this exact stage deposit.","Confirm deposit",()=>({action:"confirm-milestone",reference:s.reference,
+                statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true}))));
+          }
+          if(!s.checkout){
+            for(const provider of ["stripe","paypal"])if(s[provider]?.state==="configured")
+              part.append(approval("I approve this stage’s "+s[provider].mode+" checkout.","Prepare "+provider,()=>({
+                action:"checkout",reference:s.reference,provider,approved:true})));
+            if(s.onlinepay?.state==="configured" && currency==="AUD")
+              part.append(approval("I approve this stage’s "+s.onlinepay.mode+" OnlinePay checkout.","Prepare OnlinePay",()=>({
+                action:"checkout",reference:s.reference,provider:"onlinepay",approved:true})));
+          }else if(["stripe","paypal","onlinepay"].includes(s.checkout.provider)){
+            part.append(button("View checkout link",()=>load({action:"invoice",reference:s.reference})),
+              approval("Check the provider’s stage payment.","Verify payment",()=>({action:"reconcile-checkout",reference:s.reference,approved:true})));
+            if(s.checkout.mode==="live" && s.checkout.paymentId && ["settled","captured","refunded"].includes(s.checkout.state)){
+              const statement=field("Existing bank statement ID");
+              part.append(approval("I verified the bank entry for this stage.","Match bank evidence",()=>({
+                action:"match-bank-evidence",reference:s.reference,approved:true,paymentId:s.checkout.paymentId,
+                sellerAbn:s.checkout.binding.seller.abn,statementId:value(statement).trim()})));
+            }
+          }
+          if(s.paid && (!s.checkout || s.checkout.provider==="bank")){
+            const reason=field("Bank reversal evidence");
+            part.append(approval("I verified the reversal.","Record reversal",()=>({action:"reverse-milestone",
+              reference:s.reference,reason:value(reason).trim(),approved:true})));
+          }
+          if(s.correctionPending){
+            const evidence=field("Buyer correction resolution evidence");
+            part.append(note("Correction awaiting review."),approval("I verified the agreed output and the buyer’s correction resolution.",
+              "Resolve correction",()=>({action:"resolve-milestone-correction",reference:s.reference,evidence:value(evidence).trim(),approved:true})),evidence);
+          }
+          details.append(stage);
+        }
+        if(o.paid && o.transmittedAt && !o.accepted && !o.review){
+          const proof=field("Buyer confirmation reference");
+          details.append(approval("The buyer confirmed all agreed stages.","Record acceptance",()=>({
+            action:"accept-milestones",reference,evidence:value(proof).trim(),approved:true})));
+        }
+      }
+      if(o.milestones){orders.lastElementChild.append(item);continue;}
       if(o.acceptedProposal && !o.paid && !o.reversed){
         details.append(note("Stripe · "+(o.stripe.state==="configured"?o.stripe.mode+" configured":"Unavailable")+
           (o.checkout?" · "+o.checkout.provider+" · "+o.checkout.state:"")));

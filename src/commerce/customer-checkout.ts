@@ -6,6 +6,7 @@ import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales,withSales} from "../sales-store.js";
 import {readFinancePayments} from "../manual-finance.js";
 import {commercialEnabled} from "./commercial-mandate.js";
+import {milestoneBinding} from "./service-milestones.js";
 import type {Proposal} from "./service-proposals.js";
 
 type Provider="stripe"|"paypal"|"bank"|"onlinepay";
@@ -41,11 +42,20 @@ export function customerCheckout(reference:string):Checkout|null{
 }
 function bindingFor(db:Database.Database,reference:string):Binding{
   if(!/^SV[0-9A-F]{14}$/.test(reference) || !exists(db,"accepted_proposals"))throw Error("An accepted proposal is required.");
+  const stage=milestoneBinding(db,reference);
+  if(stage){
+    const {p,s,row}=stage;
+    return {reference,business:p.brand||p.seller.name,experimentId:p.experimentId,leadId:p.leadId,seller:p.seller,
+      buyer:p.recipient,inputFingerprint:hash(s.input),scope:p.scope+" Stage "+(row.ordinal+1)+": "+s.label+" "+s.checksum,
+      revision:p.revision,amountCents:s.amountCents,currency:p.currency,fulfilment:p.serviceId,
+      expiresAt:p.expiresAt,acceptedAt:stage.row?db.prepare<[string],{acceptedAt:number}>("SELECT acceptedAt FROM accepted_proposals WHERE reference=?").get(row.orderRef)!.acceptedAt:0};
+  }
   const row=db.prepare<[string],{terms:string;acceptedAt:number;fingerprint:string;priceCents:number;serviceId:string;experimentId:number;leadId:string}>(
     `SELECT p.terms,p.acceptedAt,o.fingerprint,o.priceCents,o.serviceId,o.experimentId,o.leadId
       FROM accepted_proposals p JOIN service_orders o USING(reference) WHERE reference=?`).get(reference);
   if(!row)throw Error("An accepted proposal is required.");
   const p=JSON.parse(row.terms) as Proposal;
+  if(p.milestones)throw Error("Select a milestone for payment.");
   if(p.leadId!==row.leadId || p.experimentId!==row.experimentId || p.serviceId!==row.serviceId ||
     p.priceCents!==row.priceCents || !Number.isSafeInteger(p.priceCents)||p.priceCents<=0 ||
     !["AUD","USD"].includes(p.currency) || !p.seller?.abn || !p.recipient || !p.scope ||
@@ -148,7 +158,7 @@ function bind(reference:string,provider:Provider,approved:boolean){
 // Existing bank confirmation calls this before recording a receipt.
 export function bindCustomerBank(reference:string){
   const hasProposal=readSales(db=>exists(db,"accepted_proposals") &&
-    !!db.prepare("SELECT 1 FROM accepted_proposals WHERE reference=?").get(reference));
+    !!db.prepare("SELECT 1 FROM accepted_proposals WHERE reference=?").get(reference) || !!milestoneBinding(db,reference));
   // Legacy invoices retain their existing AUD bank workflow.
   if(hasProposal)bind(reference,"bank",true);
 }
