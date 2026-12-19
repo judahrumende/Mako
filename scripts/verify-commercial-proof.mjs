@@ -43,7 +43,12 @@ try{
     }
     await route.fulfill({json:body});
   });
-  await page.goto(origin+"/workspace");
+  await page.route("**/commercial-proof-fixture",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+    <html><head><script src="/workspace-theme.js"></script>
+    <link rel="stylesheet" href="/workspace-theme.css"><link rel="stylesheet" href="/workspace.css">
+    <link rel="stylesheet" href="/workspace-library.css"><link rel="stylesheet" href="/cloud.css">
+    <link rel="stylesheet" href="/cloud-work.css"></head><body></body></html>`}));
+  await page.goto(origin+"/commercial-proof-fixture");
   await page.evaluate(async()=>{
     const {commercialProofPanels}=await import("/commercial-proof.js");
     const {offerValidationPanel}=await import("/offer-validation.js");
