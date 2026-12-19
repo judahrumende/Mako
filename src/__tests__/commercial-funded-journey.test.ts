@@ -278,7 +278,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const observation=await readOffer();
       expect(observation.experimentId).toBe(scopedExperiment);
       expect(observation.observationId).toEqual(expect.any(String));
-      if(observation.reviewEvidence?.observationId===observation.observationId && observation.reviewEvidence.current)return;
+      if(observation.reviewEvidence?.observationId===observation.observationId && observation.reviewEvidence.current)return observation;
       const evidence={observationId:observation.observationId,observedAt:Date.now(),
         buyerProblem:"Clean the supplied CSV",urgency:"Needed for the next reporting cycle",
         workaround:"Manual spreadsheet cleanup",
@@ -288,22 +288,27 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const review=await api(offerPath,{experimentId:scopedExperiment,evidence,confirmed:true});
       expect(review.reviewEvidence).toMatchObject({...evidence,costFloorMinor:3100,current:true});
       expect((await readOffer()).reviewEvidence).toEqual(review.reviewEvidence);
+      return review;
     };
-    const sentQuotes=new Map<string,{id:string;body:string}>();
+    const sentQuotes=new Map<string,{id:string;body:string;proof:unknown}>();
     const quote=async()=>{
-      await reviewOffer();
+      const offer=await reviewOffer();
       // Startup may already have prepared the next draft. Review that exact
       // draft when present, and create one only when none is pending.
       const prior=await (await actualFetch(origin+"/api/sales")).json();
       const pending=prior.leads.find((l:{id:string})=>l.id===lead.id).messages
         .slice().reverse().find((m:{state:string})=>m.state==="draft");
       const draft=pending??await sales({action:"draft",id:lead.id});
-      await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+      const revision=await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+      expect(revision.proposal.quoteEvidence.offer).toEqual(offer);
+      expect(revision.proposal.quoteEvidence.capacity).toMatchObject({minutes:30,availableMinutes:600,
+        evidence:"Measured fixture capacity",validUntil:capacity.validUntil});
+      expect(revision.proposal.quoteEvidence.checkedAt).toBeGreaterThanOrEqual(offer.reviewEvidence.observedAt);
       const state=await (await actualFetch(origin+"/api/sales")).json();
       const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
       const line=message.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup USD"));
       expect(line).toBeTruthy();
-      sentQuotes.set(line,{id:message.id,body:message.body});
+      sentQuotes.set(line,{id:message.id,body:message.body,proof:revision.proposal.quoteEvidence});
       await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
       await reconcile();
       return line as string;
@@ -323,7 +328,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       expect(ownerOrder).toMatchObject({reference:result.reference,replyId,serviceId:"csv-cleanup",
         experimentId:request.experimentId,currency:"USD",priceCents:250000,
         acceptedProposal:{messageId:sentQuotes.get(line)?.id,body:sentQuotes.get(line)?.body,
-          acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,recipient:permissions[0].recipient},
+          acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,recipient:permissions[0].recipient,
+          quoteEvidence:sentQuotes.get(line)?.proof},
         transmittedAt:null,deliveryAcceptanceState:"pending"});
       expect(ownerOrder.issuedAt).toBeGreaterThanOrEqual(before);
       expect(ownerOrder.issuedAt).toBeLessThanOrEqual(Date.now());
