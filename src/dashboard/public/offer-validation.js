@@ -13,6 +13,18 @@ export function offerValidationPanel(initial){
   const all=button("All decisions",()=>load(0,undefined));
   const panel=disclosure("Offer validation",note("A test decision permits private validation only. Team funding and delivery retain their existing approvals."),
     message,rows,el("div","ws-actions",prev,next,all));
+  function distribution(selection){
+    if(!selection)return note("Distribution · No current recommendation. Refresh offer validation.");
+    const names=new Map(selection.comparisons.map(c=>[c.id,c.name]));
+    return disclosure("Distribution recommendation",
+      note("Preferred · "+(names.get(selection.preferred)||"Unconfirmed")),
+      note("Selected · "+(names.get(selection.selected)||"None")),
+      note("Fallback · "+(names.get(selection.fallback)||"None")),
+      note(selection.reason),note("Fallback conditions · "+selection.fallbackCondition),
+      ...selection.comparisons.map(c=>disclosure(c.name+" · "+c.status,
+        note("Demand · "+c.demand),note("Cost · "+c.cost),note("Settlement · "+c.settlement),
+        note("Eligibility · "+c.eligibility),...c.steps.map(s=>note(s.status+" · "+s.detail)))));
+  }
   function render(data){
     rows.replaceChildren(...data.items.map(d=>{
       const item=disclosure("Experiment "+d.experimentId+" · "+d.decision,
@@ -21,7 +33,7 @@ export function offerValidationPanel(initial){
         note("Observed · "+(d.observedAt?new Date(d.observedAt).toLocaleString():"Unconfirmed")),
         note("Trigger · "+d.trigger),note("Contact route · "+d.contact),note("Price · "+d.price),
         note("Expected costs · "+d.expectedCosts),note("Available slots · "+d.availableSlots),
-        note("Payment path · "+d.paymentPath),el("pre","ws-meta",d.sample),
+        note("Payment path · "+d.paymentPath),distribution(d.channelSelection),el("pre","ws-meta",d.sample),
         button("Decision history",()=>load(0,d.experimentId)));
       return item;
     }));
