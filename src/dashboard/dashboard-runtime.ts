@@ -17,7 +17,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 
-export function startDashboardRuntime(server: Server, pendingUpgrades: string[]) {
+export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:()=>void) {
   startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {
@@ -84,7 +84,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
   }
   const commercialTimer=setInterval(review,30_000);
   commercialTimer.unref();
-  server.once("listening",review);
+  server.once("listening",()=>{void review().finally(()=>onStartupReviewComplete?.());});
   server.once("close",()=>clearInterval(commercialTimer));
   let checkingSales = false;
   const salesTimer = setInterval(async () => {

@@ -35,8 +35,13 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   // The commercial journey advances the real scheduler explicitly. Hold its
   // interval clock so background ticks cannot race owner reconciliation.
   if(options.commercial)vi.useFakeTimers({toFake:["setInterval","clearInterval"]});
-  let server = createDashboardServer();
-  if(options.commercial)server.removeAllListeners("listening");
+  function dashboard(){
+    let complete!:()=>void;
+    const startup=new Promise<void>(r=>complete=r);
+    const server=createDashboardServer(options.commercial?{onStartupReviewComplete:complete}:undefined);
+    return {server,startup};
+  }
+  let instance=dashboard(),server=instance.server;
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
@@ -225,6 +230,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     withFinance(finance => finance.saveBusinessIdentity({ name: "Fixture Business", abn: "51824753556", contact: "fixture@example.net", gst: "not-registered", approved: true }));
     withFinance(finance => finance.saveBudget({ seedCents: 2000, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }));
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    if(options.commercial)await instance.startup;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected local listener.");
     const origin = `http://127.0.0.1:${address.port}`;
@@ -262,9 +268,9 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       },
       async resume(){
         if(server.listening)throw Error("Dashboard already listening");
-        server=createDashboardServer();
-        server.removeAllListeners("listening");
+        instance=dashboard();server=instance.server;
         await new Promise<void>(resolve=>server.listen(address.port,"127.0.0.1",resolve));
+        if(options.commercial)await instance.startup;
       },
       receive(message:import("../../integrations/business-sales.js").BusinessInbound){
         externalInbound.push({message_id:message.id,thread_id:message.threadId,labels:["received"],from:message.from,

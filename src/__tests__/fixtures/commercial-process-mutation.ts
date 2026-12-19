@@ -1,5 +1,5 @@
-// Resume an owner operation after the previous application's listeners have
-// closed. The provider bridge shares the original fixture's effect counters.
+// Start the real dashboard and buyer listener against the same disposable home.
+// The interval clock is held while the ordinary startup review completes.
 import {createDashboardServer} from "../../dashboard/server.js";
 import {createDeliveryServer} from "../../dashboard/service-delivery.js";
 
@@ -19,8 +19,9 @@ globalThis.fetch=async(input,init)=>{
   const result=await response.json() as {status:number;headers:Record<string,string>;body:string};
   return new Response(result.body,{status:result.status,headers:result.headers});
 };
-const owner=createDashboardServer();
-owner.removeAllListeners("listening");
+let startupComplete!:()=>void;
+const startup=new Promise<void>(r=>startupComplete=r);
+const owner=createDashboardServer({onStartupReviewComplete:startupComplete});
 const buyer=createDeliveryServer("https://buyer.example.invalid");
 async function listen(server:import("node:http").Server){
   await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
@@ -29,19 +30,14 @@ async function listen(server:import("node:http").Server){
   return "http://127.0.0.1:"+address.port;
 }
 try{
-  const origin=await listen(owner);
-  await listen(buyer);
-  const reference=process.argv[2];
-  if(!reference)throw Error("Missing reference");
-  const statuses:number[]=[];
-  for(let i=0;i<2;i++){
-    const response=await fetch(origin+"/api/commercial-operation/services",{method:"POST",
-      headers:{origin,"content-type":"application/json"},
-      body:JSON.stringify({action:"reconcile-checkout",reference,approved:true})});
-    if(!response.ok)throw Error("Reconciliation failed "+response.status+" "+await response.text());
-    statuses.push(response.status);
-  }
-  console.log("MUTATION "+JSON.stringify({statuses}));
+  const origin=await listen(owner),buyerOrigin=await listen(buyer);
+  await startup;
+  const request=JSON.parse(process.argv[2]??"null") as {kind:"owner"|"buyer";path:string;body:unknown}|null;
+  if(!request || !request.path.startsWith("/"))throw Error("Invalid request");
+  const response=await fetch((request.kind==="owner"?origin:buyerOrigin)+request.path,{
+    method:"POST",headers:{origin:request.kind==="owner"?origin:"https://buyer.example.invalid",
+      "content-type":"application/json"},body:JSON.stringify(request.body)});
+  console.log("MUTATION "+JSON.stringify({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()}));
 }finally{
   owner.closeAllConnections();buyer.closeAllConnections();
   owner.close();buyer.close();

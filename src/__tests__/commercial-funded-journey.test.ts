@@ -29,15 +29,37 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   if(!address || typeof address==="string")throw Error("No buyer listener.");
   const buyerOrigin="http://127.0.0.1:"+address.port;
   const {origin,actualFetch,post,payment,growth}=fixture;
+  let restartMode=false;
+  // Every owner and buyer mutation in the delivery journey starts a fresh
+  // application process. The previous listeners release the home first.
+  const restartRequest=async(kind:"owner"|"buyer",path:string,body:unknown)=>{
+    await fixture.suspend();
+    await new Promise<void>(r=>{buyerServer.close(()=>r());buyerServer.closeAllConnections();});
+    try{
+      const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+        "src/__tests__/fixtures/commercial-process-mutation.ts",JSON.stringify({kind,path,body})],{
+        env:{...process.env,FIXTURE_BRIDGE:fixture.bridgeOrigin,ARCHIPELAGO_OPENAI_KEY:undefined,
+          ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:60000,maxBuffer:4*1024*1024});
+      const line=stdout.split("\n").find(x=>x.startsWith("MUTATION "));
+      if(!line)throw Error("No process mutation response.");
+      const result=JSON.parse(line.slice(9)) as {status:number;headers:Record<string,string>;body:string};
+      return new Response(result.body,{status:result.status,headers:result.headers});
+    }finally{
+      await fixture.resume();
+      buyerServer=createDeliveryServer("https://buyer.example.invalid");
+      await new Promise<void>(r=>buyerServer.listen(address.port,"127.0.0.1",r));
+    }
+  };
   const api=async(path:string,body:object)=>{
-    const r=await actualFetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
+    const r=restartMode?await restartRequest("owner",path,body):
+      await actualFetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
     const v=await r.json().catch(()=>null);
     expect(r.status,JSON.stringify(v)).toBeGreaterThanOrEqual(200);
     expect(r.status,JSON.stringify(v)).toBeLessThan(300);
     return v;
   };
   const sales=async(body:object)=>{
-    const r=await post(body);const v=await r.json();
+    const r=restartMode?await restartRequest("owner","/api/sales",body):await post(body);const v=await r.json();
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   const pay=async(body:object)=>{
@@ -45,7 +67,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   const grow=async(body:object)=>{
-    const r=await growth(body);const v=await r.json();
+    const r=restartMode?await restartRequest("owner","/api/growth",body):await growth(body);const v=await r.json();
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   try{
@@ -223,6 +245,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     };
     const sent=afterSend[0].introductions.effects.find((e:{state:string})=>e.state==="sent");
     expect((await snapshot()).finder.introductions.effects).toContainEqual(expect.objectContaining({id:sent.id,state:"sent"}));
+    restartMode=true;
     const reconcile=()=>grow({action:"reconcile",evidence:"Fixture provider costs reconciled",
       cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
     const receive=async(id:string,text:string)=>{
@@ -242,7 +265,12 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await api(servicesPath,{action:"capacity",...capacity});
     await api(servicesPath,{action:"capacity",...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
     const quote=async()=>{
-      const draft=await sales({action:"draft",id:lead.id});
+      // Startup may already have prepared the next draft. Review that exact
+      // draft when present, and create one only when none is pending.
+      const prior=await (await actualFetch(origin+"/api/sales")).json();
+      const pending=prior.leads.find((l:{id:string})=>l.id===lead.id).messages
+        .slice().reverse().find((m:{state:string})=>m.state==="draft");
+      const draft=pending??await sales({action:"draft",id:lead.id});
       await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
       const state=await (await actualFetch(origin+"/api/sales")).json();
       const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
@@ -260,25 +288,14 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       expect((await snapshot()).finder.finder.businessId).toBe(finders[0].businessId);
       return api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
     };
-    const collect=async(token:string,path:string,body:object={})=>actualFetch(buyerOrigin+path,{method:"POST",
-      headers:{origin:"https://buyer.example.invalid","content-type":"application/json"},body:JSON.stringify({token,...body})});
+    const collect=async(token:string,path:string,body:object={})=>restartMode
+      ? restartRequest("buyer",path,{token,...body})
+      : actualFetch(buyerOrigin+path,{method:"POST",
+        headers:{origin:"https://buyer.example.invalid","content-type":"application/json"},body:JSON.stringify({token,...body})});
     const restartReconcile=async(reference:string)=>{
       const counts=[fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches];
-      await fixture.suspend();
-      await new Promise<void>(r=>{buyerServer.close(()=>r());buyerServer.closeAllConnections();});
-      try{
-        const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
-          "src/__tests__/fixtures/commercial-process-mutation.ts",reference],{
-          env:{...process.env,FIXTURE_BRIDGE:fixture.bridgeOrigin,ARCHIPELAGO_OPENAI_KEY:undefined,
-            ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000});
-        const line=stdout.split("\n").find(x=>x.startsWith("MUTATION "));
-        expect(line).toBeTruthy();
-        expect(JSON.parse(line!.slice(9)).statuses).toEqual([200,200]);
-      }finally{
-        await fixture.resume();
-        buyerServer=createDeliveryServer("https://buyer.example.invalid");
-        await new Promise<void>(r=>buyerServer.listen(address.port,"127.0.0.1",r));
-      }
+      await api(servicesPath,{action:"reconcile-checkout",reference,approved:true});
+      await api(servicesPath,{action:"reconcile-checkout",reference,approved:true});
       expect([fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches]).toEqual(counts);
     };
     const settle=async(order:{reference:string;token:string},city:string)=>{
@@ -405,4 +422,4 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(fixture.sends).toBe(sendsAtEnd);
     expect(fixture.checkouts).toBe(checkoutsAtEnd);
   }finally{buyerServer.closeAllConnections();await new Promise<void>(r=>buyerServer.close(()=>r()));await fixture.close();}
-},240000);
+},600000);
