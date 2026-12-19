@@ -123,7 +123,7 @@ function readPanel(title,kind){
   const content=stack(),message=note("");
   message.setAttribute("role","status");
   const panel=disclosure(title,content,message);
-  let loaded=false,loading=false,offset=0;
+  let loaded=false,loading=false,offset=0,retry=null;
   const previous=button("Previous",()=>load(Math.max(0,offset-20)));
   const next=button("Next",()=>load(offset+20));
   const refresh=button("Refresh",()=>load(offset));
@@ -140,16 +140,21 @@ function readPanel(title,kind){
         note("Target · "+usd(data.targetCents)+" · Deadline · "+date(data.deadline)),
         note("Each cohort is a separate conditional scenario. Future purchases are not guaranteed.")
       ]:[];
+      const focused=document.activeElement;
       content.replaceChildren(...headings,...data.cohorts.map(c=>cohortPanel(kind,{...c,deadline:data.deadline})),
         ...(!data.total?[note(kind==="funnel"?"No recorded acquisition cohorts.":"No acquisition cohorts available for a scenario.")]:[]));
-      const focused=document.activeElement;
       previous.disabled=offset===0;next.disabled=offset+data.cohorts.length>=data.total;
+      if(retry && focused===retry)refresh.focus();
+      retry=null;
       if(focused===previous && previous.disabled)(next.disabled?refresh:next).focus();
       if(focused===next && next.disabled)(previous.disabled?refresh:previous).focus();
       message.textContent=data.total?(offset+1)+"–"+(offset+data.cohorts.length)+" of "+data.total:"";
     }catch(error){
       message.textContent=error.message||"Records unavailable.";
-      if(!loaded)content.replaceChildren(button("Try again",()=>load(start)));
+      if(!loaded){
+        retry=button("Try again",()=>load(start));
+        content.replaceChildren(retry);
+      }
     }finally{loading=false;}
   }
   panel.addEventListener("toggle",()=>{if(panel.open&&!loaded)void load();});

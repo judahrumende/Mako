@@ -19,7 +19,7 @@ try{
     shortfallCents:null,limitingFactor:"unknown",unconditionalFutureCents:0,missing:["reach"],nextTest:"Check reach",
     assumptions:[],evidence:{priceUsdCents:null,conversion:null,reachableBuyers:{value:4,source:"register",observedAt:at},deliverySlots:null,settlementDelayMs:null}};
   const cohorts=scopes.map(planningScope=>({...planningScope,planningScope,scenario}));
-  let reject=true,posts=0,detailReads=0,last,paged=false;
+  let reject=true,posts=0,detailReads=0,last,paged=false,failNext=false;
   await page.route("**/api/commercial-proof/**",async route=>{
     const req=route.request(),url=new URL(req.url());
     let body;
@@ -37,6 +37,9 @@ try{
     }else if(url.searchParams.get("detail")==="1"){
       detailReads++;
       body={availability:"available",cohort:cohorts.find(c=>c.businessId===url.searchParams.get("businessId"))};
+    }else if(failNext && url.pathname.endsWith("/feasibility")){
+      failNext=false;
+      await route.fulfill({status:503,json:{error:"Unavailable fixture"}});return;
     }else if(paged && url.pathname.endsWith("/feasibility")){
       const offset=Number(url.searchParams.get("offset")??0);
       body={availability:"available",deadline:scopes[0].deadline,targetCents:10000,total:42,
@@ -120,7 +123,7 @@ try{
   await offer.getByRole("button",{name:"Record evidence"}).click();
   await page.getByText(/Evidence recorded. The next offer review/).waitFor();
   assert.equal(last.evidence.observedAt,at);
-  paged=true;
+  paged=true;failNext=true;
   await page.reload();
   await page.evaluate(async()=>{
     const {commercialProofPanels}=await import("/commercial-proof.js");
@@ -128,7 +131,10 @@ try{
   });
   const panel=page.locator("details").filter({has:page.locator("summary",{hasText:"Revenue feasibility"})}).first();
   await panel.locator("summary").first().click();
+  const retry=panel.getByRole("button",{name:"Try again"});
+  await retry.waitFor();await retry.focus();await page.keyboard.press("Enter");
   await panel.getByText("1–20 of 42").waitFor();
+  assert.equal(await panel.getByRole("button",{name:"Refresh"}).evaluate(e=>e===document.activeElement),true);
   const next=panel.getByRole("button",{name:"Next"}),previous=panel.getByRole("button",{name:"Previous"}),
     refresh=panel.getByRole("button",{name:"Refresh"});
   await next.focus();await page.keyboard.press("Enter");
