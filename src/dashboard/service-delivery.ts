@@ -6,7 +6,7 @@ import { mailStatus } from "../sales-mail.js";
 import { createServer, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readJsonBody } from "./dashboard-http.js";
-import { downloadServiceOrder } from "../commerce/service-orders.js";
+import { buyerMilestoneStatus,requestMilestoneCorrection,downloadServiceOrder } from "../commerce/service-orders.js";
 import { buyerPortalRequest } from "./buyer-portal-route.js";
 import { downloadBuyerOrder } from "../commerce/buyer-portal.js";
 
@@ -59,9 +59,64 @@ export function createDeliveryServer(origin:string){
         res.end("<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Payment return</title><main><h1>Payment return</h1><p>The seller will verify your payment independently. Keep your checkout receipt and contact the seller if you need help.</p></main></html>");
         return;
       }
+      if(req.method==="GET" && req.url==="/download"){
+        res.setHeader("X-Robots-Tag","noindex, nofollow");
+        const nonce=randomBytes(20).toString("base64");
+        res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+          "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
+          "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});
+        res.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Collect your file · Mako</title><style nonce="${nonce}">
+          :root{color-scheme:light dark;font:17px system-ui}main{max-width:30rem;margin:15vh auto;padding:2rem}
+          h1{letter-spacing:-.04em}button{font:inherit;padding:.7rem 1.3rem;border-radius:2rem;background:CanvasText;color:Canvas;border:none;cursor:pointer}</style>
+          <main><h1>Your order</h1><p role="status">Your file is available after payment verification and processing.</p><section id="stages"></section><button id="download">Download file</button></main>
+          <script nonce="${nonce}">
+          const token=location.hash.slice(1),button=document.querySelector('#download'),statusLine=document.querySelector('p');
+          const post=(path,data)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,...data})});
+          async function collect(ordinal){const r=await post('/download',{ordinal});if(!r.ok)throw Error();
+            const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());
+            a.download=r.headers.get('Content-Disposition').split('"')[1];a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}
+          (async()=>{try{
+            const r=await post('/order-status',{});if(!r.ok){location.replace('/order#'+token);return;}
+            const data=await r.json();button.hidden=true;
+            const money=n=>data.currency+' $'+(n/100).toFixed(2);
+            statusLine.textContent='Total '+money(data.totalCents)+' · Outstanding '+money(data.outstandingCents);
+            for(const s of data.stages){
+              const section=document.createElement('article'),title=document.createElement('h2'),state=document.createElement('p');
+              title.textContent=(s.ordinal+1)+'. '+s.label;
+              state.textContent=money(s.amountCents)+' · Outstanding '+money(s.outstandingCents)+' · '+(s.paid?'Settled':'Payment outstanding')+' · '+(s.released?'Released':s.eligible?'Available':'Locked')+' · '+s.filename+(s.correctionPending?' · Correction under review':'');
+              const get=document.createElement('button');get.textContent='Download stage';get.disabled=!s.eligible;
+              get.onclick=async()=>{try{await collect(s.ordinal);statusLine.textContent='Download started.';}catch{statusLine.textContent='Stage unavailable.';}};
+              section.append(title,state,get);
+              if(s.released && s.eligible){const input=document.createElement('textarea'),ask=document.createElement('button');
+                input.setAttribute('aria-label','Describe correction');ask.textContent='Request correction';
+                ask.onclick=async()=>{try{const result=await post('/correction',{ordinal:s.ordinal,evidence:input.value});if(!result.ok)throw Error();
+                  statusLine.textContent='Correction requested.';}catch{statusLine.textContent='Check the correction request.';}};
+                section.append(input,ask);}
+              document.querySelector('#stages').append(section);
+            }
+          }catch{}})();
+          button.onclick=async()=>{button.disabled=true;try{
+            const r=await fetch('/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+            if(!r.ok)throw Error();
+            const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());
+            a.download=r.headers.get('Content-Disposition').split('"')[1];a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+            statusLine.textContent='Download started.';
+          }catch{statusLine.textContent='File unavailable. Check your original link or contact the seller.'}finally{button.disabled=false}};
+          </script></html>`);
+        return;
+      }
+      if(await buyerPortalRequest(req,res,origin))return;
+      if(req.method==="POST" && req.headers.origin===origin && (req.url==="/order-status" || req.url==="/correction")){
+        const b=await readJsonBody(req,2048) as {token:string;ordinal:number;evidence:string};
+        const result=req.url==="/order-status"?buyerMilestoneStatus(b.token):
+          (requestMilestoneCorrection(b.token,b.ordinal,b.evidence),{ok:true});
+        res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(result));return;
+      }
       if(req.method==="POST" && req.url==="/download" && req.headers.origin===origin){
-        const {token}=await readJsonBody(req,256) as {token:string};
-        const transfer=downloadBuyerOrder(token);
+        const {token,ordinal}=await readJsonBody(req,256) as {token:string;ordinal?:number};
+        const transfer=ordinal===undefined?downloadBuyerOrder(token):downloadServiceOrder(token,ordinal);
+
         res.once("finish",()=>{
           if(res.statusCode!==200)return;
           try{transfer.complete();}

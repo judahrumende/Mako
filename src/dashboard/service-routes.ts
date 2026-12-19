@@ -10,7 +10,7 @@ import { runningDeliveryOrigin, sendArtifact } from "./service-delivery.js";
 import { catalogueRevision, recordServiceCost, selectServices, serviceCosts, serviceMandate } from "../commerce/service-mandate.js";
 import { allServices as services } from "../commerce/service-catalog.js";
 import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
-import { acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, resumeServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
+import {resolveMilestoneCorrection,acceptMilestoneDelivery,confirmMilestonePayment,reverseMilestonePayment, acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, resumeServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
 import { acceptanceLine, quotedEdition, serviceQuoteSchema } from "../commerce/service-quotes.js";
 import {acceptedProposals,latestProposal, proposalReview, recordProposalCapacity, reviseServiceProposal} from "../commerce/service-proposals.js";
 import { demandStore } from "../sales-demand.js";
@@ -20,7 +20,11 @@ function status(){
   const mandate=serviceMandate();
   const costs=serviceCosts();
   const proposals=acceptedProposals();
-  const orders=serviceOrders().map(o=>({...o,costCents:costs.get(o.reference)??null,
+  const orders=serviceOrders().map(o=>({...o,milestones:o.milestones?.map(s=>({...s,
+    checkout:customerCheckout(s.reference),stripe:customerCheckoutAvailability(s.reference),
+    paypal:customerCheckoutAvailability(s.reference,"paypal"),
+    onlinepay:(()=>{try{const c=customerOnlinePayConfig(proposals.get(o.reference)?.seller.abn??"");
+      return {state:"configured",mode:c.mode};}catch{return {state:"unavailable",mode:null};}})()})),costCents:costs.get(o.reference)??null,
     acceptedProposal:proposals.get(o.reference)??null,
     checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference),paypal:customerCheckoutAvailability(o.reference,"paypal"),
     onlinepay:(()=>{try{const b=customerCheckout(o.reference)?.binding; const abn=b?.seller.abn??proposals.get(o.reference)?.seller.abn;
@@ -80,7 +84,7 @@ export const serviceRoute:RouteHandler=async(context)=>{
     let detail={};
     if(request.method==="POST"){
       const b=await readJsonBody(request,410000) as Record<string,unknown>;
-      if(file)return sendArtifact(response,previewServiceOrder(b.token as string));
+      if(file)return sendArtifact(response,previewServiceOrder(b.token as string,b.ordinal as number|undefined));
       const reference=b.reference as string,approved=b.approved===true;
       switch(b.action){
         case "capacity":
@@ -91,7 +95,7 @@ export const serviceRoute:RouteHandler=async(context)=>{
             taxBps:b.taxBps as number|undefined,taxEvidence:b.taxEvidence as string|undefined});break;
         case "revise":
           detail=reviseServiceProposal({messageId:b.messageId as string,priceCents:b.priceCents as number,
-            turnaroundHours:b.turnaroundHours as number,currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments});break;
+            turnaroundHours:b.turnaroundHours as number,currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments,milestones:b.milestones});break;
         case "select":{
           selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{
@@ -118,6 +122,11 @@ export const serviceRoute:RouteHandler=async(context)=>{
         case "confirm":
           confirmServicePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});
           fulfilServiceOrders();break;
+        case "confirm-milestone":
+          confirmMilestonePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});break;
+        case "reverse-milestone":reverseMilestonePayment(reference,b.reason as string,approved);break;
+        case "resolve-milestone-correction":resolveMilestoneCorrection(reference,b.evidence as string,approved);break;
+        case "accept-milestones":acceptMilestoneDelivery(reference,b.evidence as string,approved);break;
         case "reverse":reverseServicePayment({reference,approved,reason:b.reason as string});break;
         case "resume-service":
           resumeServiceOrder(reference,approved,b.evidence as string);

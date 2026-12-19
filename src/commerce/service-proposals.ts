@@ -1,3 +1,4 @@
+import {agreedMilestones,type Milestone} from "./service-milestones.js";
 import {saveDealException,approvedException,checkExceptionRevision,exceptionRecord,type RequestedTerms} from "./deal-exception-records.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
@@ -17,6 +18,7 @@ type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:num
 export type Proposal={messageId:string;revision:number;leadId:string;experimentId:number;serviceId:string;
   seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
+  milestones?:Milestone[];
   expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step"};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
@@ -111,7 +113,7 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
   expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number,
-  variant?:"message"|"next step"|null):Proposal{
+  variant?:"message"|"next step"|null,stages?:unknown):Proposal{
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
@@ -135,7 +137,8 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
       approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
     exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(exceptionId===undefined?{}:{exceptionId})};
-  const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[])])).slice(0,20);
+  const milestones=stages===undefined?undefined:agreedMilestones(serviceId,priceCents,stages);
+  const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[]),...(milestones?[milestones]:[])])).slice(0,20);
   const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
   const body=[(brand?brand+" · ":"")+service.name+" · "+currency+" $"+(priceCents/100).toFixed(2),
     ...(variant==="message"?["Here is the scope and price for your requested work."]:[]),
@@ -143,11 +146,13 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     "Scope: "+service.scope,"Inputs: "+base.inputs,...(edition?[edition.title,edition.summary]:[
       "Provide only authorised material. Remove sensitive personal data. Maximum 64 KiB."]),
     "Exclusions: "+exclusions,
+    ...(milestones?milestones.map((m,i)=>"Stage "+(i+1)+" · "+m.label+" · "+currency+" $"+(m.amountCents/100).toFixed(2)+" · "+m.filename+" · "+m.checksum):[]),
+    ...(milestones?["Each stage unlocks after its exact payment settles and earlier stages are released."]:[]),
     "Delivery within "+turnaroundHours+" hours after confirmed payment and approved input. One delivery slot reserved.",
     variant==="next step"?"To proceed, reply with the exact first line below. The delivered file must meet the scope and input specification.":
       "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
     acceptance,"Valid until "+new Date(expiresAt).toISOString()+" (UTC). Reply stop to opt out."].join("\n\n");
-  return {...base,acceptance,body,...(variant?{experimentVariant:variant}:{})};
+  return {...base,acceptance,body,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{})};
 }
 function save(db:DB,p:Proposal){
   db.prepare("INSERT INTO service_proposals VALUES(?,?,?,?,?)")
@@ -170,7 +175,7 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
 }
 
 export function reviseServiceProposal(input:{messageId:string;priceCents:number;turnaroundHours:number;approved:boolean;
-  currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown}){
+  currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown;milestones?:unknown}){
   return withSales(db=>db.transaction(()=>{
     proposalSchema(db);
     const row=db.prepare<[string],{leadId:string;state:string;experimentId:number;serviceId:string;expiresAt:number}>(`
@@ -183,7 +188,7 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
       if(input.currency!==undefined && input.currency!=="AUD" && input.currency!=="USD")throw Error("Unsupported currency.");
       const currency=input.currency??"AUD";
       const {c}=capacity(db,row.serviceId,input.messageId,currency);
-      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours,currency);
+      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours,currency,undefined,undefined,input.milestones);
     }catch(error){
       const reason=error instanceof Error?error.message:"Review requested terms.";
       db.prepare("INSERT INTO proposal_exceptions(leadId,messageId,reason,recommendation,at) VALUES(?,?,?,?,?)")
@@ -210,6 +215,7 @@ export function checkProposal(db:DB,messageId:string,body:string,experimentId:nu
   if(has(db,"deal_exceptions") && db.prepare("SELECT 1 FROM deal_exceptions WHERE messageId=? AND state='pending'").get(messageId))
     throw Error("Resolve the pending deal exception before sending.");
   const p=latestProposal(db,messageId);
+  if(p?.milestones && JSON.stringify(agreedMilestones(p.serviceId,p.priceCents,p.milestones))!==JSON.stringify(p.milestones))throw Error("Milestone terms changed.");
   if(!p)throw Error("Review the proposal and record current delivery cost and capacity before sending.");
   const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId,p.currency);
   const service=allServices.find(s=>s.id===serviceId);
