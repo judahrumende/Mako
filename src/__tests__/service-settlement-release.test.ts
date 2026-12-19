@@ -12,6 +12,7 @@ import {issueServiceOrder,serviceInvoice,fulfilServiceOrders,downloadServiceOrde
 import {checkServiceQuote} from "../commerce/service-quotes.js";
 import {startCustomerCheckout,reconcileCustomerCheckout,refreshDueCustomerCheckouts} from "../commerce/customer-checkout.js";
 import * as mandate from "../commerce/commercial-mandate.js";
+import {matchCustomerBankEvidence,readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
 
 let home:string;
 beforeEach(()=>{
@@ -87,7 +88,7 @@ function stripeFixture(){
       metadata:session!.metadata,status:state==="authorised"?"requires_capture":"succeeded",latest_charge:"ch_fixture"});
     if(path==="/v1/charges/ch_fixture")return response({object:"charge",id:"ch_fixture",payment_intent:"pi_fixture",
       livemode:live,amount:session!.amount_total,amount_captured:session!.amount_total,currency:wrong==="currency"?"eur":session!.currency,
-      disputed:state==="disputed",refunded:state==="refunded",amount_refunded:state==="refunded"?1:0,
+      created:Math.floor(Date.now()/1000),disputed:state==="disputed",refunded:state==="refunded",amount_refunded:state==="refunded"?1:0,
       captured:true,paid:true,status:"succeeded",balance_transaction:"txn_fixture"});
     if(path==="/v1/balance_transactions/txn_fixture")return response({object:"balance_transaction",id:"txn_fixture",
       source:"ch_fixture",amount:session!.amount_total,currency:session!.currency,status:balanceStatus});
@@ -177,9 +178,13 @@ it("suspends Stripe access when the matching bank receipt is reversed",async()=>
   await reconcileCustomerCheckout(reference);
   expect(fulfilServiceOrders()).toBe(1);
   withFinance(finance=>{
-    finance.confirm({reference,agent:"chief-of-staff",statementId:"matched-bank",amountCents:4900,receivedAt:Date.now()});
-    finance.reverse(reference,"chief-of-staff","Bank reversal");
+    finance.confirm({reference,agent:"chief-of-staff",statementId:"MATCHED-BANK",amountCents:4900,receivedAt:Date.now()});
   });
+  expect(readCustomerPaymentLedger()).toMatchObject({payments:[{reference,state:"settled"}]});
+  matchCustomerBankEvidence({reference,paymentId:"pi_fixture",statementId:"MATCHED-BANK",sellerAbn:"51824753556",approved:true});
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,bankStatementId:"MATCHED-BANK",state:"settled"}]);
+  expect(downloadServiceOrder(token).file.content).toContain("Perth");
+  withFinance(finance=>finance.reverse(reference,"chief-of-staff","Bank reversal"));
   expect(()=>downloadServiceOrder(token)).toThrow(/payment/i);
   expect(serviceOrders()[0]).toMatchObject({paid:false,reversed:true,deliveryState:"suspended"});
 });
