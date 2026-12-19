@@ -13,6 +13,8 @@ import {editionsFor} from "../commerce/product-editions.js";
 import {fulfilService} from "../commerce/service-catalog.js";
 import {decideOperation} from "../commerce/commercial-mandate.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {recordProposalCapacity} from "../commerce/service-proposals.js";
+import {allServices} from "../commerce/service-catalog.js";
 import {editionReview,publishEditions,setEditionPublishing} from "../commerce/edition-publication.js";
 import {serviceSignals} from "../commerce/service-discovery.js";
 import {downloadServiceOrder,confirmServicePayment,issueServiceOrder,fulfilServiceOrders} from "../commerce/service-orders.js";
@@ -37,6 +39,9 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
 
     const ids=productServices.map(s=>s.id);
     selectServices(ids,0,catalogueRevision,true);
+    for(const service of allServices.filter(s=>ids.includes(s.id)))
+      recordProposalCapacity({serviceId:service.id,minutes:service.minutes,hourlyCents:1,otherCents:0,
+        availableMinutes:1000000,turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture",approved:true});
     withSales(db=>demandStore(db).start({serviceOnly:true,hypothesis:"Validate approved digital services using inbound requests",market:"Australia",
       channel:"inbound",timeLimitMinutes:360,businessCeilingMills:0,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null}));
     decideOperation(true,0,true);
@@ -79,7 +84,7 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
         expect(()=>sales.claimSalesMail(draft.id,account,false,true)).toThrow(/approve/i);
       }
       const line=draft.body.split("\n").find(s=>s.startsWith("I accept "))!;
-      expect(line).toContain("edition "+(index+1));
+      expect(line).toContain("proposal ");
       if(!orders.length){
         setEditionPublishing(null);
         expect(()=>sales.claimSalesMail(draft.id,account,true,true)).toThrow();
@@ -91,7 +96,7 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
       const replyId="accept-"+service.id;
       const request={leadId:lead.id,serviceId:service.id,experimentId,replyId,input:"",approved:true,inputApproved:true};
       if(!orders.length){
-        sales.recordSalesReply(lead.id,{id:"wrong",from,text:line.replace("edition "+(index+1),"edition "+((index+1)%3+1)),receivedAt:Date.now()});
+        sales.recordSalesReply(lead.id,{id:"wrong",from,text:line+" altered",receivedAt:Date.now()});
         expect(()=>issueServiceOrder({...request,replyId:"wrong"})).toThrow();
       }
       sales.recordSalesReply(lead.id,{id:replyId,from,text:line,receivedAt:Date.now()});

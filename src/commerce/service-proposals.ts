@@ -6,6 +6,7 @@ import {allServices} from "./service-catalog.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
+import {assertServiceAvailable} from "./service-quarantine.js";
 
 type DB=Database.Database;
 type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:number;
@@ -88,7 +89,14 @@ function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="A
       used+=Math.max(c.minutes,p?(JSON.parse(p.terms) as Proposal).minutes:service.minutes);
     }
   }
-  return {revision:row.revision,identity,c,floorCents,availableSlots:Math.max(0,Math.floor((c.availableMinutes-used)/c.minutes))};
+  return {revision:row.revision,identity,c,floorCents,used,availableSlots:Math.max(0,Math.floor((c.availableMinutes-used)/c.minutes))};
+}
+// A dispatched proposal reserves capacity until its order is delivered. Recheck
+// the current assessment without repricing or replacing the accepted contract.
+export function checkOrderCapacity(db:DB,p:Proposal,alreadyTransmitted:boolean){
+  const {c,used}=capacity(db,p.serviceId,p.messageId,p.currency);
+  if(used+(alreadyTransmitted?Math.max(c.minutes,p.minutes):0)>c.availableMinutes)
+    throw Error("Delivery capacity requires review.");
 }
 export function proposalFloor(serviceId:string){
   return withSales(db=>{const {floorCents,availableSlots}=capacity(db,serviceId);return {floorCents,availableSlots};});
@@ -101,6 +109,7 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
   expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD"):Proposal{
+  assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
   const {revision:capacityRevision,identity,c,floorCents,availableSlots}=capacity(db,serviceId,messageId,currency);
@@ -183,6 +192,7 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
 }
 
 export function checkProposal(db:DB,messageId:string,body:string,experimentId:number,serviceId:string){
+  assertServiceAvailable(db,serviceId);
   const p=latestProposal(db,messageId);
   if(!p)throw Error("Review the proposal and record current delivery cost and capacity before sending.");
   const {identity,floorCents,availableSlots,c,revision}=capacity(db,serviceId,messageId,p.currency);

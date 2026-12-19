@@ -6,7 +6,7 @@ import { runningDeliveryOrigin, sendArtifact } from "./service-delivery.js";
 import { catalogueRevision, recordServiceCost, selectServices, serviceCosts, serviceMandate } from "../commerce/service-mandate.js";
 import { allServices as services } from "../commerce/service-catalog.js";
 import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
-import { acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
+import { acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, resumeServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
 import { acceptanceLine, quotedEdition, serviceQuoteSchema } from "../commerce/service-quotes.js";
 import {acceptedProposals,latestProposal, proposalReview, recordProposalCapacity, reviseServiceProposal} from "../commerce/service-proposals.js";
 import { demandStore } from "../sales-demand.js";
@@ -106,6 +106,9 @@ export const serviceRoute:RouteHandler=async({request,response,pathname})=>{
           confirmServicePayment({reference,approved,statementId:b.statementId as string,amountAud:b.amountAud as string,date:b.date as string});
           fulfilServiceOrders();break;
         case "reverse":reverseServicePayment({reference,approved,reason:b.reason as string});break;
+        case "resume-service":
+          resumeServiceOrder(reference,approved,b.evidence as string);
+          fulfilServiceOrders();break;
         case "accept":
           acceptServiceDelivery({reference,approved,evidence:b.evidence as string});break;
         case "cost":

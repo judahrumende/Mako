@@ -5,6 +5,7 @@ import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } 
 import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
 import { fulfilServiceOrders } from "../commerce/service-orders.js";
+import { refreshDueCustomerCheckouts } from "../commerce/customer-checkout.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
 import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
 import { allServices as services } from "../commerce/service-catalog.js";
@@ -57,6 +58,8 @@ export async function commercialTick(now=Date.now()){
   startCommercialClockIfReady(now);
   const {launch,revision}=mandate;
   try{
+    const checkoutRefresh=await refreshDueCustomerCheckouts(1);
+    if(!commercialEnabled() || commercialMandate()?.revision!==revision)return;
     const fulfilled=fulfilServiceOrders();
     const progress=ownerProgress(launch,now);
     if(!progress.available) throw Error("Financial evidence unavailable");
@@ -117,7 +120,7 @@ export async function commercialTick(now=Date.now()){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,judge,ventures,assignment,parallel,fulfilled,focus});
+    saveOperationReport(revision,now,{chief,teams,judge,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }

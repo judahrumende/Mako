@@ -25,7 +25,8 @@ function schema(db:Database.Database){
     mode TEXT NOT NULL,sellerAccount TEXT NOT NULL,state TEXT NOT NULL,hostedUrl TEXT,sessionId TEXT UNIQUE,
     paymentId TEXT UNIQUE,verifiedAt INTEGER,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,balanceId TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS customer_checkout_observations(
-      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);`);
+      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS customer_checkout_polls(reference TEXT PRIMARY KEY,attemptedAt INTEGER NOT NULL);`);
 }
 function decode(row:Row):Checkout{return {...row,binding:JSON.parse(row.binding) as Binding};}
 function rowFor(db:Database.Database,reference:string){
@@ -239,14 +240,34 @@ export function activeCustomerSettlement(reference:string,now=Date.now()):Custom
 // because refunds and disputes can arrive after the original capture.
 export function dueCustomerCheckouts(now=Date.now(),limit=20):string[]{
   if(!Number.isSafeInteger(now)||!Number.isSafeInteger(limit)||limit<1)return [];
-  return readSales(db=>exists(db,"customer_checkouts")?db.prepare<[number,number],{reference:string}>(
-    `SELECT reference FROM customer_checkouts WHERE provider='stripe' AND sessionId IS NOT NULL
-      AND (verifiedAt IS NULL OR verifiedAt<=?) ORDER BY COALESCE(verifiedAt,0),createdAt LIMIT ?`)
-    .all(now-60_000,Math.min(limit,20)).map(r=>r.reference):[])??[];
+  return readSales(db=>due(db,now,limit))??[];
+}
+function due(db:Database.Database,now:number,limit:number){
+  if(!exists(db,"customer_checkouts"))return [];
+  const polls=exists(db,"customer_checkout_polls");
+  const join=polls?"LEFT JOIN customer_checkout_polls p ON p.reference=c.reference":"";
+  const attempted=polls?"p.attemptedAt":"NULL";
+  return db.prepare<[number,number],{reference:string}>(`SELECT c.reference FROM customer_checkouts c ${join}
+    WHERE c.provider='stripe' AND c.sessionId IS NOT NULL
+      AND MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0))<=?
+    ORDER BY MAX(COALESCE(c.verifiedAt,0),COALESCE(${attempted},0)),c.createdAt,c.reference LIMIT ?`)
+    .all(now-60_000,Math.min(limit,20)).map(r=>r.reference);
 }
 export async function refreshDueCustomerCheckouts(limit=20){
+  if(!Number.isSafeInteger(limit)||limit<1)return {refreshed:0,failed:0};
+  const now=Date.now();
+  // Claim before contacting the provider. A crash or malformed record must
+  // never keep the same reference at the front of the queue.
+  const references=withSales(db=>db.transaction(()=>{
+    if(!exists(db,"customer_checkouts"))return [];
+    schema(db);
+    const refs=due(db,now,limit);
+    const claim=db.prepare("INSERT INTO customer_checkout_polls VALUES(?,?) ON CONFLICT(reference) DO UPDATE SET attemptedAt=excluded.attemptedAt");
+    for(const ref of refs)claim.run(ref,now);
+    return refs;
+  }).immediate());
   let refreshed=0,failed=0;
-  for(const reference of dueCustomerCheckouts(Date.now(),limit)){
+  for(const reference of references){
     try{await reconcileCustomerCheckout(reference);refreshed++;}catch{failed++;}
   }
   return {refreshed,failed};

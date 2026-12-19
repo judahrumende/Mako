@@ -14,8 +14,9 @@ import { allServices as services, fulfilService, validateServiceInput, verifySer
 import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
-import { acceptedProposal, checkProposal, latestProposal } from "./service-proposals.js";
-import {bindCustomerBank} from "./customer-checkout.js";
+import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
+import {activeCustomerSettlement,bindCustomerBank,customerCheckout} from "./customer-checkout.js";
+import {assertServiceAvailable,quarantineService} from "./service-quarantine.js";
 
 const chief = "chief-of-staff";
 const keyFile = "service-delivery.key";
@@ -25,10 +26,11 @@ type Order = {
   reference:string; leadId:string; replyId:string; experimentId:number; serviceId:string;
   priceCents:number; issuedAt:number; gstCents:number; downloadedAt:number|null;
 };
-export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean };
+export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean;
+  currency:"AUD"|"USD"; paymentState:string; productionState:string; deliveryState:string; deliveryAcceptanceState:string; saleState:string };
 type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
-  scope:string; messageId:string; review:number;
+  scope:string; messageId:string; review:number; transmittedAt?:number|null;
 };
 export type ServiceRequest = {
   leadId:string; replyId:string; experimentId:number; serviceId:string;
@@ -91,6 +93,7 @@ export function issueServiceOrder(req:ServiceRequest){
       return ticket(saved,true);
     }
     const lead=requireLead(db,req.leadId);
+    assertServiceAvailable(db,req.serviceId);
     const service=services.find(s=>s.id===req.serviceId);
     const identity=f.businessIdentity(), bank=f.bank();
     if(!identity || !bank || !service || !approvedServiceIds().includes(service.id))throw Error("Check seller, bank and service.");
@@ -171,10 +174,24 @@ export function serviceOrders():ServiceStatus[]{
   }));
   const accepted=readFinanceDatabase(db=>new Set(db.prepare<[],{reference:string}>(
     "SELECT reference FROM growth_acceptances WHERE reference LIKE 'SV%'").all().map(row=>row.reference)));
+  const proposals=acceptedProposals();
+  const deliveryAcceptances=readSales(db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_delivery_acceptances'").get()
+    ?new Set(db.prepare<[],{reference:string}>("SELECT reference FROM service_delivery_acceptances").all().map(r=>r.reference)):new Set<string>());
   return rows.map(row=>{
-    const paid=payments?.amounts.get(row.reference)===row.priceCents;
+    const currency=proposals.get(row.reference)?.currency??"AUD";
+    const checkout=customerCheckout(row.reference);
+    const settlement=checkout?.provider==="stripe"?activeCustomerSettlement(row.reference):null;
+    const reversed=!!payments?.reversed.has(row.reference) || checkout?.state==="refunded" || checkout?.state==="disputed";
+    const paid=!reversed && (checkout?.provider==="stripe" ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===currency :
+      currency==="AUD" && payments?.amounts.get(row.reference)===row.priceCents);
     const transmitted=row.transmittedAt!==null && row.transmittedAt>=row.issuedAt && row.transmittedAt<=Date.now();
-    return {...row,paid,accepted:paid && transmitted && !!accepted?.has(row.reference),reversed:payments?.reversed.has(row.reference)??false,ready:paid && !!row.ready,review:!!row.review};
+    const deliveredAccepted=transmitted && (!!accepted?.has(row.reference) || !!deliveryAcceptances?.has(row.reference));
+    const sale=paid && deliveredAccepted;
+    return {...row,paid,accepted:sale,reversed,ready:paid && !!row.ready,review:!!row.review,currency,
+      paymentState:paid?"settled":reversed?"reversed":checkout?.state??"unpaid",
+      productionState:row.review?"review":row.ready?"verified":"pending",
+      deliveryState:reversed?"suspended":transmitted?"transmitted":paid && row.ready?"available":"pending",
+      deliveryAcceptanceState:deliveredAccepted?"accepted":"pending",saleState:sale?"accepted":"pending"};
   });
 }
 
@@ -188,6 +205,8 @@ function paymentAction(reference:string,approved:boolean,action:(order:RecordRow
 export function confirmServicePayment(req:{reference:string;statementId:string;amountAud:string;date:string;approved:boolean}){
   return paymentAction(req.reference,req.approved,row=>{
     const payment=bankPayment(req.statementId,req.amountAud,req.date);
+    const proposal=acceptedProposals().get(row.reference);
+    if(proposal && proposal.currency!=="AUD")throw Error("USD orders require approved hosted settlement.");
     const localDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(row.issuedAt);
     if(payment.amountCents!==row.priceCents || req.date<localDate)throw Error("Match the exact service invoice amount and date.");
     bindCustomerBank(req.reference);
@@ -203,10 +222,78 @@ export function reverseServicePayment(req:{reference:string;reason:string;approv
 function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordRow,financeDb:Database.Database)=>T){
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
     const row=lookup(db,reference);
-    if(!f.exactPayment({reference,agent:chief,amountCents:row.priceCents,rail:"bank"}))
+    const checkout=customerCheckout(reference);
+    const proposal=acceptedTerms(db,row);
+    const settlement=checkout?.provider==="stripe"?activeCustomerSettlement(reference):null;
+    const paid=!f.orderReversals(chief).has(reference) && (checkout?.provider==="stripe" ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===(proposal?.currency??"AUD") :
+      (proposal?.currency??"AUD")==="AUD" && !!f.exactPayment({reference,agent:chief,amountCents:row.priceCents,rail:"bank"}));
+    if(!paid)
       throw Error("Active service payment required.");
     return action(db,row,fd);
   }).immediate())).immediate());
+}
+// Use the exact accepted revision. Later catalogue or proposal edits cannot
+// change the agreed input, price, scope or acceptance line.
+function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='accepted_proposals'").get())return;
+  const saved=db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
+    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference);
+  if(!saved)return;
+  const p=JSON.parse(saved.terms) as Proposal;
+  if(saved.messageId!==row.messageId || saved.replyId!==row.replyId || p.messageId!==row.messageId ||
+    p.revision!==saved.revision || p.leadId!==row.leadId || p.experimentId!==row.experimentId ||
+    p.serviceId!==row.serviceId || p.priceCents!==row.priceCents || p.scope!==row.scope ||
+    !row.invoice.split("\n").includes(p.acceptance))throw Error("Accepted service terms changed.");
+  return p;
+}
+function preflight(db:Database.Database,row:RecordRow,reviewRepair=false){
+  if(!reviewRepair)assertServiceAvailable(db,row.serviceId);
+  const p=acceptedTerms(db,row);
+  if(!commercialEnabled() || !approvedServiceIds().includes(row.serviceId) ||
+    digest(row.input)!==row.fingerprint)throw Error("Service permission or input requires review.");
+  const service=services.find(s=>s.id===row.serviceId);
+  if(!service || (!p && service.scope!==row.scope))throw Error("Changed scope.");
+  validateServiceInput(row.serviceId,row.input);
+  if(p)checkOrderCapacity(db,p,typeof row.transmittedAt==="number");
+  const edition=quotedEdition(db,row.messageId);
+  if(edition){
+    const line=p?.acceptance??acceptanceLine(row.serviceId,row.priceCents,edition);
+    if(edition.input!==row.input || !row.invoice.split("\n").includes(line))throw Error("Edition mismatch.");
+    checkEditionOutput(row.serviceId,edition);
+  }
+  return edition;
+}
+// An owner can resume a reviewed obligation only after the original input,
+// edition and current generator pass again. No replacement order is created.
+export function resumeServiceOrder(reference:string,approved:boolean,evidence:string){
+  if(approved!==true || typeof evidence!=="string" || !evidence.trim() || evidence.length>1000)
+    throw Error("Confirm the service repair evidence.");
+  return paidResult(reference,(db,row)=>{
+    if(!row.review)throw Error("This order does not require review.");
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get() &&
+      db.prepare("SELECT 1 FROM service_quarantines WHERE serviceId=? AND reference<>?").get(row.serviceId,reference))
+      throw Error("Resolve the original service quarantine first.");
+    const edition=preflight(db,row,true);
+    const output=fulfilService(row.serviceId,row.input);
+    if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
+    if(edition)checkEditionOutput(row.serviceId,edition,output);
+    if(row.output && (digest(row.output)!==row.checksum || row.output!==JSON.stringify(output)))
+      throw Error("Existing output requires separate review.");
+    db.exec(`CREATE TABLE IF NOT EXISTS service_repairs(
+      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,evidence TEXT NOT NULL,at INTEGER NOT NULL)`);
+    db.prepare("INSERT INTO service_repairs(reference,evidence,at) VALUES(?,?,?)").run(reference,evidence.trim(),Date.now());
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get())
+      db.prepare("DELETE FROM service_quarantines WHERE serviceId=? AND reference=?").run(row.serviceId,reference);
+    db.prepare("UPDATE service_orders SET review=0 WHERE reference=?").run(reference);
+  });
+}
+function verifiedOutput(db:Database.Database,row:RecordRow){
+  const edition=preflight(db,row);
+  if(!row.output || digest(row.output)!==row.checksum || row.review)throw Error("Verified service output unavailable.");
+  const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
+  if(!verifyService(row.serviceId,row.input,file))throw Error("Output verification failed.");
+  if(edition)checkEditionOutput(row.serviceId,edition,file);
+  return file;
 }
 // The owner attests to separate post-delivery evidence. Neither the original
 // quote reply nor a successful download alone constitutes customer acceptance.
@@ -222,13 +309,21 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
       throw Error("Record separate evidence for delivery acceptance.");
-    const deliveryCostCents=serviceCosts().get(row.reference);
-    if(deliveryCostCents===undefined || !Number.isSafeInteger(deliveryCostCents) || deliveryCostCents<0)
-      throw Error("Confirm actual delivery costs first.");
-    growthAccounting(financeDb).accept({
+    if(customerCheckout(row.reference)?.provider==="stripe"){
+      // Stripe settlement is not a bank receipt. Keep delivery acceptance
+      // separately until the attribution layer reconciles the payment.
+      db.exec(`CREATE TABLE IF NOT EXISTS service_delivery_acceptances(
+        reference TEXT PRIMARY KEY,evidence TEXT NOT NULL,acceptedAt INTEGER NOT NULL)`);
+      db.prepare("INSERT OR IGNORE INTO service_delivery_acceptances VALUES(?,?,?)").run(row.reference,evidence,now);
+    }else {
+      const deliveryCostCents=serviceCosts().get(row.reference);
+      if(deliveryCostCents===undefined || !Number.isSafeInteger(deliveryCostCents) || deliveryCostCents<0)
+        throw Error("Confirm actual delivery costs first.");
+      growthAccounting(financeDb).accept({
       reference:row.reference,customerId:demandStore(db).organization(row.leadId),
       kind:"product",period:null,evidence,deliveryCostCents,acceptedAt:now,gstCents:row.gstCents
-    },now);
+      },now);
+    }
   });
 }
 export function fulfilServiceOrders(limit=20){
@@ -240,21 +335,16 @@ export function fulfilServiceOrders(limit=20){
     count+=paidResult(order.reference,(db,row)=>{
       if(row.output!==null || row.review)return 0;
       try{
-        const service=services.find(s=>s.id===row.serviceId);
-        if(!service || service.scope!==row.scope || digest(row.input)!==row.fingerprint)throw Error("Changed scope or input.");
+        const edition=preflight(db,row);
         const output=fulfilService(row.serviceId,row.input);
         if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
-        serviceQuoteSchema(db);
-        const edition=quotedEdition(db,row.messageId);
-        if(edition){
-          if(edition.input!==row.input || !row.invoice.split("\n").includes(acceptanceLine(row.serviceId,row.priceCents,edition)))
-            throw Error("Edition mismatch.");
-          checkEditionOutput(row.serviceId,edition,output);
-        }
+        if(edition)checkEditionOutput(row.serviceId,edition,output);
         const json=JSON.stringify(output);
         db.prepare("UPDATE service_orders SET output=?,checksum=? WHERE reference=?").run(json,digest(json),row.reference);
         return 1;
-      }catch{
+      }catch(error){
+        if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
+          quarantineService(db,row.serviceId,row.reference,error.message);
         db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(row.reference);
         return 0;
       }
@@ -269,9 +359,9 @@ function release(token:string,buyer:boolean){
   if(!candidate || !timingSafeEqual(Buffer.from(ticket(candidate,false).token),Buffer.from(token)))
     throw Error("Invalid delivery token.");
   return paidResult(reference,(db,row)=>{
-    if(!row.output || digest(row.output)!==row.checksum || row.review || ticket(row,false).token!==token)
+    if(ticket(row,false).token!==token)
       throw Error("Verified service output unavailable.");
-    const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
+    const file=verifiedOutput(db,row);
     if(buyer){
       if(!("downloadAttempts" in row))
         db.exec("ALTER TABLE service_orders ADD COLUMN downloadAttempts INTEGER NOT NULL DEFAULT 0");
@@ -293,6 +383,7 @@ export function downloadServiceOrder(token:string){
     paidResult(reference,(db,row)=>{
       if(row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
         throw Error("Verified service output unavailable.");
+      verifiedOutput(db,row);
       const now=Date.now();
       db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?),transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?").run(now,now,reference);
     });
