@@ -54,9 +54,9 @@ function approval(o:Record<string,any>,c:Config){
 }
 // Transaction Search is available only to the authenticated account with reporting permission.
 // Its account number is checked before any order is created.
-async function reporting(c:Config,token:string,transactionId?:string){
-  const now=new Date(),start=new Date(now.getTime()-86400000);
-  const q=new URLSearchParams({start_date:start.toISOString(),end_date:now.toISOString(),
+async function reporting(c:Config,token:string,transactionId?:string,paidAt?:number){
+  const now=new Date(),start=new Date(paidAt===undefined?now.getTime()-86400000:paidAt-86400000);
+  const q=new URLSearchParams({start_date:start.toISOString(),end_date:new Date(paidAt===undefined?now.getTime():Math.min(now.getTime(),paidAt+86400000)).toISOString(),
     balance_affecting_records_only:"Y",...(transactionId?{transaction_id:transactionId}:{})});
   const result=await request(c,"/v1/reporting/transactions?"+q,token);
   if(result.account_number!==c.account || !Array.isArray(result.transaction_details))
@@ -115,11 +115,14 @@ export async function inspectPaypal(r:Checkout):Promise<{state:State;paymentId?:
   }
   if(refunded>r.binding.amountCents || (cap.status==="REFUNDED" && refunded!==r.binding.amountCents) ||
     (cap.status==="PARTIALLY_REFUNDED" && !refunded))throw Error("PayPal refund evidence incomplete.");
-  const entries=await reporting(c,token,id);
+  const paidAt=Date.parse(cap.create_time);
+  if(!Number.isSafeInteger(paidAt) || paidAt> Date.now())throw Error("Invalid PayPal capture time.");
+  // Search the capture day, including for older orders.
+  const entries=await reporting(c,token,id,paidAt);
   const matches=entries.map(e=>e.transaction_info).filter(t=>t?.transaction_id===id && t.transaction_status==="S" &&
     t.invoice_id===r.binding.reference && amount(t.transaction_amount,r.binding.currency)===r.binding.amountCents);
   if(matches.length!==1)return {state:"held",paymentId:id};
-  const t=matches[0],paidAt=Date.parse(cap.create_time);
+  const t=matches[0];
   if(!Number.isSafeInteger(paidAt))throw Error("Invalid PayPal capture time.");
   const fee=t.fee_amount?Math.abs(amount({...t.fee_amount,value:String(t.fee_amount.value).replace(/^-/, "")},r.binding.currency)):null;
   return {state:refunded?"refunded":"settled",paymentId:id,balanceId:id,

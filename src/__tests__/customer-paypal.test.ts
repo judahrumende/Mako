@@ -1,3 +1,4 @@
+import {matchCustomerBankEvidence,readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -77,9 +78,11 @@ it("verifies PayPal capture, separate settlement, refund and lost acknowledgemen
         links:[{rel:"approve",href:"https://www.paypal.com/checkoutnow?token=ORDER123456789"}]};
       if(lose){lose=false;throw Error("lost acknowledgement");}return reply(created);
     }
-    if(u.pathname.endsWith("/capture")){captures++;created.status="COMPLETED";created.purchase_units[0].payments={captures:[{id:"CAPTURE1234567"}]};return reply({});}
+    if(u.pathname.endsWith("/capture")){captures++;created.status="COMPLETED";created.purchase_units[0].payments={captures:[{id:"CAPTURE1234567"}]};throw Error("capture acknowledgement lost");}
     if(u.pathname.includes("/checkout/orders/"))return reply(created);
-    if(u.pathname.includes("/payments/captures/"))return reply({id:"CAPTURE1234567",status:refunded?"REFUNDED":"COMPLETED",
+    if(u.pathname.includes("/payments/refunds/"))return reply({id:"REFUND12345678",status:"COMPLETED",
+      amount:{currency_code:"AUD",value:"10.00"},links:[{rel:"up",href:"https://api-m.paypal.com/v2/payments/captures/CAPTURE1234567"}]});
+    if(u.pathname.includes("/payments/captures/"))return reply({id:"CAPTURE1234567",status:refunded?"PARTIALLY_REFUNDED":"COMPLETED",
       amount:{currency_code:"AUD",value:"49.00"},create_time:new Date().toISOString()});
     throw Error("Unexpected request");
   }));
@@ -87,10 +90,25 @@ it("verifies PayPal capture, separate settlement, refund and lost acknowledgemen
   await expect(startCustomerCheckout({reference,provider:"paypal",approved:true})).rejects.toThrow();
   await startCustomerCheckout({reference,provider:"paypal",approved:true});
   created.status="APPROVED";created.payer={email_address:"buyer@example.invalid"};
+  created.payer.email_address="other@example.invalid";
+  await expect(reconcileCustomerCheckout(reference)).rejects.toThrow();
+  expect(captures).toBe(0);
+  created.payer.email_address="buyer@example.invalid";
+  await expect(reconcileCustomerCheckout(reference)).rejects.toThrow();
   expect((await reconcileCustomerCheckout(reference)).state).toBe("held");
   expect(activeCustomerSettlement(reference)).toBeNull();
   settled=true;expect((await reconcileCustomerCheckout(reference)).state).toBe("settled");
-  expect(captures).toBe(1);wrong=true;
+  expect(captures).toBe(1);
+  refunded=true;created.purchase_units[0].payments.refunds=[{id:"REFUND12345678"}];
+  await reconcileCustomerCheckout(reference);await reconcileCustomerCheckout(reference);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,state:"refunded",refundedCents:1000,netCents:3900}]);
+  expect(activeCustomerSettlement(reference)).toBeNull();
+  const match={reference,paymentId:"CAPTURE1234567",statementId:"BANK-PAYPAL",sellerAbn:"51824753556",approved:true};
+  expect(()=>matchCustomerBankEvidence(match)).toThrow();
+  withFinance(f=>f.confirm({reference,agent:"chief-of-staff",statementId:match.statementId,amountCents:4900,receivedAt:Date.now()}));
+  matchCustomerBankEvidence(match);matchCustomerBankEvidence(match);
+  expect(readCustomerPaymentLedger().payments).toMatchObject([{reference,provider:"paypal",bankStatementId:"BANK-PAYPAL",netCents:3900}]);
+  wrong=true;
   await expect(reconcileCustomerCheckout(reference)).rejects.toThrow();
   expect(activeCustomerSettlement(reference)).toBeNull();
 });
