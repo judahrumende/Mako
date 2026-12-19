@@ -17,6 +17,7 @@ import { fleetPaused } from "../state/fleet-state.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
+import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
 import { chiefPlaybookInstructions, formatBusinessAssignment } from "../business-playbook.js";
@@ -156,12 +157,15 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const schedule = jobs.scheduleFor(job.id);
         const workspace = path.join(directory, "workspace");
         const fleet = fleetDirectory();
-        const assignment = roleForAgent(fleet, id);
+        const baseAssignment = roleForAgent(fleet, id);
+        const learned = activeRoleLearning(db.raw, baseAssignment);
+        const assignment = learned && baseAssignment
+          ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;
         const report = schedule && assignment?.catalogReportSchedule === schedule
           ? catalogReport(openWorkspace(workspace)) : undefined;
         let skillSnapshot: ReturnType<typeof resolveJobSkillRole>;
         try {
-          skillSnapshot = resolveJobSkillRole(db.raw, job.id, fleet, assignment, report?.fingerprint, job.prompt);
+          skillSnapshot = resolveJobSkillRole(db.raw, job.id, fleet, assignment, report?.fingerprint, job.prompt, learned ? { [learned.item.name]: learned.body } : undefined);
         } catch {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs could not be verified. Restore them or resolve the job before continuing.");
         }
@@ -208,6 +212,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
         // Keep bounded queue inference. Managers draft privately without any tools.
         const execute = venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        let invalidReport = false;
         await execute({
           ...config,
           instructions: [
@@ -217,6 +222,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
           ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
+          managerLearning: mode.kind === "queue" && assignment?.role === "manager" ? {
+            targets: () => roleLearningTargets(id),
+            list: agent => roleLearningList(id, agent),
+            review: (agent, version, decision) => roleLearningReview(id, agent, version, decision),
+          } : undefined,
           role: mode.kind === "queue" && skillSnapshot.role ? {
             fleet, assignment: skillSnapshot.role, snapshot: skillSnapshot,
             onViewed: name => markJobSkillViewed(db.raw, job.id, name),
@@ -229,8 +239,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
               const writtenFiles = progress.writtenFiles ?? [];
               const verified = report ? report.verifies(writtenFiles) : hasVerifiedArtifact(workspace, artifact, writtenFiles);
-              if (report && !verified) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
-              if (task) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
+              if (report && assignment) recordCatalogLearning(db.raw, job.id, assignment, report.fingerprint,
+                progress.catalogPrepared ?? false, verified, progress.skillDraft?.procedure);
+              if (report && !verified) { invalidReport = true; return; }
+              if (task && !unsafeLearnedDraft(progress.skillDraft?.procedure)) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
               jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;
@@ -238,6 +250,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             }
           },
         });
+        if (invalidReport) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";

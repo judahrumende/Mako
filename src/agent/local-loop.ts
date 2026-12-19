@@ -32,6 +32,7 @@ interface RunOptions {
   skillTask?: { task: string; skill?: { version: number; procedure: string; artifact: string } };
   role?: { fleet: string; assignment: Role; snapshot?: JobSkillSnapshot; onViewed?: (name: string) => void };
   catalogReport?: boolean;
+  managerLearning?: { targets: () => unknown; list: (agent: string) => unknown; review: (agent: string, version: number, decision: "promote" | "reject" | "rollback") => unknown };
   purchaseContext?: { agent: string; jobId: string };
   saveProgress: (progress: Progress) => void;
   activity?: (kind: ActivityKind) => void;
@@ -83,6 +84,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
   const ingestion = new MemoryIngestionPipeline(db.raw);
   let continuation = options.checkpoint?.continuation;
   let skillDraft = options.checkpoint?.skillDraft;
+  let catalogPrepared = options.checkpoint?.catalogPrepared ?? false;
   const writtenFiles = new Set(options.checkpoint?.writtenFiles);
   const tools = new Map<string, LocalTool>([
     ["list_files", { description: "List files or directories in your workspace. Use '.' for the root.", fields: { path: "string" }, run: args => workspace.list(text(args, "path")) }],
@@ -150,6 +152,21 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
       },
     });
   }
+  if (options.managerLearning) {
+    const learning = options.managerLearning;
+    tools.set("review_role_guidance", {
+      description: "Inspect or review a candidate for an agent in your Business. Use agent * with list to find your Business agents. Use list, promote, reject, or rollback. Review only validated role guidance.",
+      fields: { agent: "string", decision: "string", version: "integer" },
+      run: args => {
+        const agent = text(args, "agent", 32), decision = text(args, "decision", 12);
+        if (decision === "list") return JSON.stringify(agent === "*" ? learning.targets() : learning.list(agent));
+        if ((decision !== "promote" && decision !== "reject" && decision !== "rollback") ||
+            typeof args.version !== "number" || !Number.isSafeInteger(args.version) || args.version < 1) throw new Error("Invalid review.");
+        beforeEffect();
+        return JSON.stringify(learning.review(agent, args.version, decision));
+      },
+    });
+  }
   if (options.skillTask) {
     tools.set("save_workflow", {
       description: "Propose reusable plain-text steps, pitfalls and checks for this recurring task. Name the workspace artifact you wrote. Omit private inputs and job-specific facts.",
@@ -192,6 +209,7 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
         const { artifact, expected } = compareCatalogs(workspace.read(before), workspace.read(after));
         workspace.write(catalogReportFile, artifact, beforeEffect);
         writtenFiles.add(catalogReportFile);
+        catalogPrepared = true;
         return `Saved ${catalogReportFile}. Changed items: ${expected.size}.`;
       },
     });
@@ -293,8 +311,8 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
       ingestion.ingest(session, turn, results);
       options.saveProgress(calls.length
         ? { kind: "turn", requestId: response.id, messages, continuation, writtenFiles: [...writtenFiles],
-          loadedSkills: skills && [...skills.loaded], skillDraft }
-        : { kind: "done", output: response.message.content, messages, continuation, writtenFiles: [...writtenFiles], skillDraft });
+          loadedSkills: skills && [...skills.loaded], skillDraft, catalogPrepared }
+        : { kind: "done", output: response.message.content, messages, continuation, writtenFiles: [...writtenFiles], skillDraft, catalogPrepared });
     })();
     if (!calls.length) return;
     firstTurn = false;
