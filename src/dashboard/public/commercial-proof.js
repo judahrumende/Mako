@@ -48,7 +48,9 @@ function planningEntry(c){
     ["deliverySlots","Additional delivery slots before deadline"],["settlementDelayMs","Settlement delay in milliseconds"]]){
     const prior=c.scenario.evidence[key];
     const value=document.createElement("input"),source=document.createElement("input"),at=document.createElement("input");
-    value.type="number";value.min="0";value.step="1";value.value=prior?String(prior.value):"";
+    value.type="number";value.min="0";value.step="1";
+    value.max=key==="settlementDelayMs"?String(Number.MAX_SAFE_INTEGER):"1000000000";
+    value.value=prior?String(prior.value):"";
     source.type="text";source.maxLength=1000;source.value=prior?.source??"";
     at.type="datetime-local";at.step="0.001";at.value=local(prior?.observedAt);
     fields[key]={value,source,at};

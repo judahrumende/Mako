@@ -226,6 +226,8 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     const e=(value:number)=>({value,source:"Owner capacity and permission register",observedAt:at});
     const evidence={reachableBuyers:e(20),deliverySlots:e(3),settlementDelayMs:e(1000)};
     expect(()=>recordPlanningEvidence({...scope,businessId:"wrong"},evidence,at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,reachableBuyers:e(Number.MAX_SAFE_INTEGER)},at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:e(Number.MAX_SAFE_INTEGER)},at)).toThrow();
     expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at-30*86400000}},at)).toThrow();
     expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at+1}},at)).toThrow();
     const server=createServer((request,response)=>{
@@ -243,6 +245,15 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     try{
       expect((await post(true,false)).status).toBe(403);
       expect((await post(false,true)).status).toBe(400);
+      const overflow=await fetch(origin+"/api/commercial-proof/feasibility",{
+        method:"POST",headers:{"Content-Type":"application/json",Origin:origin},
+        body:JSON.stringify({scope,evidence:{...evidence,reachableBuyers:e(Number.MAX_SAFE_INTEGER),
+          deliverySlots:e(Number.MAX_SAFE_INTEGER)},confirmed:true})
+      });
+      expect(overflow.status).toBe(400);
+      const recovered=await fetch(origin+"/api/commercial-proof/feasibility");
+      expect(recovered.status).toBe(200);
+      expect((await recovered.json()).cohorts.find((c:{businessId:string})=>c.businessId==="b1").scenario.ceilingCents).toBeNull();
       expect((await post(true,true)).status).toBe(200);
     }finally{await new Promise<void>(r=>server.close(()=>r()));}
     at=Date.now();
@@ -253,5 +264,21 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     expect(readCommercialFeasibility(at+30*86400000).cohorts.every(c=>c.scenario.ceilingCents===null)).toBe(true);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:null},at);
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario.ceilingCents).toBeNull();
+    // A price revision can make previously representable counts too large.
+    // Reject the new snapshot before it reaches the store.
+    recordPlanningEvidence(scope,evidence,at);
+    const largePrice=4_000_000_000_000_000;
+    withSales(db=>{
+      db.prepare("UPDATE service_quotes SET priceCents=? WHERE messageId='quote1'").run(largePrice);
+      db.prepare("UPDATE service_orders SET priceCents=? WHERE reference='order1'").run(largePrice);
+      db.prepare("UPDATE service_proposals SET terms=json_set(terms,'$.priceCents',?) WHERE messageId='quote1'").run(largePrice);
+      db.prepare("UPDATE accepted_proposals SET terms=json_set(terms,'$.priceCents',?) WHERE reference='order1'").run(largePrice);
+      db.prepare("UPDATE customer_adapter_events SET payload=json_set(payload,'$.terms.amountCents',?,'$.capturedCents',?) WHERE reference='order1'")
+        .run(largePrice,largePrice);
+    });
+    expect(()=>recordPlanningEvidence(scope,{...evidence,reachableBuyers:e(1000),deliverySlots:e(1000)},at)).toThrow();
+    const revised=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario;
+    expect(revised.ceilingCents).toBeNull();
+    expect(revised.missing).toContain("scenario amount within safe range");
   }finally{rmSync(home,{recursive:true,force:true});}
 });

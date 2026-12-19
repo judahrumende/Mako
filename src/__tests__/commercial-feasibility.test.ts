@@ -35,3 +35,10 @@ it("rejects invalid or future evidence without inventing revenue",()=>{
   expect(calculateCommercialFeasibility({...input,priceUsdCents:{...input.priceUsdCents,observedAt:now+1}}).requiredOrders).toBeNull();
   expect(calculateCommercialFeasibility({...input,settledCents:null}).requiredOrders).toBeNull();
 });
+
+it("keeps an unrepresentable scenario readable when a later price changes",()=>{
+  const result=calculateCommercialFeasibility({...base(),priceUsdCents:evidence(Number.MAX_SAFE_INTEGER)});
+  expect(result.ceilingCents).toBeNull();
+  expect(result.scenarioOrders).toBeNull();
+  expect(result.missing).toContain("scenario amount within safe range");
+});
