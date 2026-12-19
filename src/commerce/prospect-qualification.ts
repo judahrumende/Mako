@@ -31,6 +31,7 @@ export function qualifyProspect(p:ProspectEvidence,now=Date.now(),offerId?:strin
   const result=(state:Qualification["state"],score:number):Qualification=>({state,score,reasons,contact:p.contact});
   if(unsuitable || p.disposition==="rejected" || p.disposition==="withdrawn")return result("rejected",0);
   if(invalid || age<0 || age>30*day || (p.deadline!==undefined && p.deadline<=now))return result("expired",0);
-  if(!explicit || !supported)return result("watch",(source==="directory"?5:10)+(supported?5:0));
+  if(source==="directory")return result("watch",0);
+  if(!explicit || !supported)return result("watch",10+(supported?5:0));
   return result("qualified",60+(p.deadline!==undefined && p.deadline-now<=7*day?20:0)+(age<=7*day?10:0));
 }
