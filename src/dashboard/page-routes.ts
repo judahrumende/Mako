@@ -19,6 +19,7 @@ const assets = new Map([
   ["/commercial-directory.js", { file: "commercial-directory.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-public-requests.js", { file: "commercial-public-requests.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-finders.js", { file: "commercial-finders.js", type: "text/javascript; charset=utf-8" }],
+  ["/commercial-introductions.js", { file: "commercial-introductions.js", type: "text/javascript; charset=utf-8" }],
   ["/offer-validation.js", { file: "offer-validation.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-operation.js", { file: "commercial-operation.js", type: "text/javascript; charset=utf-8" }],
   ["/portfolio-lab.js", { file: "portfolio-lab.js", type: "text/javascript; charset=utf-8" }],
