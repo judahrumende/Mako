@@ -161,6 +161,7 @@ import {planCommand,saveBusinessCopy} from "../commerce/business-copies.js";
 import {businessTemplates,renderBusinessPlan} from "../commerce/business-templates.js";
 import {catalogueRevision,selectServices,recordServiceCost} from "../commerce/service-mandate.js";
 import {salesLead,salesLeads,salesMailAccount,recordBusinessInbound,claimSalesMail,finishSalesMail,recordSalesReply} from "../sales.js";
+import {recordProposalCapacity} from "../commerce/service-proposals.js";
 import {issueServiceOrder,confirmServicePayment,downloadServiceOrder,fulfilServiceOrders,acceptServiceDelivery,reverseServicePayment} from "../commerce/service-orders.js";
 import {ventureEvidence} from "../commerce/venture-evidence.js";
 import {businessSellerView,configureBusinessInbox,recordBusinessSupport} from "../commerce/business-sellers.js";
@@ -179,6 +180,9 @@ it("renders each distinct plan with all fallback stages and no implied authority
 it("isolates two brands from qualification through settlement, delivery and reversal",()=>withScheduler(async tick=>{
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
   withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true}));
+  recordProposalCapacity({serviceId:"csv-cleanup",minutes:20,hourlyCents:1000,otherCents:0,
+    availableMinutes:1000,turnaroundHours:24,validUntil:Date.now()+86400000,
+    evidence:"Isolated fixture delivery capacity",approved:true});
   const template="csv-cleanup";
   const brands=["North Star","South Star"];
   const copies=brands.map(brand=>saveBusinessCopy({brand,template}));
@@ -211,7 +215,9 @@ it("isolates two brands from qualification through settlement, delivery and reve
     claimSalesMail(draft.id,"seller@example.invalid",true,true);
     finishSalesMail(draft.id,{id:"sent"+i,threadId:"thread"+i});
     const replyId="reply"+i;
-    recordSalesReply(id,{id:replyId,from:email,text:"I accept csv-cleanup AUD $49.00",receivedAt:Date.now()});
+    const acceptance=draft.body.split(/\r?\n/).find(line=>line.startsWith("I accept csv-cleanup AUD $49.00 proposal "));
+    expect(acceptance).toBeTruthy();
+    recordSalesReply(id,{id:replyId,from:email,text:acceptance!,receivedAt:Date.now()});
     const req={leadId:id,replyId,serviceId:template,input:"item,count\n"+brands[i]+",1",approved:true,inputApproved:true};
     expect(()=>issueServiceOrder({...req,experimentId:states[1-i].trial})).toThrow();
     return issueServiceOrder({...req,experimentId:states[i].trial});

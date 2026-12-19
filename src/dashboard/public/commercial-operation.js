@@ -125,6 +125,49 @@ function businesses(summary){
   return panel;
 }
 
+function subscriptionPanel(){
+  const content=stack(),message=note("");
+  message.setAttribute("role","status");
+  const panel=disclosure("Recurring subscriptions",message,content);
+  let loading=false;
+  async function load(command){
+    if(loading)return;
+    loading=true;
+    try{
+      const data=await get("/api/subscriptions",command?{method:"POST",mode:"cors",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify(command)}:undefined);
+      const business=document.createElement("select");
+      business.setAttribute("aria-label","Business");
+      for(const b of data.businesses)business.add(new Option(b.brand+" · "+b.template,b.id));
+      const terms=note(""),selected=()=>data.businesses.find(b=>b.id===business.value);
+      const showTerms=()=>{const b=selected();terms.textContent=b?amount(b.amountCents)+" per month · "+b.scope:"No approved Business available.";};
+      business.addEventListener("change",showTerms);showTerms();
+      const buyer=field("Buyer email"),input=field("Authorised input",{type:"textarea"}),proof=field("Independent buyer evidence (optional)");
+      const submit=button("Prepare recurring offer",()=>load({businessId:business.value,
+        buyer:buyer.querySelector("input").value,input:input.querySelector("textarea, input").value,independenceEvidence:proof.querySelector("input").value,approved:true}),primary);
+      submit.disabled=true;
+      const form=stack(note("The buyer must authorise the exact monthly terms on the private buyer page."),
+        business,terms,buyer,input,proof,toggle("I approve this Business’s fixed service and monthly price for this buyer.",false,on=>{submit.disabled=!on||!business.value;}),submit);
+      const receipts=disclosure("Recurring period receipts",...data.offers.map(o=>{
+        const stop=button("Stop future renewals",()=>load({action:"cancel",id:o.id,approved:true}));
+        stop.disabled=true;
+        return disclosure(o.business+" · "+amount(o.amountCents)+" per month",
+        note(o.cancelAt?"Cancellation requested":"Authorised "+(o.authorisedAt?"by buyer":"pending")),
+        note(o.mode==="test"?"Test provider":"Provider · "+(o.mode||"Not authorised")),
+        ...(o.cancelledAt?[]:[toggle("Confirm stopping future renewals.",false,on=>{stop.disabled=!on;}),stop]),
+        ...o.periods.map(p=>note(p.invoiceId+" · "+new Date(p.start).toLocaleDateString()+" · "+amount(p.amountCents)+" · "+p.state+
+          (p.refundedCents?" · Refunded "+amount(p.refundedCents):""))));}));
+      content.replaceChildren(form,receipts,button("Refresh subscriptions",()=>load()));
+      if(data.created)content.prepend(note("Private buyer link. Share only with the intended buyer."),
+        link("Open buyer terms",data.created.url));
+      message.textContent=command?"Offer prepared.":"";
+    }catch(e){message.textContent=e.message||"Subscriptions unavailable.";}
+    finally{loading=false;}
+  }
+  panel.addEventListener("toggle",()=>{if(panel.open&&!content.childElementCount)void load();});
+  return panel;
+}
+
 function servicePanel(){
   const content=stack(),alert=note(""),receipt=stack();
   alert.setAttribute("role","status");
@@ -216,7 +259,15 @@ function servicePanel(){
     const ranks=disclosure("Chief’s ranking",...data.ranks.map((r,i)=>stack(
       el("strong","",(i+1)+". "+names(r.serviceId)),note(r.reason))));
     if(!data.ranks.length)ranks.lastElementChild.append(note("Waiting for evidence."));
-    const body=stack(choices,ranks);
+    const retention=disclosure("Customer repeat offers",
+      ...(data.retention?.candidates||[]).map(c=>stack(
+        el("strong","",c.offer+" · "+c.reference),note(c.scope),note(c.rationale),
+        note(c.followUpOn?"Requested follow-up · "+c.followUpOn:"Follow-up permission not recorded."))),
+      ...(data.retention?.links||[]).map(r=>note(r.reference+" · Original order "+r.originalReference+
+        " · Verified repeat revenue "+(r.currency||"")+" "+(r.repeatCents/100).toFixed(2))));
+    if(!data.retention?.candidates?.length && !data.retention?.links?.length)
+      retention.lastElementChild.append(note("No eligible repeat offers or verified repeat orders."));
+    const body=stack(choices,ranks,retention);
     const proposals=disclosure("Proposal capacity and revisions");
     const number=(label,initial)=>field(label,{type:"number",value:String(initial)});
     for(const s of data.services.filter(s=>selected.has(s.id))){
@@ -254,14 +305,15 @@ function servicePanel(){
       const s=lookup(d.serviceId);
       if(!s)continue;
       const p=d.proposal;
+      const stages=field("Agreed stages (optional JSON array of label, amountCents and input)",{type:"textarea",value:p?.milestones?JSON.stringify(p.milestones.map(({label,amountCents,input})=>({label,amountCents,input})),null,2):""});
       const currency=field("Currency",{options:["AUD","USD"],value:p?.currency??"AUD"});
       const price=number("Price in selected currency",(p?.priceCents??s.priceCents)/100);
       const hours=number("Delivery hours",p?.turnaroundHours??48);
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
-        currency,price,hours,approval("I checked these exact terms.","Save revision",()=>({
+        currency,price,hours,stages,approval("I checked these exact terms.","Save revision",()=>({
           action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
-          turnaroundHours:Number(value(hours)),approved:true,
+          turnaroundHours:Number(value(hours)),approved:true,...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));
     }
     for(const e of data.proposals.exceptions)
@@ -301,6 +353,55 @@ function servicePanel(){
           note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
+      if(o.milestones){
+        for(const s of o.milestones){
+          const stage=disclosure("Stage "+(s.ordinal+1)+" · "+s.label,
+            note(currency+" $"+(s.amountCents/100).toFixed(2)+" · "+s.filename),
+            note((s.paid?"Settled":s.reversed?"Reversed":"Outstanding")+" · "+(s.released?"Released":s.eligible?"Available":"Locked")),
+            button("View stage invoice",()=>load({action:"invoice",reference:s.reference})));
+          const part=stage.lastElementChild;
+          if(!s.paid && !s.reversed && !s.checkout && currency==="AUD"){
+            const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
+            part.append(disclosure("Confirm stage settlement",statement,money,date,
+              approval("I matched this exact stage deposit.","Confirm deposit",()=>({action:"confirm-milestone",reference:s.reference,
+                statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true}))));
+          }
+          if(!s.checkout){
+            for(const provider of ["stripe","paypal"])if(s[provider]?.state==="configured")
+              part.append(approval("I approve this stage’s "+s[provider].mode+" checkout.","Prepare "+provider,()=>({
+                action:"checkout",reference:s.reference,provider,approved:true})));
+            if(s.onlinepay?.state==="configured" && currency==="AUD")
+              part.append(approval("I approve this stage’s "+s.onlinepay.mode+" OnlinePay checkout.","Prepare OnlinePay",()=>({
+                action:"checkout",reference:s.reference,provider:"onlinepay",approved:true})));
+          }else if(["stripe","paypal","onlinepay"].includes(s.checkout.provider)){
+            part.append(button("View checkout link",()=>load({action:"invoice",reference:s.reference})),
+              approval("Check the provider’s stage payment.","Verify payment",()=>({action:"reconcile-checkout",reference:s.reference,approved:true})));
+            if(s.checkout.mode==="live" && s.checkout.paymentId && ["settled","captured","refunded"].includes(s.checkout.state)){
+              const statement=field("Existing bank statement ID");
+              part.append(approval("I verified the bank entry for this stage.","Match bank evidence",()=>({
+                action:"match-bank-evidence",reference:s.reference,approved:true,paymentId:s.checkout.paymentId,
+                sellerAbn:s.checkout.binding.seller.abn,statementId:value(statement).trim()})));
+            }
+          }
+          if(s.paid && (!s.checkout || s.checkout.provider==="bank")){
+            const reason=field("Bank reversal evidence");
+            part.append(approval("I verified the reversal.","Record reversal",()=>({action:"reverse-milestone",
+              reference:s.reference,reason:value(reason).trim(),approved:true})));
+          }
+          if(s.correctionPending){
+            const evidence=field("Buyer correction resolution evidence");
+            part.append(note("Correction awaiting review."),approval("I verified the agreed output and the buyer’s correction resolution.",
+              "Resolve correction",()=>({action:"resolve-milestone-correction",reference:s.reference,evidence:value(evidence).trim(),approved:true})),evidence);
+          }
+          details.append(stage);
+        }
+        if(o.paid && o.transmittedAt && !o.accepted && !o.review){
+          const proof=field("Buyer confirmation reference");
+          details.append(approval("The buyer confirmed all agreed stages.","Record acceptance",()=>({
+            action:"accept-milestones",reference,evidence:value(proof).trim(),approved:true})));
+        }
+      }
+      if(o.milestones){orders.lastElementChild.append(item);continue;}
       if(o.acceptedProposal && !o.paid && !o.reversed){
         details.append(note("Stripe · "+(o.stripe.state==="configured"?o.stripe.mode+" configured":"Unavailable")+
           (o.checkout?" · "+o.checkout.provider+" · "+o.checkout.state:"")));
@@ -308,20 +409,24 @@ function servicePanel(){
           details.append(approval("I approve this seller’s "+o.stripe.mode+" checkout for the exact order.","Prepare hosted checkout",()=>({
             action:"checkout",reference,provider:"stripe",approved:true,
           })));
+        if(!o.checkout && o.onlinepay?.state==="configured" && currency==="AUD")
+          details.append(approval("I approve this seller’s "+o.onlinepay.mode+" OnlinePay checkout for the exact order.","Prepare OnlinePay checkout",()=>({
+            action:"checkout",reference,provider:"onlinepay",approved:true,
+          })));
         details.append(note("PayPal · "+(o.paypal?.state==="configured"?o.paypal.mode+" configured":"Unavailable")));
         if(!o.checkout && o.paypal?.state==="configured")
           details.append(approval("I approve this seller’s "+o.paypal.mode+" PayPal checkout for the exact order.","Prepare PayPal checkout",()=>({
             action:"checkout",reference,provider:"paypal",approved:true,
           })));
-        if(o.checkout?.provider==="stripe" || o.checkout?.provider==="paypal"){
+        if(["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
           details.append(button("View checkout link",()=>load({action:"invoice",reference})),
             approval("Check the seller’s hosted payment evidence.","Verify payment",()=>({
               action:"reconcile-checkout",reference,approved:true,
             })));
         }
       }
-      if((o.checkout?.provider==="stripe" || o.checkout?.provider==="paypal") && o.checkout.mode==="live" &&
-        ["settled","refunded"].includes(o.checkout.state) && o.checkout.paymentId){
+      if(["stripe","paypal","onlinepay"].includes(o.checkout?.provider) && o.checkout.mode==="live" &&
+        ["settled","refunded","captured"].includes(o.checkout.state) && o.checkout.paymentId){
         const statement=field("Existing bank statement ID");
         details.append(disclosure("Match existing bank evidence",
           note("Use only an existing bank record for this payment. This does not create a deposit."),statement,
@@ -330,14 +435,14 @@ function servicePanel(){
             sellerAbn:o.checkout.binding.seller.abn,statementId:value(statement).trim(),
           }))));
       }
-      if(!o.reversed && !o.paid && currency==="AUD" && o.checkout?.provider!=="stripe" && o.checkout?.provider!=="paypal"){
+      if(!o.reversed && !o.paid && currency==="AUD" && !["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
         const statement=field("Bank statement ID"),money=field("Amount received (AUD)"),date=field("Settlement date",{type:"date"});
         details.append(disclosure("Confirm settlement",statement,money,date,
           approval("I matched this deposit to the invoice in the bank statement.","Confirm deposit",()=>({
             action:"confirm",reference,statementId:value(statement).trim(),amountAud:value(money).trim(),date:value(date),approved:true,
           }))));
       }
-      if(o.paid&&!o.reversed && o.checkout?.provider!=="stripe" && o.checkout?.provider!=="paypal"){
+      if(o.paid&&!o.reversed && !["stripe","paypal","onlinepay"].includes(o.checkout?.provider)){
         const reason=field("Reason for reversal");
         details.append(disclosure("Record reversal",note("This revokes access to the file. No funds move."),reason,
           approval("I verified the reversal in the bank statement.","Record reversal",()=>({
@@ -368,6 +473,46 @@ function servicePanel(){
   return panel;
 }
 
+function decisionPanel(){
+  const content=stack(note("Open to load the latest dated decision report."));
+  const panel=disclosure("Chief decision reports",content);
+  const usd=n=>n==null?"Unknown":"US$"+(n/100).toLocaleString("en-US",{minimumFractionDigits:2});
+  const date=n=>n==null?"Unknown":new Date(n).toLocaleString();
+  let loading=false;
+  async function load(){
+    if(loading)return;
+    loading=true;
+    try{
+      const {latest:r,history,channelTrials=[]}=await get(api+"/decisions");
+      if(!r){content.replaceChildren(note("No commercial decision report has been recorded."));return;}
+      content.replaceChildren(note("Observed · "+date(r.at)),
+        ...r.warnings.map(w=>note("Warning · "+w)),
+        note("Net receipts · "+usd(r.netCents)+" · Refunds · "+usd(r.refundCents)+" · Reversals · "+usd(r.reversedCents)),
+        note("Target · "+usd(r.targetCents)+" · Gap · "+usd(r.gapCents)+" · Deadline · "+date(r.deadline)),
+        note("Time remaining · "+Math.ceil(r.remainingMs/3600000)+" hours · Required daily pace · "+usd(r.requiredDailyCents)),
+        note("Fulfilment backlog · "+(r.backlog??"Unknown")+" · Credible accepted quotes awaiting payment · "+r.credibleBuys),
+        note("Accepted USD pipeline ceiling · "+usd(r.pipelineCents)),
+        note("Bank balance · "+usd(r.bank?.balanceCents)+" · Statement · "+date(r.bank?.at)),
+        ...r.unknowns.map(u=>note(u)),
+        disclosure("Repeatability and limits",note("Unconditional future receipts · "+usd(r.floor.unconditionalCents)),
+          note("Observed minimum per day · "+usd(r.floor.observedDailyCents)+" across "+r.floor.observedDays+" full days"),
+          note("Conditional projection · "+usd(r.floor.conditionalCents)+" · Ceiling · "+usd(r.floor.ceilingCents)),
+          note(r.floor.uncertainty),note(r.floor.counterexample)),
+        ...r.missed.map(m=>note("Outstanding missed target · "+usd(m.targetCents)+" · "+date(m.deadline)+" · Current gap · "+usd(m.gapCents))),
+        note("Strongest pivot · "+(r.strongestPivot?.action.test??"No attributed evidence")),
+        note("Next Owner decision · "+(r.ownerDecision??"None recorded")),
+        ...r.experiments.map(e=>disclosure(e.businessId+" · "+e.variable,note(e.test),
+          note("Stop · "+e.stop),note("Prior outcome · "+(e.outcome?e.outcome.result:"Awaiting comparison")))),
+        ...channelTrials.slice(0,10).map(t=>note("Channel test · "+t.businessId+" · "+t.sourceId+" · "+date(t.at))),
+        disclosure("Report history",...history.map(h=>note(date(h.at)+" · "+(h.warnings.join(" ")||"Scheduled review")))),
+        button("Refresh decision reports",load));
+    }catch{content.replaceChildren(note("Decision reports unavailable."),button("Try again",load));}
+    finally{loading=false;}
+  }
+  panel.addEventListener("toggle",()=>{if(panel.open)void load();});
+  return panel;
+}
+
 export function operationPanel(){
   const root=el("div","","Checking commercial setup…");
   const message=el("p","ws-meta");
@@ -393,7 +538,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),servicePanel(),offerValidationPanel(s.offerDecisions));
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),subscriptionPanel(),offerValidationPanel(s.offerDecisions));
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");

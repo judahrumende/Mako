@@ -13,6 +13,15 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
 import { createDeliveryServer,runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
 import * as sales from "../sales.js";
+import {withSales} from "../sales-store.js";
+import {decideCommunication} from "../commerce/communication-mandate.js";
+import {decideCommunicationChannel} from "../commerce/communication-channel.js";
+import {recordScopedInbound,runScopedInbound,scopedInboundReviews} from "../commerce/scoped-inbound.js";
+import {withSalesLock} from "../dispatch-lock.js";
+import * as business from "../integrations/business-sales.js";
+import {communicationEffects} from "../commerce/communication-effects.js";
+import {copySchema} from "../commerce/business-copies.js";
+import {recordProposalCapacity} from "../commerce/service-proposals.js";
 import * as mail from "../sales-mail.js";
 
 // Keep real HTTP handlers, SQLite records and commercialTick, but never start
@@ -68,7 +77,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     withFinance(f=>{
       f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
       f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
-      f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+      f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
     });
     const state=await read();
     expect(state.deliveryConfigured).toBe(true);
@@ -77,6 +86,11 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const selection={action:"select",version:state.version,catalogue:state.catalogue,ids:[serviceId,"sitemap"],confirmed:true};
     expect((await action(selection)).ids).toContain(serviceId);
     expect((await post(services,selection)).status).toBe(409);
+    for(const id of [serviceId,"sitemap"]){
+      recordProposalCapacity({serviceId:id,minutes:30,hourlyCents:6000,otherCents:100,
+        availableMinutes:600,turnaroundHours:48,validUntil:Date.now()+30*86400000,
+        evidence:"Measured fixture capacity",approved:true});
+    }
 
     const account="owner@example.invalid";
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
@@ -127,7 +141,8 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect(replacement.status).toBe(200);
     const draft=await replacement.json();
     expect(draft).toMatchObject({replyId:"question",actions:["send"]});
-    const line="I accept csv-cleanup AUD $49.00";
+    const line=draft.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup AUD $49.00 proposal "));
+    expect(line).toBeTruthy();
     expect(draft.body).toContain(line);
     // Simulate a successful connector receipt without dispatching any message.
     sales.claimSalesMail(draft.id,account,true,true);
@@ -199,6 +214,19 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await action(accept)).orders[0].accepted).toBe(true);
     expect((await post(services,{...accept,evidence:"Changed evidence"})).status).toBe(409);
     expect((await post(services,{...cost,cents:0})).status).toBe(409);
+    // Bind this fixture's manually created experiment to its Business copy.
+    withSales(db=>{
+      copySchema(db);
+      db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES(?,?,?,?,?,?)")
+        .run("fixture-business",serviceId,"Fixture","fixture","{}",requests[0].experimentId);
+    });
+    // A delivered order is eligible for a repeat suggestion only after the
+    // buyer has been independently verified. Permission is still separate.
+    expect((await read()).retention.candidates).toEqual([]);
+    const independence=await post(owner+"/api/portfolio-scoreboard/independence",{reference,buyerIdentity:"Fixture buyer",
+      evidence:"Verified independent fixture buyer",independent:true,approved:true,supersedes:null});
+    expect(independence.status).toBe(200);
+    expect((await read()).retention.candidates).toMatchObject([{reference,serviceId,permission:"unknown"}]);
     // Use a launch before the statement day for the direct deposit clock.
     const launch=Date.now()-86400000;
     expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:null,paidCents:0});
@@ -209,12 +237,42 @@ it("runs an authorised service through the dashboard and isolated buyer download
         holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
     });
     expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
+    // An authenticated dated request authorises one follow-up on the original
+    // thread. The isolated adapter records the effect without sending mail.
+    const mailboxStatus=vi.spyOn(business,"businessSalesStatus").mockReturnValue({mailboxActive:true,email:account,
+      pending:null,reservedMills:0,allowanceMills:100,costs:{send:2}} as ReturnType<typeof business.businessSalesStatus>);
+    const expiresAt=Date.now()+86400000;
+    decideCommunication({businessId:"fixture-business",seller:account,offerId:serviceId,
+      recipients:[email],channel:"email",classes:["follow-up"],maxPerRecipient:10,windowHours:24,maxPerWindow:20,expiresAt},0,true);
+    decideCommunicationChannel({businessId:"fixture-business",seller:account,offerId:serviceId,revision:1,
+      lawfulBasis:"Buyer requested follow-up",platformBasis:"Fixture mailbox",expiresAt,approved:true});
+    const request={id:"repeat-request",threadId:"fixture",from:email,subject:"CSV cleanup",
+      text:"Please follow up on "+new Date().toISOString().slice(0,10),receivedAt:Date.now()};
+    recordScopedInbound(account,request);
+    const adapter={readThread:vi.fn(async()=>{}),send:vi.fn(async(_lease:unknown,spec:{threadId:string|null})=>({
+      id:"fixture-followup",threadId:spec.threadId!})),confirm:vi.fn(async()=>null)};
+    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+    expect(scopedInboundReviews().find(r=>r.id===request.id)?.reason).toBe("Sent the scoped response.");
+    expect(adapter.send).toHaveBeenCalledTimes(1);
+    expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))).toMatchObject({
+      state:"sent",spec:{threadId:"fixture",recipient:email,messageClass:"follow-up"}});
+    expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))?.spec.body).toContain("another CSV cleanup");
+    recordScopedInbound(account,{...request,id:"repeat-request-again",receivedAt:Date.now()});
+    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+    expect(adapter.send).toHaveBeenCalledTimes(1);
+    recordScopedInbound(account,{...request,id:"withdrawal",text:"Please stop emailing",receivedAt:Date.now()});
+    expect((await read()).retention.candidates).toEqual([]);
+    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+    expect(adapter.send).toHaveBeenCalledTimes(1);
+    mailboxStatus.mockRestore();
     expect(recordOwnerReceipt(launch,{reference,statementId:"owner-1",cents:1000,confirmed:true}).paidCents).toBe(1000);
     expect(result.orders[0].costCents).toBe(1000);
     await commercialTick();
     expect((await read(url)).report.error).toBeUndefined();
     const reversed=await action({action:"reverse",reference,approved:true,reason:"Fixture reversal"});
-    expect((await storefront()).status).toBe(404);
+    // Reversing one order suspends its file; the catalogue remains public.
+    expect((await storefront()).status).toBe(200);
     expect(reversed.orders[0]).toMatchObject({reversed:true,paid:false,ready:false,accepted:false});
     expect((await post(services,accept)).status).toBe(409);
     expect(ownerProgress(launch)).toMatchObject({revenueCents:0,profitCents:-1000,paidCents:0});

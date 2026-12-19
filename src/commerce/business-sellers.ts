@@ -83,7 +83,7 @@ function project(db:DB,row:Copy) {
     ? db.prepare<[number],{reference:string;serviceId:string;priceCents:number;issuedAt:number}>(`
       SELECT reference,serviceId,priceCents,issuedAt FROM service_orders WHERE experimentId=? ORDER BY issuedAt,reference`)
       .all(row.experimentId):[];
-  const contracts=exists(db,"accepted_proposals")
+  const contracts=exists(db,"accepted_proposals") && exists(db,"service_orders")
     ?new Map(db.prepare<[number|null],{reference:string;terms:string}>(`
       SELECT a.reference,a.terms FROM accepted_proposals a JOIN service_orders o ON o.reference=a.reference
       WHERE o.experimentId=?`).all(row.experimentId).map(p=>[p.reference,JSON.parse(p.terms)])):new Map<string,unknown>();
