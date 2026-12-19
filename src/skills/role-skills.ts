@@ -127,7 +127,7 @@ function snapshotTableExists(db: Database.Database): boolean {
 
 /** Freeze reviewed bytes before execution. Later manifest changes affect only new jobs. */
 export function resolveJobSkillRole(db: Database.Database, jobId: string, fleet: string, assignment: Role | undefined,
-  inputHash: string | undefined, prompt: string): JobSkillSnapshot {
+  inputHash: string | undefined, prompt: string, virtual?: Record<string, string>): JobSkillSnapshot {
   db.exec(`CREATE TABLE IF NOT EXISTS job_skill_snapshots (
     job_id TEXT PRIMARY KEY REFERENCES agent_jobs(id), snapshot TEXT NOT NULL, viewed TEXT NOT NULL DEFAULT '[]'
   )`);
@@ -155,7 +155,8 @@ export function resolveJobSkillRole(db: Database.Database, jobId: string, fleet:
   for (const item of selected) {
     const files: Record<string, string> = {};
     for (const [file, hash] of Object.entries(item.files)) {
-      const body = openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`);
+      const body = file === "SKILL.md" && virtual?.[item.name] !== undefined
+        ? virtual[item.name]! : openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`);
       if (Buffer.byteLength(body) > 12_000 || sha256(body) !== hash) throw new Error("Skill file failed verification.");
       files[file] = body;
     }

@@ -31,6 +31,7 @@ import {
   MIGRATION_V10,
   MIGRATION_V11,
 } from "./schema.js";
+import { initializeRoleLearning } from "../skills/role-learning.js";
 import { initializeAgentDomains } from "./agent-schema.js";
 import { agentRecords } from "./agent-records.js";
 import { turnRecords } from "./turn-records.js";
@@ -164,6 +165,10 @@ function applyMigrations(db: DatabaseType): void {
         addColumn("children", "chain_type", MIGRATION_V11);
         initializeAgentDomains(db);
       },
+    },
+    {
+      version: 13,
+      apply: () => initializeRoleLearning(db),
     },
   ];
 

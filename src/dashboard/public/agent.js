@@ -435,7 +435,7 @@ function renderReviews(agent) {
   if (!list.childNodes.length) list.append(element("p", "No reviews pending", "agent-empty"));
 }
 
-function renderSkills(skills) {
+function renderSkills(skills, roleLearning = []) {
   $("#agent-skills").replaceChildren(...skills.map(skill => {
     const item = element("details");
     const active = !skill.disabled && skill.version === skill.activeVersion;
@@ -446,7 +446,15 @@ function renderSkills(skills) {
         () => changeAgent("skill", { task: skill.task, version: active ? null : skill.version })));
     return item;
   }));
-  if (!skills.length) $("#agent-skills").append(element("p", "No workflows yet", "agent-empty"));
+  for (const lesson of roleLearning) {
+    const item = element("details");
+    item.append(element("summary", `Role guidance · v${lesson.version} · ${lesson.status}`),
+      element("p", lesson.context ?? "Role guidance"),
+      element("pre", lesson.correction, "workspace-preview"),
+      element("pre", JSON.stringify(lesson, null, 2), "workspace-preview"));
+    $("#agent-skills").append(item);
+  }
+  if (!skills.length && !roleLearning.length) $("#agent-skills").append(element("p", "No workflows yet", "agent-empty"));
 }
 
 let agentLoaded = false;
@@ -490,7 +498,7 @@ async function loadAgent(checking = false) {
     renderProviders(agent);
     renderJobs(agent.jobs, agent);
     renderReviews(agent);
-    renderSkills(agent.skills);
+    renderSkills(agent.skills, agent.roleLearning ?? []);
     document.dispatchEvent(new CustomEvent("workspace:agent", { detail: agent }));
     $("#agent-content").hidden = false;
     $("#agent-pause").hidden = false;
