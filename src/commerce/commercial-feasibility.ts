@@ -1,4 +1,7 @@
-import {readCommercialFunnel,readScopedCommercialFunnel} from "./commercial-funnel.js";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {fleetDirectory} from "../fleet-paths.js";
+import {readCommercialFunnel,readScopedCommercialFunnel,type CommercialFunnelScope} from "./commercial-funnel.js";
 import {readPortfolioScoreboard} from "./portfolio-scoreboard.js";
 import {operationStore} from "./commercial-mandate.js";
 
@@ -191,10 +194,12 @@ export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:numbe
 export function readCommercialFeasibility(now=Date.now()){
   return projectCommercialFeasibility(readPortfolioScoreboard(now),readCommercialFunnel(now),now);
 }
-export function readCommercialFeasibilityDetail(scope:PlanningScope,now=Date.now()){
-  if(!scope || !natural(scope.deadline))throw Error("Invalid planning scope.");
+export function readCommercialFeasibilityDetail(scope:CommercialFunnelScope & {deadline:number|null},now=Date.now()){
+  if(!scope || scope.deadline!==null && !natural(scope.deadline))throw Error("Invalid planning scope.");
   const funnel=readScopedCommercialFunnel(scope,now);
+  if(funnel.availability==="unavailable")throw Error("Commercial cohort evidence is unavailable.");
   const result=projectCommercialFeasibility(readPortfolioScoreboard(now),funnel,now);
+  if(!("deadline" in result) || result.deadline!==scope.deadline)return null;
   return result.cohorts.find(c=>c.businessId===scope.businessId && c.trialId===scope.trialId &&
-    c.source===scope.source && c.planningScope?.deadline===scope.deadline)??null;
+    c.source===scope.source)??null;
 }

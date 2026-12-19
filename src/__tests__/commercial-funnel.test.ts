@@ -262,22 +262,30 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     // One observed conversion supports three additional orders, limited by delivery slots.
     const saved=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
     expect(saved.scenario.ceilingCents).toBe(750000);
+    recordPlanningEvidence(scope,{...evidence,deliverySlots:e(2)},at);
     const projection=readCommercialProofProjection(at);
     const decision=evaluateDecision({launch:now-3600000,now:at,netCents:projection.score.customer.netCents,
       refundCents:null,reversedCents:null,bank:null,unknowns:[],backlog:null,credibleBuys:0,
       capacityCents:null,days:[],cohorts:projection.funnel.cohorts,
       milestones:projection.score.milestones,feasibility:projection.feasibility});
-    expect(readCommercialFeasibilityDetail(scope,at)?.scenario).toEqual(saved.scenario);
-    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility).toEqual(saved.scenario);
+    expect(readCommercialFeasibilityDetail(scope,at)?.scenario.ceilingCents).toBe(500000);
+    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility)
+      .toEqual(readCommercialFeasibilityDetail(scope,at)?.scenario);
+    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility?.shortfallCents).toBe(250000);
     expect(decision.warnings).toContain("A scoped conditional scenario falls short of the target. Review its limiting factor and next test.");
     expect(readCommercialFeasibilityDetail({...scope,source:"wrong"},at)).toBeNull();
     expect(readCommercialFeasibilityDetail({...scope,deadline:scope.deadline+1},at)).toBeNull();
+    recordPlanningEvidence(scope,evidence,at);
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b2")!.scenario.ceilingCents).toBeNull();
     expect(readCommercialFeasibility(at+30*86400000).cohorts.every(c=>c.scenario.ceilingCents===null)).toBe(true);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:null},at);
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario.ceilingCents).toBeNull();
     // A price revision can make previously representable counts too large.
     // Reject the new snapshot before it reaches the store.
+    recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at-30*86400000+1}},at);
+    const stale=readCommercialFeasibilityDetail(scope,at+2)!;
+    expect(stale.evidenceStates.deliverySlots).toBe("stale");
+    expect(stale.scenario.ceilingCents).toBeNull();
     recordPlanningEvidence(scope,evidence,at);
     const largePrice=4_000_000_000_000_000;
     withSales(db=>{
