@@ -125,7 +125,12 @@ export async function commercialTick(now=Date.now()){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision}:undefined,focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
+    const chief=runChiefCycle(now,{decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
+      review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
+        backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
+        bank:decision.bank,unknowns:decision.unknowns,
+        experiment:decision.experiments.find(e=>e.businessId===decision.strongestPivot?.businessId)??null}}:undefined,
+      focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
       stage:hours>=72?"allocation review":hours>=48?"strategy review":hours>=24?"shortlist":"validation",
       missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
