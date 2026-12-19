@@ -1,4 +1,5 @@
 import { etsyTick } from "../commerce/etsy-publisher.js";
+import { syncMarketplace } from "../commerce/marketplace-store.js";
 import { startDeliveryServer } from "./service-delivery.js";
 import { commercialTick } from "./commercial-operation.js";
 import type { Server } from "node:http";
@@ -13,6 +14,8 @@ import { salesTick } from "./sales-service.js";
 import { recordGrowthReview } from "../commerce/growth-service.js";
 import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
+import { fleetPaused } from "../state/fleet-state.js";
+import { commercialEnabled } from "../commerce/commercial-mandate.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[]) {
   startDeliveryServer(server);
@@ -76,6 +79,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[])
     reviewing=true;
     try { await commercialTick(); } catch { console.warn("Commercial review unavailable."); }
     try { await etsyTick(fetch,()=>server.listening); } catch { console.warn("Etsy review unavailable."); }
+    try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch { console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }
   }
   const commercialTimer=setInterval(review,30_000);

@@ -1,6 +1,7 @@
 import {businessSellerView} from "./business-sellers.js";
 import {editionStatus,proposeEdition} from "./edition-publication.js";
 import {etsyStatus} from "./etsy-publisher.js";
+import {marketplaceStatus} from "./marketplace-store.js";
 import {productReadiness} from "./product-readiness.js";
 import {products} from "./products/index.js";
 import {fulfilService,verifyService} from "./service-catalog.js";
@@ -78,7 +79,7 @@ export function planCommand(args:Record<string,unknown>,before:()=>void){
     return JSON.stringify(proposeEdition(String(args.template),String(args.brand??""),String(args.audience??""),String(args.voice??"")));
   }
   if(args.action==="editions")return JSON.stringify(editionStatus(String(args.template||"")));
-  if(args.action==="etsy")return JSON.stringify(etsyStatus());
+  if(args.action==="etsy")return JSON.stringify({...etsyStatus(),reconciliation:marketplaceStatus()});
   if(args.action==="readiness")return JSON.stringify(productReadiness(String(args.template)));
   if(args.action==="sample"){
     const p=products.get(String(args.template));
