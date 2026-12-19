@@ -61,11 +61,12 @@ export function renderPrivateStorefront(b:StorefrontBinding) {
   html=html.replace(/(<h1>[\s\S]*?<\/h1>)([\s\S]*?)<p[^>]*>[\s\S]*?<\/p>/,
     (_,heading,between)=>heading+between+`<p>${esc(b.sample)}</p>`);
   const info=`<section class="faq section" id="offer"><div class="wrap gap"><small>Digital delivery / AUD</small>
-    <h2>${esc(b.offer)}</h2><p>${price} AUD · ${esc(b.seller)}</p><p>${esc(b.terms)}</p>
+    <h2>${esc(b.offer)}</h2><p>${price} AUD · ${esc(b.seller)}</p><p>${esc(b.terms)}</p><h3>Offer sample</h3><p style="white-space:pre-wrap">${esc(b.sample)}</p>
     <button type="button" data-order>Review order · ${price}</button>
     <div id="faq"><h3>FAQ</h3><details><summary>What do I need?</summary><p>${esc(b.faq)}</p></details>
     <details><summary>Need help?</summary><p>Support · ${esc(b.support)}</p><button type="button" data-enquiry>Enquire</button></details></div>
     </div></section>`;
+  html=html.replace(/(<(?:section|div)\b[^>]*\bid="sample"[^>]*>)/,(_,tag)=>'<aside style="padding:12px 5vw">Interactive design illustration</aside>'+tag);
   html=html.replace(/<section\b[^>]*\bid="offer"[^>]*>[\s\S]*?<\/section>/,()=>info);
   html=html.replaceAll('Preview order','Review order');
   html=notice(html,'Private storefront · '+esc(b.brand));
