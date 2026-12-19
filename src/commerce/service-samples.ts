@@ -11,4 +11,3 @@ export function serviceInput(id:string) {
   // Extended products provide their own validated examples.
   return products.get(id)?.example ?? examples[id] ?? (()=>{throw Error("No verified example is available.");})();
 }
-
