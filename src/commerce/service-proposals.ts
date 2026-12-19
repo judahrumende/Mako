@@ -7,6 +7,7 @@ import {allServices} from "./service-catalog.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
+import {commercialDraftVariant} from "./commercial-decisions.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 
 type DB=Database.Database;
@@ -16,7 +17,7 @@ type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:num
 export type Proposal={messageId:string;revision:number;leadId:string;experimentId:number;serviceId:string;
   seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
-  expiresAt:number;acceptance:string;body:string;exceptionId?:number};
+  expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step"};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 export function proposalSchema(db:DB){
@@ -109,7 +110,8 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 }
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
-  expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number):Proposal{
+  expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number,
+  variant?:"message"|"next step"|null):Proposal{
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
@@ -133,17 +135,19 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
       approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
     exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(exceptionId===undefined?{}:{exceptionId})};
-  const token=hash(JSON.stringify([base,edition??null])).slice(0,20);
+  const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[])])).slice(0,20);
   const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
   const body=[(brand?brand+" · ":"")+service.name+" · "+currency+" $"+(priceCents/100).toFixed(2),
+    ...(variant==="message"?["Here is the scope and price for your requested work."]:[]),
     "Proposal "+revision+" · Seller: "+identity.name+" · ABN "+identity.abn+" · "+identity.contact,
     "Scope: "+service.scope,"Inputs: "+base.inputs,...(edition?[edition.title,edition.summary]:[
       "Provide only authorised material. Remove sensitive personal data. Maximum 64 KiB."]),
     "Exclusions: "+exclusions,
     "Delivery within "+turnaroundHours+" hours after confirmed payment and approved input. One delivery slot reserved.",
-    "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
+    variant==="next step"?"To proceed, reply with the exact first line below. The delivered file must meet the scope and input specification.":
+      "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
     acceptance,"Valid until "+new Date(expiresAt).toISOString()+" (UTC). Reply stop to opt out."].join("\n\n");
-  return {...base,acceptance,body};
+  return {...base,acceptance,body,...(variant?{experimentVariant:variant}:{})};
 }
 function save(db:DB,p:Proposal){
   db.prepare("INSERT INTO service_proposals VALUES(?,?,?,?,?)")
@@ -158,7 +162,7 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
   try{
     const {c}=capacity(db,serviceId,messageId);
     const service=allServices.find(s=>s.id===serviceId)!;
-    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours);
+    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,"AUD",undefined,commercialDraftVariant(experimentId));
   }catch{return;}
   save(db,p);
   db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,messageId);

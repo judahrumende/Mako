@@ -1,3 +1,4 @@
+import {preferredDiscoverySources} from "./commercial-decisions.js";
 import { randomUUID } from "node:crypto";
 import { finderAssignment, handoffProspects, type ProspectHandoff } from "./customer-finder.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
@@ -270,10 +271,18 @@ export async function runDiscoverySchedules(now=Date.now(),sources:readonly Disc
       return scope?[{businessId,source,scope}]:[];
     });
   });
+  const available=new Map<string,string[]>();
+  for(const item of list){
+    const sources=available.get(item.businessId)??[];
+    sources.push(item.source.id);
+    available.set(item.businessId,sources);
+  }
+  const preferences=preferredDiscoverySources(now,available);
   const ordered=operationStore(false,db=>{
     const last=new Map(db.prepare<[],{businessId:string;sourceId:string;scopeKey:string;lastClaim:number;nextRun:number;state:string}>(
       "SELECT businessId,sourceId,scopeKey,lastClaim,nextRun,state FROM discovery_jobs").all().map(r=>[JSON.stringify([r.businessId,r.sourceId]),r]));
     return list.filter(x=>{
+      if(preferences.has(x.businessId) && preferences.get(x.businessId)!==x.source.id)return false;
       const j=last.get(JSON.stringify([x.businessId,x.source.id]));
       return !j || j.scopeKey!==x.scope.key || j.state!=="ready" || j.nextRun<=now;
     }).sort((a,b)=>(last.get(JSON.stringify([a.businessId,a.source.id]))?.lastClaim??0)-
