@@ -1,0 +1,131 @@
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach,expect,it,vi} from "vitest";
+import {readCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+
+afterEach(()=>{vi.unstubAllEnvs();});
+it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
+  const home=mkdtempSync(join(tmpdir(),"funnel-empty-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    expect(readCommercialFunnel()).toEqual({availability:"available",cohorts:[]});
+    expect(()=>managerCommercialFunnel("other","manager")).toThrow();
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+import {operationStore} from "../commerce/commercial-mandate.js";
+import {withSales} from "../sales-store.js";
+import {createHash} from "node:crypto";
+
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+function seed(){
+  const now=Date.now(),home=mkdtempSync(join(tmpdir(),"funnel-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE ventures(id TEXT,managerId TEXT,state TEXT);
+      CREATE TABLE customer_finders(businessId TEXT,managerId TEXT);
+      CREATE TABLE acquisition_observations(event TEXT,business TEXT,buyer TEXT,sourceId TEXT,at INTEGER);
+      CREATE TABLE portfolio_buyers(id TEXT,review INTEGER,suppressed INTEGER,owner TEXT);
+      CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE finder_qualification_sources(businessId TEXT,buyer TEXT,source TEXT,observedAt INTEGER,evidence TEXT);
+      INSERT INTO ventures VALUES('b1','m1','active'),('b2','m2','active');
+      INSERT INTO customer_finders VALUES('b1','m1'),('b2','m2');
+      INSERT INTO portfolio_buyers VALUES('buyer1',0,0,'b1'),('buyer2',0,0,'b2');`);
+    for(const [business,buyer,email] of [["b1","buyer1","one@example.org"],["b2","buyer2","two@example.org"]]){
+      const p={identity:email,source:"request",observedAt:now-1000,fit:"Fit",need:"CSV",contact:"allowed",
+        sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?)").run(hash(JSON.stringify([business,buyer,p.source,p.observedAt,null])),business,buyer,"requests",now-1000);
+      db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(hash("email:"+email),buyer);
+      db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run(business,buyer,"request",now-1000,JSON.stringify(p));
+    }
+  });
+  withSales(db=>{
+    db.exec(`CREATE TABLE communication_effects(id TEXT,businessId TEXT,recipient TEXT,spec TEXT,
+      state TEXT,claimedAt INTEGER,receipt TEXT);
+      CREATE TABLE communication_inbound(account TEXT,id TEXT,threadId TEXT,"from" TEXT,receivedAt INTEGER);`);
+    const spec={businessId:"b1",seller:"seller@example.org",recipient:"one@example.org",offerId:"csv-cleanup",messageClass:"introduction"};
+    db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?)")
+      .run("effect","b1","one@example.org",JSON.stringify(spec),"sent",now-500,JSON.stringify({id:"sent",threadId:"thread"}));
+  });
+  return {home,now};
+}
+it("measures a permitted no-reply cohort without assigning another Business's contact",()=>{
+  const {home,now}=seed();
+  try{
+    const a=managerCommercialFunnel("b1","m1",now)[0], b=managerCommercialFunnel("b2","m2",now)[0];
+    const count=(c:typeof a,n:string)=>c.stages.find(s=>s.name===n)?.count;
+    expect(count(a,"eligible exposure")).toBe(1);
+    expect(count(a,"engagement")).toBe(0);
+    expect(a.bottleneck.stage).toBe("engagement");
+    expect(count(b,"eligible exposure")).toBe(0);
+    expect(b.bottleneck.stage).toBe("eligible exposure");
+    expect(()=>managerCommercialFunnel("b1","m2",now)).toThrow();
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+import {recordVerifiedCustomerPayment} from "../commerce/customer-payment-ledger.js";
+
+it("separates an accepted unpaid quote from a paid order with failed delivery",async()=>{
+  const {home,now}=seed();
+  try{
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+        CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+        INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000});`);
+      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)")
+        .run(JSON.stringify({businessId:"b1",copyId:"copy",seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:1}));
+    });
+    const proposal={messageId:"quote",revision:1,leadId:"lead",experimentId:2,serviceId:"csv-cleanup",
+      brand:"North",recipient:"one@example.org",currency:"AUD",priceCents:4900,seller:{abn:"51824753556"}};
+    withSales(db=>{
+      db.exec(`CREATE TABLE business_copies(id TEXT,brand TEXT,template TEXT);
+        CREATE TABLE business_inboxes(copyId TEXT,account TEXT);
+        INSERT INTO business_copies VALUES('copy','North','csv-cleanup');
+        INSERT INTO business_inboxes VALUES('copy','seller@example.org');
+        CREATE TABLE service_quotes(messageId TEXT,experimentId INTEGER,serviceId TEXT,priceCents INTEGER);
+        CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT);
+        CREATE TABLE service_orders(reference TEXT,leadId TEXT,replyId TEXT,messageId TEXT,experimentId INTEGER,
+          serviceId TEXT,priceCents INTEGER,issuedAt INTEGER,gstCents INTEGER,transmittedAt INTEGER,review INTEGER);
+        CREATE TABLE accepted_proposals(reference TEXT,messageId TEXT,replyId TEXT,terms TEXT,acceptedAt INTEGER);`);
+      db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES ('lead','Fixture','https://example.org/lead','fit',?,'qualified','one@example.org')").run(now-900);
+      db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt) VALUES ('quote','lead','Quote','Terms','sent',?,?)").run(now-800,now-700);
+      db.prepare("INSERT INTO service_quotes VALUES('quote',2,'csv-cleanup',4900)").run();
+      db.prepare("INSERT INTO service_proposals VALUES('quote',1,?)").run(JSON.stringify(proposal));
+      db.prepare("INSERT INTO service_orders VALUES('order','lead','reply','quote',2,'csv-cleanup',4900,?,0,NULL,1)").run(now-600);
+      db.prepare("INSERT INTO accepted_proposals VALUES('order','quote','reply',?,?)").run(JSON.stringify(proposal),now-600);
+    });
+    const count=(name:string)=>managerCommercialFunnel("b1","m1",Date.now())[0].stages.find(s=>s.name===name)?.count;
+    expect(count("accepted quote")).toBe(1);
+    expect(count("payment")).toBe(0);
+    expect(managerCommercialFunnel("b1","m1",Date.now())[0].bottleneck.stage).toBe("payment");
+    const terms={reference:"order",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"AUD" as const,amountCents:4900};
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
+      paymentId:"payment",eventId:"event",revision:1,paidAt:now-100,mode:"live",independent:true,
+      state:"settled",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
+    })},"event");
+    expect(count("payment")).toBe(1);
+    expect(count("delivery")).toBe(0);
+    const result=managerCommercialFunnel("b1","m1",Date.now())[0];
+    expect(result.bottleneck.stage).toBe("delivery");
+    expect(result.receipts.netCents).toBe(4900);
+    expect(result.stages.find(s=>s.name==="profitability")?.count).toBeNull();
+    // Transport completion alone does not establish acceptance.
+    withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0 WHERE reference='order'").run(now-50));
+    expect(count("delivery")).toBe(0);
+    withSales(db=>{
+      db.exec("CREATE TABLE service_delivery_acceptances(reference TEXT,acceptedAt INTEGER)");
+      db.prepare("INSERT INTO service_delivery_acceptances VALUES('order',?)").run(now-10);
+    });
+    expect(count("delivery")).toBe(1);
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
+      paymentId:"payment",eventId:"refund",revision:2,paidAt:now-100,mode:"live",independent:true,
+      state:"refunded",capturedCents:4900,refundedCents:4900,reversedCents:0,feeCents:100
+    })},"refund");
+    expect(count("payment")).toBe(0);
+    expect(count("refunds")).toBe(1);
+    expect(managerCommercialFunnel("b1","m1",Date.now())[0].receipts.netCents).toBe(0);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});

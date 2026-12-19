@@ -1,3 +1,4 @@
+import {chiefCommercialFunnel} from "./commercial-funnel.js";
 import { createHash } from "node:crypto";
 import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
@@ -39,7 +40,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
     });
     const recovery = goal?.status === "recovery" || goal?.status === "missed";
     const evidence = {
-      focus:goal?.focus, editionBrief:goal?.editionBrief, digital:goal?.digital || undefined, stage: growth.stage, customers: growth.customers, acceptedCents: growth.acceptedCents,
+      funnel:chiefCommercialFunnel(now), focus:goal?.focus, editionBrief:goal?.editionBrief, digital:goal?.digital || undefined, stage: growth.stage, customers: growth.customers, acceptedCents: growth.acceptedCents,
       reconciled: growth.reconciled, availableCents: growth.availableCents, corrections: growth.customerCorrections,
       dueFollowUps: growth.dueFollowUps, paidUndelivered: growth.orders.filter(o => o.paid && !o.deliveryReceipt).length,
       demand: growth.demand && { conversations: growth.demand.conversations, offers: growth.demand.offers, accepted: growth.demand.accepted },
