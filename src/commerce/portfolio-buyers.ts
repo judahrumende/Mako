@@ -13,9 +13,9 @@ export type BuyerDisposition="first"|"repeat"|"renewed"|"replay"|"review";
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 function key(raw:string):string {
   if(typeof raw!=="string" || !raw.trim() || raw.length>500 || /[\x00-\x1f\x7f]/.test(raw))throw Error("Invalid buyer identity.");
-  const s=raw.trim();
+  const s=raw.trim().replace(/^email:/i,"");
   if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))return "email:"+s.toLowerCase();
-  if(/^email:/i.test(s))return key(s.slice(6));
+  if(/^email:/i.test(raw.trim()))throw Error("Invalid buyer email.");
   if(/^domain:/i.test(s)){
     const domain=s.slice(7).toLowerCase().replace(/\.$/,"");
     if(!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(domain))throw Error("Invalid buyer domain.");
@@ -31,6 +31,13 @@ function key(raw:string):string {
   return "id:"+s;
 }
 const digest=(s:string)=>hash(key(s));
+// Earlier versions could store a prefixed address as email:email:address.
+// Resolve both hashes when an address is encountered so old withdrawals and
+// ownership records remain effective without needing the original address.
+function identityKeys(raw:string){
+  const normalized=key(raw);
+  return normalized.startsWith("email:")?[hash(normalized),hash("email:"+normalized)]:[hash(normalized)];
+}
 function schema(db:Store){
   db.exec(`CREATE TABLE IF NOT EXISTS portfolio_buyers(
     id TEXT PRIMARY KEY, review INTEGER NOT NULL DEFAULT 0, suppressed INTEGER NOT NULL DEFAULT 0,
@@ -98,7 +105,7 @@ function link(db:Store,keys:string[]){
 }
 function recipientKeys(recipient:string){
   const normalized=key(recipient);
-  const keys=[hash(normalized)];
+  const keys=identityKeys(recipient);
   if(normalized.startsWith("email:")){
     const domain=normalized.slice(normalized.lastIndexOf("@")+1);
     // A domain is used only if a source explicitly linked it to an organisation.
@@ -110,7 +117,7 @@ type Result={buyer:string;disposition:BuyerDisposition};
 function recordInStore(db:Store,business:string,o:Observation):Result {
   if(!business || !Number.isSafeInteger(o.observedAt) || o.observedAt<=0 ||
      typeof o.source!=="string" || !o.source || (o.aliases?.length??0)>50)throw Error("Invalid buyer observation.");
-  const keys=[...new Set([o.identity,...(o.aliases??[])].map(digest))];
+  const keys=[...new Set([o.identity,...(o.aliases??[])].flatMap(identityKeys))];
   const event=hash(JSON.stringify([digest(o.identity),o.source,o.observedAt,o.intentKey??null]));
   const linked=link(db,keys);
   if(linked.review)return {buyer:linked.id,disposition:"review"};
@@ -144,8 +151,9 @@ export function claimBuyerContact(business:string,recipient:string):"allowed"|"d
   return operationStore(true,db=>{
     schema(db);
     return db.transaction(()=>{
-      const known=keys.filter(k=>lookup(db,k));
-      const linked=link(db,known.length?known:keys.slice(0,1));
+      const emailKeys=identityKeys(recipient);
+      const knownDomain=keys.slice(emailKeys.length).filter(k=>lookup(db,k));
+      const linked=link(db,[...emailKeys,...knownDomain]);
       const emailKey=keys[0];
       db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)").run(emailKey,linked.id);
       if(db.prepare("SELECT 1 FROM portfolio_buyer_withdrawals WHERE key=?").get(emailKey))
@@ -161,11 +169,12 @@ export function claimBuyerContact(business:string,recipient:string):"allowed"|"d
   });
 }
 export function suppressBuyerContact(identity:string,at=Date.now()){
-  const k=digest(identity);
+  const equivalent=identityKeys(identity),k=equivalent[0];
   return operationStore(true,db=>{
     schema(db);
     db.transaction(()=>{
-      db.prepare("INSERT OR IGNORE INTO portfolio_buyer_withdrawals VALUES(?,?)").run(k,at);
+      const withdraw=db.prepare("INSERT OR IGNORE INTO portfolio_buyer_withdrawals VALUES(?,?)");
+      for(const key of equivalent)withdraw.run(key,at);
       const ids=recipientKeys(identity).flatMap(key=>{const id=lookup(db,key);return id?[id]:[];});
       for(const id of new Set(ids)){
         db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)").run(k,id);

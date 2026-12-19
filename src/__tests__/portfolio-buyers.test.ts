@@ -39,3 +39,21 @@ it("holds contradictory identity links for review",()=>{
   expect(claimBuyerContact("a","org:1")).toBe("review");
   expect(claimBuyerContact("b","org:2")).toBe("review");
 });
+it("honours withdrawals across prefixed and bare email identities in either order",()=>{
+  setup();
+  suppressBuyerContact("email:Buyer@example.com");
+  expect(claimBuyerContact("a","buyer@example.com")).toBe("suppressed");
+  suppressBuyerContact("other@example.com");
+  expect(claimBuyerContact("a","EMAIL:Other@example.com")).toBe("suppressed");
+});
+it("honours withdrawals stored under the older prefixed email key",async()=>{
+  setup();
+  const {operationStore}=await import("../commerce/commercial-mandate.js");
+  const {createHash}=await import("node:crypto");
+  recordBuyerObservation("a",observation("org:seed"));
+  const legacy=createHash("sha256").update("email:email:buyer@example.com").digest("hex");
+  operationStore(true,db=>{
+    db.prepare("INSERT INTO portfolio_buyer_withdrawals VALUES(?,?)").run(legacy,100);
+  });
+  expect(claimBuyerContact("a","buyer@example.com")).toBe("suppressed");
+});
