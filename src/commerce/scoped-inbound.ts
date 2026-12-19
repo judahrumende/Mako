@@ -1,3 +1,4 @@
+import {serviceInput} from "./service-samples.js";
 import { suppressBuyerContact } from "./portfolio-buyers.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -153,12 +154,21 @@ function plan(db:Database.Database,event:Event):EffectSpec {
   const route=routeFor(db,event);
   const service=allServices.find(s=>s.id===route.offerId);
   if(!service) throw Error("The service is unavailable.");
-  const i=intent(event.text);
+  let i:Intent;
+  try { i=intent(event.text); }
+  catch(error) {
+    const decision=inboundDecision(db,event.account,event.id);
+    if(!decision || decision.state!=="approved" || decision.revision!==inboundBinding(db,event).revision)throw error;
+    i={kind:"reply",answer:decision.response};
+  }
   if(i.due!==undefined && (i.due>Date.now() || i.due<event.receivedAt-86400000 || i.due>event.receivedAt+30*86400000))
     throw Error("The requested follow-up is not due within the permitted period.");
   if(i.due!==undefined && Date.now()>i.due+86400000) throw Error("The requested follow-up date has passed.");
   let answer:string;
-  if(i.answer==="price") answer="The listed price for "+service.name+" is AUD $"+(service.priceCents/100).toFixed(2)+".";
+  if(i.answer==="clarify") answer="Could you confirm whether the listed scope meets your needs? We cannot commit to additional guarantees or terms.";
+  else if(i.answer==="scope") answer="We can offer the listed scope at AUD $"+(service.priceCents/100).toFixed(2)+
+    ". Please confirm if that meets your needs. Additional commitments require a separate review.";
+  else if(i.answer==="price") answer="The listed price for "+service.name+" is AUD $"+(service.priceCents/100).toFixed(2)+".";
   else if(i.answer==="input") answer=service.inputGuide;
   else if(i.answer==="objection") answer="The listed price for "+service.name+" is AUD $"+(service.priceCents/100).toFixed(2)+
     ". We cannot offer a discount through this conversation.";
@@ -177,18 +187,6 @@ function plan(db:Database.Database,event:Event):EffectSpec {
 
 // Built-in examples contain no customer data. The service catalogue verifies
 // the generated output before it is included in a message.
-function serviceInput(id:string) {
-  const examples:Record<string,string>={
-    "csv-cleanup":"sku,price\nA,10\nA,10\nB,20",
-    "feedback-analysis":"rating,feedback\n5,Helpful service\n2,Slow service",
-    webvtt:"1\n00:00:01,000 --> 00:00:02,000\nExample",
-    calendar:"title,start,end,location\nMeeting,2027-04-01T09:30:00Z,2027-04-01T10:00:00Z,Room",
-    sitemap:"https://example.org/one\nhttps://example.org/two",
-    "markdown-outline":"# Overview\n## Details",
-  };
-  // Extended products provide their own validated examples.
-  return products.get(id)?.example ?? examples[id] ?? (()=>{throw Error("No verified example is available.");})();
-}
 
 function addressKey(email:string) {
   const [local,domain]=email.toLowerCase().split("@");
@@ -299,4 +297,74 @@ export function scopedInboundReviews() {
       JOIN communication_inbound i ON i.account=r.account AND i.id=r.id ORDER BY r.at DESC LIMIT 100
     `).all();
   })??[];
+}
+
+// An owner can select a bounded response for an enquiry that the automatic
+// classifier could not handle. The existing effect ledger owns dispatch and
+// reconciliation, including the permission check immediately before sending.
+type InboundDecision={state:"approved"|"declined";revision:string;response:"clarify"|"scope"};
+function inboundDecision(db:Database.Database,account:string,id:string){
+  if(!table(db,"inbound_deal_decisions"))return;
+  return db.prepare<[string,string],InboundDecision>(
+    "SELECT state,revision,response FROM inbound_deal_decisions WHERE account=? AND id=?").get(account,id);
+}
+function inboundBinding(db:Database.Database,event:Event){
+  const route=routeFor(db,event);
+  const latest=db.prepare<[string,string],{id:string}>(`SELECT id FROM communication_inbound
+    WHERE account=? AND threadId=? ORDER BY receivedAt DESC,rowid DESC LIMIT 1`).get(event.account,event.threadId);
+  const service=allServices.find(s=>s.id===route.offerId);
+  const scope=communicationMandate().scopes.find(s=>s.businessId===route.businessId && s.seller===event.account);
+  const channel=channelEligibility(route.businessId,event.account,route.offerId,scope?.revision??0);
+  const deadline=event.receivedAt+86400000;
+  const permitted=latest?.id===event.id && !optOut.test(event.text) && !optOut.test(event.subject) &&
+    !!scope?.enabled && scope.scope.expiresAt>Date.now() && scope.scope.offerId===route.offerId &&
+    scope.scope.recipients.includes(event.from) && scope.scope.classes.includes("reply") &&
+    channel.lawful && channel.platformAllowed && commercialEnabled() && !fleetPaused() && deadline>Date.now() && !!service;
+  return {route,service,deadline,permitted,revision:hash(JSON.stringify([event,route,service,scope,channel,deadline]))};
+}
+export function inboundDealExceptions(){
+  return readSales(db=>{
+    if(!table(db,"communication_inbound_reviews"))return [];
+    const events=db.prepare<[],Event>(`SELECT i.* FROM communication_inbound_reviews r
+      JOIN communication_inbound i ON i.account=r.account AND i.id=r.id
+      WHERE r.reason LIKE 'The enquiry needs a reviewed response.%' ORDER BY i.receivedAt DESC LIMIT 100`).all();
+    return events.flatMap(event=>{
+      if(inboundDecision(db,event.account,event.id))return [];
+      try{
+        const b=inboundBinding(db,event);
+        return [{id:event.id,account:event.account,businessId:b.route.businessId,buyer:event.from,
+          service:b.service?.name??b.route.offerId,sample:"/api/commercial-operation/example/"+b.route.offerId,
+          deadline:b.deadline,revision:b.revision,current:b.permitted,
+          callBrief:"Buyer enquiry: "+event.text.slice(0,1000),
+          evidence:{source:"Original mailbox thread "+event.threadId,detail:event.subject,
+            reason:"The enquiry requests terms outside the supported automatic responses."},
+          recommendation:"Ask the buyer to confirm the listed scope. Do not accept new guarantees.",
+          consequence:"Approval queues a bounded clarification. The scheduler rechecks permission before sending. Declining sends nothing."}];
+      }catch{return [];}
+    });
+  })??[];
+}
+export function decideInboundDeal(input:{id:string;account:string;revision:string;decision:"approve"|"decline"|"revise";
+  confirmed:boolean;response?:"clarify"|"scope"}){
+  return withSales(db=>db.transaction(()=>{
+    if(input.confirmed!==true || !["approve","decline","revise"].includes(input.decision) ||
+      !table(db,"communication_inbound"))throw Error("Review the enquiry.");
+    const event=db.prepare<[string,string],Event>(
+      "SELECT * FROM communication_inbound WHERE account=? AND id=?").get(input.account,input.id);
+    if(!event || inboundDecision(db,input.account,input.id))throw Error("This enquiry has already been decided.");
+    const review=table(db,"communication_inbound_reviews") && db.prepare<[string,string],{reason:string}>(
+      "SELECT reason FROM communication_inbound_reviews WHERE account=? AND id=?").get(input.account,input.id);
+    if(!review || !review.reason.startsWith("The enquiry needs a reviewed response."))throw Error("Review the current enquiry.");
+    const b=inboundBinding(db,event);
+    if(!b.permitted || b.revision!==input.revision)throw Error("This enquiry is stale or no longer permitted.");
+    const response=input.decision==="revise"?input.response:"clarify";
+    if(response!=="clarify" && response!=="scope")throw Error("Choose a supported response.");
+    db.exec(`CREATE TABLE IF NOT EXISTS inbound_deal_decisions(
+      account TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,state TEXT NOT NULL,
+      response TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(account,id))`);
+    const state=input.decision==="decline"?"declined" as const:"approved" as const;
+    db.prepare("INSERT INTO inbound_deal_decisions VALUES(?,?,?,?,?,?)")
+      .run(input.account,input.id,b.revision,state,response,Date.now());
+    return {state};
+  }).immediate());
 }

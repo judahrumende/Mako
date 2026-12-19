@@ -136,3 +136,71 @@ it("requires a claimed exact proposal and rechecks standing authority before a s
     await expect(dispatchCommunicationEffect(lease,retried.id,resolveProposalDispatch,async()=>({id:"duplicate",threadId:"thread"}))).rejects.toThrow();
   });
 });
+
+import {exceptionInbox,decideDealException} from "../commerce/deal-exceptions.js";
+
+import {copySchema} from "../commerce/business-copies.js";
+function business(){
+  withSales(db=>{
+    copySchema(db);
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('business-a','csv-cleanup','Fixture Brand','fixture brand','{}',2)").run();
+  });
+}
+it("shows a specific out-of-catalogue price for owner review and applies it once",()=>{
+  draft(); business();
+  const result=reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  expect(result).toMatchObject({blocked:true});
+  const [item]=exceptionInbox();
+  expect(item).toMatchObject({messageId:"draft",buyer:"test",recipient:"buyer@example.invalid",
+    requested:{priceCents:5900,turnaroundHours:48},state:"pending"});
+  expect(item.sample).toContain("/api/commercial-operation/example/csv-cleanup");
+  expect(item.callBrief).toBeTruthy();
+  expect(item.consequence).toBeTruthy();
+  const approved=decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  expect(approved).toMatchObject({state:"approved"});
+  expect(exceptionInbox()).toHaveLength(0);
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  expect(p.priceCents).toBe(5900);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(5900));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("rejects stale exception decisions after permission or terms change",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  withSales(db=>db.prepare("UPDATE sales_leads SET consentAt=NULL WHERE id='buyer'").run());
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"decline",confirmed:true})).toThrow();
+});
+
+it("holds the old draft while a decision is pending and revises only within the normal limits",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true});
+  const original=withSales(db=>latestProposal(db,"draft")!);
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  expect(()=>withSales(db=>checkProposal(db,"draft",original.body,2,"csv-cleanup"))).toThrow();
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:1000,turnaroundHours:48,currency:"AUD"}})).toThrow();
+  expect(decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:4000,turnaroundHours:72,currency:"AUD"}})).toMatchObject({state:"revised"});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(4000));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("honours the exact approved exceptional quote on buyer acceptance",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(order.priceCents).toBe(5900);
+});

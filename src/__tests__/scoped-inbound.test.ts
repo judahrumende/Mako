@@ -123,3 +123,69 @@ it("requires the current legal and platform review at dispatch",async()=>{
   expect(adapter.send).not.toHaveBeenCalled();
   expect(communicationEffects()[0].state).toBe("blocked");
 });
+
+import {inboundDealExceptions,decideInboundDeal} from "../commerce/scoped-inbound.js";
+it("keeps routine replies moving while a specific enquiry awaits an owner decision",async()=>{
+  const {home,incoming,adapter}=setup();
+  const special={...incoming,id:"special",threadId:"special-thread",text:"Can you guarantee delivery tomorrow?",receivedAt:Date.now()-500};
+  recordBusinessInbound("seller@example.com",special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(1);
+  const [item]=inboundDealExceptions();
+  expect(item).toMatchObject({id:"special",buyer:"buyer@example.net",businessId:"business"});
+  expect(item.callBrief).toContain("guarantee delivery tomorrow");
+  expect(decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toMatchObject({state:"approved"});
+  expect(()=>decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+  adapter.readThread=async(_l,_t,record)=>record(special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(2);
+  expect(communicationEffects().find(e=>e.spec.replyId==="special")?.spec.body).not.toContain("guarantee delivery tomorrow");
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  expect(adapter.send).toHaveBeenCalledTimes(2);
+});
+
+it("rejects an inbound decision when a newer message changes the terms",async()=>{
+  const {home,incoming,adapter}=setup();
+  const special={...incoming,id:"special",threadId:"special-thread",text:"Can you guarantee delivery tomorrow?",receivedAt:Date.now()-500};
+  recordBusinessInbound("seller@example.com",special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  const [item]=inboundDealExceptions();
+  recordBusinessInbound("seller@example.com",{...special,id:"new",text:"Stop",receivedAt:Date.now()});
+  expect(()=>decideInboundDeal({id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+import {createDashboardServer} from "../dashboard/server.js";
+vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
+it("reviews an exception through the local inbox and resumes the exact enquiry after restart",async()=>{
+  const {home,incoming,adapter}=setup();
+  const special={...incoming,id:"special",threadId:"special-thread",text:"Can you guarantee delivery tomorrow?",receivedAt:Date.now()-500};
+  recordBusinessInbound("seller@example.com",special);
+  await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+  async function start(){
+    const server=createDashboardServer();
+    await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+    const address=server.address();
+    if(!address || typeof address==="string")throw Error("No local address");
+    return {server,origin:"http://127.0.0.1:"+address.port};
+  }
+  const close=(server:ReturnType<typeof createDashboardServer>)=>new Promise<void>(r=>server.close(()=>r()));
+  let instance=await start();
+  try{
+    const data=await (await fetch(instance.origin+"/api/inbox/deal-exceptions")).json();
+    expect(data.inbound).toHaveLength(1);
+    const item=data.inbound[0];
+    const body=JSON.stringify({kind:"inbound",id:item.id,account:item.account,revision:item.revision,decision:"approve",confirmed:true});
+    const post=(origin:string)=>fetch(instance.origin+"/api/inbox/deal-exceptions",{
+      method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body});
+    expect((await post("https://other.example")).status).toBe(403);
+    expect((await post(instance.origin)).status).toBe(200);
+    expect((await post(instance.origin)).status).toBe(409);
+    await close(instance.server);
+    instance=await start();
+    const restored=await (await fetch(instance.origin+"/api/inbox/deal-exceptions")).json();
+    expect(restored.inbound).toHaveLength(0);
+    adapter.readThread=async(_l,_t,record)=>record(special);
+    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+    expect(communicationEffects().filter(e=>e.spec.replyId==="special")).toHaveLength(1);
+  }finally{await close(instance.server);}
+});
