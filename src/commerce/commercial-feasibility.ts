@@ -1,7 +1,6 @@
 import {readCommercialFunnel} from "./commercial-funnel.js";
 import {readPortfolioScoreboard} from "./portfolio-scoreboard.js";
-import {readSales} from "../sales-store.js";
-import type {Proposal} from "./service-proposals.js";
+import {operationStore} from "./commercial-mandate.js";
 
 export type FeasibilityEvidence<T>={value:T;source:string;observedAt:number};
 type Conversion={exposed:number;paid:number};
@@ -78,19 +77,48 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
 
 // Read-only portfolio view. Each cohort is a separate scenario because the
 // same buyer or delivery capacity may appear in multiple Businesses.
-function observedPrice(trialId:number|null,now:number):FeasibilityEvidence<number>|null{
-  if(trialId===null)return null;
-  try{return readSales(db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='accepted_proposals'").get())return null;
-    const rows=db.prepare<[number,number],{terms:string;acceptedAt:number}>(`
-      SELECT terms,acceptedAt FROM accepted_proposals
-      WHERE json_extract(terms,'$.experimentId')=? AND acceptedAt<=? ORDER BY acceptedAt DESC`)
-      .all(trialId,now);
-    const prices=rows.map(r=>({p:JSON.parse(r.terms) as Proposal,at:r.acceptedAt}))
-      .filter(r=>r.p.currency==="USD" && Number.isSafeInteger(r.p.priceCents) && r.p.priceCents>0);
-    if(!prices.length || new Set(prices.map(r=>r.p.priceCents)).size!==1)return null;
-    return {value:prices[0].p.priceCents,source:"Accepted USD proposal for trial "+trialId,observedAt:prices[0].at};
-  })??null;}catch{return null;}
+type PlanningScope={businessId:string;trialId:number;source:string;deadline:number};
+export type PlanningEvidence={reachableBuyers:FeasibilityEvidence<number>|null;
+  deliverySlots:FeasibilityEvidence<number>|null;settlementDelayMs:FeasibilityEvidence<number>|null};
+const maxAge=30*86400000;
+const keys=["reachableBuyers","deliverySlots","settlementDelayMs"] as const;
+function planningScope(scope:PlanningScope,now:number){
+  const score=readPortfolioScoreboard(now),funnel=readCommercialFunnel(now);
+  const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
+  return !!scope && natural(scope.trialId) && typeof scope.source==="string" && !!scope.source &&
+    natural(scope.deadline) && scope.deadline===milestone?.deadline && funnel.availability==="available" &&
+    funnel.cohorts.some(c=>c.businessId===scope.businessId && c.trialId===scope.trialId && c.source===scope.source);
+}
+function currentEvidence(e:FeasibilityEvidence<number>|null,now:number){
+  return !!e && natural(e.value) && natural(e.observedAt) && e.observedAt>0 &&
+    e.observedAt<=now && now-e.observedAt<maxAge && typeof e.source==="string" &&
+    !!e.source.trim() && e.source.length<=1000;
+}
+// Owner observations are planning inputs only. Each revision replaces the
+// complete previous snapshot, including any values explicitly cleared.
+export function recordPlanningEvidence(scope:PlanningScope,evidence:PlanningEvidence,now=Date.now()){
+  if(!planningScope(scope,now) || !evidence ||
+    keys.some(k=>evidence[k]!==null && !currentEvidence(evidence[k],now)))
+    throw Error("Provide current sourced evidence for an existing cohort and deadline.");
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE IF NOT EXISTS commercial_planning_evidence(
+      id INTEGER PRIMARY KEY,businessId TEXT NOT NULL,trialId INTEGER NOT NULL,
+      source TEXT NOT NULL,deadline INTEGER NOT NULL,recordedAt INTEGER NOT NULL,evidence TEXT NOT NULL)`);
+    db.prepare("INSERT INTO commercial_planning_evidence(businessId,trialId,source,deadline,recordedAt,evidence) VALUES(?,?,?,?,?,?)")
+      .run(scope.businessId,scope.trialId,scope.source,scope.deadline,now,JSON.stringify(evidence));
+  });
+}
+function planningEvidence(scope:PlanningScope,now:number):PlanningEvidence|null{
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='commercial_planning_evidence'").get())return null;
+    const row=db.prepare<[string,number,string,number,number],{evidence:string}>(`
+      SELECT evidence FROM commercial_planning_evidence WHERE businessId=? AND trialId=? AND source=?
+      AND deadline=? AND recordedAt<=? ORDER BY id DESC LIMIT 1`)
+      .get(scope.businessId,scope.trialId,scope.source,scope.deadline,now);
+    if(!row)return null;
+    const e=JSON.parse(row.evidence) as PlanningEvidence;
+    return Object.fromEntries(keys.map(k=>[k,currentEvidence(e[k],now)?e[k]:null])) as PlanningEvidence;
+  });
 }
 export function readCommercialFeasibility(now=Date.now()){
   const score=readPortfolioScoreboard(now),funnel=readCommercialFunnel(now);
@@ -99,10 +127,14 @@ export function readCommercialFeasibility(now=Date.now()){
   return {availability:funnel.availability,deadline:milestone.deadline,targetCents:milestone.targetCents,
     cohorts:funnel.cohorts.map(c=>{
       const conversion=c.conversion;
-      return {businessId:c.businessId,trialId:c.trialId,source:c.source,
+      const scope=c.trialId!==null && c.source && milestone.deadline!==null?
+        {businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null;
+      const planning=scope?planningEvidence(scope,now):null;
+      return {businessId:c.businessId,trialId:c.trialId,source:c.source,planningScope:scope,
         scenario:calculateCommercialFeasibility({now,deadline:milestone.deadline,
           targetCents:milestone.targetCents,settledCents:score.customer.netCents,
-          priceUsdCents:observedPrice(c.trialId,now),reachableBuyers:null,deliverySlots:null,settlementDelayMs:null,
+          priceUsdCents:c.priceUsdCents,reachableBuyers:planning?.reachableBuyers??null,
+          deliverySlots:planning?.deliverySlots??null,settlementDelayMs:planning?.settlementDelayMs??null,
           conversion:conversion && c.source?{value:conversion,source:c.source,observedAt:c.until}:null})};
     })};
 }

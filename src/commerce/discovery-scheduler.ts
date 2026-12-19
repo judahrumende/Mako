@@ -1,5 +1,8 @@
 import {preferredDiscoverySources} from "./commercial-decisions.js";
 import { randomUUID } from "node:crypto";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {fleetDirectory} from "../fleet-paths.js";
 import { finderAssignment, handoffProspects, type ProspectHandoff } from "./customer-finder.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { discoverySources } from "./discovery-sources.js";
@@ -382,5 +385,26 @@ export function discoveryCapacity(businessId:string,managerId:string,now=Date.no
           finder.status!=="active"?"Finder "+finder.status:pages===0?"Daily source or fleet allowance exhausted":
           remaining===0?"Source inventory exhausted":job?.reason??null};
     });
+  });
+}
+
+// A configured permission alone cannot establish working access. Require a
+// recent completed read under the current scope, without issuing a new read.
+export function readDiscoveryAccess(businessId:string,sourceId:string,now=Date.now(),
+  sources:readonly DiscoverySource[]=discoverySources()){
+  const source=sources.find(s=>s.id===sourceId);
+  const scope=source?inventory(source,businessId,now):undefined;
+  if(!scope)return {businessId,sourceId,state:"unavailable" as const,observedAt:null};
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))
+    return {businessId,sourceId,state:"unknown" as const,observedAt:null};
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='discovery_attempts'").get())
+      return {businessId,sourceId,state:"unknown" as const,observedAt:null};
+    const last=db.prepare<[string,string,number],{scopeKey:string;state:string;createdAt:number}>(`
+      SELECT scopeKey,state,createdAt FROM discovery_attempts WHERE businessId=? AND sourceId=?
+      AND createdAt<=? AND state!='not-dispatched' ORDER BY createdAt DESC,rowid DESC LIMIT 1`).get(businessId,sourceId,now);
+    const state=!last?"unknown":last.scopeKey!==scope.key?"revoked":
+      last.state!=="complete"?"unavailable":now-last.createdAt>=12*3600000?"unknown":"available";
+    return {businessId,sourceId,state,observedAt:last?.createdAt??null};
   });
 }

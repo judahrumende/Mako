@@ -7,7 +7,8 @@ it("keeps the launch deadline and warns before day three when recorded capacity 
   expect(decisionSchedule(launch,launch+12*hour)).toEqual(["access-6","access-12","daily-0"]);
   const result=evaluateDecision({launch,now:launch+72*hour,netCents:100000,refundCents:5000,
     reversedCents:0,bank:null,unknowns:["Settlement capacity unconfirmed"],backlog:2,
-    credibleBuys:0,capacityCents:200000,days:[50000,50000],cohorts:[]});
+    credibleBuys:0,capacityCents:200000,days:[50000,50000],cohorts:[],
+    access:[{businessId:"b1",sourceId:"source",state:"available",observedAt:launch}]});
   expect(result.deadline).toBe(launch+168*hour);
   expect(result.gapCents).toBe(900000);
   expect(result.warnings).toEqual(["Known settlement capacity cannot close the gap."]);
@@ -89,7 +90,12 @@ it("records timed reviews through the commercial scheduler and serves the dated 
         db.prepare("INSERT INTO finder_handoff_events VALUES(?,?,?,?,?,?)").run(business,buyer,"request",now-1000,business==="b1"?"f1":"f2",JSON.stringify(p));
       }
     });
-    runCommercialDecisions(now);
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE IF NOT EXISTS discovery_attempts(id TEXT PRIMARY KEY,businessId TEXT NOT NULL,sourceId TEXT NOT NULL,scopeKey TEXT NOT NULL,day TEXT NOT NULL,reserved INTEGER NOT NULL,cost INTEGER,state TEXT NOT NULL,createdAt INTEGER NOT NULL,scope TEXT NOT NULL,cursor TEXT,resultCursor TEXT,observations INTEGER)");
+      db.prepare("INSERT INTO discovery_attempts(id,businessId,sourceId,scopeKey,day,reserved,cost,state,createdAt,scope) VALUES('fixture','b1','public-buying-requests','v1','2026-01-01',1234,1234,'complete',?,'{}')").run(now-500);
+    });
+    const decisions=runCommercialDecisions(now);
+    expect(decisions?.experiments.find(e=>e.businessId==="b1")).toMatchObject({costCents:1234,costCurrency:"AUD"});
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","licensed-directory"])).toBe("licensed-directory");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","owner-public-signals"])).toBeNull();
     expect(preferredDiscoverySource("b2",now,["public-buying-requests"])).toBeNull();
@@ -127,3 +133,40 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 },30000);
+
+it("warns at both access checkpoints when access is revoked or unverified",()=>{
+  const launch=1_700_000_000_000;
+  const base={launch,netCents:0,refundCents:0,reversedCents:0,bank:null,unknowns:[],
+    backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts:[]};
+  for(const hours of [6,12]){
+    for(const state of ["revoked","unknown","unavailable"] as const){
+      const result=evaluateDecision({...base,now:launch+hours*hour,access:[{businessId:"b",sourceId:"s",state,observedAt:launch}]});
+      expect(result.warnings.some(w=>w.includes("Acquisition access"))).toBe(true);
+    }
+  }
+});
+
+import {readDiscoveryAccess,type DiscoverySource} from "../commerce/discovery-scheduler.js";
+
+it("requires a recent completed read under the current source permission",()=>{
+  const home=mkdtempSync(join(tmpdir(),"access-proof-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  const scope={key:"v1",permission:"Owner approved",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+  const source:DiscoverySource={id:"source",kind:"requests",inventory:()=>scope,
+    read:async()=>{throw Error("No live reads");}};
+  try{
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE discovery_attempts(businessId TEXT,sourceId TEXT,scopeKey TEXT,state TEXT,createdAt INTEGER)");
+      db.prepare("INSERT INTO discovery_attempts VALUES('b','source','v1','complete',?)").run(now-1000);
+    });
+    expect(readDiscoveryAccess("b","source",now,[source]).state).toBe("available");
+    expect(readDiscoveryAccess("other","source",now,[source]).state).toBe("unknown");
+    expect(readDiscoveryAccess("b","source",now+12*hour,[source]).state).toBe("unknown");
+    scope.key="v2";
+    expect(readDiscoveryAccess("b","source",now,[source]).state).toBe("revoked");
+    scope.key="v1";
+    operationStore(true,db=>db.prepare("INSERT INTO discovery_attempts VALUES('b','source','v1','failed',?)").run(now));
+    expect(readDiscoveryAccess("b","source",now,[source]).state).toBe("unavailable");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

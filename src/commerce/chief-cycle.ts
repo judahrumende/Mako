@@ -98,7 +98,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
           "Use business_plan to reuse the matching template, check existing copies before saving, and keep each brand separate. For a download in focus from the 50 new templates, run business_plan readiness, sample and editions using its template ID. Prefer eligible releases with verified contribution. When a positive contributor has released every available edition and no draft is waiting, use propose-edition to create one distinct original private successor with a new use case. Never reuse private data or submit a cosmetic duplicate. Use release paths only on the configured public site. Never present releases as buyers or sales. Use only the approved download scope, never a broader research idea. The scheduler opens trials automatically from matching demand. Never treat an example as buyer input. Never transfer buyer lists or funds between copies.",
           "AUD cents at admission: " + JSON.stringify(evidence),
           "Constitution decision: " + JSON.stringify(decision),
-          goal?.decision?.review ? "Commercial review in USD cents: "+JSON.stringify(goal.decision.review)+
+          goal?.decision?.review ? "Commercial review (revenue in USD cents, attributable costs in AUD cents): "+JSON.stringify(goal.decision.review)+
             ". Preserve paid obligations. Apply only the recorded test and stop rule within existing authority." : "",
           task,
           goal?.editionBrief ? "For "+goal.editionBrief.serviceId+" all approved editions have been released. Use business_plan sample and editions then propose-edition to draft one new private product for seller review. Never publish arbitrary model content." : "",
