@@ -2,6 +2,7 @@ import {privateWrite} from "../../inference/chatgpt-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {createServer} from "node:http";
 import { chromium } from "playwright";
 import { expect,vi } from "vitest";
 import { createDashboardServer } from "../../dashboard/server.js";
@@ -31,7 +32,11 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
-  const server = createDashboardServer();
+  // The commercial journey advances the real scheduler explicitly. Hold its
+  // interval clock so background ticks cannot race owner reconciliation.
+  if(options.commercial)vi.useFakeTimers({toFake:["setInterval","clearInterval"]});
+  let server = createDashboardServer();
+  if(options.commercial)server.removeAllListeners("listening");
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
@@ -50,6 +55,10 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   let acceptanceAt = "";
   let proposalOutput = "Review complete.";
   let providerCalls = 0;
+  const checkoutStates=new Map<string,{settled:boolean;refundCents:number}>();
+  const checkoutSessions=new Map<string,Record<string,unknown>>();
+  const providerInputs:string[]=[];
+  const externalInbound:Record<string,unknown>[]=[];
   const messages: Record<string, unknown>[] = [];
   const customer = "buyer@example.net";
   const inbound = () => ({
@@ -68,11 +77,40 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1") return actualFetch(input, init);
+    if(options.commercial && url.origin==="https://api.stripe.com"){
+      const reply=(value:unknown)=>Response.json(value);
+      if(url.pathname==="/v1/account")return reply({object:"account",id:"acct_fixture",charges_enabled:true});
+      if(url.pathname==="/v1/checkout/sessions" && init?.method==="POST"){
+        const data=new URLSearchParams(String(init.body)),n=checkoutSessions.size+1;
+        const session={object:"checkout.session",id:"cs_live_fixture"+n,livemode:true,mode:"payment",
+          client_reference_id:data.get("client_reference_id"),customer_email:data.get("customer_email"),
+          amount_total:Number(data.get("line_items[0][price_data][unit_amount]")),currency:data.get("line_items[0][price_data][currency]"),
+          metadata:{reference:data.get("metadata[reference]"),binding:data.get("metadata[binding]")},
+          url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
+        checkoutSessions.set(String(n),session);return reply(session);
+      }
+      const n=/([0-9]+)$/.exec(url.pathname)?.[1],session=n?checkoutSessions.get(n):undefined;
+      if(!n || !session)throw Error("Unknown isolated checkout");
+      const reference=(session.metadata as {reference:string}).reference;
+      const {settled,refundCents}=checkoutStates.get(reference)??{settled:false,refundCents:0};
+      if(url.pathname.startsWith("/v1/checkout/sessions/"))return reply({...session,status:settled?"complete":"open",
+        payment_status:settled?"paid":"unpaid",payment_intent:settled?"pi_fixture"+n:null});
+      if(url.pathname.startsWith("/v1/payment_intents/"))return reply({object:"payment_intent",id:"pi_fixture"+n,livemode:true,
+        amount:session.amount_total,amount_received:session.amount_total,currency:"usd",metadata:session.metadata,
+        status:"succeeded",latest_charge:"ch_fixture"+n});
+      if(url.pathname.startsWith("/v1/charges/"))return reply({object:"charge",id:"ch_fixture"+n,payment_intent:"pi_fixture"+n,
+        livemode:true,amount:session.amount_total,amount_captured:session.amount_total,currency:"usd",created:Math.floor(Date.now()/1000),
+        disputed:false,refunded:refundCents===session.amount_total,amount_refunded:refundCents,captured:true,paid:true,status:"succeeded",balance_transaction:"txn_fixture"+n});
+      if(url.pathname.startsWith("/v1/balance_transactions/"))return reply({object:"balance_transaction",id:"txn_fixture"+n,
+        source:"ch_fixture"+n,amount:session.amount_total,currency:"usd",status:"available",fee:100});
+      throw Error("Unexpected isolated checkout request");
+    }
     if(options.commercial && url.origin==="https://api.openai.com" && url.pathname==="/v1/models/gpt-6-luna")
       return Response.json({id:"gpt-6-luna"});
     if(options.commercial && url.href==="https://api.openai.com/v1/responses/input_tokens")
       return Response.json({input_tokens:40});
     if(options.commercial && url.href==="https://api.openai.com/v1/responses") {
+      providerInputs.push(String(init?.body));
       const response={id:`fixture-response-${++providerCalls}`,model:"gpt-6-luna",
         usage:{input_tokens:40,output_tokens:5},
         output:[{type:"message",content:[{type:"output_text",text:proposalOutput}]}]};
@@ -131,18 +169,23 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     }
     if (name === "AGENT_MAIL_LIST_MESSAGES") {
       if (args.labels.includes("sent")) return result({ messages: messages.filter(message => (message.labels as string[]).includes(args.labels[1])) });
-      return result({ messages: receivedMessages().slice(-args.limit) });
+      return result({ messages: [...receivedMessages(),...externalInbound].slice(-args.limit) });
     }
-    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: receivedMessages().slice(-args.limit) });
+    if (name === "AGENT_MAIL_GET_THREAD") return result({ messages: [...receivedMessages(),...externalInbound,...messages]
+      .filter(m=>!options.commercial || m.thread_id===args.thread_id).slice(-args.limit) });
     if (name === "AGENT_MAIL_GET_MESSAGE") return result(args.message_id === inbound().message_id
-      ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages].find(item => item.message_id === args.message_id));
+      ? inbound() : args.message_id === acceptance().message_id ? acceptance() : [...repeatReplies, ...messages,...externalInbound].find(item => item.message_id === args.message_id));
     if (name === "AGENT_MAIL_REPLY_TO_MESSAGE" || name === "AGENT_MAIL_SEND_MESSAGE") {
       sends++;
       if(!options.commercial)expect(args.to).toEqual(name === "AGENT_MAIL_REPLY_TO_MESSAGE" ? customer : [customer]);
       expect(args.cc).toBeUndefined();
       expect(args.bcc).toBeUndefined();
       const message = {
-        message_id: `<sent-${sends}@example.net>`, thread_id: "first-thread", labels: ["sent", ...args.labels],
+        message_id: `<sent-${sends}@example.net>`, thread_id: options.commercial
+          ? args.message_id ? ([...messages,...externalInbound].find(m=>m.message_id===args.message_id)?.thread_id ??
+            (String(args.message_id).startsWith("scoped-")?"thread-scoped"+String(args.message_id).split("-").at(-1)+"@example.invalid":"first-thread"))
+            : String(args.subject).startsWith("[") ? "thread-"+(Array.isArray(args.to)?args.to[0]:args.to) : "first-thread"
+          : "first-thread", labels: ["sent", ...args.labels],
         from: email, to: options.commercial ? (Array.isArray(args.to)?args.to:[args.to]) : [customer], subject: args.subject ?? "Re: Request a supplier audit", text: args.text,
       };
       messages.push(message);
@@ -151,8 +194,26 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     }
     throw new Error(`Unexpected fixture tool ${name}`);
   });
+  // A restarted application uses this loopback bridge to reach the same
+  // isolated provider state and effect counters as the original process.
+  const bridge=options.commercial?createServer(async(req,res)=>{
+    try{
+      if(req.method!=="POST" || req.url!=="/provider")throw Error("Invalid bridge request");
+      let body="";
+      for await(const chunk of req){body+=String(chunk);if(body.length>1000000)throw Error("Request too large");}
+      const input=JSON.parse(body) as {url:string;method?:string;headers?:Record<string,string>;body?:string};
+      if(!["https://api.stripe.com","https://api.openai.com","https://backend.composio.dev"].includes(new URL(input.url).origin))
+        throw Error("Provider not allowed");
+      const response=await globalThis.fetch(input.url,{method:input.method,headers:input.headers,body:input.body});
+      res.writeHead(200,{"content-type":"application/json"});
+      res.end(JSON.stringify({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()}));
+    }catch(error){res.writeHead(500);res.end(String(error));}
+  }):undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
+    if(bridge)await new Promise<void>(r=>bridge.listen(0,"127.0.0.1",r));
+    const bridgeAddress=bridge?.address();
+    const bridgeOrigin=bridgeAddress && typeof bridgeAddress!=="string"?"http://127.0.0.1:"+bridgeAddress.port:undefined;
     if(!options.commercial)await createConfiguredAgent({ id: "chief-of-staff", name: "Chief of Staff", instructions: "Review incoming enquiries.", openRouterKey: "fixture-model" });
     else {
       const now=Date.now();
@@ -183,13 +244,32 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
 
     return {
-      home, origin, page, browser, actualFetch, key, replacementKey, customer,
+      home, origin, page, browser, actualFetch, key, replacementKey, customer,bridgeOrigin,providerInputs,
       post, payment, growth, state, inbound, acceptance, repeatReplies,
       get connections() { return connections; },
       get searches() { return searches; },
       get inboxes() { return inboxes; },
       get sends() { return sends; },
       get providerCalls() { return providerCalls; },
+      get checkouts() { return checkoutSessions.size; },
+      setCheckoutState(reference:string,settled:boolean,refundCents=0){
+        if(![...checkoutSessions.values()].some(s=>(s.metadata as {reference:string}).reference===reference))
+          throw Error("Unknown checkout reference");
+        checkoutStates.set(reference,{settled,refundCents});
+      },
+      async suspend(){
+        await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
+      },
+      async resume(){
+        if(server.listening)throw Error("Dashboard already listening");
+        server=createDashboardServer();
+        server.removeAllListeners("listening");
+        await new Promise<void>(resolve=>server.listen(address.port,"127.0.0.1",resolve));
+      },
+      receive(message:import("../../integrations/business-sales.js").BusinessInbound){
+        externalInbound.push({message_id:message.id,thread_id:message.threadId,labels:["received"],from:message.from,
+          to:[email],subject:message.subject,extracted_text:message.text,timestamp:new Date(message.receivedAt).toISOString()});
+      },
       set proposalOutput(value: string) { proposalOutput = value; },
       get email() { return email; },
       get signedId() { return signedId; },
@@ -203,16 +283,20 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       async close() {
         await browser?.close();
         await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+        if(bridge)await new Promise<void>(resolve=>{bridge.close(()=>resolve());bridge.closeAllConnections();});
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
+        if(options.commercial)vi.useRealTimers();
         fs.rmSync(home, { recursive: true, force: true });
       },
     };
   } catch (error) {
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    if(bridge)await new Promise<void>(resolve=>{bridge.close(()=>resolve());bridge.closeAllConnections();});
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    if(options.commercial)vi.useRealTimers();
     fs.rmSync(home, { recursive: true, force: true });
     throw error;
   }

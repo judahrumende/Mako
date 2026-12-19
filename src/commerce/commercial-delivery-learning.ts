@@ -21,28 +21,46 @@ export function testDeliveryRecipe(){
     replay:deliveryRecipeEligible(good)===deliveryRecipeEligible({...good})};
 }
 function initialize(db:Database.Database){
-  db.exec(`CREATE TABLE IF NOT EXISTS commercial_delivery_lessons(
+  const schema=`CREATE TABLE IF NOT EXISTS commercial_delivery_lessons(
     version INTEGER PRIMARY KEY,businessId TEXT NOT NULL,managerId TEXT NOT NULL,
     recipe TEXT NOT NULL,body TEXT NOT NULL,evidence TEXT NOT NULL,tests TEXT NOT NULL,
     origin TEXT NOT NULL,author TEXT NOT NULL,scope TEXT NOT NULL,status TEXT NOT NULL,
-    supersedes INTEGER,createdAt INTEGER NOT NULL,UNIQUE(businessId,managerId,recipe));
+    supersedes INTEGER,createdAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS commercial_delivery_lesson_reviews(
     id INTEGER PRIMARY KEY,version INTEGER NOT NULL,reviewer TEXT NOT NULL,
-    decision TEXT NOT NULL,at INTEGER NOT NULL);`);
+      decision TEXT NOT NULL,at INTEGER NOT NULL);`;
+  db.transaction(()=>{
+    const prior=db.prepare<[],{sql:string}>(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='commercial_delivery_lessons'").get();
+    // Older stores allowed only one version for the lifetime of a recipe.
+    if(prior && /UNIQUE\s*\(\s*businessId\s*,\s*managerId\s*,\s*recipe\s*\)/i.test(prior.sql)){
+      db.exec("ALTER TABLE commercial_delivery_lessons RENAME TO commercial_delivery_lessons_old");
+      db.exec(schema);
+      db.exec(`INSERT INTO commercial_delivery_lessons SELECT * FROM commercial_delivery_lessons_old;
+        DROP TABLE commercial_delivery_lessons_old;`);
+    }else db.exec(schema);
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS commercial_delivery_current
+      ON commercial_delivery_lessons(businessId,managerId,recipe) WHERE status IN ('candidate','active')`);
+  }).immediate();
+}
+function verifiedReferences(scope:{businessId:string;managerId:string},now:number){
+  const orders=new Map(serviceOrders().map(o=>[o.reference,o]));
+  return commercialDeliveryReferences(scope.businessId,scope.managerId,now).filter(reference=>{
+    const order=orders.get(reference);
+    if(!order || !order.paid || !order.accepted || order.reversed || order.review || !order.transmittedAt)return false;
+    let verified=false;
+    try{paidResult(reference,(db,row)=>{verifiedOutput(db,row);verified=true;});}catch{return false;}
+    return deliveryRecipeEligible({paid:order.paid,verified,transmitted:!!order.transmittedAt,
+      accepted:order.accepted,reversed:order.reversed});
+  });
 }
 // Observe only verified, scoped order results. No customer content is copied.
 export function refreshCommercialDeliveryLessons(now=Date.now()){
   let scopes:ReturnType<typeof commercialDeliveryScopes>;
   try{scopes=commercialDeliveryScopes();}catch{return;}
-  const orders=new Map(serviceOrders().map(o=>[o.reference,o]));
   for(const scope of scopes){
-    for(const reference of commercialDeliveryReferences(scope.businessId,scope.managerId,now)){
-      const order=orders.get(reference);
-      if(!order || !order.paid || !order.accepted || order.reversed || order.review || !order.transmittedAt)continue;
-      let verified=false;
-      try{paidResult(reference,(db,row)=>{verifiedOutput(db,row);verified=true;});}catch{continue;}
-      if(!deliveryRecipeEligible({paid:order.paid,verified,transmitted:!!order.transmittedAt,
-        accepted:order.accepted,reversed:order.reversed}))continue;
+    const references=verifiedReferences(scope,now);
+    for(const reference of references){
       const tests=testDeliveryRecipe();
       const evidence={
         context:"Approved service order and verified customer delivery",
@@ -54,12 +72,19 @@ export function refreshCommercialDeliveryLessons(now=Date.now()){
         counterexample:"A transmitted file without acceptance or with reversed payment is ineligible",
         confidence:"Verified against this scoped order and isolated gate tests"
       };
-      operationStore(true,db=>{initialize(db);db.prepare(`INSERT OR IGNORE INTO commercial_delivery_lessons
-        (businessId,managerId,recipe,body,evidence,tests,origin,author,scope,status,supersedes,createdAt)
-        VALUES(?,?,?,?,?,?,?,?,?,'candidate',NULL,?)`).run(scope.businessId,scope.managerId,recipe,body,
-        JSON.stringify(evidence),JSON.stringify(tests),"verified commercial order","commercial verifier",
-        scope.businessId+":"+scope.managerId,now);});
-      break;
+      operationStore(true,db=>{initialize(db);db.transaction(()=>{
+        const previous=db.prepare<[string,string,string],{version:number;status:string;evidence:string}>(`
+          SELECT version,status,evidence FROM commercial_delivery_lessons
+          WHERE businessId=? AND managerId=? AND recipe=? ORDER BY version DESC`)
+          .all(scope.businessId,scope.managerId,recipe);
+        if(previous.some(row=>row.status==="candidate" || row.status==="active" ||
+          JSON.parse(row.evidence).evidence===evidence.evidence))return;
+        db.prepare(`INSERT INTO commercial_delivery_lessons
+          (businessId,managerId,recipe,body,evidence,tests,origin,author,scope,status,supersedes,createdAt)
+          VALUES(?,?,?,?,?,?,?,?,?,'candidate',?,?)`).run(scope.businessId,scope.managerId,recipe,body,
+          JSON.stringify(evidence),JSON.stringify(tests),"verified commercial order","commercial verifier",
+          scope.businessId+":"+scope.managerId,previous[0]?.version??null,now);
+      }).immediate();});
     }
   }
 }
@@ -82,6 +107,8 @@ export function reviewCommercialDeliveryLesson(businessId:string,version:number,
       .get(version,businessId,scope.managerId);
     if(!row || row.recipe!==recipe || row.body!==body || !Object.values(testDeliveryRecipe()).every(Boolean))throw Error("Review the current lesson.");
     if(decision==="rollback" ? row.status!=="active" : row.status!=="candidate")throw Error("Lesson status changed.");
+    if(decision==="promote" && !verifiedReferences(scope,Date.now()).some(ref=>hash(ref)===JSON.parse(row.evidence).evidence))
+      throw Error("The lesson evidence is no longer verified.");
     const status=decision==="promote"?"active":decision==="reject"?"rejected":"retired";
     db.prepare("UPDATE commercial_delivery_lessons SET status=? WHERE version=?").run(status,version);
     db.prepare("INSERT INTO commercial_delivery_lesson_reviews(version,reviewer,decision,at) VALUES(?,?,?,?)")
@@ -93,5 +120,6 @@ export function reviewCommercialDeliveryLesson(businessId:string,version:number,
 // replay. Only fixed reviewed instructions enter the prompt.
 export function managerDeliveryLearningContext(businessId:string,managerId:string){
   const row=commercialDeliveryLessons(businessId,managerId).find(r=>r.status==="active" && r.recipe===recipe && r.body===body);
-  return row?JSON.stringify({recipe,version:row.version,scope:row.scope,procedure:body}):"";
+  if(!row || !verifiedReferences({businessId,managerId},Date.now()).some(ref=>hash(ref)===row.evidence.evidence))return "";
+  return JSON.stringify({recipe,version:row.version,scope:row.scope,procedure:body});
 }

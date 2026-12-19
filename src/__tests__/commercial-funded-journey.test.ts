@@ -1,6 +1,6 @@
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
 import {createBusinessSalesFixture} from "./fixtures/business-sales-fixture.js";
-import {recordSalesReply} from "../sales.js";
+import {recordBusinessInbound,recordSalesReply} from "../sales.js";
 import {randomUUID} from "node:crypto";
 import {commercialTick} from "../dashboard/commercial-operation.js";
 import {salesTick} from "../dashboard/sales-service.js";
@@ -8,9 +8,26 @@ import {planCommand} from "../commerce/business-copies.js";
 import {configureBusinessInbox} from "../commerce/business-sellers.js";
 import {catalogueRevision,serviceMandate} from "../commerce/service-mandate.js";
 import {readFinanceOverview} from "../manual-finance.js";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {createDeliveryServer} from "../dashboard/service-delivery.js";
+import {work} from "../agent/worker.js";
+import {stateFile,agentDirectory} from "../local-config.js";
+import {managerDeliveryLearningContext} from "../commerce/commercial-delivery-learning.js";
+import Database from "better-sqlite3";
 
 it("funds eligible commercial roles from actual accepted orders and paid product pilots",async()=>{
+  vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN","https://buyer.example.invalid");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT","acct_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","51824753556");
   const fixture=await createBusinessSalesFixture({commercial:true});
+  let buyerServer=createDeliveryServer("https://buyer.example.invalid");
+  await new Promise<void>(r=>buyerServer.listen(0,"127.0.0.1",r));
+  const address=buyerServer.address();
+  if(!address || typeof address==="string")throw Error("No buyer listener.");
+  const buyerOrigin="http://127.0.0.1:"+address.port;
   const {origin,actualFetch,post,payment,growth}=fixture;
   const api=async(path:string,body:object)=>{
     const r=await actualFetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
@@ -105,6 +122,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const order=growthState.orders.find((o:{id:string})=>o.id===invoices[3].id);
     await propose(9,order.invoiceId,"audit-manager");
     await propose(5,products[0].reference,"product-manager");
+    await sales({action:"configure-business",market:"Australia",allowance:"50.00",enabled:true,approved:true});
     const status=await (await actualFetch(origin+"/api/commercial-operation")).json();
     expect(status.blockers).toEqual([]);
     expect(status.channels,JSON.stringify(status.channels)).toEqual([]);
@@ -120,13 +138,33 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const services=await api("/api/commercial-operation/services",{action:"select",ids:["csv-cleanup"],
       version:serviceMandate().version,catalogue:catalogueRevision,confirmed:true});
     expect(services.ids).toContain("csv-cleanup");
+    await sales({action:"close-demand-test",evidence:"Audit pilot complete; validate approved digital services separately",approved:true});
+    await sales({action:"restart-demand-test",hypothesis:"Validate named CSV service businesses",market:"Australia",
+      channel:"inbound",serviceOnly:true,lossLimitAud:"100.00",usdRateCents:160,fxEvidence:"Fixture rate",approved:true});
     const finderState=await (await actualFetch(origin+"/api/commercial-operation/finders")).json();
     const finders=finderState.items;
     expect(finders).toHaveLength(2);
     const permissions:{businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;expiresAt:number;confirmed:boolean}[]=[];
+    const copies:{id:string;brand:string}[]=[];
     for(const [i,f] of finders.entries()){
-      const copy=JSON.parse(planCommand({action:"save",template:"csv-cleanup",brand:i?"South Data":"North Data"},()=>{}));
+      const brand=i?"South Data":"North Data";
+      const copy=JSON.parse(planCommand({action:"save",template:"csv-cleanup",brand},()=>{}));
+      copies.push({id:copy.id,brand});
       configureBusinessInbox(copy.id,fixture.email,true);
+      // A named incoming enquiry establishes each copy's actual service trial.
+      const seedEmail="seed"+i+"@example.invalid";
+      recordBusinessInbound(fixture.email,{id:"seed-"+i,threadId:"seed-thread-"+i,from:seedEmail,
+        subject:"["+brand+"] CSV cleanup",text:"Please quote CSV cleanup for our file.",receivedAt:Date.now()});
+      const seedState=await (await actualFetch(origin+"/api/sales")).json();
+      const lead=seedState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+seedEmail);
+      expect(lead,JSON.stringify(seedState.leads)).toBeTruthy();
+      await sales({action:"qualify",id:lead.id,email:seedEmail,consent:"Buyer requested this quote",approved:true});
+    }
+    await commercialTick();
+    for(const [i,f] of finders.entries()){
+      const copy=JSON.parse(planCommand({action:"read",id:copies[i].id},()=>{}));
+      expect(copy.trial,JSON.stringify(copy)).toBeTruthy();
+      await api("/api/commercial-operation",{action:"finder-source-bind",businessId:f.businessId,trialId:copy.trial,confirmed:true});
       const expiresAt=Date.now()+86400000;
       const recipient="scoped"+i+"@example.invalid";
       await sales({action:"communication-mandate",revision:0,approved:true,scope:{
@@ -134,7 +172,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         channel:"email",classes:["introduction","reply"],maxPerRecipient:10,windowHours:24,maxPerWindow:100,expiresAt}});
       await sales({action:"communication-channel",businessId:f.businessId,seller:fixture.email,offerId:"csv-cleanup",
         revision:1,lawfulBasis:"Owner reviewed requested Australian email",platformBasis:"Provider allows requested email",expiresAt,approved:true});
-      await api("/api/commercial-operation",{action:"introduction-seller",businessId:f.businessId,copyId:copy.id,revision:0,confirmed:true});
+      await api("/api/commercial-operation",{action:"introduction-seller",businessId:f.businessId,copyId:copies[i].id,revision:0,confirmed:true});
       await api("/api/commercial-operation",{action:"finder-public-request",businessId:f.businessId,serviceId:"csv-cleanup",
         url:"https://scoped"+i+".example.invalid/request",organizationUrl:"https://scoped"+i+".example.invalid",
         window:"current",observedAt:Date.now()-1000,deadline:new Date(expiresAt).toISOString(),
@@ -162,15 +200,209 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await api("/api/commercial-operation",{action:"start",revision:stopped.revision,confirmation:stopped.confirmation,confirmed:true});
     const budget=readFinanceOverview(null).budget;
     expect(budget.availableCents,JSON.stringify(budget)).toBeGreaterThan(0);
-    await salesTick();
-    expect(fixture.sends).toBe(beforeStop+1);
-    // Each provider send changes the cost evidence. Reconcile it before the
-    // next Business can spend under the standing authority.
-    await grow({action:"reconcile",evidence:"Fixture first introduction charge reconciled",cashExpensesCents:0,laborCents:0,
-      holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
-    await salesTick();
+    // A search or send changes the cost evidence. Reconcile each tick before
+    // the next Business can spend under its standing authority.
+    for(let i=0;i<5 && fixture.sends<beforeStop+permissions.length;i++){
+      await salesTick();
+      await grow({action:"reconcile",evidence:"Fixture provider charges reconciled",cashExpensesCents:0,laborCents:0,
+        holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
+    }
     await salesTick();
     const afterSend=await Promise.all(finders.map((f:{businessId:string})=>actualFetch(origin+"/api/commercial-operation/finders?businessId="+f.businessId).then(r=>r.json())));
     expect(fixture.sends,JSON.stringify(afterSend.map(v=>v.introductions.effects))).toBe(beforeStop+permissions.length);
-  }finally{await fixture.close();}
-},120000);
+    const snapshot=async(token?:string)=>{
+      const counts=[fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches];
+      const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+        "src/__tests__/fixtures/commercial-process-snapshot.ts",...(token?[token]:[])],
+        {env:{...process.env,SNAPSHOT_BUSINESS:finders[0].businessId,ARCHIPELAGO_OPENAI_KEY:undefined,
+          ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000,maxBuffer:4*1024*1024});
+      const line=stdout.split("\n").find(x=>x.startsWith("SNAPSHOT "));
+      if(!line)throw Error("No process snapshot.");
+      expect([fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches]).toEqual(counts);
+      return JSON.parse(line.slice(9));
+    };
+    const sent=afterSend[0].introductions.effects.find((e:{state:string})=>e.state==="sent");
+    expect((await snapshot()).finder.introductions.effects).toContainEqual(expect.objectContaining({id:sent.id,state:"sent"}));
+    const reconcile=()=>grow({action:"reconcile",evidence:"Fixture provider costs reconciled",
+      cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
+    const receive=async(id:string,text:string)=>{
+      fixture.receive({id,threadId:sent.receipt.threadId,from:permissions[0].recipient,
+        subject:"Re: ["+copies[0].brand+"] CSV cleanup",text,receivedAt:Date.now()});
+      await sales({action:"check-replies"});
+      await reconcile();
+    };
+    await receive("scoped-request-0","Please send a quote for CSV cleanup.");
+    const salesState=await (await actualFetch(origin+"/api/sales")).json();
+    const lead=salesState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+permissions[0].recipient);
+    expect(lead).toBeTruthy();
+    await sales({action:"qualify",id:lead.id,email:permissions[0].recipient,consent:"Buyer explicitly requested the quote",approved:true});
+    const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
+      turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture capacity",approved:true};
+    const servicesPath="/api/commercial-operation/services";
+    await api(servicesPath,{action:"capacity",...capacity});
+    await api(servicesPath,{action:"capacity",...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
+    const quote=async()=>{
+      const draft=await sales({action:"draft",id:lead.id});
+      await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+      const state=await (await actualFetch(origin+"/api/sales")).json();
+      const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
+      const line=message.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup USD"));
+      expect(line).toBeTruthy();
+      await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
+      await reconcile();
+      return line as string;
+    };
+    const issue=async(replyId:string,line:string,input:string)=>{
+      await receive(replyId,line);
+      const status=await (await actualFetch(origin+servicesPath)).json();
+      const request=status.requests.find((r:{replyId:string})=>r.replyId===replyId);
+      expect(request).toBeTruthy();
+      expect((await snapshot()).finder.finder.businessId).toBe(finders[0].businessId);
+      return api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
+    };
+    const collect=async(token:string,path:string,body:object={})=>actualFetch(buyerOrigin+path,{method:"POST",
+      headers:{origin:"https://buyer.example.invalid","content-type":"application/json"},body:JSON.stringify({token,...body})});
+    const restartReconcile=async(reference:string)=>{
+      const counts=[fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches];
+      await fixture.suspend();
+      await new Promise<void>(r=>{buyerServer.close(()=>r());buyerServer.closeAllConnections();});
+      try{
+        const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+          "src/__tests__/fixtures/commercial-process-mutation.ts",reference],{
+          env:{...process.env,FIXTURE_BRIDGE:fixture.bridgeOrigin,ARCHIPELAGO_OPENAI_KEY:undefined,
+            ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000});
+        const line=stdout.split("\n").find(x=>x.startsWith("MUTATION "));
+        expect(line).toBeTruthy();
+        expect(JSON.parse(line!.slice(9)).statuses).toEqual([200,200]);
+      }finally{
+        await fixture.resume();
+        buyerServer=createDeliveryServer("https://buyer.example.invalid");
+        await new Promise<void>(r=>buyerServer.listen(address.port,"127.0.0.1",r));
+      }
+      expect([fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches]).toEqual(counts);
+    };
+    const settle=async(order:{reference:string;token:string},city:string)=>{
+      const sends=fixture.sends,checkouts=fixture.checkouts;
+      const issued=await snapshot(order.token);
+      expect(issued.buyer.availability).not.toBe("available");
+      expect(fixture.checkouts).toBe(checkouts);
+      await api(servicesPath,{action:"checkout",reference:order.reference,provider:"stripe",approved:true});
+      expect(fixture.checkouts).toBe(checkouts+1);
+      const checkedOut=await snapshot(order.token);
+      expect(checkedOut.buyer.availability).not.toBe("available");
+      fixture.setCheckoutState(order.reference,true);
+      await restartReconcile(order.reference);
+      await api("/api/portfolio-scoreboard/independence",{reference:order.reference,
+        buyerIdentity:"Scoped fixture buyer",evidence:"Verified independent fixture organisation",
+        independent:true,approved:true,supersedes:null});
+      const reconciled=await snapshot(order.token);
+      expect(reconciled.buyer.availability).toBe("available");
+      const download=await collect(order.token,"/download");
+      expect(download.status).toBe(200);
+      expect(await download.text()).toContain(city);
+      const transmitted=await snapshot(order.token);
+      expect(transmitted.buyer.acceptance).not.toBe("accepted");
+      expect((await collect(order.token,"/order/accept",{version:1})).status).toBe(200);
+      const accepted=await snapshot(order.token);
+      expect(accepted.buyer.acceptance).toBe("accepted");
+      expect(fixture.sends).toBe(sends);
+      expect(fixture.checkouts).toBe(checkouts+1);
+      return accepted;
+    };
+    const first=await issue("scoped-accept-0",await quote(),"city,count\nPerth,2");
+    await settle(first,"Perth");
+    await api(servicesPath,{action:"cost",reference:first.reference,cents:0,evidence:"Fixture delivery costs confirmed",approved:true});
+    await reconcile();
+    await commercialTick();
+    const lessons=(await snapshot()).finder.deliveryLessons;
+    expect(lessons).toHaveLength(1);
+    expect(lessons[0].evidence).toMatchObject({context:expect.any(String),attemptedMethod:expect.any(String),
+      observedResult:expect.any(String),mistake:expect.any(String),correctedProcedure:expect.any(String),
+      evidence:expect.any(String),applicability:expect.any(String),counterexample:expect.any(String),confidence:expect.any(String)});
+    await api("/api/commercial-operation",{action:"delivery-lesson-review",businessId:finders[0].businessId,
+      version:lessons[0].version,decision:"promote",confirmed:true});
+    expect((await snapshot()).finder.deliveryLessons[0].status).toBe("active");
+    await api("/api/commercial-operation",{action:"delivery-lesson-review",businessId:finders[0].businessId,
+      version:lessons[0].version,decision:"rollback",confirmed:true});
+    await commercialTick();
+    const retired=(await snapshot()).finder.deliveryLessons;
+    expect(retired).toHaveLength(1);
+    expect(retired[0].status).toBe("retired");
+    const repeatLine=await quote();
+    const repeat=await issue("scoped-repeat-accept-0",repeatLine,"city,count\nSydney,3");
+    expect(repeat.reference).not.toBe(first.reference);
+    const final=await settle(repeat,"Sydney");
+    expect(final.live.orders).toHaveLength(2);
+    expect(final.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:0});
+    await api(servicesPath,{action:"cost",reference:repeat.reference,cents:0,evidence:"Fixture repeat costs confirmed",approved:true});
+    await reconcile();
+    const sendsAtEnd=fixture.sends,checkoutsAtEnd=fixture.checkouts;
+    await commercialTick();
+    const replacements=(await snapshot()).finder.deliveryLessons;
+    expect(replacements).toHaveLength(2);
+    expect(replacements[0]).toMatchObject({status:"candidate",supersedes:lessons[0].version});
+    await api("/api/commercial-operation",{action:"delivery-lesson-review",businessId:finders[0].businessId,
+      version:replacements[0].version,decision:"promote",confirmed:true});
+    await commercialTick();
+    expect((await snapshot()).finder.deliveryLessons[0].status).toBe("active");
+    const retention=await (await actualFetch(origin+servicesPath)).json();
+    expect(retention.retention.links).toContainEqual(expect.objectContaining({
+      reference:repeat.reference,originalReference:first.reference,repeatCents:250000,currency:"USD"}));
+    await salesTick();
+    expect(fixture.sends).toBe(sendsAtEnd);
+    expect(fixture.checkouts).toBe(checkoutsAtEnd);
+    // The real dispatcher waits for each new Manager's initial review.
+    fixture.proposalOutput="VERIFY\nReview the verified delivery evidence.";
+    for(const f of finders){
+      const result=await work(f.managerId,true);
+      expect(result.state,JSON.stringify(result)).toBe("succeeded");
+      await reconcile();
+    }
+    let reused=false;
+    for(let i=0;i<4 && !reused;i++){
+      const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+        "src/__tests__/fixtures/commercial-process-dispatch.ts"],{env:{...process.env,
+        ARCHIPELAGO_OPENAI_KEY:undefined,ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000});
+      const queued=JSON.parse(stdout.trim());
+      const db=new Database(stateFile(agentDirectory(finders[0].managerId)),{readonly:true});
+      try{
+        const jobs=db.prepare<[],{id:string;state:string;prompt:string}>("SELECT id,state,prompt FROM agent_jobs").all();
+        reused=jobs.some(j=>j.state==="queued" && j.prompt.includes("delivery-verification") &&
+          j.prompt.includes(finders[0].businessId+":"+finders[0].managerId) && j.prompt.length<=4000);
+      }finally{db.close();}
+      if(!reused){
+        const next=queued.teams.find((t:{stage:string})=>t.stage==="queued");
+        expect(next,JSON.stringify(queued)).toBeTruthy();
+        const result=await work(next.managerId,true);
+        expect(result.state,JSON.stringify(result)).toBe("succeeded");
+        await reconcile();
+      }
+    }
+    expect(reused).toBe(true);
+    const target=finders[0].managerId;
+    const calls=fixture.providerCalls;
+    const consumed=await work(target,true);
+    expect(consumed.state,JSON.stringify(consumed)).toBe("succeeded");
+    expect(fixture.providerCalls).toBe(calls+1);
+    expect(fixture.providerInputs.at(-1)).toContain("delivery-verification");
+    expect(fixture.providerInputs.at(-1)).toContain(finders[0].businessId+":"+target);
+    await reconcile();
+    fixture.setCheckoutState(repeat.reference,true,50000);
+    await restartReconcile(repeat.reference);
+    const partial=await snapshot(repeat.token);
+    expect(partial.live.orders).toHaveLength(2);
+    expect(partial.live.orders).toContainEqual(expect.objectContaining({cents:250000,refunds:50000}));
+    expect(partial.scoreboard.customer).toMatchObject({netCents:450000,refundedCents:50000});
+    expect((await (await actualFetch(origin+servicesPath)).json()).retention.links)
+      .toContainEqual(expect.objectContaining({reference:repeat.reference,repeatCents:200000}));
+    fixture.setCheckoutState(repeat.reference,true,250000);
+    await restartReconcile(repeat.reference);
+    const reversed=await snapshot(repeat.token);
+    expect(reversed.live.orders).toHaveLength(2);
+    expect(reversed.scoreboard.customer).toMatchObject({netCents:250000,refundedCents:250000});
+    expect((await collect(repeat.token,"/download")).status).not.toBe(200);
+    expect(managerDeliveryLearningContext(finders[0].businessId,target)).toBe("");
+    expect(fixture.sends).toBe(sendsAtEnd);
+    expect(fixture.checkouts).toBe(checkoutsAtEnd);
+  }finally{buyerServer.closeAllConnections();await new Promise<void>(r=>buyerServer.close(()=>r()));await fixture.close();}
+},240000);

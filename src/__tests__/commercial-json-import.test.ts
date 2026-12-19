@@ -19,7 +19,11 @@ it("does not replace manually edited records when an earlier read finishes", asy
   const records={value:""}, message={textContent:""};
   const controller=createJsonImport({records,message,reset:()=>{},loading:()=>{},success:"Review"});
   const pending=controller.load({size:1,text:()=>new Promise<string>(r=>resolve=r)});
-  controller.invalidate(); records.value="edited"; resolve("old"); await pending;
+  expect(message.textContent).toBe("Loading file…");
+  controller.invalidate(); records.value="edited";
+  expect(message.textContent).toBe("");
+  resolve("old"); await pending;
   expect(records.value).toBe("edited");
+  expect(message.textContent).toBe("");
   expect(controller.isLoading()).toBe(false);
 });

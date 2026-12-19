@@ -2,7 +2,11 @@
 export function createJsonImport({records,message,reset,loading,success}) {
   let revision=0, pending=false;
   function setLoading(value){pending=value;loading(value);}
-  function invalidate(){revision++;setLoading(false);reset();}
+  function invalidate(){
+    revision++;
+    if(pending)message.textContent="";
+    setLoading(false);reset();
+  }
   async function load(file){
     invalidate();
     const current=revision;

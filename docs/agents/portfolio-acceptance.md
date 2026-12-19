@@ -1,14 +1,30 @@
 # Portfolio acceptance evidence
 
-The continuous isolated journey is `src/__tests__/scoped-introduction.test.ts`,
-under “runs a scoped enquiry through owner review, exact USD quote, settlement
-and buyer delivery”. Run it with Node 22 and one Vitest worker. It uses two
-funded fixture Teams, the real discovery scheduler and SQLite stores, a scoped
-introduction, the Owner exception and Sales and Services HTTP routes, and the
-separate buyer listener. It restarts both listeners at several boundaries.
-A deterministic mailbox and Stripe HTTP adapter replace external effects.
-It verifies a separately accepted repeat purchase and a partial refund in the
-USD scoreboard. Its simulated live-mode provider evidence is local test data.
+The funded continuous journey is
+`src/__tests__/commercial-funded-journey.test.ts`. Run it with Node 22 and one
+Vitest worker. It creates the Chief and two Businesses through the application,
+funds eligible Worker proposals using paid audit orders and product pilots, and
+activates the commercial mandate. The actual discovery scheduler and sales
+tick enforce Business scope, recipient permission, funding and channel
+authority. The test checks that the paused mandate prevents sending.
+
+The same scoped enquiry proceeds through owner qualification, an exact USD
+quote, buyer acceptance, issuance, hosted checkout, settlement, transmission,
+separate delivery acceptance and a separately accepted repeat purchase.
+The original owner and buyer listeners close before a new process starts the
+application on the same disposable home and reconciles each checkout twice.
+Read-only processes also inspect the saved state at journey boundaries.
+Provider counters are shared through a loopback bridge. Assertions cover
+duplicate-safe effects, exact Live order counts, partial and full refund
+corrections, and denied retrieval after a full refund. The journey reviews,
+rolls back and supersedes a scoped delivery lesson, then verifies that a real
+Manager job consumes the promoted version after restart.
+
+The scheduler interval clock is held while the test explicitly advances
+real ticks. Deterministic mailbox, model and Stripe responses replace external
+effects. Simulated live-mode evidence is local test data and establishes no
+real provider eligibility, buyer demand or transaction. The narrower
+`scoped-introduction.test.ts` remains useful for focused regression checks.
 
 ## Separate checks
 
@@ -20,7 +36,7 @@ USD scoreboard. Its simulated live-mode provider evidence is local test data.
 | Deadlines and corrections | `commercial-launch-clock.test.ts`, `mako-live.test.ts` |
 | Live browser | `scripts/verify-mako-live.mjs` in Chromium and WebKit |
 | Disposable Doop | `doop-allocation.test.ts`, `doop-mcp.test.ts` |
-| Learning and rollback | `role-learning.test.ts`, `shared-role-learning.test.ts` |
+| Learning and rollback | `commercial-funded-journey.test.ts`, `role-learning.test.ts`, `shared-role-learning.test.ts` |
 
 Test names in the table are under `src/__tests__/`. Capacity measures synthetic
 inventory and scheduling. Browser fixtures exercise the Live presentation.

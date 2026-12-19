@@ -2,12 +2,17 @@
 // disposable home. No provider requests are permitted from this process.
 import {createDashboardServer} from "../../dashboard/server.js";
 import {createDeliveryServer} from "../../dashboard/service-delivery.js";
+// Hold the scheduler clock while observing a freshly started application.
+const interval=globalThis.setInterval;
+globalThis.setInterval=((..._args:Parameters<typeof setInterval>)=>interval(()=>{},2147483647).unref()) as typeof setInterval;
 const network=globalThis.fetch;
 globalThis.fetch=async(input,init)=>{
   if(!/^http:\/\/127\.0\.0\.1:\d+\//.test(String(input)))throw Error("External fetch disabled in snapshot");
   return network(input,init);
 };
 const owner=createDashboardServer();
+// A snapshot observes the saved state without advancing the scheduler clock.
+owner.removeAllListeners("listening");
 const buyer=createDeliveryServer("https://buyer.example.invalid");
 async function listen(server:import("node:http").Server){
   await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
