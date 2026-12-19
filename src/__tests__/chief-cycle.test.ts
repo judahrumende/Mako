@@ -12,6 +12,7 @@ import { pauseFleet } from "../state/fleet-state.js";
 import { work } from "../agent/worker.js";
 import { salesLead } from "../sales.js";
 import { decideOperation } from "../commerce/commercial-mandate.js";
+import { chiefConstitution } from "../commerce/chief-constitution.js";
 import { runChiefCycle } from "../commerce/chief-cycle.js";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -75,6 +76,8 @@ it("uses real sales records, coalesces across restarts and queues recovery only 
       if(job.kind!=="fresh") throw Error("Expected a claimable Chief review");
       expect(job.job.id).toBe(first.jobId);
       expect(job.job.prompt).toContain("draft_sales_message");
+      expect(job.job.prompt).toContain("Chief constitution revision " + chiefConstitution().revision);
+      expect(job.job.prompt).toContain('"priority":"eligible-contact"');
       expect(job.job.prompt).not.toMatch(/Private customer|Private source|buyer@example/);
       jobs.complete(job.job,"Review complete");
     } finally {db.close();}

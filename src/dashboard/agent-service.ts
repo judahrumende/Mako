@@ -8,6 +8,7 @@ import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { OPENAI_MODEL } from "../inference/openai-session.js";
+import { readRoleLearning } from "../skills/role-learning.js";
 import { LearnedSkills } from "../agent/learned-skills.js";
 import { executionStatus, JobStore } from "../state/jobs.js";
 import { readAgentSnapshot } from "../state/agent-snapshot.js";
@@ -94,6 +95,7 @@ export interface AgentDetail {
   usageReviews: ReturnType<typeof usageToReview>;
   missingPrimaryKey: ProviderId | null;
   skills: ReturnType<LearnedSkills["list"]>;
+  roleLearning: ReturnType<typeof readRoleLearning>;
   schedules: ReturnType<JobStore["schedules"]>;
   credentials: Array<{ provider: ProviderId; source: "managed" | "external"; configured: boolean }>;
   providers: Array<{
@@ -340,6 +342,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         usageReviews: usageToReview(db, execution === "fresh" ? running : undefined),
         missingPrimaryKey: !running ? missing?.provider ?? null : null,
         skills: new LearnedSkills(db, false).list(),
+        roleLearning: readRoleLearning(db, id),
         schedules: jobs.schedules(),
         credentials,
         providers,

@@ -287,6 +287,7 @@ it("does not let an older provider revision replace a later one",async()=>{
 });
 
 import {recordCustomerIndependence} from "../commerce/customer-independence.js";
+import {createDashboardServer} from "../dashboard/server.js";
 
 it("requires separate buyer independence evidence for native receipts and retains its correction",async()=>{
   const reference=order();
@@ -302,4 +303,35 @@ it("requires separate buyer independence evidence for native receipts and retain
   expect(()=>recordCustomerIndependence(input)).toThrow();
   recordCustomerIndependence({...input,independent:false,supersedes:id});
   expect(readCustomerPaymentLedger().payments[0].independentAt).toBeNull();
+});
+
+it("keeps native USD receipts out of Live until buyer independence is confirmed",async()=>{
+  const realFetch=globalThis.fetch;
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN","http://127.0.0.1:1");
+  recordProposalCapacity({serviceId:"csv-cleanup",currency:"USD",minutes:20,hourlyCents:12000,
+    otherCents:400,availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+86400000,
+    maxPriceCents:300000,taxBps:0,taxEvidence:"Approved tax treatment for USD fixture",evidence:"USD measured cost",approved:true});
+  const f=stripeFixture(),reference=order("USD");
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  f.state("captured");
+  expect(await reconcileCustomerCheckout(reference)).toMatchObject({state:"settled"});
+  const server=createDashboardServer();
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  try{
+    const address=server.address();
+    if(!address||typeof address==="string")throw Error("Missing address");
+    const read=async()=>await (await realFetch("http://127.0.0.1:"+address.port+"/api/mako-live")).json();
+    expect((await read()).orders).toHaveLength(0);
+    const input={reference,buyerIdentity:"Independent buyer registration 123",evidence:"Buyer registration checked",
+      independent:true,approved:true,supersedes:null as number|null};
+    const id=recordCustomerIndependence(input);
+    const confirmed=await read();
+    expect(confirmed.orders).toHaveLength(1);
+    expect(confirmed.orders[0]).toMatchObject({cents:250000,refunds:0});
+    expect(JSON.stringify(confirmed)).not.toContain(reference);
+    recordCustomerIndependence({...input,independent:false,supersedes:id});
+    expect((await read()).orders).toHaveLength(0);
+  }finally{await new Promise<void>(r=>server.close(()=>r()));}
 });
