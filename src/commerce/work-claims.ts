@@ -188,6 +188,8 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
       for (const r of rows) {
         if (r.state==="assigned") {
           if (r.claimant===agentId && (r.expiresAt??0)>now && eligible(db,r,agentId)) return decode(r) as WorkClaim;
+          if (r.claimant!==agentId && routedEligibility(db,r,agentId) && !subjectOwner(db,r))
+            event(db,r,now,"claimDenied",agentId);
           continue;
         }
         if (!eligible(db,r,agentId)) continue;

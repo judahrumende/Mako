@@ -1,3 +1,4 @@
+import {readBusinessWorkReport,recordBusinessWorkQualityFailure} from "../commerce/business-work-report.js";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -274,5 +275,12 @@ it("divides forty independent results as peers become available without moving a
     expect(results.map(r=>r.output).sort()).toEqual([...ids].sort());
     expect(results.filter(r=>r.claimant==="mira")).toHaveLength(20);
     expect(results.filter(r=>r.claimant==="lee")).toHaveLength(20);
+    recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
+    recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
+    const report=readBusinessWorkReport("mira",business,now);
+    expect(report.totals).toMatchObject({completed:40,unresolved:0,withdrawn:0,
+      qualityFailures:1,knownCostNanos:0,unknownCostJobs:40});
+    expect(report.agents.map(a=>a.completed).sort()).toEqual([20,20]);
+    expect(()=>readBusinessWorkReport("nora",business,now)).toThrow();
   }finally{close();}
 },30000);
