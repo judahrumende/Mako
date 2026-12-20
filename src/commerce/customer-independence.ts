@@ -47,7 +47,7 @@ export function readCustomerIndependence(reference:string,now:number){
 }
 
 // A stable, private identity key for linking independently verified orders.
-export function readCustomerIdentity(reference:string){
+export function readCustomerIdentity(reference:string,now=Date.now()){
   const binding=customerAcceptedBinding(reference);
   if(!binding)return null;
   const hash=createHash("sha256").update(JSON.stringify(binding)).digest("hex");
@@ -55,7 +55,7 @@ export function readCustomerIdentity(reference:string){
     if(!exists(db,"customer_independence"))return null;
     const row=db.prepare<[string,number],{binding:string;independent:number;buyerIdentity:string}>(
       "SELECT binding,independent,buyerIdentity FROM customer_independence WHERE reference=? AND at<=? ORDER BY id DESC LIMIT 1"
-    ).get(reference,Date.now());
+    ).get(reference,now);
     return row?.binding===hash && row.independent===1
       ?createHash("sha256").update(row.buyerIdentity.trim().toLowerCase()).digest("hex"):null;
   })??null;
