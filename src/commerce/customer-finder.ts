@@ -1,3 +1,4 @@
+import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import { referralDisposition } from "./discovery-source-referrals.js";
 import { signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
@@ -115,6 +116,7 @@ export function reconcileCustomerFinders(includeStatus=true):FinderAssignment[] 
           db.prepare("INSERT INTO customer_finders VALUES(@businessId,@id,@managerId,@generation,@paused)").run(row);
           record(db,row);
         } else if (existing.managerId!==team.managerId) {
+          revokeFinderGrants(db,team.businessId);
           const row={...existing,...team,generation:existing.generation+1};
           row.id=identity(row.businessId,row.generation);
           db.prepare("UPDATE customer_finders SET id=@id,managerId=@managerId,generation=@generation WHERE businessId=@businessId").run(row);
@@ -172,8 +174,13 @@ export function pauseCustomerFinder(businessId:string,paused:boolean) {
   if (typeof paused!=="boolean") throw Error("Choose a pause state.");
   return operationStore(true,db=>{
     schema(db);
-    if (!db.prepare("UPDATE customer_finders SET paused=? WHERE businessId=?").run(+paused,businessId).changes)
-      throw Error("Unknown Finder.");
+    db.transaction(()=>{
+      if (paused) revokeFinderGrants(db,businessId);
+      if (!db.prepare("UPDATE customer_finders SET paused=? WHERE businessId=?").run(+paused,businessId).changes)
+        throw Error("Unknown Finder.");
+      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get())
+        db.prepare("UPDATE baseline_assignments SET paused=? WHERE businessId=? AND role='customer-finder'").run(+paused,businessId);
+    }).immediate();
     return finderAssignment(businessId);
   });
 }
@@ -187,6 +194,7 @@ export function replaceCustomerFinder(businessId:string) {
     return db.transaction(()=>{
       const old=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
       if (!old) throw Error("Unknown Finder.");
+      revokeFinderGrants(db,businessId);
       const row={...old,generation:old.generation+1};
       row.id=identity(businessId,row.generation);
       db.prepare("UPDATE customer_finders SET id=@id,generation=@generation WHERE businessId=@businessId").run(row);
@@ -202,8 +210,8 @@ function validText(value:unknown,max:number):value is string {
 
 // The source adapter supplies independently verified evidence and permission.
 // Batches share one authority check. Identity stays stable across replacements.
-export function handoffProspects(businessId:string,finderId:string,prospects:ProspectHandoff[],origin?:AcquisitionOrigin) {
-  if (!Array.isArray(prospects) || !prospects.length || prospects.length>500) throw Error("Invalid batch.");
+export function handoffProspects(businessId:string,finderId:string,prospects:ProspectHandoff[],origin?:AcquisitionOrigin & {grantId?:string}) {
+  if (!Array.isArray(prospects) || (!prospects.length && !origin?.grantId) || prospects.length>500) throw Error("Invalid batch.");
   for (const p of prospects) {
     if (!p || !validText(p.identity,160) || !validText(p.source,500) ||
       !validText(p.fit,1000) || !validText(p.need,1000) ||
@@ -222,6 +230,8 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       const row=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
       if (!row || row.id!==finderId || describe(row,teamIndex(operatingTeams(db))).status!=="active")
         throw Error("Finder authority unavailable.");
+      const grant=origin?.grantId?currentFinderGrant(db,origin.grantId,businessId,finderId):undefined;
+      if(origin?.grantId && (!grant || grant.sourceId!==origin.sourceId))throw Error("Finder grant is no longer authorized.");
       const event=db.prepare("INSERT OR IGNORE INTO finder_handoff_events VALUES(?,?,?,?,?,?)");
       const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");
       const refresh=db.prepare(`UPDATE finder_handoffs SET finderId=?, evidence=?
@@ -244,6 +254,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
         if (current.run(businessId,match.buyer,finderId,evidence).changes) inserted++;
         else refresh.run(finderId,evidence,businessId,match.buyer,p.observedAt);
       }
+      if(grant)recordFinderContribution(db,grant,prospects.length,Date.now());
       return {inserted};
     }).immediate();
   });

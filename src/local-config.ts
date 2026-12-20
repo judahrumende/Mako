@@ -178,7 +178,7 @@ export async function initializeAgent(id: string, instructions: string, from?: s
 
 async function saveNewAgent({ id, name, instructions, openRouterKey, provider = "openrouter", businessAssignment, proposalJobId }: Omit<NewAgentInput, "openRouterKey"> & {
   openRouterKey?: string;
-}, from?: string): Promise<string> {
+}, from?: string, managedLimit?: number): Promise<string> {
   const directory = agentDirectory(id);
   const parent = path.dirname(directory);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -190,8 +190,8 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     ...jobDefaults,
     ...(openRouterKey || provider === "chatgpt" ? { unattended: false } : {}),
     ...(provider === "openai" ? {
-      monthlyLimitNanos: openAiLimits.monthlyLimitNanos,
-      unattended: { maxRequestNanos: Math.min(openAiLimits.maxRequestNanos,
+      monthlyLimitNanos: managedLimit ?? openAiLimits.monthlyLimitNanos,
+      unattended: { maxRequestNanos: Math.min(managedLimit ?? openAiLimits.maxRequestNanos, openAiLimits.maxRequestNanos,
         businessAssignment ? businessAssignment.workerCapUsdCents * 10_000_000 : openAiLimits.monthlyLimitNanos) },
     } : {}),
     ...(businessAssignment ? { businessAssignment: parseBusinessAssignment(businessAssignment) } : {}),
@@ -219,7 +219,7 @@ async function saveNewAgent({ id, name, instructions, openRouterKey, provider = 
     try {
       const jobs = new JobStore(db.raw, false);
       db.setIdentity("archipelago_id", id);
-      if (provider === "openai") {
+      if (provider === "openai" && managedLimit === undefined) {
         jobs.enqueueOnce("initial-review", id === "chief-of-staff"
           ? "Read growth_status and review the sales pipeline with sales_list if available. Prioritize existing funded work, then a bounded cash-first buyer test. Recommend one next action supported by actual evidence and available capital. Draft an offer only for a qualified, consented contact. Ask for missing information and leave external actions for owner review."
           : "Review your approved instructions and local evidence. Prepare a useful first work draft, identify any missing information, and ask for approval before spending, contacting anyone, or making external changes.");
@@ -261,6 +261,17 @@ export async function createConfiguredAgent(input: NewAgentInput): Promise<strin
   }
   return saveNewAgent({ id, name, instructions, openRouterKey,
     businessAssignment: input.businessAssignment, proposalJobId: input.proposalJobId });
+}
+
+// Managed peers receive only their scoped Job after publication is confirmed.
+export async function createManagedConfiguredAgent(input:{id:string;name:string;instructions:string;proposalJobId:string},limit:number){
+  if(!isAgentId(input.id)||!input.name.trim()||input.name.length>120||
+    !input.instructions.trim()||input.instructions.length>8000||!Number.isSafeInteger(limit)||limit<1||limit>1_000_000_000_000)
+    throw Error("Invalid managed Agent configuration.");
+  const {openAiStatus}=await import("./inference/openai-session.js");
+  const {chatGptStatus}=await import("./inference/chatgpt-session.js");
+  if(!openAiStatus().connected||!chatGptStatus().connected)throw Error("Connect the approved providers first.");
+  return saveNewAgent({...input,provider:"openai"},undefined,limit);
 }
 
 export function readProviderCredential(directory: string, provider: ProviderId): string {

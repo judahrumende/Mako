@@ -1,11 +1,16 @@
+import {reconcileSpecialistHires} from "./specialist-hiring.js";
 import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
+import {reconcileManagedCapacity} from "./managed-retirement.js";
+import {reconcileBaselineTeams} from "./baseline-roster.js";
+import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
 import {nextEditionBrief,publishEditions} from "./edition-publication.js";
+import {advanceBusinessPartitions} from "./business-partitions.js";
 import {fulfilServiceOrders} from "./service-orders.js";
 import {refreshDueCustomerCheckouts} from "./customer-checkout.js";
 import {approvedServiceIds} from "./service-mandate.js";
@@ -17,7 +22,10 @@ import {growthSnapshot} from "./growth-service.js";
 import {commercialEnabled,commercialMandate,saveOperationReport} from "./commercial-mandate.js";
 import {ownerProgress} from "./owner-progress.js";
 import {startCommercialClockIfReady} from "./commercial-launch-clock.js";
+import {cloneDecisions} from "./clone-decisions.js";
+import {reconcileCloneProvisioning} from "./clone-provisioning.js";
 import {dispatchTeams} from "./team-dispatch.js";
+import {dispatchAvailableBusinessWork} from "./work-claims.js";
 import {runChiefCycle} from "./chief-cycle.js";
 import {prepareParallelDrafts} from "../sales.js";
 import {linkVentureTrial,markVentureAdmitted,proposeSuccessor,nextVenture,reconcileVentures} from "./ventures.js";
@@ -28,6 +36,8 @@ import {expandTrials} from "./parallel-trials.js";
 import {parallelReviews} from "./parallel-reviews.js";
 import {refreshCommercialDeliveryLessons} from "./commercial-delivery-learning.js";
 import {channels} from "./commercial-channels.js";
+import {reconcileUniversalIntake,invalidateUniversalIntake} from "./universal-intake.js";
+import {dispatchBusinessCases} from "./universal-dispatch.js";
 
 // The lock is shared by processes using this fleet directory. A busy tick
 // leaves the current review in charge; the next scheduled tick can retry.
@@ -55,6 +65,7 @@ async function executeCommercialCycle(now:number){
     startCommercialClockIfReady(now);
     const checkoutRefresh=await refreshDueCustomerCheckouts(1);
     if(!hasAuthority(revision))return;
+    advanceBusinessPartitions(now);
     const fulfilled=fulfilServiceOrders();
     reconcileCustomerRepeats();
     financialProgress(launch,now);
@@ -87,6 +98,8 @@ async function executeCommercialCycle(now:number){
     const reviewedEvidence=readReviewed();
     reconcileVentures(reviewedEvidence.fresh,now,ventureJobPending,revision);
     reconcileCustomerFinders(false);
+    reconcileBaselineTeams(now);
+    reconcileBusinessStaffing(now);
     await runDiscoverySchedules(now);
     if(!hasAuthority(revision)) return;
     // Discovery may have changed obligations or financial evidence while it
@@ -126,7 +139,35 @@ async function executeCommercialCycle(now:number){
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!hasAuthority(revision)) return;
     try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
+    let intakeReady=false;
+    try{
+      reconcileUniversalIntake(now);
+      intakeReady=true;
+    }catch{
+      invalidateUniversalIntake();
+      console.warn("Specialist case evidence unavailable.");
+    }
+    cloneDecisions.reconcile(now);
+    await reconcileCloneProvisioning(now);
+    if(!hasAuthority(revision)) return;
+    const capacityReview=await reconcileManagedCapacity(now);
+    if(!hasAuthority(revision))return;
+    const specialistHires=await reconcileSpecialistHires(now);
+    const staffingAssessments=reconcileBusinessStaffing(now);
+    const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
+    const staffing=latestStaffingLifecycles([...staffingScopes].map(([businessId,managerId])=>({businessId,managerId})));
+    if(!hasAuthority(revision))return;
     const teams=await dispatchTeams(now);
+    if(!hasAuthority(revision)) return;
+    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    if(intakeReady){
+      try{specialistWork=dispatchBusinessCases(now);}
+      catch{
+        invalidateUniversalIntake();
+        console.warn("Specialist case evidence unavailable.");
+      }
+    }
+    dispatchAvailableBusinessWork(now);
     if(!hasAuthority(revision)) return;
     financialProgress(launch,now);
     const dispatchEvidence=readReviewed();
@@ -137,7 +178,7 @@ async function executeCommercialCycle(now:number){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
+    saveOperationReport(revision,now,{chief,teams,specialistHires,staffing,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }

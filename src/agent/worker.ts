@@ -1,4 +1,7 @@
+import { managedAgent } from "../commerce/managed-agent.js";
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
+import {partitionJobPolicy,partitionJobAllowed} from "../commerce/business-partitions.js";
+import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, type WorkClaim } from "../commerce/work-claims.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
@@ -18,6 +21,9 @@ import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from "../skills/shared-learning.js";
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
+import { assertBusinessStackPins, businessStackAssignment } from "../skills/business-stack.js";
+import {caseJobRole} from "../commerce/universal-dispatch.js";
+import {hasCaseJob,currentCaseBinding} from "../commerce/universal-case-authority.js";
 import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
@@ -118,6 +124,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
       const { job } = claim;
       const venture = job.id.startsWith("commercial-venture-");
+      const businessWork = job.id.startsWith("commercial-work-");
+      const scopedCase=hasCaseJob(job.id);
+      let workClaim:WorkClaim|undefined;
+      let renewedAt=0;
       const commercial = venture || /^commercial-(team|chief)-/.test(job.id);
       let activity: JobActivity | undefined;
       try {
@@ -132,7 +142,24 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       db.setAgentState("running");
       let delegatedTask: string | undefined;
+      let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const active = () => {
+        if (managedAgent(id) && !businessWork)
+          throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
+        if(scopedCase && !currentCaseBinding(job.id))
+          throw new InferenceStop("limit","The Business case or approved role changed.");
+        if (businessWork) {
+          const now=Date.now();
+          if (!partitionJobAllowed(id,job.id)) throw new InferenceStop("limit","Partition authority or settlement changed.");
+          if (!businessWorkAllowed(id,job.id,now)) throw new InferenceStop("limit","Business work ownership or authority changed.");
+          if (workClaim && now-renewedAt>=30_000) {
+            renewBusinessWork(workClaim,now);
+            renewedAt=now;
+          }
+        }
+        try { assertBusinessStackPins(stackAssignment); } catch {
+          throw new InferenceStop("auth", "The approved Business Stack revision was revoked.");
+        }
         if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
@@ -149,6 +176,17 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       };
       try {
         active();
+        if (businessWork) {
+          let started:ReturnType<typeof startBusinessWork>;
+          try { started=startBusinessWork(id,job.id,Date.now()); }
+          catch { throw new InferenceStop("limit","Business work needs reconciliation before another attempt."); }
+          if (started.kind==="completed") {
+            jobs.complete(job,started.output);
+            return {state:"succeeded" as const,jobId:job.id};
+          }
+          workClaim=started.claim;
+          renewedAt=Date.now();
+        }
         const growthReview = id === "chief-of-staff" && !job.effectStarted
           ? queuedGrowthReviewOutput(job.id, job.prompt) : undefined;
         if (growthReview !== undefined) {
@@ -158,8 +196,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const schedule = jobs.scheduleFor(job.id);
         const workspace = path.join(directory, "workspace");
         const fleet = fleetDirectory();
-        const baseAssignment = roleForAgent(fleet, id);
-        const learned = activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
+        let baseAssignment: ReturnType<typeof roleForAgent>;
+        try {
+          stackAssignment = caseJobRole(id,job.id) ?? businessStackAssignment(id);
+          baseAssignment = stackAssignment ?? roleForAgent(fleet, id);
+        } catch {
+          throw new InferenceStop("auth", "The Business Stack assignment requires review.");
+        }
+        const learned = scopedCase ? undefined : activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
         const assignment = learned && baseAssignment
           ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;
         const report = schedule && assignment?.catalogReportSchedule === schedule
@@ -170,7 +214,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         } catch {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs could not be verified. Restore them or resolve the job before continuing.");
         }
-        const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const jobBudget = { maxCalls: businessWork && partitionJobPolicy(id,job.id)==="partition" ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         delegatedTask = dispatch.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
@@ -212,16 +256,17 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
         // Keep bounded queue inference. Managers draft privately without any tools.
-        const execute = venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = businessWork || venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
         let invalidReport = false;
         await execute({
           ...config,
-          instructions: [
-            config.instructions,
-            constitution,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
-            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
-          ].filter(Boolean).join("\n\n"),
+          instructions: scopedCase
+            ? Object.values(skillSnapshot.contents).map(files=>files["SKILL.md"]??"").join("\n")
+            : [
+              config.instructions,constitution,
+              id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
+              config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
+            ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
           chiefLearning: mode.kind === "queue" && id === "chief-of-staff" ? command => sharedLearningCommand(id, command) : undefined,
           managerLearning: mode.kind === "queue" && assignment?.role === "manager" ? {
@@ -233,9 +278,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             fleet, assignment: skillSnapshot.role, snapshot: skillSnapshot,
             onViewed: name => markJobSkillViewed(db.raw, job.id, name),
           } : undefined, catalogReport: !!report,
+          scopedCase,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
-          active, beforeEffect: () => { if (commercial) active(); jobs.markEffect(job); }, checkpoint: jobs.checkpoint(job.id),
+          active, beforeEffect: () => {
+            if (businessWork) throw new InferenceStop("limit","Business work requires a separately authorised effect adapter.");
+            if (commercial) active();
+            jobs.markEffect(job);
+          }, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
             if (progress.kind === "done") {
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
@@ -246,6 +296,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
                 progress.catalogPrepared ?? false, verified, progress.skillDraft?.procedure);
               if (report && !verified) { invalidReport = true; return; }
               if (task && !unsafeLearnedDraft(progress.skillDraft?.procedure)) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
+              if (workClaim) completeBusinessWork(workClaim,progress.output,Date.now());
               jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;

@@ -1,3 +1,4 @@
+import {createBusinessPartition,readBusinessPartition,retryBusinessPartitionUnit} from "../commerce/business-partitions.js";
 import {channels,mailbox} from "../commerce/commercial-channels.js";
 export {commercialTick} from "../commerce/commercial-cycle.js";
 import {commercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
@@ -69,6 +70,27 @@ function status(clockOnly:boolean){
 }
 
 export const commercialRoute:RouteHandler=async({request,response,pathname,searchParams})=>{
+  if(pathname==="/api/commercial-operation/partitions"){
+    if(!localReadOrMutation(request)||!["GET","POST"].includes(request.method??""))
+      return sendJson(response,403,{error:"Local Owner access required."});
+    try{
+      if(request.method==="GET"){
+        const actor=searchParams.get("managerId"),reference=searchParams.get("reference");
+        if(!actor||!reference)throw Error("Choose a Manager and order.");
+        return sendJson(response,200,readBusinessPartition(actor,reference));
+      }
+      const body=await readJsonBody(request,32768) as Record<string,unknown>;
+      if(body.confirmed!==true||typeof body.managerId!=="string"||typeof body.reference!=="string")
+        throw Error("Confirm the Manager and order.");
+      if(body.action==="retry"){
+        if(typeof body.unitId!=="string")throw Error("Choose a unit.");
+        retryBusinessPartitionUnit(body.managerId,body.reference,body.unitId,Date.now());
+      }else if(body.action==="plan"){
+        createBusinessPartition(body.managerId,body as unknown as Parameters<typeof createBusinessPartition>[1],Date.now());
+      }else throw Error("Choose a partition action.");
+      return sendJson(response,200,readBusinessPartition(body.managerId,body.reference));
+    }catch(error){return sendJson(response,400,{error:error instanceof Error?error.message:"Partition unavailable."});}
+  }
   const seller=pathname==="/api/commercial-operation/business-seller";
   if(seller){
     if(!localReadOrMutation(request) || !["GET","POST"].includes(request.method??""))

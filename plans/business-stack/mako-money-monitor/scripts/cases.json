@@ -1,0 +1,42 @@
+[
+  {
+    "inputs": {
+      "settled_cents": 10000,
+      "reversed_cents": 2000,
+      "direct_cents": 4500,
+      "freight_cents": 1200,
+      "fees_cents": 300,
+      "other_cents": 0,
+      "costs_complete": 0
+    },
+    "expect": {
+      "after_known_costs": 2000
+    }
+  },
+  {
+    "inputs": {
+      "settled_cents": 10000,
+      "reversed_cents": 2000,
+      "direct_cents": 4500,
+      "freight_cents": 1200,
+      "fees_cents": 300,
+      "other_cents": 0,
+      "costs_complete": 1
+    },
+    "expect": {
+      "complete_contribution": 2000
+    }
+  },
+  {
+    "inputs": {
+      "settled_cents": -1,
+      "reversed_cents": 2000,
+      "direct_cents": 4500,
+      "freight_cents": 1200,
+      "fees_cents": 300,
+      "other_cents": 0,
+      "costs_complete": 0
+    },
+    "reject": true
+  }
+]

@@ -1,3 +1,4 @@
+import {reserveManagedSpend,settleManagedSpend,releaseManagedSpend} from "../commerce/managed-budget.js";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
@@ -167,6 +168,9 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         if (paid && reserved !== null) {
           try {
             checkMonthlySpendingReservation(db, paid, reserved);
+            const hasIdentity=!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='identity'").get();
+            const agent=hasIdentity ? db.prepare("SELECT value FROM identity WHERE key='archipelago_id'").pluck().get() : undefined;
+            if(typeof agent==="string")reserveManagedSpend(agent,attempt,reserved);
           } catch (error) {
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
             throw error;
@@ -183,7 +187,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!response.ok) {
-          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) ledger.reject(attempt);
+          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) { ledger.reject(attempt); if(paid)releaseManagedSpend(attempt); }
           await response.body?.cancel();
           const kind = response.status === 401 || response.status === 403 ? "auth" :
             response.status === 402 || response.status === 429 ? "budget" : "transport";
@@ -205,6 +209,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           inputTokens, outputTokens: output, costNanos: cost, totalTokens: inputTokens + output,
           cachedTokens: optionalCount(record(usage.input_tokens_details).cached_tokens),
           reasoningTokens: optionalCount(record(usage.output_tokens_details).reasoning_tokens) });
+        if(paid && cost!==null && reserved!==null && cost<=reserved)settleManagedSpend(attempt,cost);
         if (paid && (cost === null || reserved === null || cost > reserved)) {
           throw new InferenceStop("usage", "OpenAI API exceeded its reservation or returned an unexpected model. Review billing before continuing.");
         }

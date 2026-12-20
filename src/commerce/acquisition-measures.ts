@@ -139,6 +139,15 @@ function pace(counts:ReturnType<typeof cohort>,target:number,now:number){
     shortfall:Math.max(0,target-counts.distinctRelevant),
     requiredPerHour:hoursRemaining>0?Math.max(0,target-counts.distinctRelevant)/hoursRemaining:null};
 }
+function sourceCosts(db:Database.Database,businessId:string,now:number){
+  if(!has(db,"discovery_attempts"))return {sourceCostCents:0,sourceReservedCents:0};
+  const {start,end}=dayBounds(now);
+  return db.prepare<[string,number,number,number],{sourceCostCents:number;sourceReservedCents:number}>(`
+    SELECT coalesce(sum(cost),0) sourceCostCents,
+      coalesce(sum(CASE WHEN cost IS NULL THEN reserved ELSE 0 END),0) sourceReservedCents
+    FROM discovery_attempts WHERE businessId=? AND createdAt>=? AND createdAt<? AND createdAt<=?
+      AND state!='not-dispatched'`).get(businessId,start,end,now)!;
+}
 export function managerAcquisition(businessId:string,managerId:string,now=Date.now(),sourcesOverride?:readonly DiscoverySource[]){
   const f=finderAssignment(businessId);
   if(!f || f.managerId!==managerId)throw Error("Manager scope denied.");
@@ -157,7 +166,8 @@ export function managerAcquisition(businessId:string,managerId:string,now=Date.n
     });
     const projectedAdditional=capacity.reduce((sum,s)=>sum+(s.estimatedNew??0),0);
     const limitingSource=capacity.find(s=>s.reason)?.id??capacity[0]?.id??null;
-    return {...result,...outcomes(db,businessId,now),sources:capacity,limitingSource,
+    return {...result,...outcomes(db,businessId,now),sources:capacity,
+      ...sourceCosts(db,businessId,now),limitingSource,
       projectedAdditional,expectedShortfall:Math.max(0,result.shortfall-projectedAdditional),
       alternatives:capacity.filter(s=>s.id!==limitingSource && s.reason===null).map(s=>s.id)
         .concat(["Evaluate another permitted source or revise the target."])};

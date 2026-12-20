@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "staffed_minutes": 480,
+      "booked_minutes": 210,
+      "recovery_minutes": 60,
+      "task_minutes": 90,
+      "requested_tasks": 4
+    },
+    "expect": {
+      "defer": 2
+    }
+  },
+  {
+    "inputs": {
+      "staffed_minutes": 180,
+      "booked_minutes": 210,
+      "recovery_minutes": 60,
+      "task_minutes": 90,
+      "requested_tasks": 4
+    },
+    "expect": {
+      "slots": 0
+    }
+  },
+  {
+    "inputs": {
+      "staffed_minutes": -1,
+      "booked_minutes": 210,
+      "recovery_minutes": 60,
+      "task_minutes": 90,
+      "requested_tasks": 4
+    },
+    "reject": true
+  }
+]

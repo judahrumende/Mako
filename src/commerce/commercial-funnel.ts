@@ -519,3 +519,13 @@ export function commercialDeliveryScopes(){
   return operationStore(false,db=>scopes(db).filter(s=>s.trialId!==null)
     .map(({businessId,managerId})=>({businessId,managerId})));
 }
+
+// Accepted orders are attributable before transmission, using the same seller,
+// trial and accepted-proposal evidence as the delivery funnel.
+export function commercialAcceptedOrderReferences(businessId:string,managerId:string,now:number){
+  validate(now);
+  const scope=operationStore(false,db=>scopes(db).find(s=>s.businessId===businessId && s.managerId===managerId));
+  if(!scope)throw Error("Manager scope denied.");
+  return withFunnelRead(read=>evidence(scope,now,read)).orders
+    .filter(o=>!o.review && o.issuedAt<=now).map(o=>o.reference);
+}

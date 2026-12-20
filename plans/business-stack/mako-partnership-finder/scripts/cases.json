@@ -1,0 +1,33 @@
+[
+  {
+    "inputs": {
+      "eligible_cents": 50000,
+      "reversed_cents": 10000,
+      "rate_bps": 750,
+      "disputed": 0
+    },
+    "expect": {
+      "illustrative_fee_cents": 3000
+    }
+  },
+  {
+    "inputs": {
+      "eligible_cents": 50000,
+      "reversed_cents": 10000,
+      "rate_bps": 750,
+      "disputed": 1
+    },
+    "expect": {
+      "illustrative_fee_cents": null
+    }
+  },
+  {
+    "inputs": {
+      "eligible_cents": -1,
+      "reversed_cents": 10000,
+      "rate_bps": 750,
+      "disputed": 0
+    },
+    "reject": true
+  }
+]

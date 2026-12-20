@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "exposed": 200,
+      "control": 100,
+      "exposed_cents": 20000,
+      "control_cents": 7000,
+      "spend_cents": 5000
+    },
+    "expect": {
+      "observed_excess_cents": 1000
+    }
+  },
+  {
+    "inputs": {
+      "exposed": 200,
+      "control": 0,
+      "exposed_cents": 20000,
+      "control_cents": 7000,
+      "spend_cents": 5000
+    },
+    "expect": {
+      "observed_excess_cents": null
+    }
+  },
+  {
+    "inputs": {
+      "exposed": -1,
+      "control": 100,
+      "exposed_cents": 20000,
+      "control_cents": 7000,
+      "spend_cents": 5000
+    },
+    "reject": true
+  }
+]

@@ -2,7 +2,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
-import {readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {commercialAcceptedOrderReferences,readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
 
 afterEach(()=>{vi.unstubAllEnvs();});
 it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
@@ -256,6 +256,11 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
         db.prepare("INSERT INTO accepted_proposals VALUES(?,?,?,?,?)").run(order,quote,"reply"+i,JSON.stringify(p),now-500);
       }
     });
+    withSales(db=>db.prepare("UPDATE service_orders SET review=0").run());
+    expect(commercialAcceptedOrderReferences("b1","m1",now)).toEqual(["order1"]);
+    expect(commercialAcceptedOrderReferences("b2","m2",now)).toEqual(["order2"]);
+    expect(()=>commercialAcceptedOrderReferences("b1","m2",now)).toThrow();
+    withSales(db=>db.prepare("UPDATE service_orders SET review=1").run());
     const terms={reference:"order1",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"USD" as const,amountCents:250000};
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order1",sellerAbn:terms.sellerAbn,currency:"USD",amountCents:250000},
