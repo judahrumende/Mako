@@ -356,12 +356,17 @@ try {
   assert.equal(await refreshSettings.evaluate(el => el === document.activeElement), true);
 
   for (const mode of ["off", "error"]) {
-    await page.route("**/api/workspace-readiness", route => mode === "off"
-      ? route.fulfill({ json: { mode: "off" } }) : route.fulfill({ status: 503 }), { times: 1 });
-    await visit("/jobs/new", "Run a job");
-    await page.getByText(mode === "off" ? "Real jobs are off." : "Couldn’t check real jobs.", { exact: false }).waitFor();
-    assert.equal(await page.locator("#run-answers").isVisible(), false);
-    assert.equal(await page.locator("#run-review").isVisible(), false);
+    const readinessRoute = route => mode === "off"
+      ? route.fulfill({ json: { mode: "off" } }) : route.fulfill({ status: 503 });
+    await page.route("**/api/workspace-readiness", readinessRoute);
+    try {
+      await visit("/jobs/new", "Run a job");
+      await page.getByText(mode === "off" ? "Real jobs are off." : "Couldn’t check real jobs.", { exact: false }).waitFor();
+      assert.equal(await page.locator("#run-answers").isVisible(), false);
+      assert.equal(await page.locator("#run-review").isVisible(), false);
+    } finally {
+      await page.unroute("**/api/workspace-readiness", readinessRoute);
+    }
   }
   await page.setViewportSize(desktop);
   await page.goto(origin + "/jobs/new?agent=chief-of-staff&first=1");

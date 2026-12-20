@@ -61,6 +61,8 @@ it("keeps public problem signals distinct from requests and resumes a free read"
       {...input.records[0],signalId:"old",observedAt:now-31*86400000}
     ]})).toMatchObject({rejected:1,expired:1});
     const scope=signalsSource.inventory(f.businessId,now)!;
+    expect(signalsSource.inventoryBatch!([f.businessId,finders[1].businessId],now).get(f.businessId)).toEqual(scope);
+    expect(signalsSource.inventoryBatch!([f.businessId,finders[1].businessId],now).has(finders[1].businessId)).toBe(false);
     await expect(signalsSource.read({businessId:finders[1].businessId,scope,cursor:null,
       requestId:"scope-test",signal:new AbortController().signal})).rejects.toThrow();
     let interrupted=true;

@@ -5,17 +5,23 @@ import { tmpdir } from "node:os";
 import { expect,it,vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
+import { BUSINESS_PLAYBOOKS } from "../business-playbook-catalog.js";
 import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, managerProspects, managerProspectHistory, pauseCustomerFinder } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
-vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
+vi.mock("../commerce/commercial-launch-clock.js",async original=>({
+  ...await original<typeof import("../commerce/commercial-launch-clock.js")>(),startCommercialClockIfReady:()=>{}
+}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 
-async function fixture(){
-  for (const [i,id] of ["mira","sol"].entries()){
-    const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+async function fixture(count=2){
+  const managers=Array.from({length:count},(_,i)=>["mira","sol"][i]??"manager"+i);
+  for (const [i,id] of managers.entries()){
+    const {method,plan}=BUSINESS_PLAYBOOKS[i%BUSINESS_PLAYBOOKS.length];
+    const revision="v"+(Math.floor(i/BUSINESS_PLAYBOOKS.length)+1);
+    const assignment={method,plan,revision,procedure:"Manage",lessons:[],workerCapUsdCents:100};
     const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
     const file=join(dir,"agent.json");
     writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
@@ -23,18 +29,23 @@ async function fixture(){
       db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
         CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
       const job="approved-"+id;
-      const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+      const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method,plan}};
       db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(job,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
       db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(job,id,id);
     });
   }
   const now=Date.now();
-  reconcileVentures(["mira","sol"].map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
-    exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"})),now);
+  reconcileVentures(managers.map((managerId,i)=>{
+    const {method,plan}=BUSINESS_PLAYBOOKS[i%BUSINESS_PLAYBOOKS.length];
+    return {key:"method-"+method+"-plan-"+plan+"-v"+(Math.floor(i/BUSINESS_PLAYBOOKS.length)+1),name:managerId,brief:"Offer",managerId,startedAt:now-1000,
+    exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"};}),now);
   return {now,finders:reconcileCustomerFinders()};
 }
 
 import { importDirectorySnapshot, directorySource } from "../commerce/discovery-source-directory.js";
+import {readCommercialProofProjection} from "../commerce/commercial-proof-projection.js";
+import {operationStore} from "../commerce/commercial-mandate.js";
+import * as dispatch from "../commerce/team-dispatch.js";
 import { qualifyProspect } from "../commerce/prospect-qualification.js";
 
 it("imports permitted directory identities without treating listings as demand",async()=>{
@@ -76,6 +87,55 @@ it("imports permitted directory identities without treating listings as demand",
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"withdrawn"});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("keeps failed secondary source access visible when it produced no buyers",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"directory-access-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(),f=finders[0];
+    importDirectorySnapshot({businessId:f.businessId,confirmed:true,sourceUrl:"https://registry.example/extract",
+      permission:"Licensed local extract",attribution:"Registry",records:[{
+        recordId:"one",organization:"Acme Ltd",domain:"acme.example",verifiedOrganization:"Acme Ltd",
+        verificationUrl:"https://acme.example/",observedAt:now-1000,status:"current"}]});
+    expect(readCommercialProofProjection(now).access).toEqual(expect.arrayContaining([
+      expect.objectContaining({businessId:f.businessId,sourceId:"licensed-directory",state:"unknown"})
+    ]));
+    await runDiscoverySchedules(now,[directorySource]);
+    operationStore(true,db=>db.prepare(`INSERT INTO discovery_attempts
+      (id,businessId,sourceId,scopeKey,day,reserved,state,createdAt,scope)
+      VALUES('failed',?,'owner-tender-notices','old','2026-01-01',0,'failed',?,'{}')`)
+      .run(f.businessId,now));
+    const projection=readCommercialProofProjection(now+1);
+    expect(projection.funnel.cohorts.some(c=>c.businessId===f.businessId && c.source==="owner-tender-notices")).toBe(false);
+    expect(projection.access).toEqual(expect.arrayContaining([
+      expect.objectContaining({businessId:f.businessId,sourceId:"licensed-directory",state:"available"}),
+      expect.objectContaining({businessId:f.businessId,sourceId:"owner-tender-notices",state:"unavailable"})
+    ]));
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("measures full proof projections with one operating roster read as real teams grow",async()=>{
+  const measurements:{teams:number;ms:number;rosterReads:number}[]=[];
+  for(const size of [8,24]){
+    const home=mkdtempSync(join(tmpdir(),"directory-portfolio-"));
+    vi.stubEnv("ARCHIPELAGO_HOME",home);
+    const roster=vi.spyOn(dispatch,"teamRoster");
+    try{
+      const {now,finders}=await fixture(size);
+      for(const f of finders)importDirectorySnapshot({businessId:f.businessId,confirmed:true,
+        sourceUrl:"https://registry.example/extract",permission:"Licensed local extract",attribution:"Registry",
+        records:[{recordId:"one",organization:"Acme Ltd",domain:"acme.example",verifiedOrganization:"Acme Ltd",
+          verificationUrl:"https://acme.example/",observedAt:now-1000,status:"current"}]});
+      roster.mockClear();
+      const start=performance.now(),projection=readCommercialProofProjection(now);
+      measurements.push({teams:size,ms:Math.round(performance.now()-start),rosterReads:roster.mock.calls.length});
+      expect(projection.funnel.cohorts).toHaveLength(size);
+      expect(projection.access.filter(a=>a.sourceId==="licensed-directory")).toHaveLength(size);
+      expect(roster).toHaveBeenCalledTimes(1);
+    }finally{roster.mockRestore();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+  }
+  console.info("Full commercial proof projection",measurements);
+},60000);
 
 it("replaces a superseded free read without delivering its old page",async()=>{
   const home=mkdtempSync(join(tmpdir(),"directory-revision-"));

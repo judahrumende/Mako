@@ -71,17 +71,22 @@ function record(db:Store, row:Assignment) {
 // and proposed workers do not create Finder identities.
 function operatingTeams(db:Store) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='ventures'").get()) return [];
-  const find = db.prepare<[string,string],{id:string}>(
-    "SELECT id FROM ventures WHERE key=? AND managerId=? AND state!='retired'");
-  return teamRoster().flatMap(team => {
-    const business = find.get(team.businessId,team.managerId);
-    return business ? [{businessId:business.id,managerId:team.managerId}] : [];
-  });
+  // Match the confirmed roster to live Ventures in one query. The roster key
+  // identifies the Venture's key, while Finder assignments use its stored id.
+  const roster=teamRoster().map(({businessId,managerId})=>({businessId,managerId}));
+  return db.prepare<[string],{businessId:string;managerId:string}>(`
+    SELECT v.id businessId,v.managerId FROM json_each(?) r JOIN ventures v
+      ON v.key=json_extract(r.value,'$.businessId')
+      AND v.managerId=json_extract(r.value,'$.managerId') AND v.state!='retired'
+    ORDER BY CAST(r.key AS INTEGER)`).all(JSON.stringify(roster));
 }
-function describe(row:Assignment, teams:ReturnType<typeof operatingTeams>):FinderAssignment {
+function teamIndex(teams:ReturnType<typeof operatingTeams>) {
+  return new Map(teams.map(t=>[t.businessId,t.managerId]));
+}
+function describe(row:Assignment, teams:ReturnType<typeof teamIndex>,enabled?:boolean):FinderAssignment {
   let status:FinderStatus="active";
-  if (row.paused || fleetPaused() || !commercialEnabled()) status="paused";
-  else if (!teams.some(t=>t.businessId===row.businessId && t.managerId===row.managerId)) status="unavailable";
+  if (row.paused || !(enabled??(!fleetPaused() && commercialEnabled()))) status="paused";
+  else if (teams.get(row.businessId)!==row.managerId) status="unavailable";
   else {
     try {
       if (!growthWorkerActive(row.managerId)) status="unfunded";
@@ -117,8 +122,9 @@ export function reconcileCustomerFinders(includeStatus=true):FinderAssignment[] 
         }
       }
       if (!includeStatus) return [];
+      const index=teamIndex(teams);
       return teams.map(t=>describe(db.prepare<[string],Assignment>(
-        "SELECT * FROM customer_finders WHERE businessId=?").get(t.businessId)!,teams));
+        "SELECT * FROM customer_finders WHERE businessId=?").get(t.businessId)!,index));
     }).immediate();
   });
 }
@@ -130,19 +136,34 @@ export function finderAssignment(businessId:string):FinderAssignment|undefined {
     return operationStore(false,db=>{
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get()) return;
       const row=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
-      return row && describe(row,operatingTeams(db));
+      return row && describe(row,teamIndex(operatingTeams(db)));
     });
   } catch { return undefined; }
+}
+
+// Resolve the operating roster and shared authority once for a portfolio read.
+export function finderAssignmentsBatch(businessIds:readonly string[]):Map<string,FinderAssignment>{
+  if(!businessIds.length)return new Map();
+  try{
+    return operationStore(false,db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get())return new Map();
+      const rows=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify([...new Set(businessIds)]));
+      if(!rows.length)return new Map();
+      const teams=teamIndex(operatingTeams(db)),enabled=!fleetPaused() && commercialEnabled();
+      return new Map(rows.map(row=>[row.businessId,describe(row,teams,enabled)]));
+    });
+  }catch{return new Map();}
 }
 
 export function finderStatus(offset=0) {
   if (!Number.isSafeInteger(offset) || offset<0) throw Error("Invalid page.");
   return operationStore(false,db=>{
-    const teams=operatingTeams(db);
+    const teams=operatingTeams(db),index=teamIndex(teams);
     const exists=db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get();
     return {total:teams.length,items:teams.slice(offset,offset+20).map(t=> {
       const row=!!exists && db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(t.businessId);
-      return row ? describe(row,teams) : {...t,status:"unprovisioned" as const};
+      return row ? describe(row,index) : {...t,status:"unprovisioned" as const};
     })};
   });
 }
@@ -170,7 +191,7 @@ export function replaceCustomerFinder(businessId:string) {
       row.id=identity(businessId,row.generation);
       db.prepare("UPDATE customer_finders SET id=@id,generation=@generation WHERE businessId=@businessId").run(row);
       record(db,row);
-      return describe(row,teams);
+      return describe(row,teamIndex(teams));
     }).immediate();
   });
 }
@@ -199,7 +220,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
     schema(db);
     return db.transaction(()=>{
       const row=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
-      if (!row || row.id!==finderId || describe(row,operatingTeams(db)).status!=="active")
+      if (!row || row.id!==finderId || describe(row,teamIndex(operatingTeams(db))).status!=="active")
         throw Error("Finder authority unavailable.");
       const event=db.prepare("INSERT OR IGNORE INTO finder_handoff_events VALUES(?,?,?,?,?,?)");
       const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");

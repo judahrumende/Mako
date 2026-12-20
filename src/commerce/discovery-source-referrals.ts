@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { operationStore } from "./commercial-mandate.js";
 import { finderAssignment } from "./customer-finder.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
 import { publicSource } from "../sales-store.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
@@ -161,16 +161,56 @@ function scopeFor(b:string){
     if(!grants.length)return;
     const revision=exists(db,"referral_observations")?db.prepare<[string],{n:number}>(
       "SELECT coalesce(max(seq),0) n FROM referral_observations WHERE businessId=?").get(b)!.n:0;
-    return {key:"partner-referrals:"+hash(JSON.stringify([b,grants,revision])),
-      permission:"Owner-bound partner introductions for approved purposes",dailyPages:100,dailyCostCents:0,
-      pageCostCents:0,intervalMs:1000};
+    return referralScope(b,grants,revision);
+  });
+}
+function referralScope(b:string,grants:Grant[],revision:number){
+  return {key:"partner-referrals:"+hash(JSON.stringify([b,grants,revision])),
+    permission:"Owner-bound partner introductions for approved purposes",dailyPages:100,dailyCostCents:0,
+    pageCostCents:0,intervalMs:1000};
+}
+function referralInventoryBatch(businessIds:readonly string[]){
+  return operationStore(false,db=>{
+    const result=new Map<string,ReturnType<typeof referralScope>>();
+    if(!businessIds.length || !exists(db,"referral_grants"))return result;
+    const approved=new Set(approvedServiceIds());
+    const rows=db.prepare<[string],Grant>(`SELECT * FROM referral_grants WHERE enabled=1
+      AND businessId IN (SELECT value FROM json_each(?)) ORDER BY businessId,partnerId,purpose`)
+      .all(JSON.stringify(businessIds));
+    const groups=new Map<string,Grant[]>();
+    for(const row of rows)if(approved.has(row.purpose)){
+      const grants=groups.get(row.businessId)??[];grants.push(row);groups.set(row.businessId,grants);
+    }
+    const revisions=exists(db,"referral_observations")?
+      new Map(db.prepare<[string],{businessId:string;n:number}>(`SELECT businessId,max(seq) n FROM referral_observations
+        WHERE businessId IN (SELECT value FROM json_each(?)) GROUP BY businessId`).all(JSON.stringify(businessIds)).map(r=>[r.businessId,r.n])):
+      new Map<string,number>();
+    for(const [id,grants] of groups)result.set(id,referralScope(id,grants,revisions.get(id)??0));
+    return result;
   });
 }
 export const referralsSource:DiscoverySource={
   id:"partner-referrals",kind:"referrals",
   candidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
     db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants WHERE enabled=1").all().map(r=>r.businessId)),
+  configuredCandidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
+    db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants").all().map(r=>r.businessId)),
+  withdrawnCandidates(businessIds){
+    return operationStore(false,db=>{
+      const result=new Set<string>();
+      if(!businessIds.length || !exists(db,"referral_grants"))return result;
+      const mandate=serviceDecision();
+      const confirmedDecision=mandate.recognized;
+      const rows=db.prepare<[string],Grant>(`SELECT * FROM referral_grants
+        WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+      const authorized=new Set(rows.filter(g=>g.enabled && (!confirmedDecision || mandate.ids.includes(g.purpose))).map(g=>g.businessId));
+      for(const g of rows)if(!authorized.has(g.businessId) &&
+        (!g.enabled || (confirmedDecision && !mandate.ids.includes(g.purpose))))result.add(g.businessId);
+      return result;
+    });
+  },
   inventory:scopeFor,
+  inventoryBatch:referralInventoryBatch,
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
     if(scopeFor(businessId)?.key!==scope.key || (cursor!==null && !/^\d+$/.test(cursor)))

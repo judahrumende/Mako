@@ -30,6 +30,7 @@ const assets = new Map([
   ["/commercial-public-requests.js", { file: "commercial-public-requests.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-finders.js", { file: "commercial-finders.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-introductions.js", { file: "commercial-introductions.js", type: "text/javascript; charset=utf-8" }],
+  ["/evidence-form.js", { file: "evidence-form.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-proof.js", { file: "commercial-proof.js", type: "text/javascript; charset=utf-8" }],
   ["/offer-validation.js", { file: "offer-validation.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-operation.js", { file: "commercial-operation.js", type: "text/javascript; charset=utf-8" }],

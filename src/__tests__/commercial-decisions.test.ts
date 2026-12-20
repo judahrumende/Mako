@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision,commercialAccessForCohorts} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts} from "../commerce/commercial-decisions.js";
 
 const hour=3600000;
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
@@ -74,6 +74,15 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     expect(report.latest.at).toBe(now);
     expect(report.latest.warnings).toContain("Serious risk. No payment or credible near-term buying evidence by day three.");
     expect(report.history.some(r=>r.key.endsWith(":allocation-72"))).toBe(true);
+    const checkpoints=report.history.filter(r=>r.key.includes(":access-") ||
+      r.key.includes(":exposure-") || r.key.includes(":results-") || r.key.includes(":allocation-"));
+    expect(checkpoints.map(r=>[r.checkpoint,r.focus,r.scheduledAt,r.at]).reverse()).toEqual([
+      ["access-6","access at 6 hours",launch+6*hour,now],
+      ["access-12","access at 12 hours",launch+12*hour,now],
+      ["exposure-24","exposure",launch+24*hour,now],
+      ["results-48","results and costs",launch+48*hour,now],
+      ["allocation-72","allocation",launch+72*hour,now]
+    ]);
     operationStore(true,db=>{
       db.exec(`INSERT INTO ventures(key,id,managerId,name,brief,startedAt,state,exposure,priority,evidence,reason,generation,eligible)
         VALUES('k1','b1','m1','One','Brief',1,'active',0,0,'','',1,1),('k2','b2','m2','Two','Brief',1,'active',0,0,'','',1,1);
@@ -125,6 +134,15 @@ it("records timed reviews through the commercial scheduler and serves the dated 
       }finally{await browser.close();}
       }
     }
+    const first=decisions?.experiments.find(e=>e.businessId==="b1");
+    expect(first).toMatchObject({businessId:"b1",day:new Date(now).toISOString().slice(0,10),
+      variable:expect.any(String),baseline:expect.any(Object),test:expect.any(String),stop:expect.stringContaining("Stop")});
+    const replay=runCommercialDecisions(now+1);
+    expect(replay?.experiments.find(e=>e.businessId==="b1")).toEqual(first);
+    const next=runCommercialDecisions(now+24*hour);
+    expect(next?.experiments.find(e=>e.businessId==="b1")?.outcome).toMatchObject({
+      from:first?.day,previousVariable:first?.variable,before:first?.baseline
+    });
     decideOperation(false,1,true);
     expect(runCommercialDecisions(now+hour)).toBeNull();
   }finally{
@@ -186,3 +204,196 @@ it("checks every distinct source even when another source for the Business is he
     expect(result.warnings.some(w=>w.includes("Acquisition access"))).toBe(true);
   }
 });
+
+it("projects the intended focus of an older late review without rewriting its history",()=>{
+  const home=mkdtempSync(join(tmpdir(),"legacy-checkpoint-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const launch=1_700_000_000_000,observed=launch+72*hour;
+  try{
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_decisions(key TEXT PRIMARY KEY,at INTEGER NOT NULL,report TEXT NOT NULL)");
+      db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run(launch+":access-6",observed,
+        JSON.stringify({at:observed,focus:"allocation",scheduledAt:launch+6*hour,warnings:[]}));
+    });
+    const report=readCommercialDecisions();
+    expect(report.latest).toMatchObject({checkpoint:"access-6",focus:"access at 6 hours",at:observed,
+      scheduledAt:launch+6*hour});
+    expect(report.history[0]).toMatchObject({checkpoint:"access-6",focus:"access at 6 hours",at:observed});
+    operationStore(false,db=>{
+      const row=db.prepare("SELECT report FROM commercial_decisions").get() as {report:string};
+      expect(JSON.parse(row.report).focus).toBe("allocation");
+    });
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+import {calculateCommercialFeasibility} from "../commerce/commercial-feasibility.js";
+it("uses the exact trial and source scenario for a corrective decision in either cohort order",()=>{
+  const now=1_700_000_000_000;
+  const evidence=<T>(value:T)=>({value,source:"register",observedAt:now});
+  const scenario=calculateCommercialFeasibility({now,deadline:now+86400000,targetCents:1000000,
+    settledCents:0,priceUsdCents:evidence(250000),reachableBuyers:evidence(20),
+    conversion:evidence({exposed:10,paid:2}),deliverySlots:evidence(3),settlementDelayMs:evidence(1000)});
+  const current={businessId:"b",trialId:2,source:"same",stages:[],
+    bottleneck:{stage:"engagement",reason:"No replies",nextTest:"Observe replies"},
+    costs:{currency:"AUD" as const,attributableCents:null}};
+  const prior={...current,trialId:null};
+  const scoped={businessId:"b",trialId:2,source:"same",scenario};
+  const feasibility={availability:"available",cohorts:[scoped]} as unknown as NonNullable<Parameters<typeof evaluateDecision>[0]["feasibility"]>;
+  for(const cohorts of [[prior,current],[current,prior]]){
+    const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:0,reversedCents:0,
+      bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts,feasibility});
+    expect(result.pivots.find(p=>p.trialId===null)?.feasibility).toBeNull();
+    expect(result.pivots.find(p=>p.trialId===2)?.action).toMatchObject({
+      variable:"delivery",test:"Verify delivery slots against existing commitments for one supported order."});
+  }
+  for(const stage of ["payment","delivery","refunds"]){
+    const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:0,reversedCents:0,
+      bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],
+      cohorts:[{...current,bottleneck:{...current.bottleneck,stage}}],feasibility});
+    expect(result.pivots[0].action.variable).toBe(stage==="payment"?"payment":stage==="delivery"?"pause offer":"refund investigation");
+  }
+});
+
+it("keeps refund investigation ahead of delivery and feasibility when refunds are recorded",()=>{
+  const now=1_700_000_000_000;
+  const scenario=calculateCommercialFeasibility({now,deadline:now+86400000,targetCents:1000000,
+    settledCents:0,priceUsdCents:null,reachableBuyers:null,conversion:null,deliverySlots:null,settlementDelayMs:null});
+  const feasibility={availability:"available",cohorts:[{businessId:"b",trialId:1,source:"s",
+    scenario:{...scenario,shortfallCents:100,limitingFactor:"reach",nextTest:"Grow reach"}}]} as unknown as NonNullable<Parameters<typeof evaluateDecision>[0]["feasibility"]>;
+  const cohort={businessId:"b",trialId:1,source:"s",stages:[{name:"refunds" as const,count:1}],
+    bottleneck:{stage:"delivery",reason:"Missing delivery",nextTest:"Review delivery"},
+    costs:{currency:"AUD" as const,attributableCents:null}};
+  const result=evaluateDecision({launch:now-3600000,now,netCents:0,refundCents:100,reversedCents:0,
+    bank:null,unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts:[cohort],feasibility});
+  expect(result.pivots[0].action).toMatchObject({variable:"refund investigation"});
+});
+
+it("selects outstanding obligations ahead of later funnel stages for the same Business",()=>{
+  const cohort=(source:string,stage:string)=>({businessId:"b",trialId:1,source,
+    stages:[],bottleneck:{stage,reason:"Recorded",nextTest:"Review"},
+    costs:{currency:"AUD" as const,attributableCents:null}});
+  for(const obligation of ["delivery","payment"]){
+    const due=cohort("obligation",obligation);
+    for(const later of ["repeat","profitability"]){
+      const healthy=cohort("healthy",later);
+      for(const order of [[due,healthy],[healthy,due]])
+        expect(chooseCohorts(order).map(c=>c.source)).toEqual(["obligation"]);
+    }
+  }
+  const refund={...cohort("refund","profitability"),stages:[{name:"refunds" as const,count:1}]};
+  const delivery=cohort("delivery","delivery");
+  for(const order of [[refund,delivery],[delivery,refund]])
+    expect(chooseCohorts(order).map(c=>c.source)).toEqual(["refund"]);
+});
+
+import {reconcileVentures} from "../commerce/ventures.js";
+import {reconcileCustomerFinders} from "../commerce/customer-finder.js";
+import {withFinanceDatabase} from "../manual-finance.js";
+import {withSales} from "../sales-store.js";
+import {demandStore} from "../sales-demand.js";
+import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {bindRecordedRequests,unbindRecordedRequests} from "../commerce/discovery-recorded-requests.js";
+import * as growthService from "../commerce/growth-service.js";
+
+it("keeps a same-day experiment stopped after scoped permission is withdrawn and restored",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-permission-stop-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const activeWorker=vi.spyOn(growthService,"growthWorkerActive").mockReturnValue(true);
+  try{
+    const chief=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review",openRouterKey:"fixture"});
+    const chiefFile=join(chief,"agent.json");
+    writeFileSync(chiefFile,JSON.stringify({...JSON.parse(readFileSync(chiefFile,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    for(const [i,id] of ["mira","sol"].entries()){
+      const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+      const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
+      const file=join(dir,"agent.json");
+      writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
+      withFinanceDatabase(db=>{
+        db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
+          CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
+        const job="approved-"+id;
+        const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+        db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(job,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
+        db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(job,id,id);
+      });
+    }
+    const now=Date.now();
+    decideOperation(true,0,true,now-hour);
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE IF NOT EXISTS commercial_launch(id INTEGER PRIMARY KEY,at INTEGER,revision INTEGER)");
+      db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(now-hour);
+    });
+    reconcileVentures(["mira","sol"].map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
+      exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"})),now);
+    const [first,second]=reconcileCustomerFinders();
+    expect([first.status,second.status]).toEqual(["active","active"]);
+    selectServices(["csv-cleanup","sitemap"],0,catalogueRevision,true);
+    withSales(db=>{
+      demandStore(db);
+      const add=db.prepare("INSERT INTO demand_experiments(hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES('test','AU','buyer-requests',?,60,?,1)");
+      add.run(now-1000,"csv-cleanup");add.run(now-1000,"sitemap");
+    });
+    bindRecordedRequests(first.businessId,1,true);
+    bindRecordedRequests(second.businessId,2,true);
+    operationStore(true,db=>{
+      for(const [i,f] of [first,second].entries()){
+        const buyer="buyer"+i,email="buyer"+i+"@example.org";
+        const p={identity:email,source:"request"+i,observedAt:now-1000,fit:"Fit",need:"CSV",contact:"allowed",
+          sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
+        db.prepare("INSERT INTO portfolio_buyers(id,review,suppressed,owner) VALUES(?,0,0,?)").run(buyer,f.businessId);
+        db.prepare("INSERT INTO acquisition_observations(event,business,buyer,sourceId,at,disposition,relevant) VALUES(?,?,?,?,?,'qualified',1)")
+          .run(createHash("sha256").update(JSON.stringify([f.businessId,buyer,p.source,p.observedAt,null])).digest("hex"),
+            f.businessId,buyer,i===0?"recorded-requests":"public-buying-requests",now-1000);
+        db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(createHash("sha256").update("email:"+email).digest("hex"),buyer);
+        db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run(f.businessId,buyer,p.source,now-1000,JSON.stringify(p));
+        db.prepare("INSERT INTO finder_handoff_events VALUES(?,?,?,?,?,?)").run(f.businessId,buyer,p.source,now-1000,f.id,JSON.stringify(p));
+      }
+      db.exec("CREATE TABLE IF NOT EXISTS discovery_attempts(id TEXT PRIMARY KEY,businessId TEXT NOT NULL,sourceId TEXT NOT NULL,scopeKey TEXT NOT NULL,day TEXT NOT NULL,reserved INTEGER NOT NULL,cost INTEGER,state TEXT NOT NULL,createdAt INTEGER NOT NULL,scope TEXT NOT NULL,cursor TEXT,resultCursor TEXT,observations INTEGER)");
+      for(const [i,f] of [first,second].entries())db.prepare(
+        "INSERT INTO discovery_attempts(id,businessId,sourceId,scopeKey,day,reserved,cost,state,createdAt,scope) VALUES(?,?,'recorded-requests',?,'fixture',0,0,'complete',?,'{}')")
+        .run("attempt"+i,f.businessId,JSON.stringify([i+1,i===0?"csv-cleanup":"sitemap",1]),now-500);
+    });
+    const initial=runCommercialDecisions(now);
+    expect(initial?.experiments.find(e=>e.businessId===second.businessId)?.variable).toBe("channel");
+    expect(preferredDiscoverySource(second.businessId,now,["public-buying-requests","recorded-requests"])).toBe("recorded-requests");
+    const stops=()=>operationStore(false,db=>db.prepare("SELECT businessId,reason FROM commercial_experiment_stops ORDER BY businessId").all());
+    // Inventory revisions can change the scope key without withdrawing
+    // permission. A mismatch with the previous read does not establish a stop.
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET scopeKey='older-scope' WHERE id='attempt0'").run());
+    runCommercialDecisions(now);
+    expect(stops()).toEqual([]);
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET scopeKey=? WHERE id='attempt0'")
+      .run(JSON.stringify([1,"csv-cleanup",1])));
+    // A failed read under the same permission is inconclusive.
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET state='failed' WHERE id='attempt0'").run());
+    runCommercialDecisions(now+1);
+    expect(stops()).toEqual([]);
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET state='complete' WHERE id='attempt0'").run());
+    unbindRecordedRequests(first.businessId,true);
+    runCommercialDecisions(now+2);
+    expect(stops()).toEqual([{businessId:first.businessId,reason:"Source permission was withdrawn or revised."}]);
+    expect(preferredDiscoverySource(second.businessId,now+2,["public-buying-requests","recorded-requests"])).toBe("recorded-requests");
+    bindRecordedRequests(first.businessId,1,true);
+    runCommercialDecisions(now+3);
+    expect(stops()).toHaveLength(1);
+    unbindRecordedRequests(second.businessId,true);
+    runCommercialDecisions(now+4);
+    bindRecordedRequests(second.businessId,2,true);
+    runCommercialDecisions(now+5);
+    expect(stops()).toHaveLength(2);
+    expect(preferredDiscoverySource(second.businessId,now+5,["public-buying-requests","recorded-requests"])).toBeNull();
+    expect(runCommercialDecisions(now+6)?.experiments).toEqual(initial?.experiments);
+    // A withdrawn original source also stops a newly admitted daily experiment.
+    unbindRecordedRequests(first.businessId,true);
+    runCommercialDecisions(now+86400000);
+    expect(operationStore(false,db=>db.prepare(
+      "SELECT 1 FROM commercial_experiment_stops WHERE businessId=? AND day=?")
+      .get(first.businessId,new Date(now+86400000).toISOString().slice(0,10)))).toBeTruthy();
+  }finally{activeWorker.mockRestore();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);

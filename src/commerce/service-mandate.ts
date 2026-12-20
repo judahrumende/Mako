@@ -10,18 +10,26 @@ const originalRevision=createHash("sha256").update(JSON.stringify(original)).dig
 export const catalogueRevision = createHash("sha256").update(JSON.stringify(services)).digest("hex");
 const present=()=>existsSync(join(fleetDirectory(),"commercial-operation.db"));
 
-export function serviceMandate(){
-  const empty={ids:[] as string[],version:0};
+// An unknown catalogue or invalid selection cannot prove Owner withdrawal.
+export function serviceDecision(){
+  const empty={ids:[] as string[],version:0,recognized:false};
   if(!present())return empty;
   return operationStore(false,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_decisions'").get())return empty;
     const row=db.prepare<[],{version:number;catalogue:string;ids:string}>(
       "SELECT * FROM service_decisions ORDER BY version DESC LIMIT 1").get();
     if(!row)return empty;
-    const catalogue=row.catalogue===catalogueRevision?services:row.catalogue===originalRevision?original:[];
-    const ids=JSON.parse(row.ids);
-    return {version:row.version,ids:catalogue.filter(s=>Array.isArray(ids)&&ids.includes(s.id)).map(s=>s.id)};
+    const catalogue=row.catalogue===catalogueRevision?services:row.catalogue===originalRevision?original:undefined;
+    let ids:unknown;
+    try{ids=JSON.parse(row.ids);}catch{ids=null;}
+    const recognized=!!catalogue && Array.isArray(ids) && new Set(ids).size===ids.length &&
+      ids.every(id=>typeof id==="string" && catalogue.some(s=>s.id===id));
+    return {version:row.version,recognized,ids:(catalogue??[]).filter(s=>Array.isArray(ids)&&ids.includes(s.id)).map(s=>s.id)};
   });
+}
+export function serviceMandate(){
+  const {ids,version}=serviceDecision();
+  return {ids,version};
 }
 export const approvedServiceIds=()=>serviceMandate().ids;
 

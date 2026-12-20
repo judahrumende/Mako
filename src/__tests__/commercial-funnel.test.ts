@@ -2,7 +2,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
-import {readCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
 
 afterEach(()=>{vi.unstubAllEnvs();});
 it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
@@ -17,6 +17,8 @@ it("reports an unconfigured fleet without inventing evidence and denies unknown 
 import {operationStore} from "../commerce/commercial-mandate.js";
 import {withSales} from "../sales-store.js";
 import {createHash} from "node:crypto";
+import Database from "better-sqlite3";
+import * as salesStore from "../sales-store.js";
 
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 function seed(){
@@ -57,10 +59,26 @@ it("measures a permitted no-reply cohort without assigning another Business's co
     const count=(c:typeof a,n:string)=>c.stages.find(s=>s.name===n)?.count;
     expect(count(a,"eligible exposure")).toBe(1);
     expect(count(a,"engagement")).toBe(0);
+    expect(a.conversionObservedAt).toBe(now-500);
+    expect(b.conversionObservedAt).toBeNull();
     expect(a.bottleneck.stage).toBe("engagement");
     expect(count(b,"eligible exposure")).toBe(0);
     expect(b.bottleneck.stage).toBe("eligible exposure");
     expect(()=>managerCommercialFunnel("b1","m2",now)).toThrow();
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps the latest exposure time while preserving the first exposure for conversion",()=>{
+  const {home,now}=seed();
+  try{
+    withSales(db=>{
+      const original=db.prepare("SELECT spec,receipt FROM communication_effects WHERE id='effect'").get() as {spec:string;receipt:string};
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?)")
+        .run("later","b1","one@example.org",original.spec,"sent",now-100,original.receipt);
+    });
+    const cohort=managerCommercialFunnel("b1","m1",now)[0];
+    expect(cohort.conversionObservedAt).toBe(now-100);
+    expect(cohort.conversion).toEqual({exposed:1,paid:0});
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
@@ -168,9 +186,17 @@ it("counts current recipient permission separately from research and deduplicate
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
-import {readCommercialFeasibility,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialFeasibility,readCommercialFeasibilityPage,readCommercialFeasibilityDetail,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {readCommercialProofProjection} from "../commerce/commercial-proof-projection.js";
+import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import {createServer} from "node:http";
 import {commercialProofRoute} from "../dashboard/commercial-proof-route.js";
+import {runCommercialDecisions,readCommercialDecisions} from "../commerce/commercial-decisions.js";
+import {decideOperation} from "../commerce/commercial-mandate.js";
+import {createConfiguredAgent,setUnattended} from "../local-config.js";
+import {privateWrite} from "../inference/chatgpt-session.js";
+import {withFinance} from "../manual-finance.js";
+import {readFileSync,writeFileSync} from "node:fs";
 
 it("uses only scoped accepted USD orders and current owner observations for a planning scenario",async()=>{
   const {home,now}=seed();
@@ -260,12 +286,55 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     // One observed conversion supports three additional orders, limited by delivery slots.
     const saved=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
     expect(saved.scenario.ceilingCents).toBe(750000);
+    recordPlanningEvidence(scope,{...evidence,deliverySlots:e(2)},at);
+    // The scheduler must persist the scoped capacity test in its daily experiment.
+    withSales(db=>{
+      db.exec("ALTER TABLE service_orders ADD COLUMN downloadedAt INTEGER; ALTER TABLE service_orders ADD COLUMN output TEXT");
+    });
+    const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review",openRouterKey:"fixture"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:at}));
+    withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    decideOperation(true,1,true,at);
+    runCommercialDecisions(at);
+    const experiment=readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1");
+    expect(experiment).toMatchObject({variable:"pause offer",test:"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations."});
+    const fullFunnel=readCommercialFunnel(at);
+    const pageFunnel=readCommercialFunnelPage(1,1,at);
+    expect(pageFunnel.total).toBe(fullFunnel.cohorts.length);
+    expect(pageFunnel.cohorts).toEqual(fullFunnel.cohorts.slice(1,2));
+    const fullFeasibility=readCommercialFeasibility(at);
+    const pageFeasibility=readCommercialFeasibilityPage(1,1,at);
+    expect(pageFeasibility.total).toBe(fullFeasibility.cohorts.length);
+    expect(pageFeasibility.cohorts).toEqual(fullFeasibility.cohorts.slice(1,2));
+    expect(readScopedCommercialFunnel(scope,at).cohorts)
+      .toEqual(fullFunnel.cohorts.filter(c=>c.businessId===scope.businessId && c.trialId===scope.trialId && c.source===scope.source));
+    const projection=readCommercialProofProjection(at);
+    const decision=evaluateDecision({launch:now-3600000,now:at,netCents:projection.score.customer.netCents,
+      refundCents:null,reversedCents:null,bank:null,unknowns:[],backlog:null,credibleBuys:0,
+      capacityCents:null,days:[],cohorts:projection.funnel.cohorts,
+      milestones:projection.score.milestones,feasibility:projection.feasibility});
+    expect(readCommercialFeasibilityDetail(scope,at)?.scenario.ceilingCents).toBe(500000);
+    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility)
+      .toEqual(readCommercialFeasibilityDetail(scope,at)?.scenario);
+    expect(decision.pivots.find(p=>p.businessId==="b1")?.feasibility?.shortfallCents).toBe(250000);
+    expect(decision.warnings).toContain("A scoped conditional scenario falls short of the target. Review its limiting factor and next test.");
+    expect(readCommercialFeasibilityDetail({...scope,source:"wrong"},at)).toBeNull();
+    expect(readCommercialFeasibilityDetail({...scope,deadline:scope.deadline+1},at)).toBeNull();
+    recordPlanningEvidence(scope,evidence,at);
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b2")!.scenario.ceilingCents).toBeNull();
     expect(readCommercialFeasibility(at+30*86400000).cohorts.every(c=>c.scenario.ceilingCents===null)).toBe(true);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:null},at);
     expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario.ceilingCents).toBeNull();
     // A price revision can make previously representable counts too large.
     // Reject the new snapshot before it reaches the store.
+    recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at-30*86400000+1}},at);
+    const stale=readCommercialFeasibilityDetail(scope,at+2)!;
+    expect(stale.evidenceStates.deliverySlots).toBe("stale");
+    expect(stale.scenario.ceilingCents).toBeNull();
     recordPlanningEvidence(scope,evidence,at);
     const largePrice=4_000_000_000_000_000;
     withSales(db=>{
@@ -280,5 +349,56 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     const revised=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario;
     expect(revised.ceilingCents).toBeNull();
     expect(revised.missing).toContain("scenario amount within safe range");
+    withSales(db=>{
+      db.prepare("UPDATE service_proposals SET terms=json_set(terms,'$.currency','AUD') WHERE messageId='quote1'").run();
+      db.prepare("UPDATE accepted_proposals SET terms=json_set(terms,'$.currency','AUD') WHERE reference='order1'").run();
+    });
+    const mismatched=readCommercialFeasibilityDetail(scope,at)!;
+    expect(mismatched.evidenceStates.priceUsdCents).toBe("currency-mismatched");
+    expect(mismatched.scenario.ceilingCents).toBeNull();
   }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+
+it("pages identities in one batch and only projects selected buyers and Sales evidence",()=>{
+  const {home,now}=seed();
+  const prepare=vi.spyOn(Database.prototype,"prepare");
+  const sales=vi.spyOn(salesStore,"readSales");
+  try{
+    operationStore(true,db=>{
+      const venture=db.prepare("INSERT INTO ventures VALUES(?,?,'active')");
+      const finder=db.prepare("INSERT INTO customer_finders VALUES(?,?)");
+      const buyer=db.prepare("INSERT INTO portfolio_buyers VALUES(?,0,0,?)");
+      const observation=db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)");
+      const source=db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)");
+      const insert=(business:string,id:string,sourceId:string)=>{
+        const p={identity:id,source:"request",observedAt:now-1000,offerId:"csv-cleanup",
+          sourceKind:"request",fitEvidence:"supported",contact:"allowed",fit:"Fit",need:"CSV"};
+        buyer.run(id,business);
+        observation.run(hash(JSON.stringify([business,id,p.source,p.observedAt,null])),business,id,sourceId,now-1000);
+        source.run(business,id,p.source,p.observedAt,JSON.stringify(p));
+      };
+      for(let i=0;i<150;i++){
+        const b="zz"+String(i).padStart(3,"0");
+        venture.run(b,b);finder.run(b,b);insert(b,"buyer-"+b,"requests");
+      }
+      for(let i=0;i<100;i++)insert("b1","a"+String(i).padStart(3,"0"),"source-"+String(i).padStart(3,"0"));
+    });
+    prepare.mockClear();sales.mockClear();
+    const page=readCommercialFunnelPage(0,1,now);
+    expect(page.availability).toBe("available");
+    expect(page.total).toBe(252);
+    expect(page.cohorts).toHaveLength(1);
+    expect(page.cohorts[0]).toMatchObject({businessId:"b1",source:"source-000"});
+    const sql=prepare.mock.calls.map(([q])=>String(q));
+    expect(sql.filter(q=>q.includes("GROUP BY business,cohortTrial,sourceId"))).toHaveLength(1);
+    expect(sql.filter(q=>q.includes("SELECT buyer,sourceId,at,evidence"))).toHaveLength(1);
+    expect(sql.filter(q=>q.includes("SELECT recipient,spec,claimedAt,receipt"))).toHaveLength(1);
+    expect(sales).toHaveBeenCalledTimes(1);
+    const next=readCommercialFunnelPage(100,2,now);
+    expect(next.cohorts.map(c=>[c.businessId,c.source])).toEqual([["b1","requests"],["b2","requests"]]);
+    sales.mockClear();
+    expect(readCommercialFunnel(now).cohorts).toHaveLength(252);
+    expect(sales).toHaveBeenCalledTimes(1);
+  }finally{prepare.mockRestore();sales.mockRestore();rmSync(home,{recursive:true,force:true});}
 });

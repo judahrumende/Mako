@@ -11,6 +11,18 @@ export function sellerFor(businessId:string):Seller|undefined {
   return operationStore(false,db=>table(db,"introduction_sellers")?
     JSON.parse((db.prepare<[string],{body:string}>("SELECT body FROM introduction_sellers WHERE businessId=? ORDER BY seq DESC LIMIT 1").get(businessId)?.body)??"null")??undefined:undefined);
 }
+export function sellersFor(businessIds:readonly string[]):Map<string,Seller>{
+  if(!businessIds.length || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return new Map();
+  return operationStore(false,db=>{
+    if(!table(db,"introduction_sellers"))return new Map();
+    const rows=db.prepare<[string],{body:string}>(`SELECT s.body FROM introduction_sellers s
+      WHERE s.businessId IN (SELECT value FROM json_each(?)) AND s.seq=(
+        SELECT max(x.seq) FROM introduction_sellers x WHERE x.businessId=s.businessId)`).all(JSON.stringify(businessIds));
+    const result=new Map<string,Seller>();
+    for(const row of rows){const seller=JSON.parse(row.body) as Seller;result.set(seller.businessId,seller);}
+    return result;
+  });
+}
 // Resolve inbound routing only through the current explicit seller binding.
 export function introductionSellerRoute(businessId:string,account:string){
   const seller=sellerFor(businessId);
@@ -33,4 +45,16 @@ export function copyFor(copyId:string){
     db.prepare<[string],{id:string;brand:string;template:string;account:string}>(`
       SELECT c.id,c.brand,c.template,i.account FROM business_copies c
       JOIN business_inboxes i ON i.copyId=c.id WHERE c.id=?`).get(copyId):undefined);
+}
+
+export function copiesFor(copyIds:readonly string[]){
+  type Copy={id:string;brand:string;template:string;account:string};
+  if(!copyIds.length)return new Map<string,Copy>();
+  return readSales(db=>{
+    if(!table(db,"business_copies") || !table(db,"business_inboxes"))return new Map<string,Copy>();
+    const rows=db.prepare<[string],Copy>(`SELECT c.id,c.brand,c.template,i.account FROM business_copies c
+      JOIN business_inboxes i ON i.copyId=c.id WHERE c.id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(copyIds));
+    return new Map(rows.map(r=>[r.id,r]));
+  })??new Map<string,Copy>();
 }

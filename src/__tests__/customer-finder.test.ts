@@ -5,7 +5,8 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { reconcileVentures } from "../commerce/ventures.js";
-import { reconcileCustomerFinders, finderAssignment, handoffProspect, managerProspects, managerQualifications, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { reconcileCustomerFinders, finderAssignment, finderAssignmentsBatch, handoffProspect, managerProspects, managerQualifications, managerFinderContext, handoffProspects, replaceCustomerFinder, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { operationStore } from "../commerce/commercial-mandate.js";
 
 const funding=vi.hoisted(()=>({available:true}));
 vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
@@ -44,6 +45,15 @@ it("assigns one scoped finder per operating Business and preserves handoffs on r
     expect(reconcileCustomerFinders()).toEqual(first);
     const [a,b]=first;
     expect(finderAssignment(a.businessId)?.id).toBe(a.id);
+    const batch=()=>finderAssignmentsBatch([a.businessId,b.businessId,a.businessId,"missing"]);
+    expect([...batch().keys()].sort()).toEqual([a.businessId,b.businessId].sort());
+    expect(batch().get(a.businessId)).toEqual(finderAssignment(a.businessId));
+    expect(batch().get(b.businessId)).toEqual(finderAssignment(b.businessId));
+    // A stale assignment must never inherit the replacement manager's authority.
+    operationStore(true,db=>db.prepare("UPDATE customer_finders SET managerId=? WHERE businessId=?").run(b.managerId,a.businessId));
+    expect(batch().get(a.businessId)?.status).toBe("unavailable");
+    expect(batch().get(a.businessId)).toEqual(finderAssignment(a.businessId));
+    operationStore(true,db=>db.prepare("UPDATE customer_finders SET managerId=? WHERE businessId=?").run(a.managerId,a.businessId));
     const prospect={identity:"org-1",source:"public-request-1",observedAt:now,fit:"Matches offer",
       need:"Request for help",contact:"unknown" as const};
     handoffProspect(a.businessId,a.id,prospect);
@@ -53,12 +63,14 @@ it("assigns one scoped finder per operating Business and preserves handoffs on r
     expect(managerFinderContext(b.managerId)).toBe("");
     funding.available=false;
     expect(finderAssignment(a.businessId)?.status).toBe("unfunded");
+    expect(batch().get(a.businessId)?.status).toBe("unfunded");
     expect(()=>handoffProspects(a.businessId,a.id,[prospect])).toThrow();
     funding.available=true;
     expect(()=>managerProspects(a.businessId,b.managerId)).toThrow();
     expect(()=>handoffProspect(b.businessId,a.id,prospect)).toThrow();
     pauseCustomerFinder(a.businessId,true);
     expect(finderAssignment(a.businessId)?.status).toBe("paused");
+    expect(batch().get(a.businessId)?.status).toBe("paused");
     expect(()=>handoffProspect(a.businessId,a.id,prospect)).toThrow();
     const replacement=replaceCustomerFinder(a.businessId);
     expect(replacement.id).not.toBe(a.id);

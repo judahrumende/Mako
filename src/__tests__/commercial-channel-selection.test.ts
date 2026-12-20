@@ -72,7 +72,9 @@ it("shows a supported direct fallback when the preferred marketplace lacks selle
         .run(now-500,JSON.stringify({fit:"supported",responseRoute:"Reply to partner request"}));
     });
     await commercialTick();
-    const partner=await (await fetch(url.replace("44","46"))).json();
+    const partnerUrl=new URL(url);
+    partnerUrl.searchParams.set("experimentId","46");
+    const partner=await (await fetch(partnerUrl)).json();
     expect(partner.items[0].channelSelection).toMatchObject({preferred:"partner",selected:"partner",fallback:"direct"});
     expect(partner.items[0].channelSelection.comparisons.find((c:{id:string})=>c.id==="direct").status).toBe("unavailable");
     withSales(db=>db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('withdrawn',44,'loss','https://example.invalid/request','Request withdrawn',?,NULL)").run(Date.now()));

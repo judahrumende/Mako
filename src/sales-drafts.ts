@@ -1,4 +1,4 @@
-import {assertBusinessOfferReview} from "./commerce/commercial-decisions.js";
+import {assertBusinessOfferReview} from "./commerce/commercial-offer-policy.js";
 import {bindTrialSender} from "./commerce/business-sellers.js";
 import type Database from "better-sqlite3";
 import { brandForTrial } from "./commerce/business-copies.js";

@@ -2,7 +2,7 @@
 // binding grants read access to that trial's public request evidence only.
 import { finderAssignment } from "./customer-finder.js";
 import { operationStore } from "./commercial-mandate.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
 import { readSales, publicSource } from "../sales-store.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
@@ -76,8 +76,23 @@ export function unbindRecordedRequests(businessId:string,confirmed:boolean){
 function scopeFor(businessId:string,now:number){
   const b=binding(businessId);
   if(!b || !trials(now).some(t=>t.id===b.trialId && t.serviceId===b.serviceId))return;
+  return trialScope(b);
+}
+function trialScope(b:Binding){
   return {key:JSON.stringify([b.trialId,b.serviceId,b.revision]),permission:"Owner-bound public requests from approved service trial",
     dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+}
+function trialInventoryBatch(businessIds:readonly string[],now:number){
+  return operationStore(false,db=>{
+    const result=new Map<string,ReturnType<typeof trialScope>>();
+    if(!businessIds.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())return result;
+    const rows=db.prepare<[string],Binding>(`SELECT * FROM discovery_trial_bindings WHERE enabled=1
+      AND businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+    if(!rows.length)return result;
+    const active=new Map(trials(now).map(t=>[t.id,t.serviceId]));
+    for(const row of rows)if(active.get(row.trialId)===row.serviceId)result.set(row.businessId,trialScope(row));
+    return result;
+  });
 }
 const plain=(s:string,max:number)=>s.replace(/[\x00-\x1f\x7f]+/g," ").trim().slice(0,max);
 export const recordedRequestsSource:DiscoverySource={
@@ -86,7 +101,25 @@ export const recordedRequestsSource:DiscoverySource={
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())return [];
     return db.prepare<[],{businessId:string}>("SELECT businessId FROM discovery_trial_bindings WHERE enabled=1").all().map(r=>r.businessId);
   }),
+  configuredCandidates:()=>operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())return [];
+    return db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM discovery_trial_bindings").all().map(r=>r.businessId);
+  }),
+  withdrawnCandidates(businessIds){
+    return operationStore(false,db=>{
+      if(!businessIds.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())
+        return new Set<string>();
+      const mandate=serviceDecision();
+      const confirmedDecision=mandate.recognized;
+      const rows=db.prepare<[string],Binding>(`SELECT * FROM discovery_trial_bindings
+        WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+      const active=new Set(rows.filter(r=>r.enabled && (!confirmedDecision || mandate.ids.includes(r.serviceId))).map(r=>r.businessId));
+      return new Set(rows.filter(r=>!active.has(r.businessId) &&
+        (!r.enabled || (confirmedDecision && !mandate.ids.includes(r.serviceId)))).map(r=>r.businessId));
+    });
+  },
   inventory:scopeFor,
+  inventoryBatch:trialInventoryBatch,
   remaining(businessId,cursor,now){
     const b=binding(businessId);
     if(!b)return 0;

@@ -8,7 +8,7 @@ import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, managerProspects, pauseCustomerFinder } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
-vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
+vi.mock("../commerce/commercial-launch-clock.js",async original=>({...await original<typeof import("../commerce/commercial-launch-clock.js")>(),startCommercialClockIfReady:()=>{}}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 
@@ -168,6 +168,9 @@ it("binds recorded approved trials to one Business and rejects stale or mismatch
     bindRecordedRequests(finders[0].businessId,1,true);
     expect(()=>bindRecordedRequests(finders[1].businessId,1,true)).toThrow();
     bindRecordedRequests(finders[1].businessId,2,true);
+    const recorded=discoverySources().find(s=>s.id==="recorded-requests")!;
+    const ids=finders.map(f=>f.businessId),batch=recorded.inventoryBatch!(ids,now);
+    for(const id of ids)expect(batch.get(id)).toEqual(recorded.inventory(id,now));
     await runDiscoverySchedules(now,discoverySources());
     expect(managerProspects(finders[0].businessId,finders[0].managerId).map(p=>p.identity)).toEqual(["a"]);
     expect(managerProspects(finders[1].businessId,finders[1].managerId).map(p=>p.identity)).toEqual(["b"]);
@@ -199,5 +202,94 @@ it("does not hand off after a pause or repeat an in-flight request",async()=>{
     await runDiscoverySchedules(now+1000,[source]);
     expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
     expect(reads).toBe(2);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("schedules only the persisted permitted alternative and keeps revoked secondary access visible",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-selection-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {operationStore}=await import("../commerce/commercial-mandate.js");
+    const {readDiscoveryAccessBatch}=await import("../commerce/discovery-access.js");
+    const calls:string[]=[];
+    let revision="v1";
+    const source=(id:string):DiscoverySource=>({
+      id,kind:"requests",
+      inventory:()=>({key:id+":"+revision,permission:"Owner-approved research",dailyPages:3,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId}){calls.push(businessId+":"+id);return {nextCursor:"next",costCents:0,prospects:[]};}
+    });
+    const sources=[source("primary"),source("secondary")];
+    await runDiscoverySchedules(now,sources);
+    expect(calls).toHaveLength(4);
+    const businessId=finders[0].businessId;
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+        CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT);
+        CREATE TABLE commercial_channel_trials(businessId TEXT,day TEXT,sourceId TEXT,at INTEGER,
+          PRIMARY KEY(businessId,day));`);
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run(businessId,
+        new Date(now).toISOString().slice(0,10),JSON.stringify({variable:"channel",source:"primary"}));
+    });
+    calls.length=0;
+    await runDiscoverySchedules(now+1000,sources);
+    expect(calls.filter(c=>c.startsWith(businessId+":"))).toEqual([businessId+":secondary"]);
+    // Changing the permission invalidates the earlier completed read.
+    revision="v2";
+    const access=readDiscoveryAccessBatch([{businessId,sourceId:"primary"},{businessId,sourceId:"secondary"}],now+1000,
+      [source("primary"),{...source("secondary"),inventory:()=>undefined}]);
+    expect(access.map(a=>a.state)).toEqual(["revoked","unavailable"]);
+    expect(calls.filter(c=>c.startsWith(businessId+":"))).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("reports configured withdrawn secondary sources before their first dispatch",async()=>{
+  const {authorizePartnerReferral,revokePartnerReferral}=await import("../commerce/discovery-source-referrals.js");
+  const {importDirectorySnapshot,directorySource}=await import("../commerce/discovery-source-directory.js");
+  const {readCommercialProofProjection}=await import("../commerce/commercial-proof-projection.js");
+  const {catalogueRevision,selectServices}=await import("../commerce/service-mandate.js");
+  const {discoverySources}=await import("../commerce/discovery-sources.js");
+  const {operationStore}=await import("../commerce/commercial-mandate.js");
+  const home=mkdtempSync(join(tmpdir(),"proof-withdrawn-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(),f=finders[0];
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    importDirectorySnapshot({businessId:f.businessId,confirmed:true,
+      sourceUrl:"https://registry.example/extract",permission:"Licensed local extract",attribution:"Registry",
+      records:[{recordId:"one",organization:"Acme Ltd",domain:"acme.example",verifiedOrganization:"Acme Ltd",
+        verificationUrl:"https://acme.example/",observedAt:now-1000,status:"current"}]});
+    await runDiscoverySchedules(now,[directorySource]);
+    const grant={businessId:f.businessId,partnerId:"partner-1",partnerName:"Trade Guild",
+      sourceUrl:"https://guild.example/introductions",purpose:"csv-cleanup",permission:"Partner agreement 42",confirmed:true};
+    authorizePartnerReferral(grant);
+    revokePartnerReferral(f.businessId,"partner-1","csv-cleanup",true);
+    const check=()=>{
+      const access=readCommercialProofProjection(now+1).access;
+      expect(access).toEqual(expect.arrayContaining([
+        expect.objectContaining({businessId:f.businessId,sourceId:"licensed-directory",state:"available"}),
+        expect.objectContaining({businessId:f.businessId,sourceId:"partner-referrals",state:"revoked"})
+      ]));
+      expect(access.some(a=>a.businessId===finders[1].businessId && a.sourceId==="partner-referrals")).toBe(false);
+      expect(access.some(a=>a.businessId===f.businessId && a.sourceId==="recorded-requests")).toBe(false);
+    };
+    check();
+    authorizePartnerReferral(grant);
+    selectServices([],1,catalogueRevision,true);
+    check();
+    // An unreadable catalogue or invalid selection cannot establish withdrawal.
+    for(const [catalogue,ids] of [["unrecognized","[]"],[catalogueRevision,'["unknown-service"]']]){
+      operationStore(true,db=>db.prepare("UPDATE service_decisions SET catalogue=?,ids=? WHERE version=2").run(catalogue,ids));
+      expect(readCommercialProofProjection(now+1).access).toEqual(expect.arrayContaining([
+        expect.objectContaining({businessId:f.businessId,sourceId:"partner-referrals",state:"unavailable"})
+      ]));
+    }
+    const source=discoverySources().find(s=>s.id==="partner-referrals")!;
+    expect(source.candidates!()).toContain(f.businessId);
+    expect(source.inventory(f.businessId,now)).toBeUndefined();
+    revokePartnerReferral(f.businessId,"partner-1","csv-cleanup",true);
+    expect(source.candidates!()).not.toContain(f.businessId);
+    expect(source.configuredCandidates!()).toContain(f.businessId);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

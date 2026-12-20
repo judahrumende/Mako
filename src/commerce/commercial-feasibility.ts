@@ -1,4 +1,7 @@
-import {readCommercialFunnel} from "./commercial-funnel.js";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {fleetDirectory} from "../fleet-paths.js";
+import {readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,type CommercialFunnelScope} from "./commercial-funnel.js";
 import {readPortfolioScoreboard} from "./portfolio-scoreboard.js";
 import {operationStore} from "./commercial-mandate.js";
 
@@ -15,6 +18,10 @@ export type FeasibilityInput={
   settlementDelayMs:FeasibilityEvidence<number>|null;
 };
 const natural=(n:unknown):n is number=>typeof n==="number" && Number.isSafeInteger(n) && n>=0;
+const maxAge=30*86400000;
+function currentObservation(at:unknown,now:number):at is number{
+  return natural(at) && at>0 && at<=now && now-at<maxAge;
+}
 
 // A conditional planning scenario for first orders, assuming one order per
 // reachable buyer and the observed conversion rate continues. It is not a
@@ -38,7 +45,8 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
   if(gapCents===null)missing.push("settled revenue");
   if(price===null)missing.push("verified USD price");
   if(reachable===null)missing.push("reachable permitted buyers");
-  if(!sample || !sample.exposed)missing.push("observed conversion sample");
+  if(!sample || !sample.exposed || !currentObservation(input.conversion?.observedAt,now))
+    missing.push("current observed conversion sample");
   if(slots===null)missing.push("available delivery slots");
   if(delay===null)missing.push("time to settlement");
   let ceilingCents:number|null=null,scenarioOrders:number|null=null;
@@ -81,20 +89,20 @@ export function calculateCommercialFeasibility(input:FeasibilityInput){
 
 // Read-only portfolio view. Each cohort is a separate scenario because the
 // same buyer or delivery capacity may appear in multiple Businesses.
-type PlanningScope={businessId:string;trialId:number;source:string;deadline:number};
+export type PlanningScope={businessId:string;trialId:number;source:string;deadline:number};
 export type PlanningEvidence={reachableBuyers:FeasibilityEvidence<number>|null;
   deliverySlots:FeasibilityEvidence<number>|null;settlementDelayMs:FeasibilityEvidence<number>|null};
-const maxAge=30*86400000;
 // Counts larger than this cannot be useful for a local first-order plan.
 const maxPlanningCount=1_000_000_000;
 const keys=["reachableBuyers","deliverySlots","settlementDelayMs"] as const;
 function planningScope(scope:PlanningScope,now:number){
-  const score=readPortfolioScoreboard(now),funnel=readCommercialFunnel(now);
+  const score=readPortfolioScoreboard(now);
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
   if(!scope || !natural(scope.trialId) || typeof scope.source!=="string" || !scope.source ||
-    !natural(scope.deadline) || scope.deadline!==milestone?.deadline || funnel.availability!=="available")return null;
-  return funnel.cohorts.find(c=>c.businessId===scope.businessId && c.trialId===scope.trialId &&
-    c.source===scope.source)??null;
+    !natural(scope.deadline) || scope.deadline!==milestone?.deadline ||
+    typeof scope.businessId!=="string" || !scope.businessId)return null;
+  const funnel=readScopedCommercialFunnel(scope,now);
+  return funnel.availability==="available"?funnel.cohorts[0]??null:null;
 }
 function currentEvidence(e:FeasibilityEvidence<number>|null,now:number){
   return !!e && natural(e.value) && natural(e.observedAt) && e.observedAt>0 &&
@@ -121,34 +129,96 @@ export function recordPlanningEvidence(scope:PlanningScope,evidence:PlanningEvid
       .run(scope.businessId,scope.trialId,scope.source,scope.deadline,now,JSON.stringify(evidence));
   });
 }
-function planningEvidence(scope:PlanningScope,now:number):PlanningEvidence|null{
-  return operationStore(false,db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='commercial_planning_evidence'").get())return null;
-    const row=db.prepare<[string,number,string,number,number],{evidence:string}>(`
-      SELECT evidence FROM commercial_planning_evidence WHERE businessId=? AND trialId=? AND source=?
-      AND deadline=? AND recordedAt<=? ORDER BY id DESC LIMIT 1`)
-      .get(scope.businessId,scope.trialId,scope.source,scope.deadline,now);
-    if(!row)return null;
-    const e=JSON.parse(row.evidence) as PlanningEvidence;
-    return Object.fromEntries(keys.map(k=>[k,currentEvidence(e[k],now) &&
-      (k==="settlementDelayMs" || e[k]!.value<=maxPlanningCount)?e[k]:null])) as PlanningEvidence;
-  });
+type EvidenceState="current"|"stale"|"unknown"|"unavailable";
+type PlanningRead={evidence:PlanningEvidence|null;states:Record<typeof keys[number],EvidenceState>};
+const emptyStates=(state:EvidenceState)=>({reachableBuyers:state,deliverySlots:state,settlementDelayMs:state});
+const scopeKey=(s:PlanningScope)=>JSON.stringify([s.businessId,s.trialId,s.source,s.deadline]);
+// Read the latest revision of each scope in one connection. Old revisions
+// remain in the store and an explicit null in the latest revision stays null.
+function planningEvidenceBatch(deadline:number|null,now:number,scopes:readonly PlanningScope[]){
+  const result={available:true,plans:new Map<string,PlanningRead>()};
+  if(deadline===null || !scopes.length || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return result;
+  try{
+    return operationStore(false,db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='commercial_planning_evidence'").get())return result;
+      const rows=db.prepare<[number,number,string],PlanningScope & {evidence:string}>(`
+        SELECT businessId,trialId,source,deadline,evidence FROM (
+          SELECT *,row_number() OVER(PARTITION BY businessId,trialId,source,deadline ORDER BY id DESC) rn
+          FROM commercial_planning_evidence WHERE deadline=? AND recordedAt<=?
+          AND (businessId,trialId,source) IN (
+            SELECT json_extract(value,'$.businessId'),json_extract(value,'$.trialId'),json_extract(value,'$.source')
+            FROM json_each(?))
+        ) WHERE rn=1`).all(deadline,now,JSON.stringify(scopes));
+      for(const row of rows){
+        try{
+          const raw=JSON.parse(row.evidence) as PlanningEvidence;
+          const evidence={} as PlanningEvidence,states=emptyStates("unknown");
+          for(const k of keys){
+            const e=raw[k];
+            if(currentEvidence(e,now) && (k==="settlementDelayMs" || e!.value<=maxPlanningCount)){
+              evidence[k]=e;states[k]="current";
+            }else{
+              evidence[k]=null;
+              if(e && natural(e.observedAt) && e.observedAt>0 && e.observedAt<=now && now-e.observedAt>=maxAge)
+                states[k]="stale";
+              else if(e!==null)states[k]="unavailable";
+            }
+          }
+          result.plans.set(scopeKey(row),{evidence,states});
+        }catch{result.plans.set(scopeKey(row),{evidence:null,states:emptyStates("unavailable")});}
+      }
+      return result;
+    });
+  }catch{
+    // A failed read is distinct from a confirmed absence of planning records.
+    result.available=false;
+    return result;
+  }
 }
-export function readCommercialFeasibility(now=Date.now()){
-  const score=readPortfolioScoreboard(now),funnel=readCommercialFunnel(now);
+type Score=ReturnType<typeof readPortfolioScoreboard>;
+type Funnel=ReturnType<typeof readCommercialFunnel>;
+export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:number){
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
   if(!milestone)return {availability:"unavailable" as const,cohorts:[]};
+  const cohortScopes=funnel.cohorts.map((c):PlanningScope|null=>
+    c.trialId!==null && c.source && milestone.deadline!==null
+      ?{businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null);
+  const planningScopes=cohortScopes.filter((scope):scope is PlanningScope=>scope!==null);
+  const planningRead=planningEvidenceBatch(milestone.deadline,now,planningScopes);
   return {availability:funnel.availability,deadline:milestone.deadline,targetCents:milestone.targetCents,
-    cohorts:funnel.cohorts.map(c=>{
-      const conversion=c.conversion;
-      const scope=c.trialId!==null && c.source && milestone.deadline!==null?
-        {businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null;
-      const planning=scope?planningEvidence(scope,now):null;
+    cohorts:funnel.cohorts.map((c,index)=>{
+      const scope=cohortScopes[index];
+      const plan=scope?planningRead.plans.get(scopeKey(scope)):undefined;
+      const planning=plan?.evidence;
+      const scenario=calculateCommercialFeasibility({now,deadline:milestone.deadline,
+        targetCents:milestone.targetCents,settledCents:milestone.correctedCents,
+        priceUsdCents:c.priceUsdCents,reachableBuyers:planning?.reachableBuyers??null,
+        deliverySlots:planning?.deliverySlots??null,settlementDelayMs:planning?.settlementDelayMs??null,
+        conversion:c.conversion && c.source && c.conversionObservedAt!==null && c.conversionObservedAt!==undefined?
+          {value:c.conversion,source:c.source,observedAt:c.conversionObservedAt}:null});
+      const conversionState:EvidenceState=c.source && c.conversion && c.conversion.exposed>0 &&
+        currentObservation(c.conversionObservedAt,now)?"current":
+        c.source && c.conversion && c.conversion.exposed>0 && natural(c.conversionObservedAt) &&
+        c.conversionObservedAt>0 && c.conversionObservedAt<=now && now-c.conversionObservedAt>=maxAge?"stale":"unknown";
       return {businessId:c.businessId,trialId:c.trialId,source:c.source,planningScope:scope,
-        scenario:calculateCommercialFeasibility({now,deadline:milestone.deadline,
-          targetCents:milestone.targetCents,settledCents:score.customer.netCents,
-          priceUsdCents:c.priceUsdCents,reachableBuyers:planning?.reachableBuyers??null,
-          deliverySlots:planning?.deliverySlots??null,settlementDelayMs:planning?.settlementDelayMs??null,
-          conversion:conversion && c.source?{value:conversion,source:c.source,observedAt:c.until}:null})};
+        evidenceStates:{...(plan?.states??emptyStates(planningRead.available?"unknown":"unavailable")),
+          priceUsdCents:c.priceEvidenceState??(c.priceUsdCents?"current":"unknown"),
+          conversion:conversionState},scenario};
     })};
+}
+export function readCommercialFeasibility(now=Date.now()){
+  return projectCommercialFeasibility(readPortfolioScoreboard(now),readCommercialFunnel(now),now);
+}
+export function readCommercialFeasibilityPage(offset:number,limit:number,now=Date.now()){
+  const funnel=readCommercialFunnelPage(offset,limit,now);
+  return {...projectCommercialFeasibility(readPortfolioScoreboard(now),funnel,now),total:funnel.total};
+}
+export function readCommercialFeasibilityDetail(scope:CommercialFunnelScope & {deadline:number|null},now=Date.now()){
+  if(!scope || scope.deadline!==null && !natural(scope.deadline))throw Error("Invalid planning scope.");
+  const funnel=readScopedCommercialFunnel(scope,now);
+  if(funnel.availability==="unavailable")throw Error("Commercial cohort evidence is unavailable.");
+  const result=projectCommercialFeasibility(readPortfolioScoreboard(now),funnel,now);
+  if(!("deadline" in result) || result.deadline!==scope.deadline)return null;
+  return result.cohorts.find(c=>c.businessId===scope.businessId && c.trialId===scope.trialId &&
+    c.source===scope.source)??null;
 }
