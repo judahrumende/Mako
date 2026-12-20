@@ -94,7 +94,9 @@ async function requestJson(url, options = {}) {
   const timeout = options.signal ?? AbortSignal.timeout(8000);
   const signal = !options.method || options.method === "GET"
     ? AbortSignal.any([timeout, pageReads.signal]) : timeout;
-  const response = await fetch(url, { cache: "no-store", mode: "same-origin", keepalive: !options.method, ...options, signal });
+  // WebKit needs a same-origin referrer policy to retain Origin on writes.
+  const response = await fetch(url, { cache: "no-store", mode: "same-origin", keepalive: !options.method,
+    ...((options.method && options.method !== "GET") ? { referrerPolicy: "same-origin" } : {}), ...options, signal });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw Object.assign(new Error(data?.error ?? "Couldn’t check the local workspace."), {
     status: response.status, rejection: !response.ok && data?.rejection === true, issue: data?.issue,

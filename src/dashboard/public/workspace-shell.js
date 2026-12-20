@@ -577,7 +577,9 @@ function mountTabs(initial) {
   window.addEventListener("pagehide", () => { revision++; });
 
   if (navigator.connection?.saveData) return;
-  const queue = [...tabs.keys()].filter(key => key !== initial);
+  // These screens fetch full HTML. Load them on intent, since WebKit can
+  // report an access-control error when an idle fetch overlaps navigation.
+  const queue = [...tabs.keys()].filter(key => key !== initial && key !== "/chief" && key !== "/finance");
   const idle = window.requestIdleCallback ?? (fn => setTimeout(fn, 16));
   async function warm() {
     if (document.hidden || !queue.length) return;

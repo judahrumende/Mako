@@ -6,4 +6,4 @@ The dashboard uses `finder-referral-authorize`, `finder-referral-import` and `fi
 
 The scheduler reads the locally attested records at zero marginal cost. Only current introductions with explicit buying language and a matching approved service are handed off. Evidence expires after 30 days. Contact remains unknown and requires separate authority. This adapter has no live partner connection or independent verification of Owner attestations.
 
-Run `pnpm exec vitest run src/__tests__/discovery-referrals.test.ts --maxWorkers=1 --minWorkers=1` under Node 22. The tests use disposable local storage and a loopback dashboard route. They exercise permission denial, mismatched partners and needs, replay, interrupted reads, withdrawal, revocation and Business isolation.
+Run `pnpm exec vitest run src/__tests__/discovery-referrals.test.ts --maxWorkers=1` under Node 22. The tests use disposable local storage and a loopback dashboard route. They exercise permission denial, mismatched partners and needs, replay, interrupted reads, withdrawal, revocation and Business isolation.

@@ -16,7 +16,7 @@ evidence. Date-only payments do not enter the timed chart. Provider fees, AUD
 balances, Profit and Owner payouts are separate from the USD customer totals.
 
 Build with `pnpm build:workspace`. Run the isolated tests with Node 22 using
-`pnpm exec vitest run src/__tests__/mako-live.test.ts --maxWorkers=1 --minWorkers=1`.
+`pnpm exec vitest run src/__tests__/mako-live.test.ts --maxWorkers=1`.
 Run `node --import tsx scripts/verify-mako-live.mjs` and repeat with
 `PLAYWRIGHT_ENGINE=webkit`. Set `EVIDENCE` to an existing directory to capture
 Chromium screenshots. These checks use disposable local data and trusted

@@ -30,5 +30,5 @@ This implementation supports the catalog correction recipe only. It does not
 share arbitrary model-written instructions or grant additional capabilities.
 The isolated regression test uses a local provider fixture and disposable
 fleet data. Run it with
-`pnpm exec vitest run src/__tests__/shared-role-learning.test.ts src/__tests__/role-learning.test.ts --maxWorkers=1 --minWorkers=1`
+`pnpm exec vitest run src/__tests__/shared-role-learning.test.ts src/__tests__/role-learning.test.ts --maxWorkers=1`
 under Node 22.
