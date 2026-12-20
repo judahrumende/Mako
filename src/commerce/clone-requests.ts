@@ -5,21 +5,25 @@ import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {operationStore} from "./commercial-store.js";
-import {commercialEnabled} from "./commercial-mandate.js";
+import {commercialEnabled,commercialMandate} from "./commercial-mandate.js";
 import {teamRoster} from "./team-dispatch.js";
+import {businessStackCatalogue} from "../skills/business-stack.js";
 import {baselineTeamEligibility} from "./baseline-roster.js";
 import {createWorkloadEvidence,type WorkloadTeam,type WorkloadScope} from "./workload-evidence.js";
 import type {WorkloadAssessment} from "./workload-assessment.js";
 
+export type CloneReview={reassignment:string;rescheduling:string;hiring:string;blocker:string;
+  requirement?:{owner:"Owner"|"Manager";reason:string};improvement:string;roleFingerprint?:string};
 export type CloneTeam=WorkloadTeam & {generation:number};
 export type CloneState="requested"|"approved"|"declined"|"provisioning"|"blocked"|"active"|"cancelled"|"withdrawn"|"superseded"|"expired";
 export type CloneRequest={
   id:string;businessId:string;role:string;requesterId:string;originalManagerId:string;managerId:string;
-  managerGeneration:number;revision:string;evidence:WorkloadAssessment;contributors:string[];
+  managerGeneration:number;mandateRevision?:number;roleFingerprint?:string;revision:string;evidence:WorkloadAssessment;contributors:string[];
   state:CloneState;createdAt:number;updatedAt:number;reviewAt:number;
   expectedGain:{milliseconds:number;units:number|null};maximumCostNanos:number|null;
   costUncertainty:string|null;reason:string;alternative?:string;reconsiderWhen?:string;
-  decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null};
+  decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null;
+    revision:string;sourceRole:string;review?:CloneReview};
 };
 const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const validTime=(n:number)=>Number.isSafeInteger(n)&&n>0;
@@ -44,7 +48,7 @@ function rows(db:Database.Database,business:string,role?:string):CloneRequest[]{
     .all(business,role??null,role??null) as {body:string}[]).map(r=>JSON.parse(r.body) as CloneRequest);
 }
 function material(e:WorkloadAssessment){
-  return hash([e.independent,e.blockers,e.windows.map(w=>[w.deadline,w.units,w.requiredMs,w.unknown]),e.missing]);
+  return hash([e.revision,e.independent,e.blockers,e.windows.map(w=>[w.deadline,w.units,w.requiredMs,w.unknown]),e.missing]);
 }
 
 // Logical baseline roles execute on the Manager's scoped queue. Physical peers
@@ -54,13 +58,14 @@ export function cloneTeams():CloneTeam[]{
   const roster=teamRoster();
   return operationStore(false,db=>{
     const has=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
-    if(!has("ventures")||!has("baseline_assignments"))return [];
+    if(!has("ventures"))return [];
     const ventures=db.prepare("SELECT id,key,managerId,generation FROM ventures WHERE state!='retired'").all() as {id:string;key:string;managerId:string;generation:number}[];
     return ventures.flatMap(v=>{
       const team=roster.find(t=>t.businessId===v.key && t.managerId===v.managerId);
       if(!team)return [];
-      const assignments=db.prepare("SELECT role,agentId,linkedAgentId FROM baseline_assignments WHERE businessId=? AND managerId=? AND paused=0 AND resolution IS NULL")
-        .all(v.id,v.managerId) as {role:string;agentId:string;linkedAgentId:string|null}[];
+      const assignments=has("baseline_assignments")
+        ? db.prepare("SELECT role,agentId,linkedAgentId FROM baseline_assignments WHERE businessId=? AND managerId=? AND paused=0 AND resolution IS NULL")
+          .all(v.id,v.managerId) as {role:string;agentId:string;linkedAgentId:string|null}[] : [];
       const roles:Record<string,string>={}, stores:Record<string,string>={};
       for(const a of assignments){
         if(a.linkedAgentId && !team.agentIds.includes(a.linkedAgentId))continue;
@@ -132,6 +137,9 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       const id="clone-"+hash([scope.businessId,scope.role,key,team.managerId,team.generation,all.length]).slice(0,32);
       const r:CloneRequest={id,businessId:scope.businessId,role:scope.role,requesterId:actor,
         originalManagerId:team.managerId,managerId:team.managerId,managerGeneration:team.generation,
+        mandateRevision:commercialMandate()?.revision,
+        roleFingerprint:(()=>{const role=businessStackCatalogue().roles.find(r=>r.role===scope.role&&r.status==="approved"&&!r.retired);
+          return role?role.revision+":"+role.digest:undefined;})(),
         revision:e.revision,evidence:e,contributors:[actor],state:"requested",createdAt:now,updatedAt:now,
         reviewAt:e.windows.find(w=>w.gapMs>0)?.deadline??now+86400000,
         expectedGain:{milliseconds:gap.gapMs,units:gap.gapUnits},maximumCostNanos:null,
@@ -159,45 +167,58 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
   }
   // The evaluator can inspect pending commitments under the same operation-store
   // write lock. It cannot change the request identity or its recorded evidence.
-  function decide(actor:string,business:string,id:string,now:number,outcome:"approved"|"declined",
+  function decide(actor:string,business:string,id:string,now:number,outcome:"approved"|"declined"|"automatic",
     evaluate:(request:Readonly<CloneRequest>,assessment:WorkloadAssessment,db:Database.Database)=>(
-      {reason:string;expiresAt:number;maximumCostNanos:number} |
-      {reason:string;alternative:string;reconsiderWhen:string}
+      {reason:string;expiresAt:number;maximumCostNanos:number;review?:CloneReview} |
+      {reason:string;alternative:string;reconsiderWhen:string;review?:CloneReview}
     )){
     const t=access(actor,business);
     if(actor!==t.managerId||!validTime(now)||!mayRequest(t))throw Error("Current funded Manager required");
     const prior=operationStore(false,db=>rows(db,business).find(r=>r.id===id));
     if(!prior||prior.managerId!==actor||prior.managerGeneration!==t.generation)throw Error("Stale Manager");
-    if(prior.state===outcome)return prior;
+    if(prior.state===outcome || outcome==="automatic" && ["approved","declined"].includes(prior.state))return prior;
     if(prior.state!=="requested")throw Error("Request already decided");
-    const e=evidence.read(actor,{businessId:business,requesterId:prior.requesterId,role:prior.role},now);
     const result=operationStore(true,db=>db.transaction(()=>{
       schema(db);
       const r=rows(db,business).find(r=>r.id===id);
       const current=teamFor(business);
-      if(!r||current.managerId!==actor||current.generation!==t.generation||
+      if(!r||!mayRequest(current)||current.managerId!==actor||current.generation!==t.generation||
         r.managerId!==actor||r.managerGeneration!==t.generation)throw Error("Stale Manager");
-      if(r.state===outcome)return {request:r};
+      if(r.state===outcome || outcome==="automatic" && ["approved","declined"].includes(r.state))return {request:r};
       if(r.state!=="requested")throw Error("Request already decided");
+      const e=evidence.read(actor,{businessId:business,requesterId:r.requesterId,role:r.role},now,db);
       const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
-      if(r.revision!==prior.revision||e.revision!==r.revision||
+      const role=businessStackCatalogue().roles.find(role=>role.role===r.role&&role.status==="approved"&&!role.retired);
+      const fingerprint=role?role.revision+":"+role.digest:undefined;
+      if(r.roleFingerprint!==fingerprint || r.mandateRevision!==commercialMandate()?.revision || r.revision!==prior.revision||e.revision!==r.revision||
         (e.recommendation!=="clone"&&e.recommendation!=="review-growth")){
-        r.state="superseded";r.reason="Workload changed before the Manager decision. "+e.reason;r.updatedAt=now;
+        r.state="superseded";r.reason=r.mandateRevision!==commercialMandate()?.revision
+          ?"The operating mandate changed before the Manager decision."
+          :r.roleFingerprint!==fingerprint?"The reviewed role changed before the Manager decision."
+          :"Workload changed before the Manager decision. "+e.reason;
+        r.updatedAt=now;
+        r.alternative=e.recommendation==="block"?"Resolve the recorded blocker before assigning more Agents.":
+          e.recommendation==="reuse"?"Reassign eligible unclaimed work to existing peers.":"Review the current queue and deadlines.";
+        r.reconsiderWhen="Reconsider when independent work exceeds current compatible capacity.";
         save(db,r,key);return {error:"Workload changed; request superseded"};
       }
       const decision=evaluate(structuredClone(r),structuredClone(e),db);
       if(!decision.reason.trim())throw Error("Decision reason required");
-      if(outcome==="approved"){
+      const resolved=outcome==="automatic"?("expiresAt" in decision?"approved":"declined"):outcome;
+      if(resolved==="approved"){
         if(!("expiresAt" in decision)||!Number.isSafeInteger(decision.expiresAt)||decision.expiresAt<=now||
           !Number.isSafeInteger(decision.maximumCostNanos)||decision.maximumCostNanos<=0)throw Error("Invalid approval");
-        r.decision={approverId:actor,at:now,expiresAt:decision.expiresAt,maximumCostNanos:decision.maximumCostNanos};
+        r.maximumCostNanos=decision.maximumCostNanos;
+        r.decision={approverId:actor,at:now,expiresAt:decision.expiresAt,maximumCostNanos:decision.maximumCostNanos,
+          revision:r.revision,sourceRole:r.role,review:decision.review};
       }else{
         if(!("alternative" in decision)||!decision.alternative.trim()||!decision.reconsiderWhen.trim())
           throw Error("Decline requires an alternative and reconsideration condition");
         r.alternative=decision.alternative;r.reconsiderWhen=decision.reconsiderWhen;
-        r.decision={approverId:actor,at:now,expiresAt:null,maximumCostNanos:null};
+        r.decision={approverId:actor,at:now,expiresAt:null,maximumCostNanos:null,
+          revision:r.revision,sourceRole:r.role,review:decision.review};
       }
-      r.state=outcome;r.reason=decision.reason;r.updatedAt=now;
+      r.state=resolved;r.reason=decision.reason;r.updatedAt=now;
       save(db,r,key);return {request:r};
     }).immediate());
     if(result.error)throw Error(result.error);
@@ -217,7 +238,10 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       const current=teamFor(business);
       if(!r||r.state!=="requested"||r.revision!==prior.revision||current.managerId!==actor||
         current.generation!==t.generation||current.roles?.[r.requesterId]!==r.role)throw Error("Stale handover");
-      r.managerId=actor;r.managerGeneration=t.generation;r.revision=e.revision;r.evidence=e;
+      r.managerId=actor;r.managerGeneration=t.generation;
+      const role=businessStackCatalogue().roles.find(role=>role.role===r.role&&role.status==="approved"&&!role.retired);
+      r.roleFingerprint=role?role.revision+":"+role.digest:undefined;
+      r.mandateRevision=commercialMandate()?.revision;r.revision=e.revision;r.evidence=e;
       r.updatedAt=now;r.reason="Current Manager revalidated the request after handover. "+e.reason;
       save(db,r,material(e));return r;
     }).immediate());
@@ -228,9 +252,12 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
     for(const team of teams){
       if(!mayRequest(team))continue;
       const scopes=operationStore(false,db=>{
-        if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='workload_plans'").get())return [];
-        return db.prepare("SELECT requester,role FROM workload_plans WHERE business=?")
-          .all(team.businessId) as {requester:string;role:string}[];
+        const saved=db.prepare("SELECT 1 FROM sqlite_master WHERE name='workload_plans'").get()
+          ? db.prepare("SELECT requester,role FROM workload_plans WHERE business=?")
+            .all(team.businessId) as {requester:string;role:string}[] : [];
+        const queue=db.prepare("SELECT 1 FROM sqlite_master WHERE name='business_work'").get()
+          ? team.agentIds.flatMap(requester=>team.roles?.[requester]?[{requester,role:team.roles[requester]}]:[]) : [];
+        return [...saved,...queue.filter(q=>!saved.some(s=>s.requester===q.requester&&s.role===q.role))];
       });
       for(const s of scopes){
         if(team.roles?.[s.requester]!==s.role)continue;
@@ -251,7 +278,28 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       }
     }
   }
-  return {submit,read,listForManager,decline,decide,refreshAuthority,reconcile};
+  // Only an unused approval may be released here. Provisioning and blocked
+  // records may have an external commitment and require their own reconciliation.
+  function releaseApproval(actor:string,business:string,id:string,now:number,cancel=false){
+    const t=access(actor,business);
+    if(actor!==t.managerId||!validTime(now))throw Error("Current Manager required");
+    return operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const r=rows(db,business).find(r=>r.id===id);
+      if(!r||r.managerId!==actor||r.managerGeneration!==t.generation)throw Error("Stale Manager");
+      if(r.state===(cancel?"cancelled":"expired"))return r;
+      if(r.state!=="approved"||!r.decision||(!cancel&&(r.decision.expiresAt??Infinity)>now))
+        throw Error("Approval is not releasable");
+      r.state=cancel?"cancelled":"expired";r.updatedAt=now;
+      r.reason=cancel?"Manager cancelled the unused approval.":"Unused approval expired.";
+      r.alternative="Continue existing assignments without a new peer.";
+      r.reconsiderWhen="Review current workload and authority before a new request.";
+      const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      save(db,r,key);return r;
+    }).immediate());
+  }
+  return {submit,read,listForManager,decline,decide,refreshAuthority,reconcile,releaseApproval,
+    teamFor,access};
 }
 export const cloneRequests=createCloneRequests();
 export function reconcileCloneRequests(now:number){
